@@ -86,6 +86,7 @@ set(SVR2011_SOURCES
     src/title_exhibition.cpp
     src/weapon_mods.cpp
     src/cpu_difficulty.cpp
+    src/cpu_ai_trace.cpp
     src/crowd_fight.cpp
     src/fast_loads.cpp
     src/fast_start.cpp
