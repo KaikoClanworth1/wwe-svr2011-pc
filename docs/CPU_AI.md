@@ -231,3 +231,82 @@ build's first step is a better test player (section 8).
 (`+144` = momentum). Kit: `E:\SvR2011 Work\cpuai` - `asm.py` (asm of a function, callers, constants), `case.py`
 (a switch's cases), `xex_image.py` (the game image), `pach.py` / `sm.py` / `namer.py` (com.pac's containers, state
 machines, a logged state's names), `run.ps1` / `analyze.py` (a logged match, its counts).
+
+## 10. What is built (branch cpu-ai, 17 Nov)
+
+The user's answer to the plan: go, and **smarter at every difficulty** - not only a preset; the harder difficulties
+also tougher; the CPU tab's rows stay so each lever can be tuned.
+
+`src/cpu_smart.cpp` (`cpu_smart.h`, `cpu_smart_machines.inc`). Eight levers, each `-1` AUTO (by the match's
+difficulty), `0` the game's own, `1`-`10` stronger; svr2011.toml `cpu_ai_*`:
+
+| Lever | What it changes | How |
+|---|---|---|
+| `cpu_ai_aggression` | attack machines' go-chances up (50 % -> 95 % at 10), taunt / emote picks down | the machine's chances rewritten for the run (`sub_828526E0`), put back after |
+| `cpu_ai_moves` | the attack picks evened out: rare branches (strong grapples, combos, pull-back, corner) up | the same |
+| `cpu_ai_finishers` | the finisher set-up machines (`DFxx`: 0 / 0 / 25 / 50 % by difficulty) raised on all four; a CPU's momentum gain x (1 + 0.06 x lever) | the same; `sub_821F4D90`'s hook (stats `+148`) |
+| `cpu_ai_pins` | the pin check after an attack on a hurt opponent (5 %) up to 80 % at 10 | the machine's chances |
+| `cpu_ai_kickouts` | "stays down" x (1 - 0.06 x lever), the rest to the late kick-out | `sub_82814F20` inside `sub_82821398` |
+| `cpu_ai_weapons` | fetch a weapon / ladder / table (5-15 %) up to 50 % | the machine's chances |
+| `cpu_ai_ringout` | with the opponent outside: go after him (10 % in `WalkRO2`) up to 85 % | the machine's chances |
+| `cpu_ai_reads` | a kind of attack used 3+ times in the opponent's last 8: the CPU's reversal charge for it x (1 + 0.05 x lever per repeat past two), at most x 3; finishers always + 3 % x lever | the six charge getters (`cpu_difficulty.cpp`) |
+
+AUTO (`kSmartAuto`), by difficulty - aggression, moves, finishers, pins, kick-outs, weapons, ring-out, reads:
+EASY 3 5 4 3 0 3 5 2; NORMAL 5 6 6 5 2 4 7 4; HARD 7 8 8 7 5 6 8 7; LEGEND 9 9 10 9 8 8 9 10. First values, to be
+tuned from the tables below.
+
+**Which machines.** 92 of AIE/S999's machines by the name id of their entry state: 72 attack machines, 7 finisher
+set-ups, 3 ring-out, 10 weapon. Everything else (ladder / cage / cell / Rumble / tag logic, the referee, managers,
+Road to WrestleMania's scripted AIs) is untouched.
+
+**The CPU's kick-out, as the game has it** (com.pac AIE/CMN table 23: "stays down" %, EASY / NORMAL = HARD = LEGEND):
+
+| The CPU's damage | 1st pin of the match | 2nd | 3rd and later |
+|---|---|---|---|
+| white | 0 / 0 | 20 / 0 | 40 / 0 |
+| yellow | 40 / 0 | 60 / 10 | 80 / 25 |
+| orange | 60 / 30 | 80 / 75 | 100 / 80 |
+| red | 100 / 50 | 100 / 90 | 100 / 100 |
+
+HARD and LEGEND kick out no more than NORMAL - the player's report dd404b in one table. The roll's other outcomes:
+kick out early, kick out late; the tap comes 25-50 / 50-75 / 75-100 frames into the count by the CPU's damage.
+
+**The CPU tab** (OPTIONS -> GRAPHICS -> CPU): nine new rows under the six old ones - CPU AI (AUTO / SMART AI /
+ORIGINAL / CUSTOM) and AI: AGGRESSION, MOVE VARIETY, FINISHERS, PINS, KICK-OUTS, WEAPONS, FOLLOWS YOU OUT, READS
+YOUR MOVES (AUTO, OFF, 1-10). Compiled; not yet seen in the game.
+
+**Online.** The host's eight levers in session property `0x1000F007` (4 bits each, 0xF AUTO; AUTO online = NORMAL's,
+as the game uses NORMAL there), set at the game's start. A host without the property: the game's own AI. Two
+versions cannot share a match: a session is refused unless both games' port version is the same text (`p2p.cpp`
+`Mismatch`) - developer builds all say "dev", so that guard is for releases. Loopback lockstep run with a CPU: not
+done yet.
+
+**Test aids.** `SVR2011_TEST_SMART_PERSONS=<person>,..` (only those wrestlers get the levers: new against old in one
+match), `SVR2011_TEST_SMART_LOG=1`, `cpu=all` now gives person 0 an AI (slot `+4` = 1: the people record's `+12`),
+`ports=` takes 9 (as he is), `svrtest lan --slot <n> --ports 9,9,-1`.
+
+### Stock numbers, CPU against CPU (JOHN CENA v RANDY ORTON, per CPU)
+
+Old build, a match stopped at 5 minutes (3 matches a difficulty):
+
+| | min / match | decisions / min | attacks / min | finishers / 10 min | signatures | pins / 10 min | kick-outs / pins | ended in time |
+|---|---|---|---|---|---|---|---|---|
+| EASY | 3.1 | 24.4 | 6.1 | 1.64 | 0 | 1.64 | 1 / 3 | 2 of 3 |
+| NORMAL | 3.7 | 23.8 | 6.0 | 1.37 | 0 | 1.82 | 1 / 4 | 3 of 3 |
+| HARD | 4.2 | 33.0 | 7.3 | 0.00 | 0 | 1.20 | 2 / 3 | 1 of 3 |
+| LEGEND | 5.0 | 28.0 | 6.7 | 0.34 | 0 | 1.34 | 4 / 4 | 0 of 3 |
+
+New build with every lever 0, stopped at 9 minutes (3 matches a difficulty, LEGEND 2):
+
+| | min / match | decisions / min | attacks / min | finishers / 10 min | signatures | pins / 10 min | kick-outs / pins | ended in time |
+|---|---|---|---|---|---|---|---|---|
+| EASY | 5.4 | 23.5 | 6.7 | 0.00 | 0 | 1.23 | 3 / 4 | 1 of 3 |
+| NORMAL | 4.3 | 24.4 | 6.8 | 1.17 | 0 | 1.56 | 1 / 4 | 3 of 3 |
+| HARD | 5.9 | 26.1 | 6.9 | 0.56 | 0 | 1.97 | 4 / 7 | 3 of 3 |
+| LEGEND | 3.1 | 29.6 | 6.9 | 0.00 | 0 | 4.08 | 3 / 5 | 2 of 2 |
+
+Small samples. The same shape in both: about 7 attacks a minute, a finisher every 10-20 CPU-minutes, no signature
+action at all, matches over in 3-6 minutes at the first or second pin.
+
+**Not measured yet** (stopped on 17 Nov when the user asked every chat to stop its processes): the same table with
+the levers on AUTO, and new against old in one match (who wins). One match with AUTO ran to its end without a fault.
