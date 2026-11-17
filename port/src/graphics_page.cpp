@@ -13,6 +13,7 @@
 #include "graphics_page.h"
 #include "platform.h"
 #include "cpu_difficulty.h"
+#include "cpu_smart.h"
 #include "crowd_off.h"
 #include "display_modes.h"
 #include "arena_lights.h"
@@ -130,6 +131,7 @@ enum Row {
   kMatFix,                                                       // GRAPHICS (after ARENA BRIGHTNESS)
   kVsStyle,                                                      // GRAPHICS (after RING MAT: vs_styles.h)
   kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum,  // CPU (cpu_difficulty.h)
+  kAiPreset, kAiAggression, kAiMoves, kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads,  // CPU (cpu_smart.h)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -184,7 +186,8 @@ const std::vector<Row> kTabRowsAll[kTabs] = {{kResolution, kDisplay, kFrameRate,
 #endif
                                              {kRenderScale, kAntiAliasing, kUpscaling, kTextureQuality, kArenaBrightness, kMatFix, kVsStyle, kWide, kCutsceneFps},
                                              {kPreset, kCrowd, kShadows, kEffects, kDof, kMotionBlur, kSoft, kPrepare},
-                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum}};
+                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum, kAiPreset, kAiAggression, kAiMoves,
+                                              kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads}};
 // SHADOWS: only with the renderer's native_shadows setting.
 bool HasShadows() {
   static const bool has = !rex::cvar::GetFlagByName("native_shadows").empty();
@@ -530,6 +533,11 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   bool ping_ = true;
   bool router_port_ = true;
   svr2011::CpuTuning cpu_;  // (the CPU tab)
+  svr2011::SmartTuning ai_;  // (its AI rows: cpu_smart.h)
+  int& AiLever(int row) {
+    int* const v[] = {&ai_.aggression, &ai_.moves, &ai_.finishers, &ai_.pins, &ai_.kickouts, &ai_.weapons, &ai_.ringout, &ai_.reads};
+    return *v[std::clamp(row - int(kAiAggression), 0, 7)];
+  }
   int perf_ = 1, corner_ = 0;  // (PERFORMANCE: 0 off, 1 the frame rate, 2 everything; its corner)
   bool vsync_ = true, native_ = true, full_speed_ = true;
   bool high_priority_ = false;  // (process_priority 1: above normal, perf_hooks.cpp)
@@ -642,6 +650,7 @@ void GraphicsPage::Load() {
   ping_ = rex::cvar::Query<bool>("show_ping");
   router_port_ = rex::cvar::Query<bool>("p2p_port_mapping");
   cpu_ = svr2011::LocalCpuTuning();
+  ai_ = svr2011::LocalSmartTuning();
   touch_ = rex::cvar::Query<bool>("touch_controls");
   wide_ = rex::cvar::Query<bool>("native_widescreen");
   dof_ = rex::cvar::Query<bool>("depth_of_field");
@@ -910,6 +919,24 @@ void GraphicsPage::Change(int row, int dir) {
       int& v = row == kCpuDamage ? cpu_.damage : row == kCpuPin ? cpu_.pin : cpu_.momentum;
       v = (v + 1 + (dir ? dir : 1) + 5) % 5 - 1;
       svr2011::SetCpuTuning(cpu_);
+      break;
+    }
+    case kAiPreset:  // (AUTO -> SMART AI -> ORIGINAL -> AUTO; a hand-made set goes to AUTO first)
+      ai_ = ai_ == svr2011::SmartTuning{} ? svr2011::kSmartTop : ai_ == svr2011::kSmartTop ? svr2011::kSmartStock : svr2011::SmartTuning{};
+      svr2011::SetSmartTuning(ai_);
+      break;
+    case kAiAggression:
+    case kAiMoves:
+    case kAiFinishers:
+    case kAiPins:
+    case kAiKickouts:
+    case kAiWeapons:
+    case kAiRingout:
+    case kAiReads: {  // (AUTO, OFF, 1-10)
+      int& v = AiLever(row);
+      v = v < 0 ? (dir < 0 ? 10 : 0) : v + (dir ? dir : 1);
+      if (v > 10 || v < 0) v = -1;
+      svr2011::SetSmartTuning(ai_);
       break;
     }
     case kRouterPort:
@@ -1562,6 +1589,23 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kRouterPort: return router_port_ ? "ON" : "OFF";
       case kCpuPreset:
         return cpu_ == svr2011::CpuTuning{} ? "AUTO" : cpu_ == svr2011::kLegendPlus ? "LEGEND+" : "CUSTOM";
+      case kAiPreset:
+        return ai_ == svr2011::SmartTuning{} ? "AUTO" : ai_ == svr2011::kSmartTop ? "SMART AI" : ai_ == svr2011::kSmartStock ? "ORIGINAL" : "CUSTOM";
+      case kAiAggression:
+      case kAiMoves:
+      case kAiFinishers:
+      case kAiPins:
+      case kAiKickouts:
+      case kAiWeapons:
+      case kAiRingout:
+      case kAiReads: {
+        static char b[16];
+        const int v = const_cast<GraphicsPage*>(this)->AiLever(Row(id));
+        if (v < 0) return "AUTO";
+        if (v == 0) return "OFF";
+        std::snprintf(b, sizeof b, "%d", v);
+        return b;
+      }
       case kCpuReversal: {
         static char b[16];
         if (cpu_.reversal < 0) return "AUTO";
@@ -1657,6 +1701,15 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kCpuDamage: return "DAMAGE";
       case kCpuPin: return "PIN KICK-OUT";
       case kCpuMomentum: return "MOMENTUM";
+      case kAiPreset: return "CPU AI";
+      case kAiAggression: return "AI: AGGRESSION";
+      case kAiMoves: return "AI: MOVE VARIETY";
+      case kAiFinishers: return "AI: FINISHERS";
+      case kAiPins: return "AI: PINS";
+      case kAiKickouts: return "AI: KICK-OUTS";
+      case kAiWeapons: return "AI: WEAPONS";
+      case kAiRingout: return "AI: FOLLOWS YOU OUT";
+      case kAiReads: return "AI: READS YOUR MOVES";
       case kFullSpeed: return "FULL SPEED";
       case kTouch: return "TOUCH CONTROLS";
       case kWide: return "WIDE SCREENS";
@@ -1715,6 +1768,26 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
         return "The pin kick-out as on that difficulty (LEGEND: the shortest window). AUTO: the match's difficulty.";
       case kCpuMomentum:
         return "Momentum and stamina rates as on that difficulty. AUTO: the match's difficulty.";
+      case kAiPreset:
+        return "How the CPU decides. AUTO: smarter on every DIFFICULTY, tougher on the harder ones. SMART AI: every AI "
+               "row below at its top. ORIGINAL: the game's own AI. Online the host's settings count.";
+      case kAiAggression:
+        return "The CPU attacks when it can instead of waiting, and taunts less. OFF: the game's own. AUTO: by difficulty.";
+      case kAiMoves:
+        return "The CPU mixes its attacks: strong grapples, combos, corner and running moves, fewer weak strikes.";
+      case kAiFinishers:
+        return "The CPU builds momentum faster and sets up its signature and finisher on every difficulty.";
+      case kAiPins:
+        return "The CPU goes for the pin when you are hurt.";
+      case kAiKickouts:
+        return "The CPU kicks out of your pins more often, also late in the count.";
+      case kAiWeapons:
+        return "The CPU fetches weapons, ladders and tables more often where the match allows them.";
+      case kAiRingout:
+        return "When you are outside the ring the CPU comes after you instead of waiting for the count.";
+      case kAiReads:
+        return "The CPU learns from you: a kind of attack you keep repeating gets reversed more, and it guards against "
+               "your finisher.";
       case kPing: return "Online matches: the delay to the other players at the top right (bars: green under 150 ms, yellow under 250, red above).";
       case kFullSpeed:
         return full_speed_ ? "The game keeps its normal speed when the frame rate drops (and at 30 FPS)."

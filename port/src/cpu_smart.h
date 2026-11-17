@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace svr2011 {
 
@@ -32,10 +33,16 @@ inline constexpr SmartTuning kSmartAuto[4] = {
 inline constexpr SmartTuning kSmartStock{0, 0, 0, 0, 0, 0, 0, 0};
 inline constexpr SmartTuning kSmartTop{10, 10, 10, 10, 10, 10, 10, 10};
 
+// At the game's start: the settings read and the hosted sessions' property set (before any lobby).
+void InstallSmartCpu();
 SmartTuning LocalSmartTuning();
 void SetSmartTuning(const SmartTuning& t);
 // The levers a match uses, AUTO resolved for `level` (0-3): online the host's, else this game's.
 SmartTuning EffectiveSmartTuning(int level);
+
+// For the logs (the match box, match.json): this game's levers as set (-1 AUTO) and the difficulty in use.
+std::string SmartTuningLine();
+std::string SmartTuningJson();
 
 // cpu_difficulty.cpp's hooks: the reversal charge of kind 0-5 (standing strike, standing grapple, ground strike,
 // ground grapple, finisher, foreign object) asked for the CPU's roll object `self` - the charge to use.

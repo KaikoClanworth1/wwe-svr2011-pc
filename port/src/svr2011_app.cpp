@@ -37,6 +37,7 @@
 #include <rex/input/input_system.h>
 
 #include "achievements_page.h"
+#include "cpu_smart.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
 #include "report_page.h"
@@ -1182,6 +1183,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::InstallOnlineMods(runtime()->memory());  // (superstar / arena mods in online lobbies)
   svr2011::InstallModTransfer();  // (the host's mods to joiners who lack them, P2P: mod_transfer.h)
   svr2011::InstallOnlineChat();  // (lobby chat longer than the game's)
+  svr2011::InstallSmartCpu();  // (the CPU's AI levers: read, and in the sessions this game hosts - cpu_smart.h)
 
   // Developer aid: SVR2011_DUMP_IMAGE=<file> writes the loaded (decrypted,
   // decompressed) executable image for analysis tools (port/tools/).

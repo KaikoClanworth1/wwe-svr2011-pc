@@ -353,6 +353,8 @@ std::unordered_map<uint32_t, Memory> g_memory;  // by the roll object
 
 }  // namespace
 
+void InstallSmartCpu() { Load(); }
+
 SmartTuning LocalSmartTuning() {
   Load();
   return Unpack(g_local.load());
@@ -384,6 +386,19 @@ void SetSmartTuning(const SmartTuning& t) {
   Publish();
   REXLOG_INFO("[svr2011] CPU AI set: aggression {}, moves {}, finishers {}, pins {}, kick-outs {}, weapons {}, ring-out {}, "
               "reads {}", t.aggression, t.moves, t.finishers, t.pins, t.kickouts, t.weapons, t.ringout, t.reads);
+}
+
+std::string SmartTuningLine() {
+  const SmartTuning t = LocalSmartTuning();
+  return fmt::format("CPU AI: aggression {} moves {} finishers {} pins {} kick-outs {} weapons {} ring-out {} reads {} (-1 AUTO "
+                     "by difficulty, 0 the game's own; difficulty in use {})", t.aggression, t.moves, t.finishers, t.pins,
+                     t.kickouts, t.weapons, t.ringout, t.reads, g_level.load());
+}
+std::string SmartTuningJson() {
+  const SmartTuning t = LocalSmartTuning();
+  return fmt::format("{{\"aggression\": {}, \"moves\": {}, \"finishers\": {}, \"pins\": {}, \"kickouts\": {}, \"weapons\": {}, "
+                     "\"ringout\": {}, \"reads\": {}, \"difficulty\": {}}}", t.aggression, t.moves, t.finishers, t.pins,
+                     t.kickouts, t.weapons, t.ringout, t.reads, g_level.load());
 }
 
 uint32_t SmartReversalCharge(uint8_t* base, uint32_t self, int kind, uint32_t charge) {
