@@ -61,6 +61,16 @@ void StatsLine(const uint8_t* base, uint32_t unit) {
   if (!Ptr(ch)) return;
   const uint32_t person = R32(base, ch + 1156);
   if (person >= 6) return;
+  static bool slots_logged = false;  // (once: the match's people records - *0x82E3DDFC + 132 + i * 52, +12 the "has an AI" byte)
+  if (!slots_logged) {
+    slots_logged = true;
+    const uint32_t people = R32(base, 0x82E3DDFC);
+    for (uint32_t i = 0; i < 6 && Ptr(people); ++i) {
+      std::string hex;
+      for (uint32_t o = 0; o < 52; ++o) hex += fmt::format("{:02X}{}", base[people + 132 + i * 52 + o], o % 4 == 3 ? " " : "");
+      REXLOG_INFO("[svr2011] jude: people record {}: {}", i, hex);
+    }
+  }
   static uint32_t last[6] = {};
   const uint32_t frames = R32(base, 0x82E3CD0C);
   if (frames - last[person] < 60) return;

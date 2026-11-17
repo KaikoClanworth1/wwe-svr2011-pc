@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include <fmt/format.h>
@@ -26,6 +27,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "cpu_smart.h"
 #include "graphics_page.h"
 #include "p2p.h"
 
@@ -225,6 +227,9 @@ void Rates(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_t
   original(ctx, base);
   const int rates = svr2011::EffectiveCpuTuning().rates;
   if (rates >= 0 && self) ctx.r3.u64 = uint64_t(int64_t(int32_t(svr2011::Rd32(base + self + kOffset))) * rates * 10 / 50);
+  // (a kind the opponent repeats: the CPU's charge for it up - cpu_smart.h; the kinds in the getters' order)
+  const int kind = kOffset == 24 ? 0 : kOffset == 28 ? 1 : kOffset == 32 ? 2 : kOffset == 36 ? 3 : kOffset == 44 ? 4 : 5;
+  if (self && int32_t(ctx.r3.u32) > 0) ctx.r3.u64 = svr2011::SmartReversalCharge(base, self, kind, ctx.r3.u32);
 }
 }  // namespace
 REX_EXTERN(__imp__sub_82815738);
@@ -259,7 +264,16 @@ REX_HOOK_RAW(sub_8221DD88) {
 }
 REX_EXTERN(__imp__sub_821F4D90);
 REX_HOOK_RAW(sub_821F4D90) {
+  // (r3 the stats block: +148 the pending gain, +32 the character - a CPU's gain scaled by cpu_smart.h's lever)
+  const uint32_t stats = ctx.r3.u32;
+  const bool ok = stats >= 0x40000000u && stats < 0xF0000000u;
+  float before = 0;
+  if (ok) {
+    const uint32_t v = svr2011::Rd32(base + stats + 148);
+    std::memcpy(&before, &v, 4);
+  }
   svr2011::WithLevel(base, svr2011::EffectiveCpuTuning().momentum, [&] { __imp__sub_821F4D90(ctx, base); });
+  if (ok) svr2011::SmartMomentumGain(base, stats, before);
 }
 REX_EXTERN(__imp__sub_821F4FA0);
 REX_HOOK_RAW(sub_821F4FA0) {
