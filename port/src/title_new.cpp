@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,10 @@ struct NewTitle {
   std::string folder, name, champion;
   bool tag = false;
   int belt_of = 4;  // the game's title whose belt model it carries (belt=<key>; a tag title: the WWE tag title's)
+  // its own belt (title_port --new --belt-from: another game's belt as new evtobj.pac SOBJ entries in band
+  // belt_band = 6-9, added by its pack.txt): the entries asked for by pose 0 / 1 / 2 (belt_poses=); 0 = belt_of's
+  uint32_t own_belt[3] = {0, 0, 0};
+  int belt_band = 0;
   int brand = -1;   // Universe: 0 RAW, 1 SmackDown, 7 both (brand=raw / smackdown / both); -1 not in Universe
   int like = 4;     // the game's title whose rank class it counts in (like=<key>)
   uint32_t holder[2] = {kNoHolder, kNoHolder};
@@ -164,6 +169,27 @@ void InstallNewTitles(rex::memory::Memory* memory) {
         if (key == kKeys[k]) t.like = k;
       const std::string brand = Value(man, "brand");
       t.brand = brand == "raw" ? 0 : brand == "smackdown" ? 1 : brand == "both" ? 7 : -1;
+    }
+    if (const int band = std::atoi(Value(man, "belt_band").c_str()); band >= 6 && band <= 9) {
+      // (two new titles with own belts on one band: their entries share ids - the later one keeps belt_of's belt)
+      bool taken = false;
+      for (const NewTitle& o : g_new) taken = taken || o.belt_band == band;
+      const std::string poses = Value(man, "belt_poses");
+      if (taken) {
+        REXLOG_WARN("[svr2011] new titles: {}: its own belt's ids (band {}) are another new title's - it carries the {} belt",
+                    t.folder, band, t.belt_of);
+      } else {
+        t.belt_band = band;
+        const char* q = poses.c_str();
+        for (int k = 0; k < 3 && *q; ++k) {
+          const uint32_t id = uint32_t(std::strtoul(q, nullptr, 10));
+          if (id / 100 % 10 == uint32_t(band)) t.own_belt[k] = id;  // (only ids of its band: never another belt's)
+          while (*q && *q != ',') ++q;
+          if (*q == ',') ++q;
+        }
+        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {} / {} / {}", t.folder, t.own_belt[0], t.own_belt[1],
+                    t.own_belt[2]);
+      }
     }
     if (t.name.empty()) {
       REXLOG_WARN("[svr2011] new titles: {} has no name - left out", t.folder);
@@ -649,8 +675,24 @@ REX_HOOK_RAW(sub_8244D040) {
 // A title's belt model: (title, pose 0 / 1 / 2) -> the evtobj.pac SOBJ id, 0 none.
 REX_EXTERN(__imp__sub_827540D8);
 REX_HOOK_RAW(sub_827540D8) {
-  if (const NewTitle* t = Row(ctx.r3.s32)) ctx.r3.u64 = uint64_t(t->belt_of);
+  if (const NewTitle* t = Row(ctx.r3.s32)) {
+    // (its own belt: the new entry for that pose - which entries the game takes for cut scenes / held belts from this
+    // id is still to be logged; the band keeps every entry's thousand and last two digits as the game's own)
+    const uint32_t pose = ctx.r4.u32;
+    if (pose < 3 && t->own_belt[pose]) {
+      ctx.r3.u64 = t->own_belt[pose];
+      return;
+    }
+    ctx.r3.u64 = uint64_t(t->belt_of);
+  }
+  const uint32_t title = ctx.r3.u32, pose = ctx.r4.u32;
   __imp__sub_827540D8(ctx, base);
+  // test aid SVR2011_TEST_BELT_LOG=1: each (title, pose) asked and the SOBJ id it gives, once (which entries the
+  // game takes past the 2000s: cut scenes, held belts)
+  static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+  static std::set<uint64_t> said;
+  if (belt_log && said.insert(uint64_t(title) << 32 | pose).second)
+    REXLOG_INFO("[svr2011] belt: title {} pose {} -> SOBJ {} (lr {:08X})", title, pose, ctx.r3.u32, uint32_t(ctx.lr));
 }
 
 // The match's title is set: (select, title, 1).

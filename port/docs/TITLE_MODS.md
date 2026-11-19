@@ -157,6 +157,8 @@ that game's entries for the title into `belt/<id>.bin` with `pacentry evt\evtobj
 Mod Maker's Championship titles page has it as "Belt model", using the disc set on My game discs. WWE '12 / '13 belts
 (another model format) come later.
 
+A new title can have its own belt (2.2.7, behind the new-titles gate): `make --new ... --belt-from <game> --belt-src <disc> --belt-title <KEY>` copies that belt's entries under new SOBJ ids in a free band (hundreds 6-9 of each thousand; the band from the mod id), with `belt_band=` and `belt_poses=` (the 2000s ids for poses 0 / 1 / 2) in the manifest. The game (`title_new.cpp`, the sub_827540D8 hook) gives those for the new title; two new titles on one band: the later keeps its `belt=` title's belt. Which entries the game takes past the 2000s (cut scenes, held belts) is to be logged: `SVR2011_TEST_BELT_LOG=1`.
+
 ## How the game does it
 
 - Name: `src/title_mods.cpp`. Each title has a fixed list of string ids, found by text in the English
