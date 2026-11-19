@@ -36,6 +36,7 @@
 #include "p2p.h"
 #include "match_box.h"
 #include "superstar_threads.h"
+#include "stock_looks.h"
 #include "story_mods.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
@@ -5871,6 +5872,102 @@ void PrepareAttirePacks(const fs::path& game, const fs::path& dlc_root) {
   for (const auto& e : fs::directory_iterator(out, ec))  // (packs of mods gone or switched off)
     if (e.is_directory(ec) && !keep.count(e.path().filename().string())) fs::remove_all(e.path(), ec);
 }
+
+// ---- Stock looks (stock_looks.h, suggestion 0df1ea): Mods\StockLooks\looks.txt -> a generated pack per look,
+// Mods\SuperstarOverlay\stocklooks\<look id>\ (pack.txt: one pacentry line replacing the attire's model entry,
+// entry.bin), merged by the move packs as the attire mods' are. Built again only when its stamp changes: the line
+// (look.txt), the game's chNNN.pac and the edit pacs, the builder's format. A look on an attire an attire mod
+// already replaces, a stock superstar's attire the game's pac doesn't have (DLC ones: not yet), a broken line or
+// part, or a model over the match's vertex budget: left out with one log line. Saves are not touched.
+std::vector<std::string> g_stock_look_ids;  // (the looks in use, for the online mod set: StockLookIds)
+
+void PrepareStockLooks(const fs::path& game) {
+  namespace sl = svr2011::stock_looks;
+  g_stock_look_ids.clear();
+  std::error_code ec;
+  const fs::path file = game / "Mods" / "StockLooks" / "looks.txt", out = game / "Mods" / "SuperstarOverlay" / "stocklooks";
+  const fs::path pac_dir = game / "pac";
+  std::set<std::string> keep, taken;
+  // (the attires the attire mods replace: their generated packs' pacentry lines)
+  for (const auto& e : fs::directory_iterator(game / "Mods" / "SuperstarOverlay" / "attirepacks", ec)) {
+    std::ifstream p(e.path() / "pack.txt");
+    std::string w0, pac, grp, name;
+    if (p >> w0 >> pac >> grp >> name && w0 == "pacentry") taken.insert(LowerAscii(pac) + " " + name);
+  }
+  std::set<std::pair<uint32_t, uint32_t>> done;
+  for (const auto& l : (fs::exists(file, ec) && !NoMods()) ? sl::ReadLooks(file) : std::vector<sl::Look>{}) {
+    const std::string id = sl::LookId(l);
+    char stock[32], name[16];
+    std::snprintf(stock, sizeof stock, "ch%03u.pac", l.superstar);
+    std::snprintf(name, sizeof name, "%06u%u2", l.superstar, l.attire - 1);
+    const std::string target = std::string("ch\\") + stock;
+    const fs::path src = pac_dir / "ch" / stock;
+    if (!done.insert({l.superstar, l.attire}).second) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: superstar {} attire {} has a look already (an earlier line) - left out",
+                  l.line_no, l.superstar, l.attire);
+      continue;
+    }
+    if (taken.count(LowerAscii(target) + " " + name)) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: superstar {} attire {} is replaced by an attire mod - left out",
+                  l.line_no, l.superstar, l.attire);
+      continue;
+    }
+    if (!fs::exists(src, ec) || !(AttireMask(src, l.superstar) >> (l.attire - 1) & 1)) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: the game's {} has no attire {} - left out", l.line_no, stock, l.attire);
+      continue;
+    }
+    const fs::path pd = out / id;
+    fs::create_directories(pd, ec);
+    {  // (the line and the format, written only when they change: the stamp sees its date)
+      const std::string want = "format " + std::to_string(sl::kFormat) + "\n" + l.line + "\n";
+      std::ifstream was(pd / "look.txt", std::ios::binary);
+      const std::string had((std::istreambuf_iterator<char>(was)), std::istreambuf_iterator<char>());
+      was.close();
+      if (had != want) svrfmt::WriteFile((pd / "look.txt").string(), svrfmt::Bytes(want.begin(), want.end()));
+    }
+    std::vector<fs::path> srcs = sl::LookSources(pac_dir, l);
+    srcs.push_back(src), srcs.push_back(pd / "look.txt");
+    keep.insert(id);
+    if (Current(pd / "pack.txt", srcs)) {
+      g_stock_look_ids.push_back(id);
+      REXLOG_INFO("[svr2011] stock looks: {} up to date", id);
+      continue;
+    }
+    fs::remove(pd / "pack.txt", ec);
+    svrfmt::Bytes d, built;
+    svrfmt::Epac e;
+    const svrfmt::EpacEntry* en = nullptr;
+    if (svrfmt::ReadFile(src.string(), d) && svrfmt::EpacRead(d, e))
+      for (const auto& g : e.groups)
+        for (const auto& x : g.entries)
+          if (g.type == "EMD " && x.name.substr(0, 8) == name) en = &x;
+    std::string why;
+    if (!en) why = std::string("no EMD ") + name + " in " + stock;
+    else if (!sl::BuildLook(pac_dir, svrfmt::Unpack(en->data), l, built, why)) {
+    } else if (const uint32_t pages = EntryPages(built); pages > svr2011::ModelPageLimit())
+      why = "over the match's vertex budget (" + std::to_string(pages) + " pages, " +
+            std::to_string(svr2011::ModelPageLimit()) + " at most)";
+    if (!why.empty()) {
+      REXLOG_WARN("[svr2011] stock looks: line {} left out: {} ({})", l.line_no, why, l.line);
+      keep.erase(id);
+      continue;
+    }
+    const std::string line = "pacentry " + target + " EMD " + name + " entry.bin\n";
+    if (!svrfmt::WriteFile((pd / "entry.bin").string(), built) ||
+        !svrfmt::WriteFile((pd / "pack.txt").string(), svrfmt::Bytes(line.begin(), line.end()))) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: could not write {}", l.line_no, pd.string());
+      keep.erase(id);
+      continue;
+    }
+    MarkCurrent(pd / "pack.txt", srcs);
+    g_stock_look_ids.push_back(id);
+    REXLOG_INFO("[svr2011] stock looks: {}: {} attire {} through the pac overlay ({})", id, target, l.attire, name);
+  }
+  for (const auto& e : fs::directory_iterator(out, ec))  // (looks gone or changed: their packs)
+    if (e.is_directory(ec) && !keep.count(e.path().filename().string())) fs::remove_all(e.path(), ec);
+}
+
+std::vector<std::string> StockLookIds() { return g_stock_look_ids; }
 
 uint32_t SuperstarModString(uint32_t id) {
   for (const auto& n : g_attire_names)

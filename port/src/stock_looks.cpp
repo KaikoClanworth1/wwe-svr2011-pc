@@ -1,0 +1,402 @@
+// WWE SmackDown vs. Raw 2011 - stock looks (stock_looks.h; suggestion 0df1ea).
+//
+// A stock superstar's attire is one model pac entry (pac\ch\chNNN.pac EMD <id><attire>2): a PACH of JBOY models -
+// 0x0 the body, 0x2710 hair / beard cards (bald superstars have none), 0x4e20 the lashes, 0x7530.. blood - and
+// texture bundles; each model has its own node table (names; mesh palettes are node index + 1) and finds its
+// textures by name in the pac's bundles. A Create-a-Superstar part (pac\edit\edNN.pac Mnnn, the record's model) has
+// an in-game model (its first JBOY, child 0x7d0..0x833) on the same bone names, and samples the CAW atlas the editor
+// bakes ("all0" / "all1"): for a hair that is the part's own texture Tnnn (UVs 0-1), one grey colour map per
+// material (9 / 10 / 11, in entry order) tinted by the record's colour bands, and a normal map each.
+// So a look: the parts' meshes go into the attire's 0x2710 model (their bones joined by name), their textures are
+// tinted, DXT-packed and added to the bundle that has "normal", and parts on the head bone (atama) are moved from
+// the CAW template head (ed04 M000's) onto this superstar's - top-centre onto top-centre, scaled by width and
+// depth, then the look's nudge. The part's specular (0.5, its colour map as the specular map) lit the crown white
+// under the arena lights: 0, as the stock hair cards. Tested on Stone Cold (101) with hair ed10 record 9.
+#include "stock_looks.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+#include <rex/logging.h>
+
+#include "../modmaker/svrfmt/jboy.h"
+#include "../modmaker/svrfmt/pac.h"
+#include "../modmaker/svrfmt/texture.h"
+
+namespace fs = std::filesystem;
+
+namespace svr2011::stock_looks {
+namespace {
+
+using svrfmt::Bytes;
+
+constexpr uint32_t kHairModel = 0x2710, kPartFirst = 0x7d0, kPartEnd = 0x834;
+constexpr int kMaxTexture = 512;
+
+uint16_t Le16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
+
+std::string Trim(std::string s) {
+  while (!s.empty() && std::isspace(uint8_t(s.back()))) s.pop_back();
+  size_t i = 0;
+  while (i < s.size() && std::isspace(uint8_t(s[i]))) ++i;
+  return s.substr(i);
+}
+
+// The pacs of pac\edit, read once per start.
+std::mutex g_mu;
+std::map<std::string, std::shared_ptr<svrfmt::Epac>> g_pacs;
+
+std::shared_ptr<svrfmt::Epac> EditPac(const fs::path& pac_dir, const std::string& name) {
+  std::lock_guard lock(g_mu);
+  auto& p = g_pacs[name];
+  if (!p) {
+    Bytes d;
+    auto e = std::make_shared<svrfmt::Epac>();
+    if (svrfmt::ReadFile((pac_dir / "edit" / name).string(), d) && svrfmt::EpacRead(d, *e)) p = e;
+  }
+  return p;
+}
+
+const svrfmt::EpacEntry* Entry(const svrfmt::Epac& e, const std::string& name) {
+  for (const auto& g : e.groups)
+    for (const auto& en : g.entries)
+      if (en.name == name) return &en;
+  return nullptr;
+}
+
+// A PACH (packed or not) -> its children, unpacked, in id order.
+std::vector<svrfmt::PachEntry> Kids(const Bytes& entry) {
+  std::vector<svrfmt::PachEntry> k;
+  if (!svrfmt::PachRead(svrfmt::Unpack(entry), k)) k.clear();
+  for (auto& c : k) c.data = svrfmt::Unpack(c.data);
+  std::sort(k.begin(), k.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+  return k;
+}
+
+// edit.pac EDIT/MENU child 0 -> category's records (60 bytes, little-endian, after a 12-byte header).
+bool MenuRecord(const fs::path& pac_dir, uint32_t cat, uint32_t rec, Bytes& out) {
+  const auto e = EditPac(pac_dir, "edit.pac");
+  const auto* menu = e ? Entry(*e, "MENU") : nullptr;
+  if (!menu) return false;
+  const auto top = Kids(menu->data);
+  const auto c0 = std::find_if(top.begin(), top.end(), [](const auto& c) { return c.id == 0; });
+  if (c0 == top.end()) return false;
+  const auto cats = Kids(c0->data);
+  const auto c = std::find_if(cats.begin(), cats.end(), [&](const auto& k) { return k.id == cat; });
+  if (c == cats.end() || c->data.size() < 12 || rec >= Le16(c->data.data()) || 12 + 60 * (rec + 1) > c->data.size())
+    return false;
+  out.assign(c->data.begin() + 12 + 60 * rec, c->data.begin() + 12 + 60 * (rec + 1));
+  return true;
+}
+
+std::string EdPac(uint32_t cat) {
+  char n[16];
+  std::snprintf(n, sizeof n, "ed%02u.pac", cat);
+  return n;
+}
+
+// A part's in-game model: Mnnn's first JBOY child in 0x7d0..0x833.
+bool PartModel(const fs::path& pac_dir, uint32_t cat, uint32_t model, svrfmt::Model& out) {
+  const auto e = EditPac(pac_dir, EdPac(cat));
+  char n[8];
+  std::snprintf(n, sizeof n, "M%03X", model);
+  const auto* en = e ? Entry(*e, n) : nullptr;
+  if (!en) return false;
+  for (const auto& k : Kids(en->data))
+    if (k.id >= kPartFirst && k.id < kPartEnd && svrfmt::IsJboy(k.data)) return svrfmt::JboyRead(k.data, out);
+  return false;
+}
+
+struct Tga {
+  uint32_t id = 0;
+  int w = 0, h = 0;
+  uint8_t pal[256][4] = {};  // B G R A
+  Bytes idx;                 // top-down
+  bool grey = true;
+};
+
+bool ReadTga(const Bytes& raw, Tga& t) {
+  if (raw.size() < 18 + 1024 || raw[1] != 1 || raw[2] != 1 || raw[16] != 8 || raw[7] != 32) return false;
+  const size_t o = 18 + raw[0];
+  const uint32_t first = Le16(&raw[3]), n = Le16(&raw[5]);
+  t.w = Le16(&raw[12]), t.h = Le16(&raw[14]);
+  if (first || n > 256 || t.w <= 0 || t.h <= 0 || o + 4 * n + size_t(t.w) * t.h > raw.size()) return false;
+  for (uint32_t i = 0; i < n; ++i) {
+    std::memcpy(t.pal[i], &raw[o + 4 * i], 4);
+    if (t.pal[i][0] != t.pal[i][1] || t.pal[i][1] != t.pal[i][2]) t.grey = false;
+  }
+  const uint8_t* src = &raw[o + 4 * n];
+  t.idx.resize(size_t(t.w) * t.h);
+  const bool top_down = raw[17] & 0x20;
+  for (int y = 0; y < t.h; ++y)
+    std::memcpy(&t.idx[size_t(y) * t.w], src + size_t(top_down ? y : t.h - 1 - y) * t.w, size_t(t.w));
+  return true;
+}
+
+// The part's texture Tnnn: its colour maps (grey palettes) and normals, each in entry order.
+bool PartTextures(const fs::path& pac_dir, uint32_t cat, uint32_t tex, std::vector<Tga>& cols, std::vector<Tga>& nrms) {
+  const auto e = EditPac(pac_dir, EdPac(cat));
+  char n[8];
+  std::snprintf(n, sizeof n, "T%03X", tex);
+  const auto* en = e ? Entry(*e, n) : nullptr;
+  if (!en) return false;
+  for (const auto& k : Kids(en->data)) {
+    Tga t;
+    t.id = k.id;
+    if (ReadTga(k.data, t)) (t.grey ? cols : nrms).push_back(std::move(t));
+  }
+  return !cols.empty();
+}
+
+// A TGA as a DDS: the palette tinted band by band (bands: the record's band ends, colours one per band), at most
+// 512 px, DXT5 (alpha: hair cards cut out) or DXT1 (normals, drawn opaque).
+Bytes TgaDds(const Tga& t, const uint8_t bands[4], const std::vector<std::array<uint8_t, 3>>& colours, bool normal) {
+  uint8_t lut[256][4];
+  for (int i = 0; i < 256; ++i) {
+    uint8_t b = t.pal[i][0], g = t.pal[i][1], r = t.pal[i][2], a = normal ? 255 : t.pal[i][3];
+    if (!normal && !colours.empty()) {
+      int k = 0;
+      while (k < 3 && bands[k] && i > bands[k]) ++k;
+      const auto& c = colours[std::min<size_t>(size_t(k), colours.size() - 1)];
+      r = uint8_t(r * c[0] / 255), g = uint8_t(g * c[1] / 255), b = uint8_t(b * c[2] / 255);
+    }
+    lut[i][0] = r, lut[i][1] = g, lut[i][2] = b, lut[i][3] = a;
+  }
+  svrfmt::Image img;
+  img.w = t.w, img.h = t.h;
+  img.rgba.resize(size_t(t.w) * t.h * 4);
+  for (size_t p = 0; p < t.idx.size(); ++p) std::memcpy(&img.rgba[p * 4], lut[t.idx[p]], 4);
+  while (img.w > kMaxTexture || img.h > kMaxTexture) img = svrfmt::Resize(img, std::max(1, img.w / 2), std::max(1, img.h / 2));
+  return svrfmt::DdsEncode(img, normal ? svrfmt::DxtFormat::kDxt1 : svrfmt::DxtFormat::kDxt5);
+}
+
+// Vertices whose strongest influence is on node `bone` (at least 0.5).
+void BonePoints(const svrfmt::Model& m, const char* bone, std::vector<std::array<float, 3>>& out) {
+  for (const auto& s : m.meshes) {
+    const size_t n = s.weights.size();
+    for (size_t k = 0; k < s.verts.size(); ++k) {
+      int best = -1;
+      float bw = 0;
+      for (size_t j = 0; j < n; ++j) {
+        if (k >= s.weights[j].size()) continue;
+        const auto& w = s.weights[j][k];
+        const uint8_t slot = w.bones[0];
+        if (slot == 255 || slot >= s.palette.size() || s.palette[slot] <= 0 || w.weight <= bw) continue;
+        best = s.palette[slot] - 1, bw = w.weight;
+      }
+      if (best >= 0 && size_t(best) < m.nodes.size() && m.nodes[size_t(best)].name == bone && bw >= 0.5f)
+        out.push_back({s.verts[k].pos[0], s.verts[k].pos[1], s.verts[k].pos[2]});
+    }
+  }
+}
+
+struct Box {
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  bool ok = false;
+};
+Box BoxOf(const std::vector<std::array<float, 3>>& pts) {
+  Box b;
+  for (const auto& p : pts)
+    for (int c = 0; c < 3; ++c) b.lo[c] = std::min(b.lo[c], p[c]), b.hi[c] = std::max(b.hi[c], p[c]);
+  b.ok = pts.size() >= 16;
+  return b;
+}
+
+// The joined model's node for part node i (by name; made with its parents when missing).
+int JoinNode(svrfmt::Model& to, const svrfmt::Model& from, int i, int depth = 0) {
+  if (i < 0 || size_t(i) >= from.nodes.size() || depth > 64) return -1;
+  const auto& n = from.nodes[size_t(i)];
+  for (size_t k = 0; k < to.nodes.size(); ++k)
+    if (to.nodes[k].name == n.name) return int(k);
+  svrfmt::Node c = n;
+  c.parent = JoinNode(to, from, n.parent, depth + 1);
+  to.nodes.push_back(c);
+  return int(to.nodes.size() - 1);
+}
+
+uint32_t Fnv(const std::string& s) {
+  uint32_t h = 2166136261u;
+  for (unsigned char c : s) h = (h ^ c) * 16777619u;
+  return h;
+}
+
+}  // namespace
+
+std::vector<Look> ReadLooks(const fs::path& file) {
+  std::vector<Look> out;
+  std::ifstream in(file, std::ios::binary);
+  std::string raw;
+  int no = 0;
+  while (std::getline(in, raw)) {
+    ++no;
+    const std::string line = Trim(raw);
+    if (line.empty() || line[0] == '#') continue;
+    Look l;
+    l.line_no = no, l.line = line;
+    std::istringstream words(line);
+    std::string w, bad;
+    while (words >> w) {
+      const size_t eq = w.find('=');
+      const std::string k = w.substr(0, eq), v = eq == std::string::npos ? "" : w.substr(eq + 1);
+      unsigned a = 0, b = 0, c = 0;
+      float f[4] = {0, 0, 0, 1};
+      if (k == "superstar" && std::sscanf(v.c_str(), "%u", &a) == 1) l.superstar = a;
+      else if (k == "attire" && std::sscanf(v.c_str(), "%u", &a) == 1) l.attire = a;
+      else if (k == "part" && std::sscanf(v.c_str(), "%u:%u", &a, &b) == 2) l.parts.push_back({a, b});
+      else if (k == "colour" && std::sscanf(v.c_str(), "%u,%u,%u", &a, &b, &c) == 3 && a < 256 && b < 256 && c < 256)
+        l.colours.push_back({uint8_t(a), uint8_t(b), uint8_t(c)});
+      else if (k == "nudge" && std::sscanf(v.c_str(), "%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3]) >= 3 && f[3] > 0.5f &&
+               f[3] < 2.0f && std::fabs(f[0]) < 5 && std::fabs(f[1]) < 5 && std::fabs(f[2]) < 5)
+        std::copy(f, f + 4, l.nudge);
+      else bad += (bad.empty() ? "" : ", ") + w;
+    }
+    if (!bad.empty() || l.superstar < 100 || l.superstar > 321 || l.attire < 1 || l.attire > 4 || l.parts.empty()) {
+      REXLOG_WARN("[svr2011] stock looks: looks.txt line {} left out (superstar=100-321, attire=1-4, part=<category>:"
+                  "<record>{}): {}", no, bad.empty() ? "" : "; not understood: " + bad, line);
+      continue;
+    }
+    out.push_back(std::move(l));
+  }
+  return out;
+}
+
+std::string LookId(const Look& l) {
+  char n[40];
+  std::snprintf(n, sizeof n, "%03u_a%u_%08x", l.superstar, l.attire, Fnv(l.line));
+  return n;
+}
+
+std::vector<fs::path> LookSources(const fs::path& pac_dir, const Look& l) {
+  std::set<std::string> eds = {"edit.pac", "ed04.pac"};
+  for (const auto& p : l.parts) eds.insert(EdPac(p.category));
+  std::vector<fs::path> out;
+  for (const auto& e : eds) out.push_back(pac_dir / "edit" / e);
+  return out;
+}
+
+bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& out, std::string& why) {
+  std::vector<svrfmt::PachEntry> kids;
+  if (!svrfmt::PachRead(emd, kids)) return why = "the attire's model entry is not a PACH", false;
+  const auto kid = [&](uint32_t id) {
+    return std::find_if(kids.begin(), kids.end(), [&](const auto& k) { return k.id == id; });
+  };
+  const auto body_it = kid(0);
+  svrfmt::Model body;
+  if (body_it == kids.end() || !svrfmt::JboyRead(svrfmt::Unpack(body_it->data), body))
+    return why = "the attire has no body model (0x0)", false;
+  const bool packed = svrfmt::IsBpe(body_it->data);  // (the children are stored as the body is)
+  // the head fit: the CAW template head (ed04 M000) onto this body's
+  float pc[3] = {}, ps[3] = {}, scale = 1;
+  bool fit = false;
+  {
+    std::vector<std::array<float, 3>> sp, cp;
+    BonePoints(body, "atama", sp);
+    svrfmt::Model tmpl;
+    if (PartModel(pac_dir, 4, 0, tmpl)) BonePoints(tmpl, "atama", cp);
+    const Box s = BoxOf(sp), c = BoxOf(cp);
+    if (s.ok && c.ok && c.hi[0] > c.lo[0] && c.hi[2] > c.lo[2]) {
+      scale = ((s.hi[0] - s.lo[0]) / (c.hi[0] - c.lo[0]) + (s.hi[2] - s.lo[2]) / (c.hi[2] - c.lo[2])) / 2 * l.nudge[3];
+      // (-Y up: the top of the head is the smallest y)
+      pc[0] = (c.lo[0] + c.hi[0]) / 2, pc[1] = c.lo[1], pc[2] = (c.lo[2] + c.hi[2]) / 2;
+      ps[0] = (s.lo[0] + s.hi[0]) / 2 + l.nudge[0], ps[1] = s.lo[1] + l.nudge[1], ps[2] = (s.lo[2] + s.hi[2]) / 2 + l.nudge[2];
+      fit = scale > 0.5f && scale < 2.0f;
+    }
+    if (!fit) REXLOG_WARN("[svr2011] stock looks: {}: no head fit (heads not found) - parts as the CAW template's", LookId(l));
+  }
+  // the model the parts go into: the attire's own 0x2710 (its hair / beard), else a new one
+  svrfmt::Model joined;
+  bool have = false;
+  if (const auto h = kid(kHairModel); h != kids.end()) have = svrfmt::JboyRead(svrfmt::Unpack(h->data), joined);
+  std::vector<svrfmt::BundleTexture> added;
+  for (size_t pi = 0; pi < l.parts.size(); ++pi) {
+    const Part& p = l.parts[pi];
+    Bytes rec;
+    if (!MenuRecord(pac_dir, p.category, p.record, rec))
+      return why = "no record " + std::to_string(p.record) + " in category " + std::to_string(p.category), false;
+    const uint32_t model_ix = Le16(&rec[12]), tex_ix = Le16(&rec[14]);
+    svrfmt::Model part;
+    if (model_ix == 0xFFFF || !PartModel(pac_dir, p.category, model_ix, part))
+      return why = "category " + std::to_string(p.category) + " record " + std::to_string(p.record) +
+                   " has no model (a texture-only part can't go on a stock model)", false;
+    std::vector<Tga> cols, nrms;
+    if (!PartTextures(pac_dir, p.category, tex_ix, cols, nrms))
+      return why = "category " + std::to_string(p.category) + " record " + std::to_string(p.record) + ": no texture", false;
+    if (!have) {  // (a new 0x2710: the part's header and group, named as the stock ones)
+      joined = svrfmt::Model{};
+      joined.header = part.header, joined.group = part.group, joined.name = "hair";
+      have = true;
+    }
+    // its textures: per material 9 / 10 / 11 (entry order), "lk<part>_<k>" and "_n"
+    const std::string pre = "lk" + std::to_string(pi) + "_";
+    std::vector<int> dslot(3, -1), nslot(3, -1);
+    for (size_t k = 0; k < cols.size() && k < 3; ++k) {
+      added.push_back({pre + std::to_string(k), "dds", TgaDds(cols[k], &rec[0], l.colours, false)});
+      dslot[k] = svrfmt::TextureSlot(joined, added.back().name);
+      if (k < nrms.size()) {
+        added.push_back({pre + std::to_string(k) + "_n", "dds", TgaDds(nrms[k], &rec[0], l.colours, true)});
+        nslot[k] = svrfmt::TextureSlot(joined, added.back().name);
+      }
+    }
+    bool head = false;
+    for (const auto& s : part.meshes)
+      for (int32_t q : s.palette)
+        if (q > 0 && size_t(q - 1) < part.nodes.size() && part.nodes[size_t(q - 1)].name == "atama") head = true;
+    for (auto s : part.meshes) {
+      for (auto& q : s.palette)
+        if (q > 0) q = JoinNode(joined, part, q - 1) + 1;
+      const size_t k = size_t(std::clamp<int>(int(s.material) - 9, 0, 2));
+      const int d = dslot[k] >= 0 ? dslot[k] : dslot[0], n = nslot[k] >= 0 ? nslot[k] : nslot[0];
+      for (auto& prm : s.params) {
+        if (prm.value.size() < 4) continue;
+        if (prm.type == 0x0f && (prm.name == "texDiffuse" || prm.name == "texSpecularMap")) svrfmt::PutBe32(prm.value.data(), uint32_t(d));
+        else if (prm.type == 0x0f && prm.name == "texNormal") svrfmt::PutBe32(prm.value.data(), uint32_t(n));
+        else if (prm.name == "g_fSpecularLev") svrfmt::PutBeF(prm.value.data(), 0.0f);
+      }
+      if (fit && head)
+        for (auto& v : s.verts)
+          for (int c = 0; c < 3; ++c) v.pos[c] = (v.pos[c] - pc[c]) * scale + ps[c];
+      svrfmt::Bound(s);
+      s.material = uint32_t(joined.meshes.size());
+      joined.meshes.push_back(std::move(s));
+    }
+  }
+  // the textures into the bundle that has "normal" (the body's)
+  bool put = false;
+  for (auto& k : kids) {
+    const Bytes raw = svrfmt::Unpack(k.data);
+    std::vector<svrfmt::BundleTexture> texs;
+    if (!svrfmt::IsTextureBundle(raw) || !svrfmt::BundleRead(raw, texs) ||
+        std::none_of(texs.begin(), texs.end(), [](const auto& t) { return t.name == "normal"; }))
+      continue;
+    texs.erase(std::remove_if(texs.begin(), texs.end(), [](const auto& t) { return t.name.rfind("lk", 0) == 0; }),
+               texs.end());
+    texs.insert(texs.end(), added.begin(), added.end());
+    const Bytes nb = svrfmt::BundleWrite(texs);
+    k.data = svrfmt::IsBpe(k.data) ? svrfmt::BpeEncode(nb) : nb;
+    put = true;
+    break;
+  }
+  if (!put) return why = "the attire has no texture bundle with \"normal\"", false;
+  const Bytes jb = svrfmt::JboyWrite(joined);
+  const Bytes stored = packed ? svrfmt::BpeEncode(jb) : jb;
+  if (const auto h = kid(kHairModel); h != kids.end()) h->data = stored;
+  else kids.push_back({kHairModel, stored});
+  std::sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+  out = svrfmt::PachWrite(kids);
+  REXLOG_INFO("[svr2011] stock looks: {}: {} part(s), {} meshes in the 0x2710 model, {} textures{}", LookId(l),
+              l.parts.size(), joined.meshes.size(), added.size(),
+              fit ? fmt::format(", head fit x{:.3f} by ({:.2f}, {:.2f}, {:.2f})", scale, ps[0] - pc[0], ps[1] - pc[1],
+                                ps[2] - pc[2])
+                  : std::string());
+  return true;
+}
+
+}  // namespace svr2011::stock_looks
