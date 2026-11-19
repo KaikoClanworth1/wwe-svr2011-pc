@@ -101,6 +101,7 @@ set(SVR2011_SOURCES
     src/superstar_mods.cpp
     src/superstar_threads.cpp
     src/stock_looks.cpp
+    src/stock_looks_page.cpp
     src/universe_mods.cpp
     src/universe_welcome.cpp
     src/crowd_signs.cpp

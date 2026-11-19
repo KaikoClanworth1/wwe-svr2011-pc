@@ -250,7 +250,21 @@ std::vector<Look> ReadLooks(const fs::path& file) {
       float f[4] = {0, 0, 0, 1};
       if (k == "superstar" && std::sscanf(v.c_str(), "%u", &a) == 1) l.superstar = a;
       else if (k == "attire" && std::sscanf(v.c_str(), "%u", &a) == 1) l.attire = a;
-      else if (k == "part" && std::sscanf(v.c_str(), "%u:%u", &a, &b) == 2) l.parts.push_back({a, b});
+      else if (k == "part" && std::sscanf(v.c_str(), "%u:%u", &a, &b) == 2) {
+        Part p{a, b, {}};
+        if (const size_t at = v.find('@'); at != std::string::npos) {  // (@RRGGBB,RRGGBB,...: the part's band colours)
+          std::istringstream cs(v.substr(at + 1));
+          for (std::string h; std::getline(cs, h, ',');) {
+            unsigned rgb = 0;
+            if (h.size() != 6 || std::sscanf(h.c_str(), "%x", &rgb) != 1) {
+              bad += (bad.empty() ? "" : ", ") + w;
+              break;
+            }
+            p.colours.push_back({uint8_t(rgb >> 16), uint8_t(rgb >> 8), uint8_t(rgb)});
+          }
+        }
+        l.parts.push_back(std::move(p));
+      }
       else if (k == "colour" && std::sscanf(v.c_str(), "%u,%u,%u", &a, &b, &c) == 3 && a < 256 && b < 256 && c < 256)
         l.colours.push_back({uint8_t(a), uint8_t(b), uint8_t(c)});
       else if (k == "nudge" && std::sscanf(v.c_str(), "%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3]) >= 3 && f[3] > 0.5f &&
@@ -266,6 +280,107 @@ std::vector<Look> ReadLooks(const fs::path& file) {
     out.push_back(std::move(l));
   }
   return out;
+}
+
+std::string FormatLook(const Look& l) {
+  std::string s = "superstar=" + std::to_string(l.superstar) + " attire=" + std::to_string(l.attire);
+  for (const auto& p : l.parts) {
+    s += " part=" + std::to_string(p.category) + ":" + std::to_string(p.record);
+    for (size_t i = 0; i < p.colours.size(); ++i) {
+      char h[8];
+      std::snprintf(h, sizeof h, "%02x%02x%02x", p.colours[i][0], p.colours[i][1], p.colours[i][2]);
+      s += (i ? "," : "@") + std::string(h);
+    }
+  }
+  for (const auto& c : l.colours)
+    s += " colour=" + std::to_string(c[0]) + "," + std::to_string(c[1]) + "," + std::to_string(c[2]);
+  if (l.nudge[0] || l.nudge[1] || l.nudge[2] || l.nudge[3] != 1) {
+    char n[96];
+    std::snprintf(n, sizeof n, " nudge=%.3f,%.3f,%.3f,%.3f", l.nudge[0], l.nudge[1], l.nudge[2], l.nudge[3]);
+    s += n;
+  }
+  return s;
+}
+
+bool SaveLook(const fs::path& file, uint32_t superstar, uint32_t attire, const std::string& line) {
+  std::vector<std::string> lines;
+  bool put = false;
+  {
+    std::ifstream in(file, std::ios::binary);
+    for (std::string raw; std::getline(in, raw);) {
+      if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+      unsigned s = 0, a = 1;
+      const std::string t = Trim(raw);
+      bool same = false;
+      if (!t.empty() && t[0] != '#') {
+        std::istringstream words(t);
+        for (std::string w; words >> w;) {
+          if (w.rfind("superstar=", 0) == 0) std::sscanf(w.c_str() + 10, "%u", &s);
+          if (w.rfind("attire=", 0) == 0) std::sscanf(w.c_str() + 7, "%u", &a);
+        }
+        same = s == superstar && a == attire;
+      }
+      if (!same) lines.push_back(raw);
+      else if (!put && !line.empty()) lines.push_back(line), put = true;
+    }
+  }
+  if (!put && !line.empty()) {
+    if (lines.empty()) lines.push_back("# Stock looks: Create-a-Superstar parts on the game's own superstars (SUPERSTAR LOOKS page)");
+    lines.push_back(line);
+  }
+  std::error_code ec;
+  fs::create_directories(file.parent_path(), ec);
+  const fs::path tmp = file.string() + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    for (const auto& l : lines) out << l << "\n";
+    if (!out) return false;
+  }
+  fs::rename(tmp, file, ec);
+  return !ec;
+}
+
+bool PartUsable(const fs::path& pac_dir, uint32_t category, uint32_t record, std::string& why) {
+  Bytes rec;
+  if (!MenuRecord(pac_dir, category, record, rec)) return why = "NOT IN THIS GAME", false;
+  const uint32_t model = Le16(&rec[12]);
+  if (model == 0xFFFF) return why = "PAINTED ON THE CAW'S SKIN - CAN'T MOVE", false;
+  svrfmt::Model m;
+  if (!PartModel(pac_dir, category, model, m) || m.meshes.empty()) return why = "NO MODEL", false;
+  return true;
+}
+
+const char* CategoryName(uint32_t c) {
+  switch (c) {
+    case 10: return "HAIR";
+    case 12: return "SIDEBURNS";
+    case 13: return "MOUSTACHE";
+    case 14: return "CHIN BEARD";
+    case 15: return "BEARD";
+    case 16: return "HAT";
+    case 17: return "MASK";
+    case 18: return "GLASSES";
+    case 19: return "HORNS";
+    case 20: return "HEADWEAR";
+    case 21: return "SHIRT";
+    case 22: return "T-SHIRT";
+    case 24: return "JACKET";
+    case 25: return "SINGLET";
+    case 26: return "ELBOW PADS";
+    case 27: return "WRISTBANDS";
+    case 28: return "GLOVES";
+    case 29: return "TRUNKS";
+    case 30: return "TIGHTS";
+    case 31: return "SHORTS";
+    case 32: return "PANTS";
+    case 33: return "KNEE PADS";
+    case 34: return "SOCKS";
+    case 35: return "BOOTS";
+    case 44: case 47: return "PIERCING";
+    case 45: return "NECKLACE";
+    case 48: return "BELT";
+    default: return "";
+  }
 }
 
 std::string LookId(const Look& l) {
@@ -337,8 +452,9 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
     // its textures: per material 9 / 10 / 11 (entry order), "lk<part>_<k>" and "_n"
     const std::string pre = "lk" + std::to_string(pi) + "_";
     std::vector<int> dslot(3, -1), nslot(3, -1);
+    const auto& colours = p.colours.empty() ? l.colours : p.colours;
     for (size_t k = 0; k < cols.size() && k < 3; ++k) {
-      added.push_back({pre + std::to_string(k), "dds", TgaDds(cols[k], &rec[0], l.colours, false)});
+      added.push_back({pre + std::to_string(k), "dds", TgaDds(cols[k], &rec[0], colours, false)});
       dslot[k] = svrfmt::TextureSlot(joined, added.back().name);
       if (k < nrms.size()) {
         added.push_back({pre + std::to_string(k) + "_n", "dds", TgaDds(nrms[k], &rec[0], l.colours, true)});
