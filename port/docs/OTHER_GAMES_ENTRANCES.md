@@ -378,6 +378,16 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
   share data offsets). List rows carry `team`. The Mod Maker's From another game -> Entrances has an Entrance kind
   (Automatic / Singles / Tag team / Trios); the superstar paths (superstar_port, the superstar page, Simple) stay
   singles.
+- **Tag & trio entrances tab** (19 Nov, suggestion 5f5787): Moves & entrances -> From another game -> Tag & trio
+  entrances - the same converter, only the team rows (`team` tag / trio / team), Automatic / Tag / Trios, and the free
+  team numbers ("N tag (of 70), M trios (of 30)": `free-numbers --team tag|trio`, counted again after a convert). Room
+  for mods: 32 tag (712, 717-719, 731 ... 769) and 24 trios (776-799) on a stock game. Team entrances on the discs (all /
+  2011 lacks): 2007 15 / 13, 2008 23 / 12, 2009 28 / 13, Legends 34 / 24, 2010 36 / 0, '12 42 / 16, '13 50 / 26, 2K14
+  58 / 35.
+- With it: the Move pack page takes an entrance pack (pacentry / propfallback lines; it said "no motion or waze lines"
+  and wouldn't install one) and names it by the pack's label; free numbers skip `Mods\.convert` (a convert done again
+  took a new number each time); a convert again into the same folder empties the pack's entrance / props / pyro
+  folders first (the last number's files went into the mod).
 - **Game:** a mod's tag number shows in CREATE AN ENTRANCE's tag list, a trio number in the trio list
   (cae_mod_motions `TeamKind`; before, both lists showed every mod 7xx number).
 - **Test aid** `SVR2011_TEST_TEAM_ENTRANCE=<team>,<tag>[,<trio>]` (test games only - the exe in runs\svrtest\, its
