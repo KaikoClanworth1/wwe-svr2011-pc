@@ -397,6 +397,9 @@ std::vector<fs::path> LookSources(const fs::path& pac_dir, const Look& l) {
   return out;
 }
 
+// On the face, not the crown (BuildLook's box fit): chin beards, glasses, piercings.
+static bool FacePart(uint32_t category) { return category == 14 || category == 18 || category == 44 || category == 47; }
+
 bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& out, std::string& why) {
   std::vector<svrfmt::PachEntry> kids;
   if (!svrfmt::PachRead(emd, kids)) return why = "the attire's model entry is not a PACH", false;
@@ -410,19 +413,28 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
   const bool packed = svrfmt::IsBpe(body_it->data);  // (the children are stored as the body is)
   // the head fit: the CAW template head (ed04 M000) onto this body's
   float pc[3] = {}, ps[3] = {}, scale = 1;
-  bool fit = false;
+  // (face parts - chin beards, glasses, piercings: x / z as the crown fit, y from the crown down to the chin - the
+  // bottom of the jaw's points (d_kuchi) - so a beard sits on the jaw however long the face is. The atama box's
+  // bottom is no chin: stock bodies weight the neck's top to atama, the template doesn't)
+  float ky = 1;
+  bool fit = false, box_fit = false;
   {
-    std::vector<std::array<float, 3>> sp, cp;
+    std::vector<std::array<float, 3>> sp, cp, sj, cj;
     BonePoints(body, "atama", sp);
+    BonePoints(body, "d_kuchi", sj), BonePoints(body, "d_kuchi_01", sj);
     svrfmt::Model tmpl;
-    if (PartModel(pac_dir, 4, 0, tmpl)) BonePoints(tmpl, "atama", cp);
-    const Box s = BoxOf(sp), c = BoxOf(cp);
+    if (PartModel(pac_dir, 4, 0, tmpl)) BonePoints(tmpl, "atama", cp), BonePoints(tmpl, "d_kuchi", cj), BonePoints(tmpl, "d_kuchi_01", cj);
+    const Box s = BoxOf(sp), c = BoxOf(cp), js = BoxOf(sj), jc = BoxOf(cj);
     if (s.ok && c.ok && c.hi[0] > c.lo[0] && c.hi[2] > c.lo[2]) {
       scale = ((s.hi[0] - s.lo[0]) / (c.hi[0] - c.lo[0]) + (s.hi[2] - s.lo[2]) / (c.hi[2] - c.lo[2])) / 2 * l.nudge[3];
       // (-Y up: the top of the head is the smallest y)
       pc[0] = (c.lo[0] + c.hi[0]) / 2, pc[1] = c.lo[1], pc[2] = (c.lo[2] + c.hi[2]) / 2;
       ps[0] = (s.lo[0] + s.hi[0]) / 2 + l.nudge[0], ps[1] = s.lo[1] + l.nudge[1], ps[2] = (s.lo[2] + s.hi[2]) / 2 + l.nudge[2];
       fit = scale > 0.5f && scale < 2.0f;
+      if (fit && js.ok && jc.ok && jc.hi[1] > c.lo[1]) {
+        ky = (js.hi[1] - s.lo[1]) / (jc.hi[1] - c.lo[1]) * l.nudge[3];
+        box_fit = ky > 0.5f && ky < 2.0f;
+      }
     }
     if (!fit) REXLOG_WARN("[svr2011] stock looks: {}: no head fit (heads not found) - parts as the CAW template's", LookId(l));
   }
@@ -476,7 +488,10 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
         else if (prm.type == 0x0f && prm.name == "texNormal") svrfmt::PutBe32(prm.value.data(), uint32_t(n));
         else if (prm.name == "g_fSpecularLev") svrfmt::PutBeF(prm.value.data(), 0.0f);
       }
-      if (fit && head)
+      if (head && box_fit && FacePart(p.category))
+        for (auto& v : s.verts)
+          for (int c = 0; c < 3; ++c) v.pos[c] = (v.pos[c] - pc[c]) * (c == 1 ? ky : scale) + ps[c];
+      else if (fit && head)
         for (auto& v : s.verts)
           for (int c = 0; c < 3; ++c) v.pos[c] = (v.pos[c] - pc[c]) * scale + ps[c];
       svrfmt::Bound(s);
@@ -507,10 +522,13 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
   else kids.push_back({kHairModel, stored});
   std::sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
   out = svrfmt::PachWrite(kids);
-  REXLOG_INFO("[svr2011] stock looks: {}: {} part(s), {} meshes in the 0x2710 model, {} textures{}", LookId(l),
+  REXLOG_INFO("[svr2011] stock looks: {}: {} part(s), {} meshes in the 0x2710 model, {} textures{}{}", LookId(l),
               l.parts.size(), joined.meshes.size(), added.size(),
               fit ? fmt::format(", head fit x{:.3f} by ({:.2f}, {:.2f}, {:.2f})", scale, ps[0] - pc[0], ps[1] - pc[1],
                                 ps[2] - pc[2])
+                  : std::string(),
+              box_fit && std::any_of(l.parts.begin(), l.parts.end(), [](const Part& p) { return FacePart(p.category); })
+                  ? fmt::format(", face fit: crown to chin y x{:.3f}", ky)
                   : std::string());
   return true;
 }
