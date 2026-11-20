@@ -15,10 +15,12 @@
 //   slots 2-5 are emptied;
 // - entrances are on for the match (live rules +38), the opponent enters
 //   last (sub_828C3AC8's team order) and the controller is held from the
-//   first entrance until 6 s into the opponent's (their theme - another
-//   Play_MUS_ event - or the first entrance's end; at most 4 minutes):
-//   nothing skips the reveal, the opponent's entrance itself can be skipped
-//   (report 2951f6). The "?" goes when the entrances start (at the
+//   opponent's entrance start (their theme - another Play_MUS_ event - or
+//   the first entrance's end) until 6 s into it: nothing skips the reveal,
+//   the opponent's entrance itself can be skipped after it (report 2951f6),
+//   and the player's own entrance before it can be skipped as ever (report
+//   c00163: it was held too - 40 s of the player's own walk). Test aid
+//   SVR2011_TEST_MYSTERY_HOLD_LOG=1 logs the hold's changes. The "?" goes when the entrances start (at the
 //   latest: the match running, the entrances' end, the bell);
 // - the opponent's slot is the CPU's as the select screen's CPU pick has it
 //   (+4 1, the no-pad / CPU flag; slot -4's pad 6): with a second
@@ -85,6 +87,7 @@ using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr32, svrfmt::Wr16;
 uint8_t* g_base = nullptr;
 std::atomic<bool> g_on{false};
 uint32_t g_pick = 0;                     // the opponent (0: not chosen yet)
+std::atomic<uint32_t> g_replaced{0};     // the COM panel's pick the hidden one replaced (its id)
 std::atomic<int64_t> g_select_seen{0};  // the select screen's last frame (ms)
 std::atomic<bool> g_player_ready{false};  // the player's panel is decided
 std::atomic<bool> g_vs{false};           // the COM panel done: the VS screen (under it the select's panels still draw)
@@ -102,11 +105,11 @@ int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
-// The opponent's entrance is under way: the controller back (skipping) a few seconds on - once.
+// The opponent's entrance is under way: the controller held (no skipping) until a few seconds on - once.
 void ReleaseHoldSoon(const char* why) {
   int64_t none = 0;
   if (g_hold_until.compare_exchange_strong(none, NowMs() + kHoldAfterReveal))
-    REXLOG_INFO("mystery opponent: {} - entrances can be skipped in {} s", why, kHoldAfterReveal / 1000);
+    REXLOG_INFO("mystery opponent: {} - the opponent's entrance can be skipped in {} s", why, kHoldAfterReveal / 1000);
 }
 
 const uint8_t* Record(uint8_t* base, uint32_t id) {
@@ -233,6 +236,7 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
   g_base = base;
   g_on = on;
   g_pick = 0;
+  if (g_replaced.exchange(0)) REXLOG_INFO("mystery opponent: the replaced pick's title fix-up cleared (a new set-up)");
   g_vs = false;
   g_loading = false;
   g_entrances_since = 0;
@@ -245,11 +249,29 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
 
 bool MysteryOpponentMatch() { return g_on.load(); }
 
+uint32_t MysteryOpponentHolder(uint32_t id) {
+  // (once, for the mystery match just played: g_replaced is cleared here, at the next set-up and when a later match's
+  // people are built - a later title match won by that superstar keeps his title)
+  const uint32_t was = g_replaced.load();
+  if (!g_pick || !was || (id & 0xFFFF) != was) return id;
+  g_replaced = 0;
+  REXLOG_INFO("mystery opponent: the title's new holder {} (the COM panel's pick) -> {} (the opponent); cleared", was, g_pick);
+  return g_pick;
+}
+
+void MysteryOpponentMatchOver() {
+  if (g_on.exchange(false)) REXLOG_INFO("mystery opponent: off - the match is over");
+  g_entrances_since = 0;
+  g_hold_until = 0;
+  g_vs = false;
+  g_loading = false;
+}
+
 void MysteryOpponentOnline(bool on) {
   if (g_online.exchange(on) != on && on) REXLOG_INFO("mystery opponent: online - the lobby's CPU enters last");
 }
 
-void MysteryOpponentFill(uint8_t* base, uint32_t match) {
+void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
   // (test aid SVR2011_TEST_MYSTERY_SLOT_LOG=1: slots 0 and 1's bytes -8..+7 as built, any match)
   if (static const bool slot_log = std::getenv("SVR2011_TEST_MYSTERY_SLOT_LOG") != nullptr; slot_log && match)
     for (uint32_t i = 0; i < 2; ++i) {
@@ -257,7 +279,11 @@ void MysteryOpponentFill(uint8_t* base, uint32_t match) {
       for (int k = -8; k < 8; ++k) b += fmt::format(" {:02X}", base[match + kSlots + i * kSlotSize + k]);
       REXLOG_INFO("mystery opponent: slot {} (mystery {}):{}", i, g_on.load(), b);
     }
-  if (!g_on.load() || !match || base[kLive] != kRule) return;
+  if (!g_on.load() || !match || base[kLive] != kRule) {
+    // (a later match's people: the replaced pick's title fix-up is over)
+    if (match && g_replaced.exchange(0)) REXLOG_INFO("mystery opponent: the replaced pick's title fix-up cleared (another match)");
+    return;
+  }
   uint8_t* me = base + match + kSlots;
   uint8_t* slot = base + match + kSlots + kSlotSize;
   const uint32_t player = Rd32(me + 8) / 100;
@@ -270,8 +296,26 @@ void MysteryOpponentFill(uint8_t* base, uint32_t match) {
     REXLOG_INFO("mystery opponent: {} (id {})", Name(Record(base, g_pick)), g_pick);
   }
   // (the COM panel's pick, whoever it was, becomes the hidden one)
+  if (const uint32_t was = Rd32(slot + 8) / 100; was != g_pick && was < 1000) g_replaced = was;
   Wr32(slot + 8, g_pick * 100 + 2);  // (attire: the first, as the select screen gives)
   Wr16(slot + 54, uint16_t(g_pick));
+  // (the slot's title - +37, the one the opponent holds, from the save's title holders as sub_825EA208 asks: as
+  // test_match.cpp's people. Report c00163: the slot kept the COM panel's pick's title - in a title match the hidden
+  // one walked out as that pick's champion and the title never changed hands)
+  {
+    const auto held = [&](uint32_t kind) {
+      PPCContext c = ctx;
+      c.r3.u64 = g_pick, c.r4.u64 = kind;
+      sub_828BDEF8(c, base);
+      return c.r3.u32 & 0xFF;
+    };
+    uint32_t title = held(1);
+    if (title == 255) title = held(2);
+    if (slot[37] != title)
+      REXLOG_INFO("mystery opponent: the slot's title {} -> {} (the opponent's own)", slot[37], title);
+    slot[37] = uint8_t(title);
+    if (title == 255) slot[39] = 255, slot[38] &= uint8_t(~1);
+  }
   slot[5] = 1;   // (team)
   slot[4] = 1;   // (the no-pad / CPU flag, as the select screen's CPU pick has it - report 2951f6: 0 here made the
                  // opponent a player's: a pad played him and only "his" player could skip his entrance)
@@ -317,7 +361,8 @@ void MysteryOpponentEvent(const char* e) {
   g_first_theme = e;
   g_hold_until = 0;
   g_entrances_since = NowMs();
-  REXLOG_INFO("mystery opponent: the entrances start ({:.40}) - revealed; no skipping until the opponent enters", e);
+  REXLOG_INFO("mystery opponent: the entrances start ({:.40}) - revealed; the player's own entrance can be skipped, the "
+              "opponent's not for its first {} s", e, kHoldAfterReveal / 1000);
 }
 
 void MysteryOpponentReveal(const char* why) {
@@ -331,8 +376,15 @@ void MysteryOpponentReveal(const char* why) {
 
 bool MysteryOpponentHoldsInput() {
   const int64_t since = g_entrances_since.load(), until = g_hold_until.load(), now = NowMs();
-  if (!since || !g_on.load()) return false;
-  return until ? now < until : now - since < 4 * 60 * 1000;  // (4 minutes at most)
+  // (held only from the opponent's entrance start - ReleaseHoldSoon - for its first seconds: the player's own
+  // entrance before it skips as ever, report c00163)
+  const bool held = since && g_on.load() && until && now < until;
+  if (static const bool log = std::getenv("SVR2011_TEST_MYSTERY_HOLD_LOG") != nullptr; log) {
+    static bool was = false;
+    if (held != was) REXLOG_INFO("mystery opponent: input {}", held ? "held (the reveal)" : "free");
+    was = held;
+  }
+  return held;
 }
 
 void MysteryOpponentLive(uint8_t* base, uint32_t live) {
