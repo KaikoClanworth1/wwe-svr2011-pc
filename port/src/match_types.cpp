@@ -1606,7 +1606,7 @@ REX_HOOK_RAW(sub_828BBEF0) {
     FillRandomSlots(base, ctx.r3.u32, kGePeople - 2, 2, 3, "gauntlet eliminator entrants");
     for (uint32_t i = 2; i < uint32_t(kGePeople); ++i) base[ctx.r3.u32 + kSlots + i * kSlotSize + 5] = uint8_t(i);
   }
-  svr2011::MysteryOpponentFill(base, ctx.r3.u32);  // (mystery_opponent.h)
+  svr2011::MysteryOpponentFill(ctx, base, ctx.r3.u32);  // (mystery_opponent.h)
   __imp__sub_828BBEF0(ctx, base);
 }
 

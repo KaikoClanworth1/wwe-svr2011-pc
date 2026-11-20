@@ -7,6 +7,8 @@
 
 #include <cstdint>
 
+#include <rex/ppc.h>
+
 namespace rex::memory {
 class Memory;
 }
@@ -29,8 +31,8 @@ void MysteryOpponentOnline(bool on);
 bool MysteryOpponentMatch();
 
 // The match's people are built (sub_828BBEF0, before the game's own): the
-// opponent's slot filled with the hidden pick.
-void MysteryOpponentFill(uint8_t* base, uint32_t match);
+// opponent's slot filled with the hidden pick (and the title they hold).
+void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match);
 
 // The live rules are built (sub_828C48E8, after the game's own): entrances on.
 void MysteryOpponentLive(uint8_t* base, uint32_t live);

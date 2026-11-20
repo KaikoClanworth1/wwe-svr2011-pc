@@ -249,7 +249,7 @@ void MysteryOpponentOnline(bool on) {
   if (g_online.exchange(on) != on && on) REXLOG_INFO("mystery opponent: online - the lobby's CPU enters last");
 }
 
-void MysteryOpponentFill(uint8_t* base, uint32_t match) {
+void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
   // (test aid SVR2011_TEST_MYSTERY_SLOT_LOG=1: slots 0 and 1's bytes -8..+7 as built, any match)
   if (static const bool slot_log = std::getenv("SVR2011_TEST_MYSTERY_SLOT_LOG") != nullptr; slot_log && match)
     for (uint32_t i = 0; i < 2; ++i) {
@@ -272,6 +272,23 @@ void MysteryOpponentFill(uint8_t* base, uint32_t match) {
   // (the COM panel's pick, whoever it was, becomes the hidden one)
   Wr32(slot + 8, g_pick * 100 + 2);  // (attire: the first, as the select screen gives)
   Wr16(slot + 54, uint16_t(g_pick));
+  // (the slot's title - +37, the one the opponent holds, from the save's title holders as sub_825EA208 asks: as
+  // test_match.cpp's people. Report c00163: the slot kept the COM panel's pick's title - in a title match the hidden
+  // one walked out as that pick's champion and the title never changed hands)
+  {
+    const auto held = [&](uint32_t kind) {
+      PPCContext c = ctx;
+      c.r3.u64 = g_pick, c.r4.u64 = kind;
+      sub_828BDEF8(c, base);
+      return c.r3.u32 & 0xFF;
+    };
+    uint32_t title = held(1);
+    if (title == 255) title = held(2);
+    if (slot[37] != title)
+      REXLOG_INFO("mystery opponent: the slot's title {} -> {} (the opponent's own)", slot[37], title);
+    slot[37] = uint8_t(title);
+    if (title == 255) slot[39] = 255, slot[38] &= uint8_t(~1);
+  }
   slot[5] = 1;   // (team)
   slot[4] = 1;   // (the no-pad / CPU flag, as the select screen's CPU pick has it - report 2951f6: 0 here made the
                  // opponent a player's: a pad played him and only "his" player could skip his entrance)
