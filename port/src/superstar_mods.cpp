@@ -3314,6 +3314,16 @@ thread_local bool t_match_sequencer = false;  // (inside the match's sequencer: 
 uint32_t g_ready_args[2] = {};  // (sub_825FF618's last run: r3 r4)
 int64_t g_ready_args_at = 0, g_ready_called_at = 0;
 int g_ready_calls = 0;
+// (report 278f37, log only: a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match - the hold
+// below never passed its checks there. While a wrestler's bank stays missing 10 s, one line says what the bell's check
+// saw: its calls, how many inside the match's sequencer, the stages' vtables there, the sequencers' vtables)
+int64_t g_gate_missing_from = 0;
+bool g_gate_logged = false;
+uint32_t g_gate_calls = 0, g_gate_in_seq = 0, g_gate_done_in_seq = 0;
+std::vector<uint32_t> g_gate_stage_vts, g_gate_seq_vts;
+void GateNote(std::vector<uint32_t>& v, uint32_t vt) {
+  if (v.size() < 8 && std::find(v.begin(), v.end(), vt) == v.end()) v.push_back(vt);
+}
 
 uint32_t CallR3(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4 = 0) {
   PPCContext c = ctx;
@@ -3348,8 +3358,25 @@ REX_HOOK_RAW(sub_825FF060) {
     if (Rd32(base + e) != id) missing.push_back(id);
   }
   std::lock_guard<std::mutex> lock(g_bank_mutex);
+  const int64_t seen = NowMs();
+  if (missing.empty()) {
+    g_gate_missing_from = 0, g_gate_logged = false;
+  } else if (!g_gate_missing_from) {
+    g_gate_missing_from = seen, g_gate_calls = g_gate_in_seq = g_gate_done_in_seq = 0;
+    g_gate_stage_vts.clear(), g_gate_seq_vts.clear();
+  } else if (!g_gate_logged && seen - g_gate_missing_from > 10000) {
+    g_gate_logged = true;
+    std::string ids, st, sq;
+    for (uint32_t id : missing) ids += fmt::format(" {}", id);
+    for (uint32_t v : g_gate_stage_vts) st += fmt::format(" {:08X}", v);
+    for (uint32_t v : g_gate_seq_vts) sq += fmt::format(" {:08X}", v);
+    REXLOG_INFO("[svr2011] commentary banks: still missing{} after 10 s - the bell's check ran {}x, {}x in the match's "
+                "sequencer ({}x done), stages there:{}; sequencers:{}; told {}, online {}", ids, g_gate_calls,
+                g_gate_in_seq, g_gate_done_in_seq, st.empty() ? " -" : st, sq.empty() ? " -" : sq, g_bank_told,
+                svr2011::P2POnlineMode());
+  }
   g_banks_missing = std::move(missing);
-  g_banks_seen_at = NowMs();
+  g_banks_seen_at = seen;
   if (BankLog()) g_banks_table = std::move(table);
 }
 
@@ -3367,6 +3394,10 @@ REX_EXTERN(__imp__sub_82320DD0);
 REX_HOOK_RAW(sub_82320DD0) {
   const bool was = t_match_sequencer;
   t_match_sequencer = ctx.r3.u32 && Rd32(base + ctx.r3.u32) == kMatchSequencerVt;
+  if (ctx.r3.u32) {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    GateNote(g_gate_seq_vts, Rd32(base + ctx.r3.u32));
+  }
   __imp__sub_82320DD0(ctx, base);
   t_match_sequencer = was;
 }
@@ -3375,6 +3406,15 @@ REX_EXTERN(__imp__sub_8286E4C8);
 REX_HOOK_RAW(sub_8286E4C8) {
   const uint32_t stage = ctx.r3.u32;
   __imp__sub_8286E4C8(ctx, base);
+  {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    ++g_gate_calls;
+    if (t_match_sequencer) {
+      ++g_gate_in_seq;
+      if (ctx.r3.u32) ++g_gate_done_in_seq;
+      if (stage) GateNote(g_gate_stage_vts, Rd32(base + stage));
+    }
+  }
   if (!t_match_sequencer || !ctx.r3.u32 || !stage || Rd32(base + stage) != kEntrancesStageVt) return;
   int64_t now = NowMs();
   uint32_t args[2] = {};
