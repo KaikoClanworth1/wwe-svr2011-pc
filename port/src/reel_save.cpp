@@ -263,6 +263,44 @@ REX_HOOK_RAW(sub_821DBCA0) {
   __imp__sub_821DBCA0(ctx, base);
 }
 
+// The block heap's second allocator, sub_821DC410(size, align) - its only caller the chunk file loader sub_821A19F0
+// (chunks "RCRD", each read into a block of its size and handed to one of 15 parsers through their vtables). Reports
+// 8a93e6 / 9e916b (2.2.6): the block that ran over its room with a u16 table 0, 1, 2, ... was "caller not seen" - not
+// from sub_821DC338, so from here. Research, log only: its blocks recorded as the other's (the caller the loader's
+// own caller), and each load logged - who asked, each block's size (the first 60 a session).
+namespace {
+thread_local uint32_t t_chunk_loader_caller = 0;
+}
+REX_EXTERN(__imp__sub_821A19F0);
+REX_HOOK_RAW(sub_821A19F0) {
+  const uint32_t was = t_chunk_loader_caller;
+  t_chunk_loader_caller = uint32_t(ctx.lr);
+  static std::atomic<int> n{0};
+  if (const int k = ++n; k <= 20 || k % 100 == 0)
+    REXLOG_INFO("[svr2011] block heap: chunk loader (sub_821A19F0, {}) from {:08X}, object {:08X}, r4 {:08X}", k,
+                uint32_t(ctx.lr), ctx.r3.u32, ctx.r4.u32);
+  __imp__sub_821A19F0(ctx, base);
+  t_chunk_loader_caller = was;
+}
+REX_EXTERN(__imp__sub_821DC410);
+REX_HOOK_RAW(sub_821DC410) {
+  const uint32_t size = ctx.r3.u32, align = ctx.r4.u32;
+  const uint32_t caller = t_chunk_loader_caller ? t_chunk_loader_caller : uint32_t(ctx.lr);
+  CheckAll(base);
+  GuardHeads(base);
+  t_walked = 0;
+  __imp__sub_821DC410(ctx, base);
+  const uint32_t handle = ctx.r3.u32;
+  if (handle) {
+    std::lock_guard lock(g_mutex);
+    g_owners[handle] = {caller, size};
+  }
+  static std::atomic<int> n{0};
+  if (const int k = ++n; k <= 60)
+    REXLOG_INFO("[svr2011] block heap: chunk block {} bytes (align {}) for the loader from {:08X} -> handle {:08X}, "
+                "data {:08X}", size, align, caller, handle, handle ? Rd32(At(base, handle)) : 0);
+}
+
 REX_EXTERN(__imp__sub_821DC338);
 REX_HOOK_RAW(sub_821DC338) {
   const uint32_t caller = ctx.lr;
