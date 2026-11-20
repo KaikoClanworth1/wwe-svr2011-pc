@@ -364,26 +364,42 @@ bool LinksHold(uint8_t* base, uint32_t x, uint32_t lo, uint32_t size) {
   if (prev && (!InRegion(prev, lo, size) || prev >= x || Rd32(At(base, prev)) != x)) return false;
   return true;
 }
-// (x's links rebuilt from the list: false if they can't be found)
+// (x's links rebuilt from the list: a link that still holds is kept; false if a broken one can't be found)
 bool Repair(uint8_t* base, uint32_t d, uint32_t x, uint32_t lo, uint32_t size, uint32_t handle) {
-  uint32_t p = Rd32(At(base, d)), prev = 0;
-  for (int n = 0; p && p != x && n < 200000; ++n) {
-    if (!InRegion(p, lo, size) || p > x) return false;
-    prev = p, p = Rd32(At(base, p));
-  }
-  if (p != x) return false;
-  uint32_t next = 0;
-  for (uint32_t q = x + 20; q + 20 <= lo + size; q += 4)
-    if (Rd32(At(base, q + 4)) == x && (!Rd32(At(base, q)) || InRegion(Rd32(At(base, q)), lo, size))) {
-      next = q;
-      break;
+  const uint32_t old_next = Rd32(At(base, x)), old_prev = Rd32(At(base, x + 4)), word = Rd32(At(base, x + 8));
+  uint32_t prev = old_prev;
+  if (prev && (!InRegion(prev, lo, size) || prev >= x || Rd32(At(base, prev)) != x)) prev = ~0u;
+  if (!prev && Rd32(At(base, d)) != x) prev = ~0u;  // (no previous: only the region's first block)
+  if (prev == ~0u) {  // (the true previous: the list walked from the region's start)
+    uint32_t p = Rd32(At(base, d));
+    prev = 0;
+    for (int n = 0; p && p != x && n < 200000; ++n) {
+      if (!InRegion(p, lo, size) || p > x) return false;
+      prev = p, p = Rd32(At(base, p));
     }
-  const uint32_t word = Rd32(At(base, x + 8));
-  if (!next && (word & 0x7FFFFFFF) > lo + size - x - 20) return false;  // (the last block: its size must still fit)
-  Wr32(At(base, x), next);
-  Wr32(At(base, x + 4), prev);
+    if (p != x) return false;
+  }
+  const auto next_ok = [&](uint32_t q) {
+    return q > x && InRegion(q, lo, size) && Rd32(At(base, q + 4)) == x &&
+           (!Rd32(At(base, q)) || InRegion(Rd32(At(base, q)), lo, size));
+  };
+  uint32_t next = old_next;
+  if (next && !next_ok(next)) {
+    next = 0;
+    // (the block's own size first - its room ends where the next starts, aligned; then a scan past its header: the
+    // first word pair that links back to it)
+    const uint32_t room = word & 0x7FFFFFFF;
+    for (uint32_t q = (x + 20 + room + 3) & ~3u, k = 0; !next && room < size && k < 64; q += 4, ++k)
+      if (next_ok(q)) next = q;
+    for (uint32_t q = x + 20; !next && q + 20 <= lo + size; q += 4)
+      if (next_ok(q)) next = q;
+    if (!next) return false;
+  }
   uint32_t room = word & 0x7FFFFFFF;  // (kept when it fits: a block can have spare bytes before the next)
   if (next && room > next - x - 20) room = next - x - 20;
+  if (!next && room > lo + size - x - 20) return false;  // (the last block: its size must still fit)
+  Wr32(At(base, x), next);
+  Wr32(At(base, x + 4), prev);
   Wr32(At(base, x + 8), (handle ? 0x80000000u : word & 0x80000000u) | room);
   if (handle) Wr32(At(base, x + 16), handle);
   return true;
