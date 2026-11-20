@@ -301,18 +301,6 @@ void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
     slot[37] = uint8_t(title);
     if (title == 255) slot[39] = 255, slot[38] &= uint8_t(~1);
   }
-  // (and the select screen's set-up record of slot 1 - sub_827323B8(setup, 1), +0 the person: it still named the
-  // COM panel's pick. Report c00163: a title match's end - sub_8243D680, the staked title's route - and the result
-  // went by it, so the hidden opponent's win was the COM pick's: no title change, the wrong winner)
-  if (const uint32_t setup = Rd32(base + kSelect)) {
-    PPCContext c = ctx;
-    c.r3.u64 = setup, c.r4.u64 = 1;
-    sub_827323B8(c, base);
-    if (const uint32_t rec = c.r3.u32; rec && Rd32(base + rec) != g_pick) {
-      REXLOG_INFO("mystery opponent: the set-up's slot 1 person {} -> {}", Rd32(base + rec), g_pick);
-      Wr32(base + rec, g_pick);
-    }
-  }
   slot[5] = 1;   // (team)
   slot[4] = 1;   // (the no-pad / CPU flag, as the select screen's CPU pick has it - report 2951f6: 0 here made the
                  // opponent a player's: a pad played him and only "his" player could skip his entrance)
