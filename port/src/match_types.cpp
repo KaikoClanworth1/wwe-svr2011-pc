@@ -13,6 +13,7 @@
 // display order; flag 2 at +0x3C marks the group's last row; a submenu finds
 // its rows by their parent node, +0x38). No file size limit applies.
 #include "big_roster.h"
+#include "stock_looks_page.h"
 #include "match_diag.h"
 #include "match_types.h"
 #include "cam_mod_moves.h"
@@ -476,6 +477,19 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
     }
 #endif
     out.insert(out.end(), rec, rec + kRec);
+    // CREATE MODES -> SUPERSTAR LOOKS (stock_looks_page.h) after CREATE A MOVE-SET (0xA043), the group's last: a
+    // copy of it (node id too, as REPORT A PROBLEM below), its own label; the page opens on choosing it (menu_hooks.cpp).
+    if (Rd32(rec) == 0xA043 && Rd32(rec + 0x18) == svr2011::kCreateModesGroup && (Rd32(rec + 0x3C) & 2)) {
+      uint8_t* prev = out.data() + out.size() - kRec;
+      std::vector<uint8_t> copy(prev, prev + kRec);
+      Wr32(copy.data() + 0x00, svr2011::kStockLooksLabel);
+      Wr32(copy.data() + 0x04, 0x05F5E0FF);  // (no description line)
+      Wr32(copy.data() + 0x40, 0);           // no NEW badge, not hidden
+      Wr32(prev + 0x3C, Rd32(prev + 0x3C) & ~2u);
+      out.insert(out.end(), copy.begin(), copy.end());
+      ++added;
+      continue;
+    }
     // MY WWE -> OPTIONS -> REPORT A PROBLEM (report_page.h) after WEAPONS, the group's last: a copy of it (its node
     // id too, as menu.pac's port rows - game_files.cpp; menu.pac has no room left for one more record).
     if (Rd32(rec) == kOptionsWeaponsLabel && Rd32(rec + 0x18) == kOptionsGroup && (Rd32(rec + 0x3C) & 2)) {
