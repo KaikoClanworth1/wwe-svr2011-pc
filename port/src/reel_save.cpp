@@ -346,13 +346,50 @@ REX_HOOK_RAW(sub_8242D708) {
 }
 
 // The free guard (report 8a93e6, 2.2.6, potential fix: two crashes in a 6-person HELL IN A CELL with superstar mods,
-// lr 821DB640 reading 0058005D). A block's header was written over by the block before it (a u16 table 0, 1, 2, ...
-// ran past its 172 bytes); the walk guard above saw it, but the game then freed that very block: sub_821DB638(handle)
-// takes block = data - 20, its previous link (+4) and that one's previous, and joins the free neighbours - through
-// the broken links. Here a block whose own links don't hold (next or previous outside its region, or not linked back
-// to it) isn't freed: its room stays used (a small leak until the heap is made again) instead of a crash. Logged with
-// the header and who asked for the block before it. Test aid SVR2011_TEST_BLOCK_FREE_SMASH=<n>: the n-th free first
-// writes 00580059 over its block's previous link (the player's header).
+// lr 821DB640 reading 0058005D; 9e916b the same in Universe). A block's header was written over by the block before it
+// (a u16 table 0, 1, 2, ... ran past its room); the walk guard above saw it, but the game then freed that very block:
+// sub_821DB638(handle) takes block = data - 20, its previous link (+4) and that one's previous, clears the handle
+// through +16 and joins the free neighbours (sub_821DB5B8) - through the broken links. Here, before the free, the block
+// and its two neighbours are checked (next / previous inside the region, linked back); a broken one is repaired from
+// the list itself - its true previous found by walking the region's list from its start, its true next by its
+// previous link, the freed block's size and handle put back - and the game's free goes on. With no repair possible
+// the block isn't freed (its room stays used). Leaving a broken block in place wasn't enough: its neighbour's free
+// later joined it and read its link (test, lr 821DB700). Logged with the header. Test aid
+// SVR2011_TEST_BLOCK_FREE_SMASH=<n>: the n-th free first writes 00580059 over its block's previous link, and with
+// SVR2011_TEST_BLOCK_FREE_SMASH_ALL=1 over its whole header (next, previous, size, align, handle - as the player's).
+namespace {
+bool LinksHold(uint8_t* base, uint32_t x, uint32_t lo, uint32_t size) {
+  const uint32_t next = Rd32(At(base, x)), prev = Rd32(At(base, x + 4));
+  if (next && (!InRegion(next, lo, size) || next <= x || Rd32(At(base, next + 4)) != x)) return false;
+  if (prev && (!InRegion(prev, lo, size) || prev >= x || Rd32(At(base, prev)) != x)) return false;
+  return true;
+}
+// (x's links rebuilt from the list: false if they can't be found)
+bool Repair(uint8_t* base, uint32_t d, uint32_t x, uint32_t lo, uint32_t size, uint32_t handle) {
+  uint32_t p = Rd32(At(base, d)), prev = 0;
+  for (int n = 0; p && p != x && n < 200000; ++n) {
+    if (!InRegion(p, lo, size) || p > x) return false;
+    prev = p, p = Rd32(At(base, p));
+  }
+  if (p != x) return false;
+  uint32_t next = 0;
+  for (uint32_t q = x + 20; q + 20 <= lo + size; q += 4)
+    if (Rd32(At(base, q + 4)) == x && (!Rd32(At(base, q)) || InRegion(Rd32(At(base, q)), lo, size))) {
+      next = q;
+      break;
+    }
+  const uint32_t word = Rd32(At(base, x + 8));
+  if (!next && (word & 0x7FFFFFFF) > lo + size - x - 20) return false;  // (the last block: its size must still fit)
+  Wr32(At(base, x), next);
+  Wr32(At(base, x + 4), prev);
+  uint32_t room = word & 0x7FFFFFFF;  // (kept when it fits: a block can have spare bytes before the next)
+  if (next && room > next - x - 20) room = next - x - 20;
+  Wr32(At(base, x + 8), (handle ? 0x80000000u : word & 0x80000000u) | room);
+  if (handle) Wr32(At(base, x + 16), handle);
+  return true;
+}
+}  // namespace
+
 REX_HOOK_RAW(sub_821DB638) {
   const uint32_t handle = ctx.r3.u32;
   const uint32_t data = handle ? Rd32(At(base, handle)) : 0;
@@ -362,8 +399,6 @@ REX_HOOK_RAW(sub_821DB638) {
     return;
   }
   const uint32_t b = data - 20;
-  static const int smash_at = [] { const char* v = std::getenv("SVR2011_TEST_BLOCK_FREE_SMASH"); return v ? std::atoi(v) : 0; }();
-  static std::atomic<int> frees{0};
   int region = -1;
   uint32_t lo = 0, size = 0;
   for (int i = 0; i < 8 && region < 0; ++i)
@@ -372,24 +407,35 @@ REX_HOOK_RAW(sub_821DB638) {
     __imp__sub_821DB638(ctx, base);
     return;
   }
+  const uint32_t d = desc0 + 16 * region;
+  static const int smash_at = [] { const char* v = std::getenv("SVR2011_TEST_BLOCK_FREE_SMASH"); return v ? std::atoi(v) : 0; }();
+  static const bool smash_all = std::getenv("SVR2011_TEST_BLOCK_FREE_SMASH_ALL") != nullptr;
+  static std::atomic<int> frees{0};
   if (smash_at && ++frees == smash_at) {
-    Wr32(At(base, b + 4), 0x00580059);
-    REXLOG_WARN("[svr2011] block heap: test - block {:08X}'s previous link overwritten before its free ({})", b, smash_at);
+    for (uint32_t k = smash_all ? 0 : 4; k < (smash_all ? 20u : 8u); k += 4) Wr32(At(base, b + k), 0x00580059 + (k << 15));
+    REXLOG_WARN("[svr2011] block heap: test - block {:08X}'s {} overwritten before its free ({})", b,
+                smash_all ? "header" : "previous link", smash_at);
   }
-  const uint32_t next = Rd32(At(base, b)), prev = Rd32(At(base, b + 4));
-  const char* bad = next && !InRegion(next, lo, size)          ? "next outside the region"
-                    : next && Rd32(At(base, next + 4)) != b    ? "the next block's previous link not back"
-                    : prev && !InRegion(prev, lo, size)        ? "previous outside the region"
-                    : prev && Rd32(At(base, prev)) != b        ? "the previous block's next link not back"
-                                                               : nullptr;
-  if (!bad) {
-    __imp__sub_821DB638(ctx, base);
-    return;
+  // (the block, then its neighbours as the free will read them)
+  const uint32_t h[5] = {Rd32(At(base, b)), Rd32(At(base, b + 4)), Rd32(At(base, b + 8)), Rd32(At(base, b + 12)),
+                         Rd32(At(base, b + 16))};
+  std::string fixed;
+  bool ok = true;
+  if (!LinksHold(base, b, lo, size) || Rd32(At(base, b + 16)) != handle) {
+    ok = Repair(base, d, b, lo, size, handle);
+    fixed += fmt::format(" block {:08X} {}", b, ok ? "repaired" : "NOT repaired");
+  }
+  for (const uint32_t off : {4u, 0u}) {
+    const uint32_t n = ok ? Rd32(At(base, b + off)) : 0;
+    if (n && !LinksHold(base, n, lo, size)) {
+      ok = Repair(base, d, n, lo, size, 0);
+      fixed += fmt::format(", its {} {:08X} {}", off ? "previous" : "next", n, ok ? "repaired" : "NOT repaired");
+    }
   }
   static std::atomic<int> logged{0};
-  if (logged++ < 20)
-    REXLOG_ERROR("[svr2011] block heap: free of block {:08X} (region {} at {:08X}, handle {:08X}) left out - {} (header "
-                 "{:08X} {:08X} {:08X} {:08X} {:08X}); its room stays used. The block before it: {}",
-                 b, region, lo, handle, bad, next, prev, Rd32(At(base, b + 8)), Rd32(At(base, b + 12)),
-                 Rd32(At(base, b + 16)), prev && InRegion(prev, lo, size) ? Owner(prev, base) : std::string("not known"));
+  if (!fixed.empty() && logged++ < 20)
+    REXLOG_ERROR("[svr2011] block heap: free of block {:08X} (region {} at {:08X}, handle {:08X}, header {:08X} {:08X} "
+                 "{:08X} {:08X} {:08X}):{}{}", b, region, lo, handle, h[0], h[1], h[2], h[3], h[4], fixed,
+                 ok ? " - freed" : " - left out, its room stays used");
+  if (ok) __imp__sub_821DB638(ctx, base);
 }
