@@ -236,7 +236,7 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
   g_base = base;
   g_on = on;
   g_pick = 0;
-  g_replaced = 0;
+  if (g_replaced.exchange(0)) REXLOG_INFO("mystery opponent: the replaced pick's title fix-up cleared (a new set-up)");
   g_vs = false;
   g_loading = false;
   g_entrances_since = 0;
@@ -250,10 +250,21 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
 bool MysteryOpponentMatch() { return g_on.load(); }
 
 uint32_t MysteryOpponentHolder(uint32_t id) {
+  // (once, for the mystery match just played: g_replaced is cleared here, at the next set-up and when a later match's
+  // people are built - a later title match won by that superstar keeps his title)
   const uint32_t was = g_replaced.load();
-  if (!g_on.load() || !g_pick || !was || (id & 0xFFFF) != was) return id;
-  REXLOG_INFO("mystery opponent: the title's new holder {} (the COM panel's pick) -> {} (the opponent)", was, g_pick);
+  if (!g_pick || !was || (id & 0xFFFF) != was) return id;
+  g_replaced = 0;
+  REXLOG_INFO("mystery opponent: the title's new holder {} (the COM panel's pick) -> {} (the opponent); cleared", was, g_pick);
   return g_pick;
+}
+
+void MysteryOpponentMatchOver() {
+  if (g_on.exchange(false)) REXLOG_INFO("mystery opponent: off - the match is over");
+  g_entrances_since = 0;
+  g_hold_until = 0;
+  g_vs = false;
+  g_loading = false;
 }
 
 void MysteryOpponentOnline(bool on) {
@@ -268,7 +279,11 @@ void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
       for (int k = -8; k < 8; ++k) b += fmt::format(" {:02X}", base[match + kSlots + i * kSlotSize + k]);
       REXLOG_INFO("mystery opponent: slot {} (mystery {}):{}", i, g_on.load(), b);
     }
-  if (!g_on.load() || !match || base[kLive] != kRule) return;
+  if (!g_on.load() || !match || base[kLive] != kRule) {
+    // (a later match's people: the replaced pick's title fix-up is over)
+    if (match && g_replaced.exchange(0)) REXLOG_INFO("mystery opponent: the replaced pick's title fix-up cleared (another match)");
+    return;
+  }
   uint8_t* me = base + match + kSlots;
   uint8_t* slot = base + match + kSlots + kSlotSize;
   const uint32_t player = Rd32(me + 8) / 100;
