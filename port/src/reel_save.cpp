@@ -344,3 +344,52 @@ REX_HOOK_RAW(sub_8242D708) {
     ctx = after;
   }
 }
+
+// The free guard (report 8a93e6, 2.2.6, potential fix: two crashes in a 6-person HELL IN A CELL with superstar mods,
+// lr 821DB640 reading 0058005D). A block's header was written over by the block before it (a u16 table 0, 1, 2, ...
+// ran past its 172 bytes); the walk guard above saw it, but the game then freed that very block: sub_821DB638(handle)
+// takes block = data - 20, its previous link (+4) and that one's previous, and joins the free neighbours - through
+// the broken links. Here a block whose own links don't hold (next or previous outside its region, or not linked back
+// to it) isn't freed: its room stays used (a small leak until the heap is made again) instead of a crash. Logged with
+// the header and who asked for the block before it. Test aid SVR2011_TEST_BLOCK_FREE_SMASH=<n>: the n-th free first
+// writes 00580059 over its block's previous link (the player's header).
+REX_HOOK_RAW(sub_821DB638) {
+  const uint32_t handle = ctx.r3.u32;
+  const uint32_t data = handle ? Rd32(At(base, handle)) : 0;
+  const uint32_t desc0 = Rd32(At(base, kRegions));
+  if (!GuardOn() || !data || !desc0) {
+    __imp__sub_821DB638(ctx, base);
+    return;
+  }
+  const uint32_t b = data - 20;
+  static const int smash_at = [] { const char* v = std::getenv("SVR2011_TEST_BLOCK_FREE_SMASH"); return v ? std::atoi(v) : 0; }();
+  static std::atomic<int> frees{0};
+  int region = -1;
+  uint32_t lo = 0, size = 0;
+  for (int i = 0; i < 8 && region < 0; ++i)
+    if (RegionOf(base, desc0 + 16 * i, lo, size) && InRegion(b, lo, size)) region = i;
+  if (region < 0) {  // (not a block of the heap's: the game's own check leaves it)
+    __imp__sub_821DB638(ctx, base);
+    return;
+  }
+  if (smash_at && ++frees == smash_at) {
+    Wr32(At(base, b + 4), 0x00580059);
+    REXLOG_WARN("[svr2011] block heap: test - block {:08X}'s previous link overwritten before its free ({})", b, smash_at);
+  }
+  const uint32_t next = Rd32(At(base, b)), prev = Rd32(At(base, b + 4));
+  const char* bad = next && !InRegion(next, lo, size)          ? "next outside the region"
+                    : next && Rd32(At(base, next + 4)) != b    ? "the next block's previous link not back"
+                    : prev && !InRegion(prev, lo, size)        ? "previous outside the region"
+                    : prev && Rd32(At(base, prev)) != b        ? "the previous block's next link not back"
+                                                               : nullptr;
+  if (!bad) {
+    __imp__sub_821DB638(ctx, base);
+    return;
+  }
+  static std::atomic<int> logged{0};
+  if (logged++ < 20)
+    REXLOG_ERROR("[svr2011] block heap: free of block {:08X} (region {} at {:08X}, handle {:08X}) left out - {} (header "
+                 "{:08X} {:08X} {:08X} {:08X} {:08X}); its room stays used. The block before it: {}",
+                 b, region, lo, handle, bad, next, prev, Rd32(At(base, b + 8)), Rd32(At(base, b + 12)),
+                 Rd32(At(base, b + 16)), prev && InRegion(prev, lo, size) ? Owner(prev, base) : std::string("not known"));
+}
