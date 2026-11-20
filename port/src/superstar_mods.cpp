@@ -6247,11 +6247,11 @@ REX_HOOK_RAW(sub_8269BBA0) {
     return;
   }
   __imp__sub_8269BBA0(ctx, base);
-  // The motion buffer of heap 42 (a match's 34/36 MB, sub_82164050; CREATE A MOVE-SET's 43 MB, sub_82389350): heap 42
+  // The motion buffer of heap 42 (a match's 34/36 MB, sub_821636D8 - and sub_82164050's; CREATE A MOVE-SET's 43 MB, sub_82389350): heap 42
   // full and the physical fallback (sub_8269A8D8's hook) without room either - the 0 went to the motion reader, which
   // wrote to it (report 3e2958: a Fatal 4-Way after CAM visits, lr 821638F4). Only the CPU reads motions: the virtual
   // fallback, given back by the delete hook. Test aid SVR2011_TEST_MOTION_BUFFER_FAIL=1: the heap's answer is 0.
-  if (lr == 0x821640F4 || lr == 0x823893D0) {
+  if (lr == 0x82163740 || lr == 0x821640F4 || lr == 0x823893D0) {
     static const bool fail = std::getenv("SVR2011_TEST_MOTION_BUFFER_FAIL") != nullptr;
     if (fail && ctx.r3.u32) {  // (the heap's block given back first)
       PPCContext c = ctx;
@@ -6261,7 +6261,7 @@ REX_HOOK_RAW(sub_8269BBA0) {
     if (!ctx.r3.u32 && size) {
       ctx.r3.u64 = svr2011::FallbackBlock(size, true, 0x1000);
       REXLOG_WARN("[svr2011] motion buffer: heap 42 has no {:.1f} MB for {} - {}", size / 1048576.0,
-                  lr == 0x821640F4 ? "the match's motions" : "CREATE A MOVE-SET's motions",
+                  lr != 0x823893D0 ? "the match's motions" : "CREATE A MOVE-SET's motions",
                   ctx.r3.u32 ? fmt::format("from the virtual fallback memory, at {:08X}", ctx.r3.u32)
                              : std::string("no fallback memory either (the game's own failure follows)"));
     }
