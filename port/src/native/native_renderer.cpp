@@ -58,6 +58,8 @@
 #include <plume_d3d11.h>  // (slot tables: a view's swizzle)
 #endif
 
+namespace svr2011 { bool GuestReadable(uint32_t address); }  // (frame_rate.cpp)
+
 #include <rex/cvar.h>
 #include <rex/external_frame.h>
 #include <rex/filesystem.h>
@@ -2444,6 +2446,21 @@ struct CensusRow {
 };
 const bool g_census_on = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
 std::unordered_map<uint64_t, CensusRow> g_census_targets, g_census_shaders;
+std::unordered_map<std::string, uint64_t> g_census_chains;
+// The guest call chain: lr, then the saved LRs up the back chain (each word only from a readable page: a stack's top
+// can be the end of its mapping - model_mem.cpp's walk).
+std::string CensusChain(const PPCContext& ctx, int depth) {
+  std::string s = fmt::format(" {:08X}", uint32_t(ctx.lr));
+  uint32_t sp = ctx.r1.u32;
+  const uint32_t top = sp + 0x40000;
+  for (int k = 0; k < depth && sp >= 0x70000000 && sp < 0x80000000 && svr2011::GuestReadable(sp); ++k) {
+    const uint32_t back = Be32(Virtual(sp));
+    if (back <= sp || back >= top || !svr2011::GuestReadable(back - 8)) break;
+    s += fmt::format(" < {:08X}", Be32(Virtual(back - 8)));
+    sp = back;
+  }
+  return s;
+}
 void CensusAdd(std::unordered_map<uint64_t, CensusRow>& m, uint64_t key, uint32_t count) {
   CensusRow& c = m[key];
   ++c.draws;
@@ -2467,6 +2484,12 @@ void CensusLog(double frames) {
     }
     m.clear();
   }
+  // (the crowd's shaders: who calls DrawIndexedVertices - the guest call chain, lr then the back chain's saved LRs)
+  std::vector<std::pair<std::string, uint64_t>> chains(g_census_chains.begin(), g_census_chains.end());
+  std::sort(chains.begin(), chains.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+  for (size_t i = 0; i < chains.size() && i < 6; ++i)
+    REXLOG_INFO("native census: crowd shader draw from {}: {:.1f} a frame", chains[i].first, chains[i].second / frames);
+  g_census_chains.clear();
 }
 
 FrameCosts g_costs;
@@ -5984,6 +6007,14 @@ void OnDrawIndexed(const PPCContext& ctx) {
   Renderer* r = Get();
   if (!r) return;
   if (!BeginFrame(r)) return;
+  if (g_census_on) {
+    const Shader* vs = FindShader(Be32(Device() + guest::kDeviceCurrentVertexShader));
+    const uint32_t h = vs ? uint32_t(vs->hash) : 0;
+    if (h == 0xCCCD34E5 || h == 0xE52D1CD0) {
+      std::string s = fmt::format("{:08X} {}", h, ctx.r7.u32 ? "drawn" : "empty");
+      ++g_census_chains[s + CensusChain(ctx, 9)];
+    }
+  }
   Draw(r, ctx.r4.u32, static_cast<int32_t>(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, true);
 }
 

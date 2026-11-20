@@ -11,7 +11,9 @@
 #include <vector>
 
 #include <rex/cvar.h>
+#include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/ppc.h>
 #include <rex/thread.h>
 
 #include "modmaker/svrfmt/jboy.h"
@@ -215,3 +217,16 @@ fs::path Serve(const fs::path& source, const fs::path& cache_dir, std::function<
 }
 
 }  // namespace svr2011::crowd
+
+// The crowd's people drawn: sub_82180BE0 (from the stage's draw, sub_82181320) makes, on the logic thread, each of
+// the 20 crowd sections' commands - sub_821809F8(stage, section): its texture, then for each person in view his
+// constants, his vertices and his draw (sub_826DE248). With CROWD OFF the people are meshes without triangles and
+// every one of them was still made and run - up to 2,400 empty draws a frame in a wide shot, a weak phone's CPU at
+// 12-16 fps there (report 98aeb0). OFF: no section is made. (The rest of sub_82180BE0 - its states, the second
+// section pass, the constant it resets - runs as always.) Test aid SVR2011_TEST_CROWD_DRAWS=1: made as before.
+REX_EXTERN(__imp__sub_821809F8);
+REX_HOOK_RAW(sub_821809F8) {
+  static const bool old = std::getenv("SVR2011_TEST_CROWD_DRAWS") != nullptr;
+  if (!old && svr2011::crowd::Level() == 0) return;
+  __imp__sub_821809F8(ctx, base);
+}
