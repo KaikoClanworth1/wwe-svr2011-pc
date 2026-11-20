@@ -3377,7 +3377,8 @@ REX_HOOK_RAW(sub_825FF060) {
     const uint32_t clock = Rd32(base + 0x82E3CD0C);
     if (clock < g_fb_clock) g_fb_calls = 0, g_fb_logged = false, g_fb_ids.clear();  // (a new match)
     g_fb_clock = clock;
-    if (!missing.empty() && !g_bank_told && !t_fb_running && clock > 0 && clock < 600 && g_fb_calls < 5 &&
+    static const bool fb_off = std::getenv("SVR2011_TEST_BANK_FALLBACK_OFF") != nullptr;  // (test aid: as 2.2.6)
+    if (!fb_off && !missing.empty() && !g_bank_told && !t_fb_running && clock > 0 && clock < 600 && g_fb_calls < 5 &&
         seen - g_fb_last >= 2000 && g_ready_args[0] && Rd32(base + g_ready_args[0] + 20) == loader &&
         !svr2011::P2POnlineMode()) {
       fb_args[0] = g_ready_args[0], fb_args[1] = g_ready_args[1], g_fb_last = seen, ++g_fb_calls;
