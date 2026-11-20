@@ -246,6 +246,7 @@ static RECT      s_credit_link;            /* the credit's link (top right of ev
 static RECT      s_kofi_link;              /* "Support me: ko-fi" (bottom of the sidebar), for clicks */
 static RECT      s_paypal_link;            /* ... " / PayPal" after it */
 static RECT      s_patreon_link;           /* "Support me: Patreon" on the line above them */
+static RECT      s_discord_link;           /* "Join us: Discord" on the line above that (suggestion 772fbc) */
 static int       s_dpi = 96;
 static HICON     s_icon;
 #define TAB_CTL_MAX 64   /* a page's controls (more are created but never shown) */
@@ -9351,7 +9352,20 @@ static void paint_window(HDC dc)
        only - everything stays free). */
     {
         SIZE z;
-        RECT k = { S(20), cl.bottom - S(78), S(SB_W - 10), cl.bottom - S(56) };
+        RECT k = { S(20), cl.bottom - S(92), S(SB_W - 10), cl.bottom - S(72) };
+        /* "Join us: Discord" first: the invite opens in the browser (suggestion 772fbc). */
+        DrawTextW(dc, L"Join us: ", -1, &k, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        GetTextExtentPoint32W(dc, L"Join us: ", 9, &z);
+        k.left += z.cx;
+        SetTextColor(dc, C_ACCENT);
+        DrawTextW(dc, L"Discord", -1, &k, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        GetTextExtentPoint32W(dc, L"Discord", 7, &z);
+        s_discord_link.left = k.left; s_discord_link.right = k.left + z.cx;
+        s_discord_link.top = k.top; s_discord_link.bottom = k.top + z.cy;
+        if (s_discord_link.top < S(nav_rect(NAV_N - 1).bottom))   /* (clicks on the Supporters row stay its own) */
+            s_discord_link.top = S(nav_rect(NAV_N - 1).bottom);
+        SetTextColor(dc, RGB(150, 152, 162));
+        k.left = S(20); k.top = cl.bottom - S(73); k.bottom = cl.bottom - S(53);
         DrawTextW(dc, L"Support me: ", -1, &k, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
         GetTextExtentPoint32W(dc, L"Support me: ", 12, &z);
         k.left += z.cx;
@@ -9360,7 +9374,7 @@ static void paint_window(HDC dc)
         GetTextExtentPoint32W(dc, L"Patreon", 7, &z);
         s_patreon_link.left = k.left; s_patreon_link.right = k.left + z.cx;
         s_patreon_link.top = k.top; s_patreon_link.bottom = k.top + z.cy;
-        k.left = S(20); k.top = cl.bottom - S(56); k.bottom = cl.bottom - S(34);
+        k.left = S(20); k.top = cl.bottom - S(54); k.bottom = cl.bottom - S(34);
         DrawTextW(dc, L"ko-fi", -1, &k, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
         GetTextExtentPoint32W(dc, L"ko-fi", 5, &z);
         s_kofi_link.left = k.left; s_kofi_link.right = k.left + z.cx;
@@ -9929,6 +9943,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             ShellExecuteW(w, L"open", PATREON_URL, NULL, NULL, SW_SHOWNORMAL);
             return 0;
         }
+        if (PtInRect(&s_discord_link, pt)) {
+            ShellExecuteW(w, L"open", DISCORD_INVITE, NULL, NULL, SW_SHOWNORMAL);
+            return 0;
+        }
         if (k >= 0 && k_nav[k].tab == TAB_SETUP && setup_step(s_cur_tab) < 0)
             show_tab(setup_first_step());
         else if (k >= 0 && k_nav[k].tab != nav_tab(s_cur_tab))
@@ -9964,7 +9982,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             POINT pt;
             GetCursorPos(&pt);
             ScreenToClient(w, &pt);
-            if (nav_at(pt.x, pt.y) >= 0 || PtInRect(&s_credit_link, pt) || PtInRect(&s_kofi_link, pt) || PtInRect(&s_paypal_link, pt) || PtInRect(&s_patreon_link, pt) ||
+            if (nav_at(pt.x, pt.y) >= 0 || PtInRect(&s_credit_link, pt) || PtInRect(&s_kofi_link, pt) || PtInRect(&s_paypal_link, pt) || PtInRect(&s_patreon_link, pt) || PtInRect(&s_discord_link, pt) ||
                 play_link_at(pt) >= 0 || step_at(pt) >= 0 || mod_tab_at(pt) >= 0) {
                 SetCursor(LoadCursor(NULL, IDC_HAND));
                 return TRUE;
