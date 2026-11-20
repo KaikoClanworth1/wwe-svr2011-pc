@@ -3314,6 +3314,12 @@ thread_local bool t_match_sequencer = false;  // (inside the match's sequencer: 
 uint32_t g_ready_args[2] = {};  // (sub_825FF618's last run: r3 r4)
 int64_t g_ready_args_at = 0, g_ready_called_at = 0;
 int g_ready_calls = 0;
+uint32_t g_fb_clock = 0;  // (the fallback: the match clock last seen, readyings this match, the last one, its ids)
+int g_fb_calls = 0;
+int64_t g_fb_last = 0;
+bool g_fb_logged = false;
+std::vector<uint32_t> g_fb_ids;
+thread_local bool t_fb_running = false;
 // (report 278f37, log only: a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match - the hold
 // below never passed its checks there. While a wrestler's bank stays missing 10 s, one line says what the bell's check
 // saw: its calls, how many inside the match's sequencer, the stages' vtables there, the sequencers' vtables)
@@ -3357,8 +3363,36 @@ REX_HOOK_RAW(sub_825FF060) {
     if (!id || !CallR3(c, base, sub_825FDCD8, id)) continue;
     if (Rd32(base + e) != id) missing.push_back(id);
   }
-  std::lock_guard<std::mutex> lock(g_bank_mutex);
+  uint32_t fb_args[2] = {};  // (the fallback below: the readying to run, after the lock)
+  std::unique_lock<std::mutex> lock(g_bank_mutex);
   const int64_t seen = NowMs();
+  // The fallback (report 278f37, 2.2.7): the hold at the bell only runs where the match's sequencer and its entrance
+  // stage are the ones it knows - a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match, and with
+  // ENTRANCES off some wrestlers' banks never came. So in a match's first 10 s (its clock, 0x82E3CD0C), offline, with
+  // the bell's check not seen this match and a bank still missing: the slots readied and the loader run as the game
+  // does as an entrance starts (sub_825FF618, its last arguments - the commentary object, checked to own this
+  // loader), every 2 s, 5 times at most. One line per match. Test aid SVR2011_TEST_BANK_FALLBACK_ONLY=1: the hold
+  // at the bell does nothing (as on the player's PC), so the fallback alone is seen.
+  {
+    const uint32_t clock = Rd32(base + 0x82E3CD0C);
+    if (clock < g_fb_clock) g_fb_calls = 0, g_fb_logged = false, g_fb_ids.clear();  // (a new match)
+    g_fb_clock = clock;
+    if (!missing.empty() && !g_bank_told && !t_fb_running && clock > 0 && clock < 600 && g_fb_calls < 5 &&
+        seen - g_fb_last >= 2000 && g_ready_args[0] && Rd32(base + g_ready_args[0] + 20) == loader &&
+        !svr2011::P2POnlineMode()) {
+      fb_args[0] = g_ready_args[0], fb_args[1] = g_ready_args[1], g_fb_last = seen, ++g_fb_calls;
+      for (uint32_t id : missing)
+        if (std::find(g_fb_ids.begin(), g_fb_ids.end(), id) == g_fb_ids.end()) g_fb_ids.push_back(id);
+    }
+    if (g_fb_calls && !g_fb_logged && (missing.empty() || clock >= 600)) {
+      g_fb_logged = true;
+      std::string ids, left;
+      for (uint32_t id : g_fb_ids) ids += fmt::format(" {}", id);
+      for (uint32_t id : missing) left += fmt::format(" {}", id);
+      REXLOG_INFO("[svr2011] commentary banks: fallback - readied {}x in the match's first seconds for{}; {} at clock {}",
+                  g_fb_calls, ids, missing.empty() ? std::string("all loaded") : "still missing:" + left, clock);
+    }
+  }
   if (missing.empty()) {
     g_gate_missing_from = 0, g_gate_logged = false;
   } else if (!g_gate_missing_from) {
@@ -3378,6 +3412,14 @@ REX_HOOK_RAW(sub_825FF060) {
   g_banks_missing = std::move(missing);
   g_banks_seen_at = seen;
   if (BankLog()) g_banks_table = std::move(table);
+  lock.unlock();
+  if (fb_args[0]) {
+    t_fb_running = true;
+    PPCContext f = entry;
+    f.r3.u64 = fb_args[0], f.r4.u64 = fb_args[1];
+    sub_825FF618(f, base);
+    t_fb_running = false;
+  }
 }
 
 REX_EXTERN(__imp__sub_825FF618);
@@ -3415,7 +3457,8 @@ REX_HOOK_RAW(sub_8286E4C8) {
       if (stage) GateNote(g_gate_stage_vts, Rd32(base + stage));
     }
   }
-  if (!t_match_sequencer || !ctx.r3.u32 || !stage || Rd32(base + stage) != kEntrancesStageVt) return;
+  static const bool fallback_only = std::getenv("SVR2011_TEST_BANK_FALLBACK_ONLY") != nullptr;
+  if (fallback_only || !t_match_sequencer || !ctx.r3.u32 || !stage || Rd32(base + stage) != kEntrancesStageVt) return;
   int64_t now = NowMs();
   uint32_t args[2] = {};
   {
