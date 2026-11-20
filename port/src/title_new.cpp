@@ -19,6 +19,7 @@
 #include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
+#include "mystery_opponent.h"
 #include "no_mods.h"
 #include "p2p.h"
 #include "superstar_mods.h"
@@ -375,6 +376,7 @@ REX_HOOK_RAW(sub_828BD548) {
 
 // A holder set: (title, id, slot).
 REX_HOOK_RAW(sub_828BD5B8) {
+  ctx.r4.u64 = svr2011::MysteryOpponentHolder(ctx.r4.u32);  // (mystery_opponent.h: report c00163)
   if (NewTitle* t = Row(ctx.r3.s32)) {
     t->holder[ctx.r5.u32 & 1] = ctx.r4.u32 & 0xFFFF;
     REXLOG_INFO("[svr2011] new titles: {} holder {} is now {}", t->folder, ctx.r5.u32 & 1, ctx.r4.u32 & 0xFFFF);

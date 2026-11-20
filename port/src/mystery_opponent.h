@@ -34,6 +34,10 @@ bool MysteryOpponentMatch();
 // opponent's slot filled with the hidden pick (and the title they hold).
 void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match);
 
+// A title's new holder (sub_828BD5B8, title_new.cpp): in a MYSTERY OPPONENT match the COM panel's replaced pick
+// becomes the hidden opponent (report c00163: the title went to the select's pick, not the winner). Else `id`.
+uint32_t MysteryOpponentHolder(uint32_t id);
+
 // The live rules are built (sub_828C48E8, after the game's own): entrances on.
 void MysteryOpponentLive(uint8_t* base, uint32_t live);
 

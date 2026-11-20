@@ -87,6 +87,7 @@ using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr32, svrfmt::Wr16;
 uint8_t* g_base = nullptr;
 std::atomic<bool> g_on{false};
 uint32_t g_pick = 0;                     // the opponent (0: not chosen yet)
+std::atomic<uint32_t> g_replaced{0};     // the COM panel's pick the hidden one replaced (its id)
 std::atomic<int64_t> g_select_seen{0};  // the select screen's last frame (ms)
 std::atomic<bool> g_player_ready{false};  // the player's panel is decided
 std::atomic<bool> g_vs{false};           // the COM panel done: the VS screen (under it the select's panels still draw)
@@ -235,6 +236,7 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
   g_base = base;
   g_on = on;
   g_pick = 0;
+  g_replaced = 0;
   g_vs = false;
   g_loading = false;
   g_entrances_since = 0;
@@ -246,6 +248,13 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
 }
 
 bool MysteryOpponentMatch() { return g_on.load(); }
+
+uint32_t MysteryOpponentHolder(uint32_t id) {
+  const uint32_t was = g_replaced.load();
+  if (!g_on.load() || !g_pick || !was || (id & 0xFFFF) != was) return id;
+  REXLOG_INFO("mystery opponent: the title's new holder {} (the COM panel's pick) -> {} (the opponent)", was, g_pick);
+  return g_pick;
+}
 
 void MysteryOpponentOnline(bool on) {
   if (g_online.exchange(on) != on && on) REXLOG_INFO("mystery opponent: online - the lobby's CPU enters last");
@@ -272,6 +281,7 @@ void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
     REXLOG_INFO("mystery opponent: {} (id {})", Name(Record(base, g_pick)), g_pick);
   }
   // (the COM panel's pick, whoever it was, becomes the hidden one)
+  if (const uint32_t was = Rd32(slot + 8) / 100; was != g_pick && was < 1000) g_replaced = was;
   Wr32(slot + 8, g_pick * 100 + 2);  // (attire: the first, as the select screen gives)
   Wr16(slot + 54, uint16_t(g_pick));
   // (the slot's title - +37, the one the opponent holds, from the save's title holders as sub_825EA208 asks: as
