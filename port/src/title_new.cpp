@@ -56,8 +56,9 @@ struct NewTitle {
   bool tag = false;
   int belt_of = 4;  // the game's title whose belt model it carries (belt=<key>; a tag title: the WWE tag title's)
   // its own belt (title_port --new --belt-from: another game's belt as new evtobj.pac SOBJ entries in band
-  // belt_band = 6-9, added by its pack.txt): the entries asked for by pose 0 / 1 / 2 (belt_poses=); 0 = belt_of's
-  uint32_t own_belt[3] = {0, 0, 0};
+  // belt_band = 7-9, added by its pack.txt; belt_ids= lists them): the game's entry for belt_of moved to the band -
+  // thousand and last two digits kept - when the port has it, else belt_of's own entry
+  std::set<uint32_t> own_ids;
   int belt_band = 0;
   int brand = -1;   // Universe: 0 RAW, 1 SmackDown, 7 both (brand=raw / smackdown / both); -1 not in Universe
   int like = 4;     // the game's title whose rank class it counts in (like=<key>)
@@ -170,25 +171,24 @@ void InstallNewTitles(rex::memory::Memory* memory) {
       const std::string brand = Value(man, "brand");
       t.brand = brand == "raw" ? 0 : brand == "smackdown" ? 1 : brand == "both" ? 7 : -1;
     }
-    if (const int band = std::atoi(Value(man, "belt_band").c_str()); band >= 6 && band <= 9) {
+    // (bands 7-9 only: the game's placeholder ids - sub_82754A18's lists - reach into the 2300s, 2500s and 2600s)
+    if (const int band = std::atoi(Value(man, "belt_band").c_str()); band >= 7 && band <= 9) {
       // (two new titles with own belts on one band: their entries share ids - the later one keeps belt_of's belt)
       bool taken = false;
       for (const NewTitle& o : g_new) taken = taken || o.belt_band == band;
-      const std::string poses = Value(man, "belt_poses");
       if (taken) {
         REXLOG_WARN("[svr2011] new titles: {}: its own belt's ids (band {}) are another new title's - it carries the {} belt",
                     t.folder, band, t.belt_of);
       } else {
-        t.belt_band = band;
-        const char* q = poses.c_str();
-        for (int k = 0; k < 3 && *q; ++k) {
-          const uint32_t id = uint32_t(std::strtoul(q, nullptr, 10));
-          if (id / 100 % 10 == uint32_t(band)) t.own_belt[k] = id;  // (only ids of its band: never another belt's)
-          while (*q && *q != ',') ++q;
-          if (*q == ',') ++q;
+        std::string said;
+        std::istringstream ids(Value(man, "belt_ids"));
+        for (std::string v; std::getline(ids, v, ',');) {
+          const uint32_t id = uint32_t(std::strtoul(v.c_str(), nullptr, 10));
+          if (id >= 1000 && id / 100 % 10 == uint32_t(band))  // (only ids of its band: never another belt's)
+            t.own_ids.insert(id), said += (said.empty() ? "" : " / ") + std::to_string(id);
         }
-        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {} / {} / {}", t.folder, t.own_belt[0], t.own_belt[1],
-                    t.own_belt[2]);
+        if (!t.own_ids.empty()) t.belt_band = band;
+        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {}", t.folder, said.empty() ? "none" : said);
       }
     }
     if (t.name.empty()) {
@@ -697,28 +697,36 @@ REX_HOOK_RAW(sub_8244D040) {
   __imp__sub_8244D040(ctx, base);
 }
 
-// A title's belt model: (title, pose 0 / 1 / 2) -> the evtobj.pac SOBJ id, 0 none.
-REX_EXTERN(__imp__sub_827540D8);
-REX_HOOK_RAW(sub_827540D8) {
-  if (const NewTitle* t = Row(ctx.r3.s32)) {
-    // (its own belt: the new entry for that pose - which entries the game takes for cut scenes / held belts from this
-    // id is still to be logged; the band keeps every entry's thousand and last two digits as the game's own)
-    const uint32_t pose = ctx.r4.u32;
-    if (pose < 3 && t->own_belt[pose]) {
-      ctx.r3.u64 = t->own_belt[pose];
-      return;
-    }
-    ctx.r3.u64 = uint64_t(t->belt_of);
-  }
+// A title's belt model, four getters of one shape: (title, pose 0 / 1 / 2) -> the evtobj.pac SOBJ id, 0 none.
+// sub_82754A18 picks one by the placeholder id a scene carries (its lists: 82754750 -> 827540D8, 82754530 ->
+// 82753F10, 827542A0 -> 82753C78, 827544A8 -> 82753E40 - the 5000s, an entrance's 5009). Each reads a table of the
+// game's 14 titles, which a new title's index reads past (0: no belt). A new title asks for belt_of's entry; its
+// own belt's entry in its band where the port has one (2010's IC has no 5000s entry: the entrance shows belt_of's).
+void BeltGetter(PPCContext& ctx, uint8_t* base, void (*game)(PPCContext&, uint8_t*), char which) {
+  const NewTitle* t = Row(ctx.r3.s32);
   const uint32_t title = ctx.r3.u32, pose = ctx.r4.u32;
-  __imp__sub_827540D8(ctx, base);
-  // test aid SVR2011_TEST_BELT_LOG=1: each (title, pose) asked and the SOBJ id it gives, once (which entries the
-  // game takes past the 2000s: cut scenes, held belts)
+  if (t) ctx.r3.u64 = uint64_t(t->belt_of);
+  game(ctx, base);
+  const uint32_t stock = ctx.r3.u32;
+  if (t && t->belt_band && stock) {
+    const uint32_t own = stock / 1000 * 1000 + uint32_t(t->belt_band) * 100 + stock % 100;
+    if (t->own_ids.count(own)) ctx.r3.u64 = own;
+  }
+  // test aid SVR2011_TEST_BELT_LOG=1: each (getter, title, pose) asked and the SOBJ id it gives, once
   static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
   static std::set<uint64_t> said;
-  if (belt_log && said.insert(uint64_t(title) << 32 | pose).second)
-    REXLOG_INFO("[svr2011] belt: title {} pose {} -> SOBJ {} (lr {:08X})", title, pose, ctx.r3.u32, uint32_t(ctx.lr));
+  if (belt_log && said.insert(uint64_t(uint8_t(which)) << 48 | uint64_t(title) << 16 | pose).second)
+    REXLOG_INFO("[svr2011] belt {}: title {} pose {} -> SOBJ {} (as {}: {})", which, int32_t(title), pose, ctx.r3.u32,
+                t ? t->belt_of : int32_t(title), stock);
 }
+REX_EXTERN(__imp__sub_827540D8);
+REX_EXTERN(__imp__sub_82753F10);
+REX_EXTERN(__imp__sub_82753C78);
+REX_EXTERN(__imp__sub_82753E40);
+REX_HOOK_RAW(sub_827540D8) { BeltGetter(ctx, base, __imp__sub_827540D8, 'a'); }
+REX_HOOK_RAW(sub_82753F10) { BeltGetter(ctx, base, __imp__sub_82753F10, 'b'); }
+REX_HOOK_RAW(sub_82753C78) { BeltGetter(ctx, base, __imp__sub_82753C78, 'c'); }
+REX_HOOK_RAW(sub_82753E40) { BeltGetter(ctx, base, __imp__sub_82753E40, 'e'); }
 
 // An object's id as a person carries it: (title, object id, r5) -> the object id to load. Tries poses 0-2 through four
 // kinds (sub_827542A0 / 827544A8 / 82754530 / 82754750), the last the belt lookup above. Log only (test aid

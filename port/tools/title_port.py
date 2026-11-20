@@ -89,8 +89,8 @@ def make_new(a):
     lines = ['type=title', 'new=1', 'id=' + folder_id, 'name=' + a.name]
     notes = ['new title "%s"%s' % (a.name, ' in Universe' if a.brand else '')]
     if a.belt_from:
-        band, poses = add_own_belt(a, folder_id, mod, notes)
-        lines += ['belt_band=%d' % band, 'belt_poses=' + ','.join(str(i) for i in poses), 'belt_from=' + a.belt_from]
+        band, own = add_own_belt(a, folder_id, mod, notes)
+        lines += ['belt_band=%d' % band, 'belt_ids=' + ','.join(str(i) for i in own), 'belt_from=' + a.belt_from]
     for k, v in (('champion', a.champion), ('short', a.short), ('belt', a.belt and a.belt.upper()),
                  ('like', a.like and a.like.upper()), ('brand', a.brand), ('kind', 'tag' if a.tag else None), ('author', a.author)):
         if v:
@@ -208,10 +208,12 @@ def add_belt(a, key, mod, notes):
 
 
 # A new title's own belt (2.2.7, new titles): another game's belt entries under new SOBJ ids. 2011's evtobj.pac uses
-# the hundreds 0-5 of each thousand (2000s: 0-5, 3000s / 4000s: 0, 3, 5, 5000s: 0); a new belt takes band 6, 7, 8 or 9:
-# each entry keeps its thousand and its last two digits (IC's 2002 / 2012 / 3002 -> 2602 / 2612 / 3602 in band 6).
+# the hundreds 0-5 of each thousand (2000s: 0-5, 3000s / 4000s: 0, 3, 5, 5000s: 0); a new belt takes band 7, 8 or 9
+# (not 6: the game's placeholder ids reach 2605-2607): each entry keeps its thousand and its last two digits (IC's
+# 2002 / 2012 / 3002 -> 2702 / 2712 / 3702 in band 7). The game asks for belt= title's entry and gets the band's when
+# the port has it - else that title's own (2010's IC has no 5000s entry: an entrance shows 2011's IC belt).
 # The band comes from the mod's id (two new titles on one band: the game gives the second its belt= title's belt).
-OWN_BELT_BANDS = (6, 7, 8, 9)
+OWN_BELT_BANDS = (7, 8, 9)
 
 
 def add_own_belt(a, folder_id, mod, notes):
@@ -236,11 +238,13 @@ def add_own_belt(a, folder_id, mod, notes):
         lines.append('pacentry evt\\evtobj.pac SOBJ %d belt/%d.bin' % (new[i], new[i]))
     with open(os.path.join(mod, 'pack.txt'), 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
-    # (the game asks for a title's belt by pose 0 / 1 / 2: the 2000s entries, in order)
-    poses = sorted(new[i] for i in ids if 2000 <= i < 3000)[:3]
+    missing = [i for i in belt['sobj'] if i not in old]
+    if missing:
+        notes.append('%s has no entry for %s: the game shows the %s belt there' % (BELT_GAMES[a.belt_from],
+                     ', '.join(str(i) for i in missing), key))
     notes.append('own belt: %s\'s %s belt as SOBJ %s (band %d)' % (BELT_GAMES[a.belt_from], key,
                                                                 ', '.join(str(new[i]) for i in ids), band))
-    return band, poses
+    return band, sorted(new.values())
 
 
 def make(a):
