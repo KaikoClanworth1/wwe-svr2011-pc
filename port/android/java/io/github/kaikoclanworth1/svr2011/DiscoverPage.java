@@ -381,26 +381,35 @@ final class DiscoverPage {
     // After a search the player asked for (Search, Previous, Next): the tab scrolls to the mods when they
     // are out of sight - on a short landscape screen (a Fold's cover screen) the list starts below the
     // search card, and a new page's first mod is above the Next button.
+    // (Before the next frame is drawn, so after the new rows are laid out: a shorter last page moved the
+    // view to the page's end when the scroll was started earlier.)
     void scrollToResults() {
-        list_.post(() -> {
-            if (grid_.getVisibility() != View.VISIBLE) return;
-            View p = (View) list_.getParent();
-            while (p != null && !(p instanceof android.widget.ScrollView)) p = p.getParent() instanceof View ? (View) p.getParent() : null;
-            if (p == null) return;
-            android.widget.ScrollView sv = (android.widget.ScrollView) p;
-            android.graphics.Rect at = new android.graphics.Rect(0, 0, list_.getWidth(), list_.getHeight());
-            sv.offsetDescendantRectToMyCoords(list_, at);
-            int top = at.top - a_.dp(30);  // (the card's "MODS" heading too)
-            boolean above = top < sv.getScrollY();
-            boolean below = at.top + a_.dp(120) > sv.getScrollY() + sv.getHeight();
-            if (above || below) sv.smoothScrollTo(0, Math.max(0, top));
+        final android.view.ViewTreeObserver o = list_.getViewTreeObserver();
+        o.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                android.view.ViewTreeObserver now = list_.getViewTreeObserver();
+                if (now.isAlive()) now.removeOnPreDrawListener(this);
+                if (grid_.getVisibility() != View.VISIBLE) return true;
+                View p = (View) list_.getParent();
+                while (p != null && !(p instanceof android.widget.ScrollView)) p = p.getParent() instanceof View ? (View) p.getParent() : null;
+                if (p == null) return true;
+                android.widget.ScrollView sv = (android.widget.ScrollView) p;
+                android.graphics.Rect at = new android.graphics.Rect(0, 0, list_.getWidth(), list_.getHeight());
+                sv.offsetDescendantRectToMyCoords(list_, at);
+                int top = Math.max(0, at.top - a_.dp(30));  // (the card's "MODS" heading too)
+                boolean above = top < sv.getScrollY();
+                boolean below = at.top + a_.dp(120) > sv.getScrollY() + sv.getHeight();
+                if (above || below) sv.scrollTo(0, top);
+                return true;
+            }
         });
+        list_.invalidate();
     }
 
     void listed(Answer r, int gen) {
         if (toResults_) {
             toResults_ = false;
-            scrollToResults();  // (posted: runs once the rows below are laid out)
+            scrollToResults();  // (runs once the rows below are laid out)
         }
         list_.removeAllViews();
         mods_list_.clear();
