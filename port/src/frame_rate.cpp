@@ -2009,3 +2009,21 @@ REX_HOOK_RAW(sub_8269DFB0) {
   }
   __imp__sub_8269DFB0(ctx, base);
 }
+
+// Research aid (reports 8a93e6 / 9e916b, log only): each submit to the replay system's worker, sub_82167458(worker,
+// r4..r8) - who asked, the frame and whether it came in an extra update of that frame (below 60 fps), the queue count
+// (+160) after. Both players' crashes came on the worker's thread at a below-60 fps match, right after "replay
+// worker: 1 command(s) still queued". The first 80 a session, then every 500th.
+REX_EXTERN(__imp__sub_82167458);
+REX_HOOK_RAW(sub_82167458) {
+  const uint32_t w = ctx.r3.u32, lr = uint32_t(ctx.lr);
+  const uint32_t a[5] = {ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
+  const bool extra = g_extra_update;
+  const uint32_t frame = g_job_frame.load(), clock = G32(base, kMatchFrames);
+  __imp__sub_82167458(ctx, base);
+  static std::atomic<int> n{0};
+  if (const int k = ++n; k <= 80 || k % 500 == 0)
+    REXLOG_INFO("frame rate: replay worker submit {} from {:08X} (frame {}{}, match clock {}): {:08X} {:08X} {:08X} "
+                "{:08X} {:08X} - queued {}", k, lr, frame, extra ? ", extra update" : "", clock, a[0], a[1], a[2], a[3],
+                a[4], w ? G32(base, w + 160) : 0);
+}
