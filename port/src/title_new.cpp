@@ -421,8 +421,9 @@ REX_HOOK_RAW(sub_828BD6C8) {
 
 // The titles a superstar holds: (id, out u32[], 0 singles / 1 tag / else both, check in play) -> count. The callers'
 // lists have room for the game's 14.
+thread_local bool g_stock_only = false;  // (sub_828BDEF8 below: the game's own titles only)
 REX_HOOK_RAW(sub_828BDB38) {
-  if (g_new.empty()) {
+  if (g_new.empty() || g_stock_only) {
     __imp__sub_828BDB38(ctx, base);
     return;
   }
@@ -439,6 +440,30 @@ REX_HOOK_RAW(sub_828BDB38) {
     ++n;
   }
   ctx.r3.u64 = n;
+}
+
+// The one title a superstar is announced and walks out with: (id, 0 singles / 1 tag / else both) -> title, 255 none.
+// The game's picks the lowest display order from its table of 14 (+13), which a new title's index reads past; so the
+// game's own titles first (as before), else his first new title (match slot +37: the entrance's belt, the ring
+// announcer's "champion").
+REX_EXTERN(__imp__sub_828BDEF8);
+REX_HOOK_RAW(sub_828BDEF8) {
+  if (g_new.empty()) {
+    __imp__sub_828BDEF8(ctx, base);
+    return;
+  }
+  const uint32_t id = ctx.r3.u32, which = ctx.r4.u32;
+  g_stock_only = true;
+  __imp__sub_828BDEF8(ctx, base);
+  g_stock_only = false;
+  if ((ctx.r3.u32 & 0xFF) != 255) return;
+  for (size_t k = 0; k < g_new.size(); ++k) {
+    const NewTitle& t = g_new[k];
+    if (t.tag ? which == 0 : which == 1) continue;
+    if (t.holder[0] != id && !(t.tag && t.holder[1] == id)) continue;
+    ctx.r3.u64 = uint64_t(kFirstNew + k);
+    return;
+  }
 }
 
 // A title's name: (title, kind 0 the name / 1 the short name, for " CHAMPION" after it) -> the string.
