@@ -2437,6 +2437,38 @@ bool BeginFrame(Renderer* r) {
 uint32_t g_write_backs = 0, g_write_back_w = 0, g_write_back_h = 0;  // (native perf line)
 double g_write_back_ms = 0;
 std::mutex g_costs_mutex;  // (LastFrameCosts: the overlay's)
+// Test aid SVR2011_NATIVE_CENSUS=1: draws per render target and per shader pair, by index count (< 96, < 600,
+// < 3000, more), the busiest in the 5 s perf log - which draws a wide shot adds. (The render thread only.)
+struct CensusRow {
+  uint64_t draws = 0, indices = 0, by_size[4] = {};
+};
+const bool g_census_on = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
+std::unordered_map<uint64_t, CensusRow> g_census_targets, g_census_shaders;
+void CensusAdd(std::unordered_map<uint64_t, CensusRow>& m, uint64_t key, uint32_t count) {
+  CensusRow& c = m[key];
+  ++c.draws;
+  c.indices += count;
+  ++c.by_size[count < 96 ? 0 : count < 600 ? 1 : count < 3000 ? 2 : 3];
+}
+void CensusLog(double frames) {
+  for (int pass = 0; pass < 2; ++pass) {
+    auto& m = pass ? g_census_shaders : g_census_targets;
+    std::vector<std::pair<uint64_t, CensusRow>> rows(m.begin(), m.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+    for (size_t i = 0; i < rows.size() && i < (pass ? 14u : 8u); ++i) {
+      const auto& [k, c] = rows[i];
+      const std::string what = pass ? fmt::format("vs {:08X} ps {:08X}", k >> 32, k & 0xFFFFFFFF)
+                                    : fmt::format("target {}x{} format {}{}", k >> 40, (k >> 24) & 0xFFFF,
+                                                  (k >> 8) & 0xFFFF, (k & 1) ? " depth" : "");
+      REXLOG_INFO("native census: {}: {:.1f} draws a frame, {:.0f} indices; <96 {:.1f} / <600 {:.1f} / <3000 {:.1f} / "
+                  "more {:.1f}",
+                  what, c.draws / frames, c.indices / frames, c.by_size[0] / frames, c.by_size[1] / frames,
+                  c.by_size[2] / frames, c.by_size[3] / frames);
+    }
+    m.clear();
+  }
+}
+
 FrameCosts g_costs;
 double g_resident_mb = 0;  // (the textures' host memory at the last 5 s perf log)
 
@@ -2509,6 +2541,7 @@ void UpdateTitle(Renderer* r) {
                 "span {:.2f} ms, draws {:.0f} (drawn {:.0f}), pipeline builds {:.0f} ms",
                 f / psecs, r->perf_draw_ms / f, r->perf_wait_ms / f, r->perf_submit_ms / f, r->perf_span_ms / f,
                 r->perf_draws / f, r->perf_drawn / f, g_pipeline_ms);
+    if (g_census_on) CensusLog(f);
     if (g_draw_times) {
       std::string laps;
       for (int i = 0; i < kDrawLaps; ++i) {
@@ -4391,6 +4424,20 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
   Shader* ps = FindShader(Be32(Device() + guest::kDeviceCurrentPixelShader));
   if (!vs || !ps) {
     ++r->frame_stats.skipped_shader;
+    return;
+  }
+  if (g_census_on) {  // (test aid SVR2011_NATIVE_CENSUS: what a frame's draws are, in the 5 s perf log)
+    const uint64_t depth = (Reg(RB_DEPTHCONTROL) >> 1) & 1;
+    CensusAdd(g_census_targets, uint64_t(targets.color->width) << 40 | uint64_t(targets.color->height) << 24 |
+                                    uint64_t(targets.color->format) << 8 | depth, count);
+    CensusAdd(g_census_shaders, (vs->hash & 0xFFFFFFFF) << 32 | (ps->hash & 0xFFFFFFFF), count);
+  }
+  // Nothing to draw (report 98aeb0: CROWD OFF leaves the arena's people as meshes without triangles, and the game
+  // still draws each one - up to 2,800 a frame in a wide shot, every one through the pipeline, constants and
+  // binding below on a phone's CPU). SVR2011_TEST_EMPTY_DRAWS=1: drawn as before.
+  static const bool empty_old = std::getenv("SVR2011_TEST_EMPTY_DRAWS") != nullptr;
+  if (count == 0 && !up && !empty_old) {
+    ++r->frame_stats.skipped_prim;
     return;
   }
 
