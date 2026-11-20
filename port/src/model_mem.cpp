@@ -609,8 +609,11 @@ uint32_t LoaderCacheFallback(uint32_t size) {
   // report 79be36, a triple threat after a 1v1 with 72 move packs - MOT/RR00 and RR01 (DLC Vol. 2's per-wrestler banks,
   // grown to 23 and 21 MB) had the physical fallback, RR02 (26 MB) found no room, and the cache's loop asked for it
   // for good: the match never loaded. The physical pool after it, if the virtual heap has none)
+  // (and CREATE A MOVE-SET's MVMT/.. motions: packs grew MVMT/SPE1 to 20 MB, each opening took 21 MB of the physical
+  // pool and three stayed held - report 3e2958: the textures after it found no room, then a 4-way's motion buffer)
   const uint32_t want = std::max(size, 2048u);
-  const bool motion = r.name.find("MOT/") != std::string::npos || r.name.find("MOTP/") != std::string::npos;
+  const bool motion = r.name.find("MOT/") != std::string::npos || r.name.find("MOTP/") != std::string::npos ||
+                      r.name.find("MVMT/") != std::string::npos;
   uint32_t p = motion ? FallbackBlock(want, true, 0x1000) : 0;
   if (!p) p = FallbackBlock(want);
   const auto now = std::chrono::steady_clock::now();
