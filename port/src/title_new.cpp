@@ -720,6 +720,25 @@ REX_HOOK_RAW(sub_827540D8) {
     REXLOG_INFO("[svr2011] belt: title {} pose {} -> SOBJ {} (lr {:08X})", title, pose, ctx.r3.u32, uint32_t(ctx.lr));
 }
 
+// An object's id as a person carries it: (title, object id, r5) -> the object id to load. Tries poses 0-2 through four
+// kinds (sub_827542A0 / 827544A8 / 82754530 / 82754750), the last the belt lookup above. Log only (test aid
+// SVR2011_TEST_BELT_LOG=1, each (caller, title, id) once): which of its 6 callers an entrance, a match and a win
+// reach, and with which title - a new title's belt was never asked for (runs of 327382d7 / a3cdf502).
+REX_EXTERN(__imp__sub_82754A18);
+REX_HOOK_RAW(sub_82754A18) {
+  static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+  if (!belt_log) {
+    __imp__sub_82754A18(ctx, base);
+    return;
+  }
+  const uint32_t title = ctx.r3.u32, id = ctx.r4.u32 & 0xFFFF, r5 = ctx.r5.u32 & 0xFF, lr = uint32_t(ctx.lr);
+  __imp__sub_82754A18(ctx, base);
+  static std::set<uint64_t> said;
+  if (said.insert(uint64_t(lr) << 40 | uint64_t(title & 0xFF) << 24 | uint64_t(id) << 8 | r5).second)
+    REXLOG_INFO("[svr2011] belt carry: caller {:08X} title {} id {} r5 {} -> {}", lr, int32_t(title), id, r5,
+                ctx.r3.u32 & 0xFFFF);
+}
+
 // The match's title is set: (select, title, 1).
 REX_HOOK_RAW(sub_82735910) {
   if (!g_new.empty()) REXLOG_INFO("[svr2011] new titles: the match is for title {}", ctx.r4.s32);
