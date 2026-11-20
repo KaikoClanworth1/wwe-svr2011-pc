@@ -158,7 +158,18 @@ REX_EXTERN(__imp__sub_824621F8);
 REX_HOOK_RAW(sub_824621F8) {
   const uint32_t cursor = ctx.r3.u32;
   TestPickInit();
-  if (g_test_pick_next < g_test_pick.size() && Rd32(base, cursor + kListMode) == 0) {
+  const uint32_t pick_mode = Rd32(base, cursor + kListMode);
+  static uint32_t pick_opened = 0;  // (the cursor whose "?" list a pick just opened: its next A takes that pick)
+  if (pick_mode != 0 && cursor == pick_opened) {
+    pick_opened = 0;
+  } else if (g_test_pick_next < g_test_pick.size() && pick_mode >= 1 && pick_mode <= 3 && ManagersOpen(base, cursor)) {
+    // (SVR2011_TEST_PICK: the game left the "?" list open for this player - it holds the next id, the A takes it)
+    g_test_pick_id = g_test_pick[g_test_pick_next++];
+    FillManagers(base, cursor + kLists + kManagerList * kListSize);
+    Wr32(base, cursor + kRow, 0);
+    REXLOG_INFO("[svr2011] character select: test pick {} (player {}, list open, {} left)", g_test_pick_id,
+                Rd32(base, cursor + kPlayer), g_test_pick.size() - g_test_pick_next);
+  } else if (g_test_pick_next < g_test_pick.size() && pick_mode == 0) {
     // (SVR2011_TEST_PICK: this A is on the "?" tile, whose list holds the queue's next id)
     const auto saved = ctx;
     const uint32_t screen = Rd32(base, cursor + kScreen);
@@ -172,6 +183,9 @@ REX_HOOK_RAW(sub_824621F8) {
     ctx = saved;
     if (found) {
       g_test_pick_id = g_test_pick[g_test_pick_next++];
+      // (the lists were filled when the screen set up - with the managers or an earlier pick: fill this one again)
+      FillManagers(base, cursor + kLists + kManagerList * kListSize);
+      pick_opened = cursor;
       REXLOG_INFO("[svr2011] character select: test pick {} (player {}, {} left)", g_test_pick_id,
                   Rd32(base, cursor + kPlayer), g_test_pick.size() - g_test_pick_next);
     } else {
