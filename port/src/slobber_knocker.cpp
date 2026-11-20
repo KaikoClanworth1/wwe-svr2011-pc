@@ -506,6 +506,27 @@ REX_HOOK_RAW(sub_8280CFD0) {
   }
 }
 
+// The AI pair's set-up, sub_827FB798(pair) (from the update above and sub_827F0C20): +0 the character, whose +2224
+// is the one he's set on. It reads +2224 twice and, when it's 0, clears the pair's +4..+20 and leaves; past that it
+// reads it a third time and goes through it. 2.2.6 report 8a93e6 (a 4-person cell match, 11 minutes in, after "a
+// character's opponent was gone" 2000 times): the third read found 0 - guest 0x8AC, lr 827FB7A0 - so +2224 was
+// cleared in between, most likely on another thread. Potential guard: with +2224 0 (or no character) as it starts,
+// the game's own way out here - the pair cleared, nothing run. It shortens the window; it can't close a race.
+REX_EXTERN(__imp__sub_827FB798);
+REX_HOOK_RAW(sub_827FB798) {
+  const uint32_t pair = ctx.r3.u32;
+  const uint32_t c = pair ? Rd32(base + pair) : 0;
+  if (pair && (!c || !Rd32(base + c + 2224))) {
+    for (uint32_t off = 4; off <= 20; off += 4) Wr32(base + pair + off, 0);
+    static std::atomic<int> n{0};
+    if (const int k = ++n; k <= 5 || k % 1000 == 0)
+      REXLOG_INFO("match types: an AI pair's set-up with nobody set on ({:08X}, character {:08X}) - cleared, as the "
+                  "game does ({} times)", pair, c, k);
+    return;
+  }
+  __imp__sub_827FB798(ctx, base);
+}
+
 namespace svr2011 {
 uint32_t AiTargetOf(uint32_t character) {
   std::lock_guard lock(g_targets_mutex);
