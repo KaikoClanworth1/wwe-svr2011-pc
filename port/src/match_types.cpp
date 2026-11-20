@@ -1555,6 +1555,31 @@ void FillRandomSlots(uint8_t* base, uint32_t match, uint32_t count, uint8_t team
 
 }  // namespace
 
+// Which screen sets the live rule back to 00 (report 99ffde: players' Slobber Knocker / Gauntlet Eliminator reached
+// the people build with live rule 00). sub_82760E40 - the only store of rule 0 to the live block's +0 outside the
+// backstage reset - sets rule 0 (25 when the arena is 78) and defaults at +267/+277/+278/+279/+10416; it is reached
+// as a tail call of the virtual method sub_82761110(obj), so lr is that method's caller. Log only: lr, the back chain,
+// r3 and its vtable, the live rule and arena before and after. The first 40 calls, then every 100th.
+REX_EXTERN(__imp__sub_82760E40);
+REX_HOOK_RAW(sub_82760E40) {
+  const uint32_t lr = uint32_t(ctx.lr), obj = ctx.r3.u32, sp = ctx.r1.u32;
+  const uint8_t rule = base[0x82E3DE00], arena = base[0x82E3DE00 + 64];
+  std::string chain;
+  for (uint32_t s = sp, i = 0; i < 4 && s >= 0x70000000u && s < 0x80000000u && svr2011::GuestReadable(s); ++i) {
+    const uint32_t prev = Rd32(base + s);
+    if (prev <= s || prev - s > 0x10000 || !svr2011::GuestReadable(prev - 8)) break;
+    chain += fmt::format(" {:08X}", Rd32(base + prev - 8));
+    s = prev;
+  }
+  const uint32_t vt = obj >= 0x40000000u && svr2011::GuestReadable(obj) ? Rd32(base + obj) : 0;
+  __imp__sub_82760E40(ctx, base);
+  static std::atomic<int> n{0};
+  if (const int k = ++n; k <= 40 || k % 100 == 0)
+    REXLOG_INFO("match types: live settings reset (sub_82760E40, {}): lr {:08X} (back chain{}), r3 {:08X} vtable {:08X} "
+                "- rule {:02X} -> {:02X}, arena {} -> {}", k, lr, chain.empty() ? " -" : chain, obj, vt, rule,
+                base[0x82E3DE00], arena, base[0x82E3DE00 + 64]);
+}
+
 REX_EXTERN(__imp__sub_828BBEF0);
 REX_HOOK_RAW(sub_828BBEF0) {
   if (std::getenv("SVR2011_TEST_PEOPLE")) {  // (test aid: the match's slots 0-5, 64 bytes each)
