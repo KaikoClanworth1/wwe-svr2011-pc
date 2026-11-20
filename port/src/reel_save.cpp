@@ -380,8 +380,11 @@ bool Repair(uint8_t* base, uint32_t d, uint32_t x, uint32_t lo, uint32_t size, u
     if (p != x) return false;
   }
   const auto next_ok = [&](uint32_t q) {
-    return q > x && InRegion(q, lo, size) && Rd32(At(base, q + 4)) == x &&
-           (!Rd32(At(base, q)) || InRegion(Rd32(At(base, q)), lo, size));
+    // (a real block: linked back to x, and its own next linked back to it - a word pair in x's data alone isn't one:
+    // a block's data can hold its own address, 21 Nov test)
+    if (q <= x || !InRegion(q, lo, size) || Rd32(At(base, q + 4)) != x) return false;
+    const uint32_t qn = Rd32(At(base, q));
+    return !qn || (qn > q && InRegion(qn, lo, size) && Rd32(At(base, qn + 4)) == q);
   };
   uint32_t next = old_next;
   if (next && !next_ok(next)) {
