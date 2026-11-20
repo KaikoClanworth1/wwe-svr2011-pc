@@ -3454,12 +3454,41 @@ REX_HOOK_RAW(sub_828B4BD8) {
   __imp__sub_828B4BD8(ctx, base);
 }
 
+// TITLE BELT AT RINGSIDE (suggestion 8fa6bd): in a title match - a person's staked title, the match slot's +36 (the
+// setup's person title, sub_828BA010; 255 none) - the title belt weapon (bgEtc WPON model 15, a stock weapon) lies by
+// the timekeeper's bell (model 3 at -51, -74), picked up as any other. Its model joins the match's weapon load list
+// through the game's own appender (sub_823010F0, as a backstage row's weapons do): one more model (13). Offline only
+// (online both games leave it out). Test aid SVR2011_TEST_BELT_WEAPON=1: every match counts as a title match.
+REXCVAR_DEFINE_BOOL(title_belt_weapon, true, "Gameplay",
+                    "Title matches: a title belt lies by the ringside bell - a weapon to pick up (offline matches)");
+namespace {
+constexpr int kBeltModel = 15;
+bool g_belt_loaded = false;  // (this load's list has the belt)
+bool TitleMatchNow(uint8_t* base) {
+  if (!REXCVAR_GET(title_belt_weapon) || svr2011::P2POnlineMode() || svr2011::P2PMatchLobby().in) return false;
+  static const bool test = std::getenv("SVR2011_TEST_BELT_WEAPON") != nullptr;
+  if (test) return true;
+  const uint32_t match = Rd32(base + 0x82EDEB48);
+  if (!match) return false;
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint8_t* slot = base + match + kSlots + i * kSlotSize;
+    if (Rd32(slot + 8) != 51200 && slot[36] != 255) return true;
+  }
+  return false;
+}
+}  // namespace
+
 // ... and put in place at the start: sub_8227D130(weapons).
 REX_EXTERN(__imp__sub_8227D130);
 REX_HOOK_RAW(sub_8227D130) {
   ApplyWeapons(base);
   AddCrowdWeapons(base);
   __imp__sub_8227D130(ctx, base);
+  if (g_belt_loaded && TitleMatchNow(base)) {  // (the title belt by the bell)
+    const uint32_t made = svr2011::SpawnWeapon(ctx, base, kBeltModel, -40.0f, -77.0f, false);
+    REXLOG_INFO("match types: title match - the title belt (model {}) by the bell: {}", kBeltModel,
+                made ? fmt::format("object {:08X}", made) : std::string("not made"));
+  }
   svr2011::ExtremeWeaponsPlaced(base, g_memory);  // (the stock under the ring: the chosen weapons - weapons_page.h)
   RestoreCrowdWeapons(base);
   RestoreWeapons(base);
@@ -3737,6 +3766,17 @@ REX_HOOK_RAW(sub_82301148) {
       if (*p) ++p;
     }
     REXLOG_INFO("match types: test - the weapon load list has {} entries", Rd32(base + list));
+  }
+  // (a title match: the title belt weapon's model - TitleMatchNow above)
+  g_belt_loaded = false;
+  if (list && TitleMatchNow(base) && int32_t(Rd32(base + list)) < 47) {
+    const auto saved = ctx;
+    ctx.r3.u64 = list;
+    ctx.r4.u64 = uint32_t(kBeltModel);
+    sub_823010F0(ctx, base);
+    ctx = saved;
+    g_belt_loaded = true;
+    REXLOG_INFO("match types: title match - the title belt (model {}) loads", kBeltModel);
   }
   // (for reports: each load's list - a longer one than the game's crashed loads)
   if (list) REXLOG_INFO("match types: the weapon load list has {} models (rule {:02X})", Rd32(base + list), base[0x82E3DE00]);
