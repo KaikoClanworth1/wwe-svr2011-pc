@@ -15,10 +15,12 @@
 //   slots 2-5 are emptied;
 // - entrances are on for the match (live rules +38), the opponent enters
 //   last (sub_828C3AC8's team order) and the controller is held from the
-//   first entrance until 6 s into the opponent's (their theme - another
-//   Play_MUS_ event - or the first entrance's end; at most 4 minutes):
-//   nothing skips the reveal, the opponent's entrance itself can be skipped
-//   (report 2951f6). The "?" goes when the entrances start (at the
+//   opponent's entrance start (their theme - another Play_MUS_ event - or
+//   the first entrance's end) until 6 s into it: nothing skips the reveal,
+//   the opponent's entrance itself can be skipped after it (report 2951f6),
+//   and the player's own entrance before it can be skipped as ever (report
+//   c00163: it was held too - 40 s of the player's own walk). Test aid
+//   SVR2011_TEST_MYSTERY_HOLD_LOG=1 logs the hold's changes. The "?" goes when the entrances start (at the
 //   latest: the match running, the entrances' end, the bell);
 // - the opponent's slot is the CPU's as the select screen's CPU pick has it
 //   (+4 1, the no-pad / CPU flag; slot -4's pad 6): with a second
@@ -102,11 +104,11 @@ int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
-// The opponent's entrance is under way: the controller back (skipping) a few seconds on - once.
+// The opponent's entrance is under way: the controller held (no skipping) until a few seconds on - once.
 void ReleaseHoldSoon(const char* why) {
   int64_t none = 0;
   if (g_hold_until.compare_exchange_strong(none, NowMs() + kHoldAfterReveal))
-    REXLOG_INFO("mystery opponent: {} - entrances can be skipped in {} s", why, kHoldAfterReveal / 1000);
+    REXLOG_INFO("mystery opponent: {} - the opponent's entrance can be skipped in {} s", why, kHoldAfterReveal / 1000);
 }
 
 const uint8_t* Record(uint8_t* base, uint32_t id) {
@@ -334,7 +336,8 @@ void MysteryOpponentEvent(const char* e) {
   g_first_theme = e;
   g_hold_until = 0;
   g_entrances_since = NowMs();
-  REXLOG_INFO("mystery opponent: the entrances start ({:.40}) - revealed; no skipping until the opponent enters", e);
+  REXLOG_INFO("mystery opponent: the entrances start ({:.40}) - revealed; the player's own entrance can be skipped, the "
+              "opponent's not for its first {} s", e, kHoldAfterReveal / 1000);
 }
 
 void MysteryOpponentReveal(const char* why) {
@@ -348,8 +351,15 @@ void MysteryOpponentReveal(const char* why) {
 
 bool MysteryOpponentHoldsInput() {
   const int64_t since = g_entrances_since.load(), until = g_hold_until.load(), now = NowMs();
-  if (!since || !g_on.load()) return false;
-  return until ? now < until : now - since < 4 * 60 * 1000;  // (4 minutes at most)
+  // (held only from the opponent's entrance start - ReleaseHoldSoon - for its first seconds: the player's own
+  // entrance before it skips as ever, report c00163)
+  const bool held = since && g_on.load() && until && now < until;
+  if (static const bool log = std::getenv("SVR2011_TEST_MYSTERY_HOLD_LOG") != nullptr; log) {
+    static bool was = false;
+    if (held != was) REXLOG_INFO("mystery opponent: input {}", held ? "held (the reveal)" : "free");
+    was = held;
+  }
+  return held;
 }
 
 void MysteryOpponentLive(uint8_t* base, uint32_t live) {
