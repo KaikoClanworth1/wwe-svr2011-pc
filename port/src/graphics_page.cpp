@@ -1198,6 +1198,32 @@ void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, con
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
   return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
 }
+// A help line centred on (cx, cy), kept inside `max_w`: smaller text first (down to 80%), then two lines
+// (the long lines ran past the panel's edges).
+void HelpLine(ImDrawList* dl, ImFont* font, float size, float cx, float cy, float max_w, ImU32 colour,
+              const std::string& text) {
+  const float w = TextSize(font, size, text.c_str()).x;
+  if (w <= max_w || w * 0.8f <= max_w) {
+    const float fs = w <= max_w ? size : size * max_w / w;
+    const ImVec2 sz = TextSize(font, fs, text.c_str());
+    Text(dl, font, fs, ImVec2(cx - sz.x * 0.5f, cy - sz.y * 0.5f), colour, text.c_str());
+    return;
+  }
+  // two lines, split at the space nearest the middle
+  size_t cut = std::string::npos;
+  for (size_t i = 0; i < text.size(); ++i)
+    if (text[i] == ' ' && (cut == std::string::npos ||
+                           std::abs(long(i) - long(text.size() / 2)) < std::abs(long(cut) - long(text.size() / 2))))
+      cut = i;
+  const std::string lines[2] = {cut == std::string::npos ? text : text.substr(0, cut),
+                                cut == std::string::npos ? std::string() : text.substr(cut + 1)};
+  float fs = size * 0.85f;
+  for (const std::string& l : lines) fs = std::min(fs, fs * max_w / std::max(1.0f, TextSize(font, fs, l.c_str()).x));
+  for (int k = 0; k < 2; ++k) {
+    const ImVec2 sz = TextSize(font, fs, lines[k].c_str());
+    Text(dl, font, fs, ImVec2(cx - sz.x * 0.5f, cy + (k ? 0.52f : -0.52f) * fs - sz.y * 0.5f), colour, lines[k].c_str());
+  }
+}
 
 // Test aid: SVR2011_TEST_PAGE_KEYS=<file> - each line written there ("G",
 // "Shift+H", "Escape") is pressed on the page's keyboard (as ImGui key
@@ -1427,12 +1453,33 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
     // GRAPHICS: its tabs (LB / RB), the chosen one white on red; CONTROLS and
     // LANGUAGE: their name alone.
     const bool alone = mode_ == kLanguageMode || (mode_ == kControlsMode && kFirstControlTab == kPadTab);
-    const float ps = 18 * s;
+    float ps = 18 * s;
     float x = P(708, 0).x;
     const float cy = P(0, 101).y;
     const bool controls = mode_ == kControlsMode;
-    for (int i = 0; i < (alone ? 1 : controls ? int(kControlTabs) : int(kTabs)); ++i) {
-      const char* name = mode_ == kLanguageMode ? "LANGUAGE" : controls ? (alone ? "CONTROLS" : kControlTabNames[i]) : kTabNames[i];
+    const int tabs = alone ? 1 : controls ? int(kControlTabs) : int(kTabs);
+    const auto tab_name = [&](int i) {
+      return mode_ == kLanguageMode ? "LANGUAGE" : controls ? (alone ? "CONTROLS" : kControlTabNames[i]) : kTabNames[i];
+    };
+    const float hs = 15 * s;
+    const char* hint = alone ? "" : "LB / RB";
+    const ImVec2 hz = TextSize(g_menu_font, hs, hint);
+    // The names stop short of the LB / RB hint: smaller names and gaps when they would not fit (four tabs
+    // ran under it).
+    float gap = 24 * s;
+    {
+      float names = 0;
+      for (int i = 0; i < tabs; ++i) names += TextSize(g_menu_font, ps, tab_name(i)).x;
+      const float room = P(1112, 0).x - hz.x - 20 * s - x;  // (20: the last name's box edge and a gap)
+      const float need = names + gap * (tabs - 1);
+      if (need > room) {
+        gap = std::max(20 * s, gap * room / need);
+        const float k = std::min(1.0f, (room - gap * (tabs - 1)) / names);
+        ps *= k;
+      }
+    }
+    for (int i = 0; i < tabs; ++i) {
+      const char* name = tab_name(i);
       const bool chosen = alone || i == (controls ? control_tab_ : tab_);
       const ImVec2 z = TextSize(g_menu_font, ps, name);
       const ImVec2 a(x - 10 * s, cy - 13 * s), b(x + z.x + 10 * s, cy + 13 * s);
@@ -1442,11 +1489,8 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       }
       Text(dl, g_menu_font, ps, ImVec2(x, cy - z.y * 0.5f),
            chosen ? IM_COL32(255, 255, 255, 255) : IM_COL32(150, 150, 158, 255), name);
-      x += z.x + 24 * s;
+      x += z.x + gap;
     }
-    const float hs = 15 * s;
-    const char* hint = alone ? "" : "LB / RB";
-    const ImVec2 hz = TextSize(g_menu_font, hs, hint);
     Text(dl, g_menu_font, hs, ImVec2(P(1112, 0).x - hz.x, cy - hz.y * 0.5f), IM_COL32(150, 150, 158, 255),
          hint);
   }
@@ -1546,9 +1590,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
             ? "A: change   Y: add a button   X: clear   BACK: none"
             : "A: change   Y: add a key   X: clear   BACK: reset   (keyboard: Enter, Insert, Delete, R, Tab)";
     const float hs = 18 * s;
-    const ImVec2 sz = TextSize(g_menu_font, hs, help);
-    Text(dl, g_menu_font, hs, ImVec2(P(639, 0).x - sz.x * 0.5f, P(0, 508).y - sz.y * 0.5f),
-         IM_COL32(200, 200, 205, 255), help);
+    HelpLine(dl, g_menu_font, hs, P(639, 0).x, P(0, 508).y, 940 * s, IM_COL32(200, 200, 205, 255), help);
     const std::string line = now < notice_until_ ? notice_ : keys_off ? std::string("THE KEYBOARD AND MOUSE ARE OFF IN THE LAUNCHER'S SETTINGS") : std::string();
     if (!line.empty()) {
       const ImVec2 nz = TextSize(g_menu_font, hs, line.c_str());
@@ -1876,9 +1918,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
     if (id == kRenderer && restart_renderer)
       help = "Takes effect the next time the game starts.";
     const float hs = 18 * s;
-    const ImVec2 sz = TextSize(g_menu_font, hs, help.c_str());
-    Text(dl, g_menu_font, hs, ImVec2(P(639, 0).x - sz.x * 0.5f, P(0, 508).y - sz.y * 0.5f),
-         IM_COL32(200, 200, 205, 255), help.c_str());
+    HelpLine(dl, g_menu_font, hs, P(639, 0).x, P(0, 508).y, 940 * s, IM_COL32(200, 200, 205, 255), help);
   }
 
   if (back) Hide();
