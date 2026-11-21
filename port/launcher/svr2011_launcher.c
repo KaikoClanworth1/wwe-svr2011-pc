@@ -4675,23 +4675,23 @@ static void build_ui(void)
         ID_VIBRATION);
     /* Launcher: its own settings (launcher.ini) - the update check (up_setup puts it here). Entrance music is on
        the Music page. */
-    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 374, 560, 46, 0);
-    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 426, 560, 104, 0);
-    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 450, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 446, 200, 200,
+    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 372, 560, 52, 0);
+    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 430, 560, 116, 0);
+    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 458, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 454, 200, 200,
             ID_LANGUAGE);
     for (i = 0; i < N_LANGUAGES; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
     add(TAB_SETTINGS, L"Static", L"Menus and text (commentary stays English). "
                                  L"Also in game: GRAPHICS.",
-        SS_LEFT, X0 + 362, 440, 186, 34, 0);
+        SS_LEFT, X0 + 362, 448, 186, 32, 0);
     add(TAB_SETTINGS, L"Button", L"Everything unlocked (DLC stays)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 476, 226, 22, ID_UNLOCK_ALL);
+        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 484, 226, 22, ID_UNLOCK_ALL);
     /* infinite_finishers (the game's OPTIONS -> CPU -> INFINITE FINISHERS): a finisher doesn't use the meter up */
-    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 476, 128, 22,
+    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 484, 128, 22,
         ID_INFINITE_FIN);
     /* match_camera (the game's GRAPHICS -> MATCH CAMERA; BACK + R3 / F4 in a match) */
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 474, 166, 200,
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 482, 166, 200,
             ID_MATCH_CAMERA);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Normal");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Far");
@@ -4700,8 +4700,8 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Low");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Ramp");
     /* arena_crowd (the game's ADV. GRAPHICS -> CROWD DENSITY): the people in the seats - k_crowds */
-    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 504, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 500, 200, 200,
+    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 516, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 512, 200, 200,
             ID_CROWD);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High (everyone)");
@@ -4709,10 +4709,10 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Quarter (about a quarter)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low (empty seats)");
     add(TAB_SETTINGS, L"Static", L"Fewer people: faster on weak PCs. Applies at the next start.",
-        SS_LEFT, X0 + 362, 498, 186, 30, 0);
-    add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 534, 140, 30, ID_DEFAULTS);
-    add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 534, 108, 30, ID_SAVE);
-    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0, 568, 560, 32, ID_SETTINGS_STATUS);
+        SS_LEFT, X0 + 362, 503, 186, 32, 0);
+    add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 552, 140, 28, ID_DEFAULTS);
+    add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 552, 108, 28, ID_SAVE);
+    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0, 582, 560, 18, ID_SETTINGS_STATUS);
 
     /* Online */
     /* the last online match's connection (online_route_show: the game's log) */
@@ -8775,7 +8775,7 @@ static void up_setup(void)
     add(TAB_PLAY, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, X0 + 290, 550, 156, 36, ID_UP_STATUS);
     add(TAB_PLAY, L"Button", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, X0 + 724 - 16 - 160, 414, 160, 28, ID_UP_BUTTON);
     add(TAB_SETTINGS, L"Button", L"Check for updates when the launcher starts", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 392, 400, 22, ID_UP_AUTO);
+        X0 + 16, 396, 400, 22, ID_UP_AUTO);
     add(TAB_PLAY, PROGRESS_CLASSW, L"", PBS_SMOOTH, X0 + 290, 584, 156, 4, ID_UP_PROGRESS);
     ShowWindow(ctl(ID_UP_PROGRESS), SW_HIDE);
     CheckDlgButton(s_wnd, ID_UP_AUTO,
