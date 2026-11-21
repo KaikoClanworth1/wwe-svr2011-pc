@@ -2143,8 +2143,9 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
     // (the arenas come through the overlay from the start: their copies)
     std::lock_guard lock(g_mutex);
     PrepareOverlay();
-    REXLOG_INFO("[svr2011] crowd: {}", crowd::Level() == 1 ? "medium - arenas with half their crowd"
-                                                           : "off - arenas without their crowd");
+    REXLOG_INFO("[svr2011] crowd: {}", crowd::Level() != 1 ? "off - arenas without their crowd"
+                                       : crowd::Low()      ? "low - arenas with half their crowd, a quarter drawn"
+                                                           : "medium - arenas with half their crowd");
   }
   LoadCustomArenas();
   // Test aid: SVR2011_TEST_ARENA_MOD=<custom arena folder> - it is picked from the start, on its base arena's tile
