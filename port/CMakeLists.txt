@@ -104,6 +104,7 @@ set(SVR2011_SOURCES
     src/stock_looks_page.cpp
     src/universe_mods.cpp
     src/universe_welcome.cpp
+    src/universe_log.cpp
     src/crowd_signs.cpp
     src/media_mods.cpp
     src/vs_styles.cpp

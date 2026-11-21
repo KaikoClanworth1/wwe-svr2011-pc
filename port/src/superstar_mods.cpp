@@ -38,6 +38,7 @@
 #include "superstar_threads.h"
 #include "stock_looks.h"
 #include "story_mods.h"
+#include "universe_log.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "move_packs.h"
@@ -4478,6 +4479,7 @@ void CheckModProfiles(uint8_t* base) {
   MarksTick(base);  // (and which mod each slot's saved profile is: mod_profiles.txt)
   svr2011::StoryModsTick();  // (Story Designer's stories that name a mod: story_mods.cpp)
   UniverseTeamsTick(base);  // (Universe's teams and stables made / changed / dissolved: logged)
+  UniverseLogTick(base);  // (test aid SVR2011_TEST_UNIVERSE_LOG: what Universe changes in the save image)
   svr2011::NewTitlesTick(base);  // (the title list's pages: title_new.cpp)
   UniverseWelcomeTick(base);  // (the Universe welcome accepted: kept as seen in the save file at once)
   std::lock_guard lock(g_slots_mutex);
