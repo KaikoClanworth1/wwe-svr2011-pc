@@ -139,8 +139,9 @@ enum Row {
 constexpr int kFrameRates[] = {30, 60};
 
 // ADV. GRAPHICS -> CROWD DENSITY.
-constexpr const char* kLevelNames[] = {"LOW", "MED", "HIGH"};
-constexpr const char* kCrowdValues[] = {"off", "medium", "on"};
+constexpr const char* kLevelNames[] = {"LOW", "QUARTER", "MED", "HIGH"};
+constexpr const char* kCrowdValues[] = {"off", "quarter", "medium", "on"};
+constexpr int kCrowdLevels = 4;
 
 // ADV. GRAPHICS -> PRESET: sets these rows, all in one go. The page shows the one that matches them, else CUSTOM.
 // Which device: only the presets that fit it are offered.
@@ -148,7 +149,7 @@ enum PresetDevice { kPresetAndroid, kPresetSwitch, kPresetDeck, kPresetPc };
 struct Preset {
   const char* name;
   PresetDevice device;
-  int crowd;           // (0 LOW, 1 MED, 2 HIGH)
+  int crowd;           // (0 LOW, 1 QUARTER, 2 MED, 3 HIGH)
   int shadows;        // (SHADOW QUALITY: 0 OFF, 1 LOW, 2 MED, 3 HIGH)
   bool effects;        // (EFFECT DETAIL HIGH)
   int textures;        // (kTextureQualities)
@@ -159,12 +160,12 @@ struct Preset {
 constexpr int kScale360 = 1, kScale720 = 3, kScale1080 = 5, kScale1440 = 6;
 constexpr Preset kPresets[] = {
     {"MALI", kPresetAndroid, 0, 0, false, 2, kScale360, 1, 0},
-    {"SNAPDRAGON", kPresetAndroid, 2, 3, false, 0, kScale720, 1, 1},
-    {"SWITCH", kPresetSwitch, 2, 3, false, 2, kScale720, 1, 0},
-    {"STEAM DECK", kPresetDeck, 2, 3, false, 0, kScale720, 1, 1},
-    {"LOW END PC", kPresetPc, 1, 3, false, 1, kScale720, 1, 1},
-    {"MEDIUM END PC", kPresetPc, 2, 3, false, 0, kScale1080, 1, 1},
-    {"HIGH END PC", kPresetPc, 2, 3, true, 0, kScale1440, 2, 1},
+    {"SNAPDRAGON", kPresetAndroid, 3, 3, false, 0, kScale720, 1, 1},
+    {"SWITCH", kPresetSwitch, 3, 3, false, 2, kScale720, 1, 0},
+    {"STEAM DECK", kPresetDeck, 3, 3, false, 0, kScale720, 1, 1},
+    {"LOW END PC", kPresetPc, 2, 3, false, 1, kScale720, 1, 1},
+    {"MEDIUM END PC", kPresetPc, 3, 3, false, 0, kScale1080, 1, 1},
+    {"HIGH END PC", kPresetPc, 3, 3, true, 0, kScale1440, 2, 1},
 };
 bool PresetFits(const Preset& p) {
 #if defined(__SWITCH__)
@@ -527,7 +528,7 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   bool caw_no_limits_ = true;  // CAW LIMITS: OFF (the port's) / STOCK (caw_limits.cpp)
   int fast_start_ = 0;  // FAST START (fast_start.h): bit 0 skip_intros, bit 1 skip_training
   bool prepare_ = true;  // the known pipelines built ahead in the menus
-  int crowd_ = 2, crowd_at_start_ = 2;  // arena_crowd: 0 LOW, 1 MED, 2 HIGH (read when the game starts)
+  int crowd_ = 3, crowd_at_start_ = 3;  // arena_crowd: 0 LOW, 1 QUARTER, 2 MED, 3 HIGH (read when the game starts)
   int shadows_ = 3;  // SHADOW QUALITY: 0 OFF (native_shadows false), 1-3 LOW / MED / HIGH (native_shadow_size)
   const Preset* CurrentPreset() const;
   void ApplyPreset(const Preset& p);
@@ -668,11 +669,15 @@ void GraphicsPage::Load() {
   prepare_ = rex::cvar::Query<bool>("native_prepare_pipelines");
   {
     const std::string c = rex::cvar::Query<std::string>("arena_crowd");
-    crowd_ = c == "on"       ? 2
-             : c == "medium" ? 1
-             : c == "off"    ? 0
-                             : svr2011::crowd::Level();  // (auto: what this run chose at the start)
-    static const bool at_start = crowd_;
+    const int level = svr2011::crowd::Level();  // (auto: what this run chose at the start)
+    crowd_ = c == "on"        ? 3
+             : c == "medium"  ? 2
+             : c == "quarter" ? 1
+             : c == "off"     ? 0
+             : level == 2     ? 3
+             : level == 1     ? (svr2011::crowd::Quarter() ? 1 : 2)
+                              : 0;
+    static const int at_start = crowd_;
     crowd_at_start_ = at_start;
   }
   {
@@ -743,9 +748,11 @@ void GraphicsPage::Change(int row, int dir) {
       break;
     }
     case kCrowd:  // (the arenas' crowd-less copies are chosen when the game starts: crowd_off.h)
-      crowd_ = (crowd_ + dir + 3) % 3;
+      crowd_ = (crowd_ + dir + kCrowdLevels) % kCrowdLevels;
       rex::cvar::SetFlagByName("arena_crowd", kCrowdValues[crowd_]);
       SaveSetting("arena_crowd", std::string("\"") + kCrowdValues[crowd_] + "\"");
+      REXLOG_INFO("[svr2011] graphics: CROWD DENSITY {} (arena_crowd {}; {})", kLevelNames[crowd_], kCrowdValues[crowd_],
+                  crowd_ == crowd_at_start_ ? "as this start" : "at the next start");
       break;
     case kPreset: {
       const int n = int(std::size(kPresets));
@@ -1829,7 +1836,8 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
         return "The game's picture size. AUTO fills the screen; lower is faster (360P / 480P: softer, for weak "
                "devices; 1080P: sharp on a 1080p screen, lighter than AUTO's 1440P). ANTI-ALIASING draws it bigger.";
       case kCrowd:
-        return crowd_ == crowd_at_start_ ? "The people in the seats. LOW: empty seats. MED: about half. HIGH: everyone."
+        return crowd_ == crowd_at_start_ ? "The people in the seats. LOW: empty seats. QUARTER: about a quarter - faster on weak phones. "
+                                           "MED: about half. HIGH: everyone."
                                          : "Takes effect the next time the game starts.";
       case kShadows:
         return "The real-time shadows, on the wrestlers and around them. LOW / MED: a smaller shadow map, softer and "

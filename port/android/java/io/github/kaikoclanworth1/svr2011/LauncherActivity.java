@@ -749,6 +749,10 @@ public class LauncherActivity extends Activity {
         choice(quality, "Textures", "Lower: big textures at half / a quarter size - less memory, faster loading",
             "native_texture_quality", new String[] {"High", "Medium", "Low"},
             new String[] {"high", "medium", "low"}, true, "high");
+        // (the game's ADV. GRAPHICS -> CROWD DENSITY: arena_crowd - auto: off in Mali mode, else everyone; read at the start)
+        choice(quality, "Crowd", "The people in the seats. Fewer: faster on slow phones (Quarter, Low). At the next start",
+            "arena_crowd", new String[] {"Automatic", "High (everyone)", "Medium (about half)", "Quarter (about a quarter)",
+            "Low (empty seats)"}, new String[] {"auto", "on", "medium", "quarter", "off"}, true, "auto");
         toggle(quality, "Shadows & effects: high", "At the render resolution (off: the console's, faster)",
             "native_scale_effects", false);
         toggle(quality, "Entrances at 60 fps", "Off: 30 fps as on the Xbox 360 (half the work)", "unlock_30fps", true);
@@ -831,6 +835,7 @@ public class LauncherActivity extends Activity {
             settings_.setBool("per_mod_saves", false);
             settings_.setBool("big_roster", false);
             settings_.setString("native_texture_quality", "high");
+            settings_.setString("arena_crowd", "auto");
             saved("Defaults");
             refresh();
         });
