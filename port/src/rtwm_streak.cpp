@@ -156,13 +156,30 @@ void RtwmStreakPeople(uint8_t* base, uint32_t match) {
 // walk for hidden tests, on the scripted pad's left stick: from the walk's start on, it steers for each place in turn.
 // The walk's camera turns as he goes, so the stick's angle is learnt from where the last push took him; when he stops
 // against something it pushes aside for a moment. The game moves him, collision and all: only the stick is given.
-static void RouteStick(uint8_t* base, uint32_t fighter, const char* route) {
+// Walks after the first: their routes after a '|' ("w1 places|w2 places"), each started when the player stands at the
+// walk's start again (the next walk's first frames).
+static void RouteStick(uint8_t* base, uint32_t fighter, const char* routes) {
   static const uint32_t delay = [] { const char* v = std::getenv("SVR2011_TEST_RTWM_ROUTE_DELAY"); return v ? uint32_t(std::atoi(v)) : 6000u; }();
-  static uint32_t armed = 0, leg = 0, tick = 0, stuck = 0, aside = 0;
+  static uint32_t armed = 0, leg = 0, tick = 0, stuck = 0, aside = 0, walk = 0;
   static float turn = 0, last_x = 0, last_z = 0, angle = 0;
   static bool done = false;
-  if (done) return;
   const float x = RdF(base + fighter + 288), z = RdF(base + fighter + 296);
+  static const std::vector<std::string> walks = [&] {
+    std::vector<std::string> v;
+    for (const char* p = routes;; ++p) {
+      const char* e = std::strchr(p, '|');
+      v.emplace_back(p, e ? size_t(e - p) : std::strlen(p));
+      if (!e) break;
+      p = e;
+    }
+    return v;
+  }();
+  if (done) {
+    if (walk + 1 >= walks.size() || std::fabs(x - 86.7f) >= 3 || std::fabs(z + 440.1f) >= 3) return;
+    ++walk, done = false, armed = 0, leg = 0, tick = 0, stuck = 0, aside = 0, turn = 0, angle = 0;
+    REXLOG_INFO("[svr2011] rtwm: test - walk {}'s route", walk + 1);
+  }
+  const char* route = walks[walk].c_str();
   if (!armed) {
     if (std::fabs(x - 86.7f) < 3 && std::fabs(z + 440.1f) < 3) armed = 1, last_x = x, last_z = z;
     return;
@@ -217,8 +234,8 @@ void RtwmBeforeFrame(uint8_t* base) {
     std::string s;
     for (uint32_t i = 0; i < 8; ++i)
       if (const uint32_t c = Rd32(base + kChars + i * 4))
-        s += fmt::format(" [{} {:08X} {:.1f} {:.1f} {:.1f} pick {}]", i, c, RdF(base + c + 288), RdF(base + c + 292), RdF(base + c + 296),
-                         Rd32(base + c + 80));
+        s += fmt::format(" [{} {:08X} {:.1f} {:.1f} {:.1f} pick {} port {}]", i, c, RdF(base + c + 288), RdF(base + c + 292),
+                         RdF(base + c + 296), Rd32(base + c + 80), Rd32(base + c + 1152));
     REXLOG_INFO("[svr2011] rtwm: characters {}:{}", Rd32(base + kCharCount), s);
   }
   if (route) RouteStick(base, f, route);
@@ -431,34 +448,50 @@ REX_HOOK_RAW(sub_82195BA0) {
 }
 
 // A backstage brawl from a walk (report 937351, 21 Nov: the mod played by the CPU): sub_8252E4A8 builds the brawl's
-// people from the walk's picks (sub_8236A630) and gives the pad only to the person whose id (sub_828B7028: pick / 100)
-// is the story's player - the CAW's; the others get -1, the CPU (sub_828BB290's r6). The walk's person holds the mod's
-// pick (23002), so the player was nobody: the mod was built as a CPU, and the player's follow-up (sub_828B5AC0, after
-// sub_828BC5E8) was skipped too. So while it runs, the mod's pick reads as the CAW's id: the brawl is built as in a CAW
-// story, and RtwmStreakPeople (sub_828BC5E8's hook) swaps that CAW to the mod as in every story match.
+// people from the walk's picks (sub_8236A630) and gives the pad (its r26) only to the person whose id
+// (sub_828B7028: pick / 100) is the story's player - the CAW's (its r27); the others get -1, the CPU (sub_828BB290's
+// r6). The walk's person holds the mod's pick (23002), so the player was nobody: the mod was built as a CPU, and the
+// player's follow-up after sub_828BC5E8 (sub_828B5AC0, found by the same id test) was skipped too. So in the builder
+// the mod's person gets the player's pad (RtwmBrawlPad, from match_types.cpp's sub_828BB290 hook - his id stays the
+// mod's: with the CAW's the brawl copied the CAW's record, DEFAULT and all), and the follow-up's test finds him.
 namespace {
 bool g_brawl_build = false;
+bool BrawlOld() {
+  static const bool old = std::getenv("SVR2011_TEST_RTWM_BRAWL_OLD") != nullptr;  // (test: the brawl as before - a CPU)
+  return old;
 }
+}  // namespace
+namespace svr2011 {
+void RtwmBrawlPad(PPCContext& ctx) {
+  constexpr uint32_t kBuilderCall = 0x8252E584;  // (sub_8252E4A8's call of sub_828BB290)
+  if (!g_brawl_build || BrawlOld() || ctx.lr != kBuilderCall || ctx.r5.u32 != g_swap_id || ctx.r6.s32 != -1) return;
+  ctx.r6.u64 = ctx.r26.u64;  // (the builder's player pad, as the CAW would get)
+  REXLOG_INFO("[svr2011] rtwm streak: the brawl's person {} (the mod {}) gets the player's pad {}", ctx.r4.u32, g_swap_id,
+              ctx.r6.s32);
+}
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_8252E4A8);
 REX_HOOK_RAW(sub_8252E4A8) {
   g_brawl_build = g_swap_id && svr2011::InRoadToWrestleMania();
-  if (g_brawl_build) REXLOG_INFO("[svr2011] rtwm streak: a brawl from the walk - the mod's pick is the CAW {} for its people", g_swap_caw);
+  if (g_brawl_build) REXLOG_INFO("[svr2011] rtwm streak: a brawl from the walk - the mod {} is the story's player", g_swap_id);
   __imp__sub_8252E4A8(ctx, base);
   if (!g_brawl_build) return;
   g_brawl_build = false;
-  // (the people as built: pick, slot -8 (1: a CPU) and slot -4's low bits (the pad) - the match screen 0x82EDEB48)
+  // (the people as built: pick, slot -8 and slot -4's low bits (the pad) - the match screen 0x82EDEB48)
   if (const uint32_t m = Rd32(base + 0x82EDEB48)) {
     std::string s;
     for (uint32_t i = 0; i < 6; ++i) {
       const uint8_t* slot = base + m + 432 + i * 2116;
-      if (Rd32(slot + 8) != 51200) s += fmt::format(" [{} pick {} cpu {} pad {}]", i, Rd32(slot + 8), slot[-8], slot[-4] & 7);
+      if (Rd32(slot + 8) != 51200) s += fmt::format(" [{} pick {} -8 {} pad {}]", i, Rd32(slot + 8), slot[-8], slot[-4] & 7);
     }
     REXLOG_INFO("[svr2011] rtwm streak: the brawl's people:{}", s);
   }
 }
+// (the follow-up's id test, after sub_828BC5E8: the mod's id reads as the CAW's there only)
 REX_EXTERN(__imp__sub_828B7028);
 REX_HOOK_RAW(sub_828B7028) {
+  constexpr uint32_t kFollowUpTest = 0x8252E5D4;
+  const uint32_t lr = uint32_t(ctx.lr);
   __imp__sub_828B7028(ctx, base);
-  static const bool old = std::getenv("SVR2011_TEST_RTWM_BRAWL_OLD") != nullptr;  // (test: the brawl as before - a CPU)
-  if (g_brawl_build && !old && ctx.r3.u32 == g_swap_id) ctx.r3.u64 = g_swap_caw;
+  if (g_brawl_build && !BrawlOld() && lr == kFollowUpTest && ctx.r3.u32 == g_swap_id) ctx.r3.u64 = g_swap_caw;
 }

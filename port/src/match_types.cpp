@@ -1679,8 +1679,12 @@ REX_HOOK_RAW(sub_828BD278) {
   __imp__sub_828BD278(ctx, base);
 }
 
+namespace svr2011 {
+void RtwmBrawlPad(PPCContext& ctx);  // (rtwm_streak.cpp: a walk's brawl - the Streak's mod gets the player's pad)
+}
 REX_EXTERN(__imp__sub_828BB290);
 REX_HOOK_RAW(sub_828BB290) {
+  svr2011::RtwmBrawlPad(ctx);
   const uint32_t match = ctx.r3.u32;
   __imp__sub_828BB290(ctx, base);
   if (g_ge && g_online_to == kGauntlet && match) {
