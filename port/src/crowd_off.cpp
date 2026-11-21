@@ -1,5 +1,7 @@
 #include "crowd_off.h"
 
+#include "arena_mods.h"
+
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -251,6 +253,13 @@ REX_HOOK_RAW(sub_821809F8) {
   static const bool census = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
   const int level = svr2011::crowd::Level();
   if (!old && level == 0) return;
+  // A custom arena with every crowd stand off (its crowd parts): the far crowd isn't made either (report f3dd4f -
+  // the game's own seats, the same in every arena, floated where a port has no stock bowl under them).
+  const bool all_off = !old && svr2011::ArenaCrowdAllOff();
+  static bool was_off = false;  // (logged once each time it starts)
+  if (all_off != was_off && (was_off = all_off))
+    REXLOG_INFO("[svr2011] crowd: skipped - all stands off (the custom arena's crowd parts)");
+  if (all_off) return;
   const uint32_t section = ctx.r4.u32;
   if (level == 1 && section < 20) {
     const uint32_t stage = G32(base, 0x82DE9CE0u);
