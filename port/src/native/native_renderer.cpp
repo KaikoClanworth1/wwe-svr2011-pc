@@ -59,6 +59,11 @@
 #endif
 
 namespace svr2011 { bool GuestReadable(uint32_t address); }  // (frame_rate.cpp)
+namespace svr2011 { std::string DrawMakerChain(); }  // (frame_rate.cpp: test aid, the census)
+namespace svr2011 {  // (frame_rate.cpp: LIGHT BEAMS off - what the running command's draw is; objects left out)
+void BeamDrawSeen(bool beam, bool in_match);
+uint32_t BeamObjectsCutTake();
+}
 
 #include <rex/cvar.h>
 #include <rex/external_frame.h>
@@ -2446,6 +2451,8 @@ struct CensusRow {
 };
 const bool g_census_on = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
 std::unordered_map<uint64_t, CensusRow> g_census_targets, g_census_shaders;
+// (report 207688: the match scene's 3D draws by blend and depth test - which the LIGHT BEAMS skip catches)
+std::unordered_map<uint64_t, CensusRow> g_census_blends;
 std::unordered_map<std::string, uint64_t> g_census_chains;
 // The guest call chain: lr, then the saved LRs up the back chain (each word only from a readable page: a stack's top
 // can be the end of its mapping - model_mem.cpp's walk).
@@ -2484,11 +2491,19 @@ void CensusLog(double frames) {
     }
     m.clear();
   }
+  {
+    std::vector<std::pair<uint64_t, CensusRow>> rows(g_census_blends.begin(), g_census_blends.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+    for (size_t i = 0; i < rows.size() && i < 10; ++i)
+      REXLOG_INFO("native census: match 3D blend {:08X}{}: {:.1f} draws a frame, {:.0f} indices", rows[i].first >> 1,
+                  (rows[i].first & 1) ? " depth" : "", rows[i].second.draws / frames, rows[i].second.indices / frames);
+    g_census_blends.clear();
+  }
   // (the crowd's shaders: who calls DrawIndexedVertices - the guest call chain, lr then the back chain's saved LRs)
   std::vector<std::pair<std::string, uint64_t>> chains(g_census_chains.begin(), g_census_chains.end());
   std::sort(chains.begin(), chains.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-  for (size_t i = 0; i < chains.size() && i < 6; ++i)
-    REXLOG_INFO("native census: crowd shader draw from {}: {:.1f} a frame", chains[i].first, chains[i].second / frames);
+  for (size_t i = 0; i < chains.size() && i < 14; ++i)
+    REXLOG_INFO("native census: crowd / beam shader draw from {}: {:.1f} a frame", chains[i].first, chains[i].second / frames);
   g_census_chains.clear();
 }
 
@@ -2564,6 +2579,8 @@ void UpdateTitle(Renderer* r) {
                 "span {:.2f} ms, draws {:.0f} (drawn {:.0f}), pipeline builds {:.0f} ms",
                 f / psecs, r->perf_draw_ms / f, r->perf_wait_ms / f, r->perf_submit_ms / f, r->perf_span_ms / f,
                 r->perf_draws / f, r->perf_drawn / f, g_pipeline_ms);
+    if (!g_light_beams && g_match_scene.load())
+      REXLOG_INFO("native perf: light beams off: {:.1f} beam objects a frame not made", svr2011::BeamObjectsCutTake() / f);
     if (g_census_on) CensusLog(f);
     if (g_draw_times) {
       std::string laps;
@@ -4411,6 +4428,11 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
   DrawLaps laps;
   ApplyPendingConstants();
   ++r->frame_stats.draws;
+  // LIGHT BEAMS off: each draw's kind for the beam objects' learning (frame_rate.cpp) - a beam: the match's additive,
+  // depth-tested light draw left out below; anything else (2D, shadows, opaque) keeps its object.
+  if (!g_light_beams)
+    svr2011::BeamDrawSeen(!g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 && ((Reg(RB_DEPTHCONTROL) >> 1) & 1),
+                          g_match_scene.load());
   if (r->hidden_frame) return;  // (a frame not shown: SetHalfFrames)
   if (g_stop_at_resolve && g_resolved_this_frame) return;
   const Targets targets = CurrentTargets(r);
@@ -4437,6 +4459,8 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     ++r->frame_stats.skipped_target;
     return;
   }
+  if (g_census_on && g_match_scene.load() && !g_frame_2d)
+    CensusAdd(g_census_blends, uint64_t(Reg(RB_BLENDCONTROL0)) << 1 | ((Reg(RB_DEPTHCONTROL) >> 1) & 1), count);
   // native_light_beams off: the match's additive, depth-tested light draws (the arena's beams and flares).
   if (!g_light_beams && g_match_scene.load() && !g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 &&
       ((Reg(RB_DEPTHCONTROL) >> 1) & 1)) {
@@ -5183,6 +5207,11 @@ std::string FailureReason() {
 bool NativeActive() { return g_main && !g_failed && !g_suspended; }
 
 void SetMatchScene(bool in_match) { g_match_scene = in_match; }
+// (test aid SVR2011_TEST_BEAM_DRAWS=1: the old way - every beam object made, only its draws left out)
+bool LightBeamsCut() {
+  static const bool old = std::getenv("SVR2011_TEST_BEAM_DRAWS") != nullptr;
+  return !old && !g_light_beams && g_match_scene.load(std::memory_order_relaxed);
+}
 
 void RequestFrameCapture(bool previous) {
   {
@@ -6014,6 +6043,9 @@ void OnDrawIndexed(const PPCContext& ctx) {
       std::string s = fmt::format("{:08X} {}", h, ctx.r7.u32 ? "drawn" : "empty");
       ++g_census_chains[s + CensusChain(ctx, 9)];
     }
+    // (report 207688: the LIGHT BEAMS class - additive, depth tested, in a match - and who draws it)
+    if (g_match_scene.load() && !g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 && ((Reg(RB_DEPTHCONTROL) >> 1) & 1))
+      ++g_census_chains[fmt::format("beam vs {:08X} made by", h) + svr2011::DrawMakerChain()];
   }
   Draw(r, ctx.r4.u32, static_cast<int32_t>(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, true);
 }

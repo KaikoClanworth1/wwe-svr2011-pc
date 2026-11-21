@@ -53,6 +53,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1505,9 +1506,108 @@ namespace {
 uint32_t g_queue = 0;  // (the queue: its buffers and size read by sub_826DFFA0's hook)
 std::atomic<uint32_t> g_queue_peak{0};  // (the fullest thread part since RenderQueuePeakTake, %)
 }  // namespace
+// Test aid (report 207688, SVR2011_NATIVE_CENSUS): which logic-thread code made a draw command - the queue's allocator (sub_826DFFA0) noted with its
+// caller chain by the command's address, read back on the render thread
+// while that command runs (DrawMakerChain: the native census's beam draws).
+namespace {
+const bool g_maker_census = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
+std::mutex g_maker_mutex;
+std::unordered_map<uint32_t, std::string> g_makers;
+void NoteMaker(uint8_t* base, uint32_t cmd, uint32_t lr, uint32_t sp) {
+  std::string s = fmt::format(" {:08X}", lr);
+  const uint32_t top = sp + 0x40000;
+  for (int k = 0; k < 9 && sp >= 0x70000000 && sp < 0x80000000 && svr2011::GuestReadable(sp); ++k) {
+    const uint32_t back = Rd32(base + sp);
+    if (back <= sp || back >= top || !svr2011::GuestReadable(back - 8)) break;
+    s += fmt::format(" < {:08X}", Rd32(base + back - 8));
+    sp = back;
+  }
+  std::lock_guard lock(g_maker_mutex);
+  if (g_makers.size() > 200000) g_makers.clear();
+  g_makers[cmd] = std::move(s);
+}
+}  // namespace
+// LIGHT BEAMS off (report 207688): the beams weren't faster - only their draws were left out on the render thread
+// (native_renderer.cpp: additive, depth-tested draws in a match), and the game still made all their commands (state,
+// constants, the draw) on its logic thread and ran them on its render thread, ~190 a frame in an entrance. The beams
+// are arena objects of their own: each drawn through its vtable[27] (+108), sub_826FDBD0(object), from the stage's
+// draw (sub_82186500) - sub_826F75C8 makes the object's commands. Which objects are beams is learned: while LIGHT
+// BEAMS is off, a command made inside sub_826FDBD0 is noted with its object (by the command's address, sub_826DFFA0's
+// hook), and the render thread tells what each draw is as it runs (BeamDrawSeen). An object seen with beam draws
+// only (3 or more, nothing else) isn't drawn again: sub_826FDBD0 returns 0, as when it has nothing to draw. Learned
+// again every 10 s and at each match. (An object with any other draw - a shadow, an opaque part - is kept.)
+namespace {
+struct CmdObj {
+  std::atomic<uint32_t> cmd{0}, obj{0};
+};
+constexpr uint32_t kCmdSlots = 1u << 16, kBeamSlots = 1u << 14;
+CmdObj g_cmd_obj[kCmdSlots];               // (the made commands' objects; written by the logic thread)
+std::atomic<uint32_t> g_beam_obj[kBeamSlots];  // (the beam-only objects; written by the render thread)
+thread_local uint32_t g_obj_now = 0;       // (the object sub_826FDBD0 is drawing, on this thread)
+std::atomic<uint32_t> g_run_cmd{0};        // (the command the render thread runs: sub_826E02A8's hook)
+std::atomic<uint32_t> g_beams_cut{0};      // (objects left out since the last perf line - the census)
+uint32_t CmdSlot(uint32_t cmd) { return (cmd >> 4) & (kCmdSlots - 1); }
+uint32_t BeamSlot(uint32_t obj) { return ((obj >> 4) ^ (obj >> 18)) & (kBeamSlots - 1); }
+}  // namespace
+
+namespace svr2011 {
+void BeamDrawSeen(bool beam, bool in_match) {
+  struct Seen {
+    uint32_t beam = 0, other = 0;
+  };
+  static std::unordered_map<uint32_t, Seen> seen;  // (the render thread's)
+  static bool was_match = false;
+  static uint32_t calls = 0;
+  static auto learned_at = std::chrono::steady_clock::now();
+  bool fresh = in_match != was_match;
+  was_match = in_match;
+  if (!fresh && (++calls & 4095) == 0 && std::chrono::steady_clock::now() - learned_at > std::chrono::seconds(10))
+    fresh = true;
+  if (fresh) {
+    seen.clear();
+    for (auto& b : g_beam_obj) b.store(0, std::memory_order_relaxed);
+    learned_at = std::chrono::steady_clock::now();
+  }
+  if (!in_match) return;
+  const uint32_t cmd = g_run_cmd.load(std::memory_order_relaxed);
+  const CmdObj& e = g_cmd_obj[CmdSlot(cmd)];
+  const uint32_t obj = e.obj.load(std::memory_order_acquire);
+  if (!cmd || !obj || e.cmd.load(std::memory_order_acquire) != cmd) return;
+  Seen& n = seen[obj];
+  ++(beam ? n.beam : n.other);
+  std::atomic<uint32_t>& slot = g_beam_obj[BeamSlot(obj)];
+  if (n.other) {
+    uint32_t was = obj;
+    slot.compare_exchange_strong(was, 0);
+  } else if (n.beam >= 3 && slot.load(std::memory_order_relaxed) == 0) {
+    slot.store(obj, std::memory_order_release);
+  }
+}
+uint32_t BeamObjectsCutTake() { return g_beams_cut.exchange(0); }
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_826FDBD0);
+REX_HOOK_RAW(sub_826FDBD0) {
+  const uint32_t obj = ctx.r3.u32;
+  if (!svr2011::native::LightBeamsCut()) {
+    __imp__sub_826FDBD0(ctx, base);
+    return;
+  }
+  if (obj && g_beam_obj[BeamSlot(obj)].load(std::memory_order_acquire) == obj) {
+    g_beams_cut.fetch_add(1, std::memory_order_relaxed);
+    ctx.r3.u64 = 0;  // (as when it has nothing to draw)
+    return;
+  }
+  const uint32_t was = g_obj_now;
+  g_obj_now = obj;
+  __imp__sub_826FDBD0(ctx, base);
+  g_obj_now = was;
+}
+
 REX_EXTERN(__imp__sub_826DFFA0);
 REX_HOOK_RAW(sub_826DFFA0) {
   const uint32_t queue = ctx.r3.u32, desc = ctx.r4.u32;
+  const uint32_t maker_lr = uint32_t(ctx.lr), maker_sp = ctx.r1.u32;
   __imp__sub_826DFFA0(ctx, base);
   if (!ctx.r3.u32) {  // (a thread's part of the buffer full: the caller writes to the 0 - logged)
     static std::atomic<uint32_t> full{0};
@@ -1528,6 +1628,17 @@ REX_HOOK_RAW(sub_826DFFA0) {
       static std::atomic<uint32_t> step{0};  // (a new 10% step of the run: logged)
       if (uint32_t was = step.load(); pct / 10 > was && step.compare_exchange_strong(was, pct / 10))
         REXLOG_INFO("frame rate: render command queue {}% full in a match ({} of {} units)", pct, used, cap);
+    }
+  }
+  if (g_maker_census && ctx.r3.u32) NoteMaker(base, ctx.r3.u32, maker_lr, maker_sp);
+  if (const uint32_t cmd = ctx.r3.u32; cmd && svr2011::native::LightBeamsCut()) {  // (LIGHT BEAMS off: the object it's for)
+    CmdObj& e = g_cmd_obj[CmdSlot(cmd)];
+    if (g_obj_now) {
+      e.cmd.store(0, std::memory_order_relaxed);
+      e.obj.store(g_obj_now, std::memory_order_release);
+      e.cmd.store(cmd, std::memory_order_release);
+    } else if (e.cmd.load(std::memory_order_relaxed) == cmd) {
+      e.cmd.store(0, std::memory_order_relaxed);
     }
   }
   if (ctx.r3.u32 && std::this_thread::get_id() == g_logic_thread.load() && g_frame_commands.size() < 100000)
@@ -1568,9 +1679,30 @@ bool GuestObjectAddress(uint32_t a) {
 }
 }  // namespace
 
+namespace svr2011 {
+std::string DrawMakerChain() {
+  std::lock_guard lock(g_maker_mutex);
+  const auto it = g_makers.find(g_run_cmd.load());
+  if (it != g_makers.end()) return it->second;
+  // (not a type 15 from sub_826DE248: the running command's type, and for a type 24 its object's vtable[6])
+  uint8_t* const base = g_base;
+  const uint32_t cmd = g_run_cmd.load();
+  if (!cmd) return " (no command)";
+  const uint32_t type = Rd32(base + cmd);
+  std::string s = fmt::format(" (type {} command", type);
+  if (type == 24) {
+    const uint32_t obj = Rd32(base + cmd + 20);
+    const uint32_t vt = obj && GuestObjectAddress(obj) ? Rd32(base + obj) : 0;
+    s += fmt::format(", object vtable {:08X} [6] {:08X}", vt, vt >= 0x82000000u && vt < 0x83000000u ? Rd32(base + vt + 24) : 0);
+  }
+  return s + ")";
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_826E02A8);
 REX_HOOK_RAW(sub_826E02A8) {
   const uint32_t cmd = ctx.r4.u32;
+  g_run_cmd.store(cmd, std::memory_order_relaxed);
   if (cmd && Rd32(base + cmd) == 24) {
     static PPCFunc* const invalid = rex::runtime::ResolveIndirectFunction(0);
     const uint32_t obj = Rd32(base + cmd + 20);
