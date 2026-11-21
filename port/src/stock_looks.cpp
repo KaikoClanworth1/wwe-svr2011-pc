@@ -340,11 +340,22 @@ bool SaveLook(const fs::path& file, uint32_t superstar, uint32_t attire, const s
   return !ec;
 }
 
+// Parts that go on a stock superstar: the head's - hair, chin beards, hats, glasses, horns, headwear, piercings. Clothes
+// (shirts, jackets, gloves, pants, boots...), necklaces and belts wait for a body fit: the head and face fits below
+// would put them wrong (a jacket has head bones, so it got the crown fit), and nothing else fits them yet.
+static bool HeadPart(uint32_t category) {
+  switch (category) {
+    case 10: case 14: case 16: case 18: case 19: case 20: case 44: case 47: return true;
+    default: return false;
+  }
+}
+
 bool PartUsable(const fs::path& pac_dir, uint32_t category, uint32_t record, std::string& why) {
   Bytes rec;
   if (!MenuRecord(pac_dir, category, record, rec)) return why = "NOT IN THIS GAME", false;
   const uint32_t model = Le16(&rec[12]);
   if (model == 0xFFFF) return why = "PAINTED ON THE CAW'S SKIN - CAN'T MOVE", false;
+  if (!HeadPart(category)) return why = "NOT YET", false;
   svrfmt::Model m;
   if (!PartModel(pac_dir, category, model, m) || m.meshes.empty()) return why = "NO MODEL", false;
   return true;
@@ -449,6 +460,9 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
     if (!MenuRecord(pac_dir, p.category, p.record, rec))
       return why = "no record " + std::to_string(p.record) + " in category " + std::to_string(p.category), false;
     const uint32_t model_ix = Le16(&rec[12]), tex_ix = Le16(&rec[14]);
+    if (!HeadPart(p.category))
+      return why = "category " + std::to_string(p.category) + " (" + CategoryName(p.category) + ") record " +
+                   std::to_string(p.record) + ": not yet - only head parts go on a stock superstar", false;
     svrfmt::Model part;
     if (model_ix == 0xFFFF || !PartModel(pac_dir, p.category, model_ix, part))
       return why = "category " + std::to_string(p.category) + " record " + std::to_string(p.record) +
@@ -473,9 +487,10 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
         nslot[k] = svrfmt::TextureSlot(joined, added.back().name);
       }
     }
-    bool head = false;
+    bool head = false;  // (a head category's part with head bones: the head / face fit)
     for (const auto& s : part.meshes)
       for (int32_t q : s.palette)
+        if (HeadPart(p.category))
         if (q > 0 && size_t(q - 1) < part.nodes.size() && part.nodes[size_t(q - 1)].name == "atama") head = true;
     for (auto s : part.meshes) {
       for (auto& q : s.palette)
