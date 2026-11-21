@@ -442,6 +442,17 @@ NAMES = {
                       ('Armageddon', None), ('No Way Out', None), ('WrestleMania XIX', None), ('Backlash', None),
                       ('Judgment Day', 13), ('Vengeance', None), ('Rebellion', None), ('Insurrextion', None),
                       ('Bad Blood', None), ('Royal Rumble', 9)))}},
+    # SvR 2006: no stage map on the disc (MISC.PAC has the show names only); each stage's own textures name its show
+    # (sd_ raw_ vc_ sum_ un_ nm_ sur_ arm_ roy_ nwo_ wm_ bl_ JUDG ven_ GAB_ nyr_ ecw_ tbt_ chemb). 22-25 and 30-51 are
+    # copies, 55 on backstage rooms and interview sets. 03 (raw_41: RAW's second set), 19 (stp_) and 21 (sand / haka):
+    # show not told by their textures
+    'ps2_svr06': {'00': ('SmackDown!', 0), '01': ('RAW', 1), '02': ('Velocity', None), '03': ('RAW (second set)', 1),
+                  '04': ('SummerSlam', 4), '05': ('Unforgiven', None), '06': ('No Mercy', None),
+                  '07': ('Survivor Series', 7), '08': ('Armageddon', None), '09': ('Royal Rumble', 9),
+                  '10': ('No Way Out', None), '11': ('WrestleMania 21', None), '12': ('Backlash', None),
+                  '13': ('Judgment Day', 13), '14': ('Vengeance', None), '15': ('The Great American Bash', 15),
+                  '16': ("New Year's Revolution", None), '17': ('ECW One Night Stand', 2), '18': ('Taboo Tuesday', None),
+                  '19': ('Stage 19', None), '20': ('Elimination Chamber', 10), '21': ('Stage 21', None)},
     'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
     'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
     'ps2_svr09': {'%04d' % n: v for n, v in ap.SVR2009.items()},
