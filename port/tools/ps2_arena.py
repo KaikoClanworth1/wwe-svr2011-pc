@@ -103,7 +103,34 @@ def light_of(fl):
     return None
 
 
-def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
+OLD_GAMES = ('ps2_jbi', 'ps2_sym', 'ps2_hctp')
+TRON_TEX = 'titantron_movie'
+
+
+def blended_subs(M, old):
+    """{(mesh, sub)} drawn blended, from the material flags (u32 at +0x24, as ps2_char.py): JBI / SYM / HCTP 0x07 opaque,
+    0x05 blended only in a model that has 0x07 (else 0x05 is its opaque); SvR 2004 on: bit 0x10 (0x115 / 0x117)"""
+    def f(s):
+        return struct.unpack_from('<I', s['mat'], 0x24)[0] if len(s.get('mat') or b'') >= 0x28 else 0
+    out = set()
+    has07 = old and any(f(s) & 0x02 for m in M.meshes for s in m['subs'])
+    for mi, m in enumerate(M.meshes):
+        for si, s in enumerate(m['subs']):
+            v = f(s)
+            if (old and has07 and not v & 0x02) or (not old and v & 0x10):
+                out.add((mi, si))
+    return out
+
+
+def tex_kind(img):
+    """hctp_fake56.alpha_kind, but a texture whose alpha never drops below 200 is opaque (PS2 2011's floor
+    stand_ground0 has two levels 236 / 255: as a cut-out, the 236 texels became holes - black patches)"""
+    if int(img[..., 3].min()) >= 200:
+        return 'opaque'
+    return hf.alpha_kind(img)
+
+
+def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', game=None):
     notes = []
     st = read_stage(disc, stage_name)
     hostp = ap.find_host(game_dir, host)
@@ -116,10 +143,48 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
 
     # textures
     tb_ps2 = hf.TexBank((n, img) for n, img in yobj.texbank(st[200]).items() if img is not None)
-    kinds = {n: hf.alpha_kind(img) for n, img in tb_ps2.items()}
+    kinds = {n: tex_kind(img) for n, img in tb_ps2.items()}
+    # (JBI / SYM / HCTP: blended by the texture's alpha, as SYM RAW was proven in game - their material flags tell
+    # opaque from blended only within one model; SvR 2004 on: by the material's blend bit)
+    old = game in OLD_GAMES
+    # what each texture is drawn as: 'blend' only where a blended material uses it (the PS2's opaque path ignores
+    # texture alpha: SvR 2004's ring mats carry alpha ~124 everywhere and came out as a black see-through floor)
+    use_blend, use_solid = set(), set()
+    fl_all = flag_lines(st.get(50001, b''))
+    for i, b in st.items():
+        if i in DRESSING and b[:4] == b'YOBJ':
+            M = yobj.read(b)
+            if {'s', 'a'} & set(fl_all.get(i, [])):   # (a model drawn see-through whole: its textures keep alpha)
+                use_blend.update(M.textures)
+                continue
+            bl = blended_subs(M, old)
+            for mi, m in enumerate(M.meshes):
+                for si, s in enumerate(m['subs']):
+                    t = M.textures[s['tex']] if s['tex'] < len(M.textures) else None
+                    (use_blend if (mi, si) in bl else use_solid).add(t)
+    for t in list(kinds):
+        if not old and kinds[t] == 'blend' and t not in use_blend:
+            kinds[t] = 'opaque'
 
     def see_through(t):
         return kinds.get(t) in ('cut', 'blend')
+
+    def split(M):
+        """-> (opaque part, blended part): blended = a blended material on a see-through texture"""
+        bl = blended_subs(M, old)
+        op, al = copy.copy(M), copy.copy(M)
+        op.meshes, al.meshes = [], []
+        for mi, m in enumerate(M.meshes):
+            so, sa = [], []
+            for si, s in enumerate(m['subs']):
+                t = M.textures[s['tex']] if s['tex'] < len(M.textures) else None
+                blend = kinds.get(t) == 'blend' and (old or (mi, si) in bl)
+                (sa if blend else so).append(s)
+            if so:
+                op.meshes.append(dict(m, subs=so))
+            if sa:
+                al.meshes.append(dict(m, subs=sa))
+        return op, al
 
     flags = flag_lines(st.get(50001, b''))
     models, mflags, alpha_parts = {}, {}, []
@@ -140,7 +205,7 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
             if 's' in fl or add:
                 op, al = Mi, None
             else:
-                op, al = hf.split_alpha(Mi, kinds)
+                op, al = split(Mi)
             J = (hctp2jboy.convert(op, tmpl, name='p2_%d' % i, double_sided=see_through,
                                    alpha=0.25 if add else 1.0, both_below=30.0) if op.meshes else None)
             if J:
@@ -217,14 +282,25 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
     host_names = {n.lower() for n, _ in host_tex}
     rename = {}
     need = []
+    # the PS2 titantron's movie texture (2006 raw_tit2, 2009-2011 titan_mov) is not in the stage - the PS2 streamed it:
+    # those meshes get 2011's titantron_movie, which the game plays its tron video on (a texture bound by name at run
+    # time: 2011's own screens 803 / 806 / 808 name it and no arena file holds it)
+    bank_names = set(yobj.texbank(st[200]))
+    tron_meshes = 0
     for m in models.values():
         for k, t in enumerate(m.textures):
+            if t not in bank_names and ('tit' in t.lower() or 'mov' in t.lower()):
+                m.textures[k] = TRON_TEX
+                tron_meshes += 1
+                continue
             if t.lower() in host_names:
                 rename[t] = ('p2' + t)[:15]
             t2 = rename.get(t, t)
             m.textures[k] = t2
             if t2 not in need:
                 need.append(t2)
+    if tron_meshes:
+        notes.append("titantron screen: 2011's tron video (%d model textures)" % tron_meshes)
     inv = {v: k for k, v in rename.items()}
     add_tex = [(t, hf.dds(tb_ps2[inv.get(t, t)], kinds.get(inv.get(t, t)) or hf.alpha_kind(tb_ps2[inv.get(t, t)])))
                for t in need]
@@ -431,7 +507,12 @@ def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', pro
     mod = os.path.join(out, mod_id)
     os.makedirs(mod, exist_ok=True)
     prog(5, 'converting stage %s' % key)
-    notes = build(disc, key, pac11, os.path.join(mod, 'arena.pac'), host=1, crowd=crowd)
+    old_out = sys.stdout
+    sys.stdout = sys.stderr   # (stdout is arena_port's JSON: the HCTP readers print notes, e.g. a texture not in the bank)
+    try:
+        notes = build(disc, key, pac11, os.path.join(mod, 'arena.pac'), host=1, crowd=crowd, game=game)
+    finally:
+        sys.stdout = old_out
     prog(85, 'pictures')
     banner = ap.host_banner(pac11, base)
     if banner is not None:
