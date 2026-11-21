@@ -124,17 +124,22 @@ std::string CardText(const uint8_t* c) {
 }
 
 std::string EntryText(const uint8_t* e) {
-  return fmt::format("points {}/{}/{}/{} week rank {}/{}/{}/{} month rank {}/{}/{}/{} (world/tag/mid/women)", Rd16(e), Rd16(e + 4),
+  return fmt::format("points {}/{}/{}/{} week rating {}/{}/{}/{} month rating {}/{}/{}/{} (world/tag/mid/women)", Rd16(e), Rd16(e + 4),
                      Rd16(e + 2), Rd16(e + 6), Rd16(e + 8), Rd16(e + 12), Rd16(e + 10), Rd16(e + 14), Rd16(e + 16), Rd16(e + 20),
                      Rd16(e + 18), Rd16(e + 22));
 }
 
-// A pair byte's index -> its two places. Built from the same order sub_825AD850's index walks: by row, each row
-// from its own place on (150 x 151 / 2 = 11,325 bytes). The formula is checked against the game in the first run.
+// A pair byte's index -> its two places: sub_825AD850's order, the strict upper triangle - place a < b at
+// a * (299 - a) / 2 + b - 1 (checked against a save file: no byte outside it is ever set).
 void PairOf(uint32_t index, uint32_t& a, uint32_t& b) {
-  uint32_t row = 0, left = index;
-  while (row < kPlaces && left >= kPlaces - row) left -= kPlaces - row, ++row;
-  a = row, b = row + left;
+  for (a = 0; a + 1 < kPlaces; ++a) {
+    const uint32_t first = a * (299 - a) / 2 + a;  // (b = a + 1)
+    if (index >= first && index < first + (kPlaces - 1 - a)) {
+      b = a + 1 + (index - first);
+      return;
+    }
+  }
+  a = b = kPlaces;  // (past the triangle: the table's unused end)
 }
 
 struct Seen {
@@ -242,7 +247,7 @@ void UniverseLogTick(uint8_t* base) {
     ++shown;
     uint32_t a = 0, b = 0;
     PairOf(i, a, b);
-    REXLOG_INFO("[svr2011] universe log: pair byte {} (places {} / {} by the row formula): {} -> {}", i, a, b,
+    REXLOG_INFO("[svr2011] universe log: pair byte {} (places {} / {}): {} -> {}", i, a, b,
                 int(int8_t(old[kPairs + i])), int(int8_t(p[kPairs + i])));
   }
   if (more) REXLOG_INFO("[svr2011] universe log: ... and {} more pair bytes changed", more);

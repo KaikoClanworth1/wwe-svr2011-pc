@@ -108,16 +108,21 @@ Entry fields (all u16). Class order is the title class of 5.1: [code]
 | Offset | Content |
 | --- | --- |
 | +0, +4, +2, +6 | points for class 0 (world), 1 (tag), 2 (mid-card), 3 (women); set by `sub_825B7040`, capped at 998 by `sub_825AE3D0`; read by `sub_825B6F30` |
-| +8, +12, +10, +14 | rank in each class, stored every Monday by `sub_825AE858` (`sub_825B64F0`) |
-| +16, +20, +18, +22 | rank in each class, stored at each month change and after each pay-per-view by `sub_825AE980` (`sub_825B6530`); read by `sub_825B6FB8` |
+| +8, +12, +10, +14 | rating in each class, stored every Monday by `sub_825AE858` (`sub_825B64F0`) |
+| +16, +20, +18, +22 | rating in each class, stored at each month change and after each pay-per-view by `sub_825AE980` (`sub_825B6530`); read by `sub_825B6FB8` |
 
-The two stored ranks are what a rankings screen can compare with the live rank (movement since last week /
-last month). [guess]
+The stored value comes from `sub_825ADBC8(this, id, title)`. In a real save it is the points again, except
+that a title's holder has 1000 (ids 139 with title 0 and 123 with title 1 both read 1000 in the test save).
+So the two snapshots are "rating last week" and "rating last month", for the rankings' movement arrows. A
+place nobody has used yet holds 500 / 600 / 600 / 0 points. [seen in a save file]
 
 ### 3.2 Pair table (allies and enemies)
 
-11,325 = 150 x 151 / 2 signed bytes, one per pair of places. `sub_825AD850(this, id_a, id_b)` gives the byte's
-index, -1 for none. Callers add the index to their own table pointer. [code]
+One signed byte per pair of places, in a strict upper triangle: places a < b are at
+`a * (299 - a) / 2 + b - 1` (11,175 bytes used of the 11,325 the table has; in a real save no byte outside the
+triangle is set). `sub_825AD850(this, id_a, id_b)` gives the index, -1 for none. Callers add the index to their
+own table pointer. Positive = allies, negative = enemies: in the test save the tag champions 281 / 282 hold
++102 and a long feud holds -128. [seen in a save file]
 
 - `sub_825AD950(this, a, b, delta)` adds, clamped to -128..127 (35 call sites)
 - `sub_825AD9C8(this, a, b)` reads; `sub_825AD8E0` sets
@@ -135,13 +140,14 @@ Cleared by `sub_825B66C0(card, 119)`. [code]
 | +0 | match rule (119 = empty card) |
 | +1 | title at stake, `0xFF` none |
 | +2 | number of people slots in use |
-| +3 | state: 0 = not in use; a card is counted while this is not 0 (2 has its own meaning in the 30-man form) |
+| +3 | state: 0 = empty, 1 = booked and not played yet, 2 = finished [seen in a save file] |
 | +4 | flag bits; bit 0 = title match [seen] |
 | +6 | signed: for an added match, the list position it goes after (-1 at clear) |
 | +7-+14 | cleared [purpose open] |
 | +16 | people: 6 slots x 12 bytes |
 
-Person slot: +0 u16 id (`0x200` none), +2 u8 title (14 = none), +3 and +4 signed (-1), +5-+7 bytes, +8-+11.
+Person slot: +0 u16 id (`0x200` none), +2 u8, +3 the side (0, 1), +4 signed (-1, 0 or 6 seen), +5 the result
+once the match is finished (0 before; 1, 2, 3, 4 seen - which is the winner is open), +6-+11.
 `sub_825B6798(card, out, slot)` reads a slot and `sub_825B6968(card, slot, in)` writes one.
 
 Rules 20-24 and 86 (`sub_828B3E88` answers 1: the 30-man matches) use another form: 30 u16 ids at +16,
@@ -396,6 +402,6 @@ opens the mods list on the select grid.
 
 `E:\SvR2011 Work\universe` holds the kit: `idx.py` indexes `port\generated\default` into `funcs.pkl`
 (55,727 functions with their PowerPC lines, calls and return addresses), `q.py` lists a function, its callers
-or callees, `wuni.py` unpacks `wuniData.pac` into `wuni\`, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
+or callees, `udump.py` prints the Universe block of a SaveData.dat, `wuni.py` unpacks `wuniData.pac` into `wuni\`, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
 touched, globals, callees). Data tables were read from a dump of the loaded image
 (`SVR2011_DUMP_IMAGE=<file>`).
