@@ -22,7 +22,7 @@
 #include "modmaker/svrfmt/pac.h"
 
 REXCVAR_DEFINE_STRING(arena_crowd, "auto", "GPU",
-                      "The arena crowd: on, medium (about half the people), low (about a quarter), off (no people in the "
+                      "The arena crowd: on, medium (about half the people), quarter (about a quarter), off (no people in the "
                       "seats: weak phones), "
                       "auto (off in Mali mode)");
 
@@ -183,7 +183,7 @@ int Level() {
   static const int level = [] {
     const std::string v = REXCVAR_GET(arena_crowd);
     if (v == "off") return 0;
-    if (v == "medium" || v == "low") return 1;
+    if (v == "medium" || v == "quarter") return 1;
     if (v == "on") return 2;
     const char* why = "";
     const bool mali = MaliAtStart(&why);
@@ -193,9 +193,9 @@ int Level() {
   return level;
 }
 
-bool Low() {
-  static const bool low = REXCVAR_GET(arena_crowd) == "low";
-  return low;
+bool Quarter() {
+  static const bool quarter = REXCVAR_GET(arena_crowd) == "quarter";
+  return quarter;
 }
 
 bool UsesCopies() { return Level() != 2; }
@@ -232,10 +232,10 @@ fs::path Serve(const fs::path& source, const fs::path& cache_dir, std::function<
 // every one of them was still made and run - up to 2,400 empty draws a frame in a wide shot, a weak phone's CPU at
 // 12-16 fps there (report 98aeb0). OFF: no section is made. (The rest of sub_82180BE0 - its states, the second
 // section pass, the constant it resets - runs as always.)
-// MEDIUM (and LOW): a section is one person model in three levels of detail - the stage (guest 0x82DE9CE0) + section
+// MEDIUM (and QUARTER): a section is one person model in three levels of detail - the stage (guest 0x82DE9CE0) + section
 // x 28 + level x 560: +780 points at the model's index count (its draw: a strip of count - 2). MEDIUM's copies empty
 // half the people (every other model); a section whose three models all have no indices draws nothing and isn't
-// made - one with any indices always is, so the picture stays MEDIUM's. LOW: only sections 0, 4, 8, 12 and 16 (about a
+// made - one with any indices always is, so the picture stays MEDIUM's. QUARTER: only sections 0, 4, 8, 12 and 16 (about a
 // quarter of the people). Test aid SVR2011_TEST_CROWD_DRAWS=1: every section made as before. SVR2011_NATIVE_CENSUS:
 // each section's index counts and what it got, logged when they change.
 namespace {
@@ -261,8 +261,8 @@ REX_HOOK_RAW(sub_821809F8) {
       counts[lod] = at >= 0x10000 ? G32(base, at) : 0;
       if (counts[lod]) empty = false;
     }
-    const bool low_cut = svr2011::crowd::Low() && section % 4 != 0;
-    const bool skip = !old && (empty || low_cut);
+    const bool quarter_cut = svr2011::crowd::Quarter() && section % 4 != 0;
+    const bool skip = !old && (empty || quarter_cut);
     if (census) {
       static uint32_t logged[20][4] = {};
       const uint32_t was = skip ? 1 : 2;
@@ -271,7 +271,7 @@ REX_HOOK_RAW(sub_821809F8) {
         logged[section][0] = counts[0], logged[section][1] = counts[1], logged[section][2] = counts[2];
         logged[section][3] = was;
         REXLOG_INFO("[svr2011] crowd: section {} - indices {} / {} / {} - {}", section, counts[0], counts[1], counts[2],
-                    skip ? (empty ? "empty, not made" : "low, not made") : (empty ? "empty, made (test aid)" : "made"));
+                    skip ? (empty ? "empty, not made" : "quarter, not made") : (empty ? "empty, made (test aid)" : "made"));
       }
     }
     if (skip) return;

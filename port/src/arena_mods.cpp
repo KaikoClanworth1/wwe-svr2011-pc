@@ -2144,7 +2144,7 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
     std::lock_guard lock(g_mutex);
     PrepareOverlay();
     REXLOG_INFO("[svr2011] crowd: {}", crowd::Level() != 1 ? "off - arenas without their crowd"
-                                       : crowd::Low()      ? "low - arenas with half their crowd, a quarter drawn"
+                                       : crowd::Quarter()  ? "quarter - arenas with half their crowd, a quarter drawn"
                                                            : "medium - arenas with half their crowd");
   }
   LoadCustomArenas();
