@@ -311,6 +311,7 @@ REX_HOOK_RAW(sub_82158940) {
       if (ptr == g_block_ptr[w]) {
         g_block_ptr[w] = 0;
         g_blocks_all = HoldBlockWindows("block heap freed");
+        if (w == 0) svr2011::native::textures::SceneUnloaded();  // (its textures: native_cleanup_at_match_end)
         if (auto* phys = g_memory ? g_memory->GetPhysicalHeap() : nullptr; phys && w == 0)  // (a match's end)
           REXLOG_INFO("[svr2011] model memory: block heap freed - physical {} of {} 4K pages free, fallback {:.1f} MB; "
                       "render queue peak {}%", phys->GetUnreservedPageCount(),

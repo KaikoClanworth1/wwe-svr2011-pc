@@ -30,6 +30,9 @@ namespace rex::memory {
 class Memory;
 }
 
+namespace svr2011::native::textures {
+void SceneUnloaded();  // (textures.h: a match was unloaded - model_mem.cpp)
+}
 namespace svr2011::native {
 
 bool Enabled();
