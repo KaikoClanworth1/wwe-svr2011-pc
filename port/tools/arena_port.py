@@ -926,7 +926,7 @@ def dlc_files(disc, game, src, items, cache_root=None):
 #     72-part crowd: 2K16; 0x3E7: 2K14, else 2K16 - 'sure' false where they can't be told apart: the same convert)
 #   BPE entries and 0x7532 -> WWE '12 / '13 (0xC8 or 0x7533: '13)
 #   BPE entries, no 0x7532 -> SvR 2010; a 72-part crowd or 0x132-0x13F: a SvR 2011 arena already
-#   DPAC / DPK8 -> a PS2 pac (the PS2 games keep every arena in one PAC/BG/BG.PAC): no PS2 arenas yet
+#   DPAC / DPK8 -> a PS2 pac (the PS2 games keep every arena in one BG.PAC): the disc goes through ps2_arena.py
 XCOMPRESS = b'\x0f\xf5\x12\xed'
 GAME_NAMES = dict((g['id'], g['name']) for g in GAMES)
 GAME_NAMES['svr2011'] = "WWE SmackDown vs. Raw 2011"
@@ -974,8 +974,8 @@ def detect_pac(raw):
         return {'game': 'wwe2k17', 'sure': True, 'also': [], 'stages': [], 'format': '+'.join(fmt + ['HSPC'])}
     if raw[:4] in (b'DPAC', b'DPK8'):
         return {'game': None, 'format': raw[:4].decode(), 'why':
-                'a PS2 pac: the PS2 games keep every arena in one PAC/BG/BG.PAC, and PS2 arenas are not '
-                'convertible yet (only the Xbox 360 games: SvR 2007 - WWE 2K17)'}
+                'a PS2 pac: the PS2 games keep every arena in one BG.PAC - give the whole disc (ISO or folder) '
+                'and pick the PS2 game (tools/ps2_arena.py)'}
     if raw[:4] not in (b'EPAC', b'EPK8'):
         return {'game': None, 'format': raw[:4].hex(), 'why': 'not an arena pac (no EPAC / EPK8 / HSPC / DPAC header)'}
     fmt.append(raw[:4].decode())
@@ -1226,7 +1226,8 @@ def main(argv):
     if getattr(a, 'crowd', None):
         set_crowd_mode(a.crowd)
     if a.cmd == 'games':
-        print(json.dumps(GAMES))
+        import ps2_arena
+        print(json.dumps(GAMES + ps2_arena.GAMES))
         return 0
     try:
         if not os.path.exists(a.src):
@@ -1273,6 +1274,32 @@ def main(argv):
                 return 3
             disc = LoneDisc(a.src, svr2007_path(n) if gid == 'svr2007' else 'pac/bg/bg%02d.pac' % n)
             item, game_id = 'bg%02d' % n, gid
+        elif a.game and a.game.startswith('ps2_'):   # (PS2 discs: tools/ps2_arena.py, every arena in one BG.PAC)
+            import ps2_arena
+            if a.game not in ps2_arena.GAME_IDS:
+                raise BadInput('unknown game %r' % a.game)
+            if a.cmd == 'convert' and not a.item:
+                raise BadInput('--item needed (a stage number, 00NN)')
+            with discfs.open(a.src) as disc:
+                try:
+                    ps2_arena.bg_path(disc)
+                except ValueError:
+                    raise BadInput('no BG.PAC on this disc (not a PS2 SmackDown disc?)')
+                if a.cmd in ('list', 'scan'):
+                    print(json.dumps(mark_items(a.game, ps2_arena.list_items(disc, a.game))))
+                    return 0
+                os.makedirs(a.out, exist_ok=True)
+                if CROWD_MODE == 'own':   # (a PS2 crowd is not 2011's format: the host's)
+                    set_crowd_mode('host')
+                try:
+                    rep = ps2_arena.convert(disc, a.game, a.item, a.out, a.pac11, a.base, a.name,
+                                            crowd=CROWD_MODE if CROWD_MODE == 'none' else 'host', progress=progress)
+                except ValueError as e:
+                    raise BadInput(str(e))
+            with open(os.path.join(a.out, 'report.json'), 'w') as f:
+                json.dump(rep, f, indent=1)
+            print(json.dumps(rep))
+            return 0
         else:
             if not a.game or (a.cmd == 'convert' and not a.item):
                 raise BadInput('--game%s needed for a disc or game folder'

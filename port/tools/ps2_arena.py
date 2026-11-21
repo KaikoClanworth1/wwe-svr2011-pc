@@ -1,0 +1,417 @@
+"""PS2 Yuke's arenas (SYM, JBI, HCTP, SvR 2004 / 2006, PS2 SvR 2007-2011) -> SvR 2011 arena pac.
+
+    py tools/ps2_arena.py list <disc>
+    py tools/ps2_arena.py build <disc> <stage 00NN> <2011 game folder> <out arena.pac> [--host N] [--report]
+
+Every PS2 disc keeps its arenas in one DPAC BG.PAC (group STG, one PAC per stage). A stage is the
+HCTP room format (docs/HCTP_BACKSTAGE.md): YOBJ models (PS2 VIF strips), entry 200 = RTX3 texture
+bank, 999 = HMD collision (2011's format), 50001 = model flags (2011's letters, plus r / y = a
+mirrored / turned copy drawn as well).
+
+The arena is built on a 2011 host arena file (RAW, bg01, unless --host): the host's arena dressing
+(model ids 0-899) is replaced by the PS2 stage's models, converted to JBOY (hctp/hctp2jboy.py); the
+host keeps its ring (951-974, whose ids the game code knows), its crowd, table pictures, lights,
+cameras and light zones. The PS2 ring / cage / gimmick objects (900+) are left out. Collision is the
+PS2 stage's own (its floor, ramp and stage heights), in both of the host's pairs (995/996, 997/999),
+with the index rebuilt. The visibility tree is made flat (one node per model), as for SvR 2007-2009.
+"""
+import copy
+import os
+import re
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, 'hctp'))
+import discfs  # noqa: E402
+import svrfmt  # noqa: E402
+import jboy  # noqa: E402
+import hpac  # noqa: E402
+import yobj  # noqa: E402
+import hctp2jboy  # noqa: E402
+import hctp_fake56 as hf  # noqa: E402
+import svr08_stage as s8  # noqa: E402
+import arena_port as ap  # noqa: E402
+
+BG_PATHS = ('PAC/BG/BG.PAC', 'PAC/BG.PAC', 'BG.PAC')
+HOST_RING = range(900, 1000)      # host ids kept: the ring and the game's own objects
+DRESSING = range(0, 900)          # host ids replaced
+ALPHA_BASE = 600                  # PS2 blended parts go to their own models from here (flag s)
+MAX_MESHES = 64
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def unp(b):
+    return svrfmt.bpe_decode(b) if b[:4] == b'BPE ' else b
+
+
+def bg_path(disc):
+    for p in BG_PATHS:
+        if disc.exists(p):
+            return p
+    raise ValueError('no BG.PAC on this disc')
+
+
+def stages(disc):
+    p = bg_path(disc)
+    return p, [(n, o, s) for g, n, o, s in hpac.dpac(disc.read(p, 0, 0x4000)) if g == 'STG']
+
+
+def read_stage(disc, name):
+    p, st = stages(disc)
+    for n, o, s in st:
+        if n == name:
+            d = unp(disc.read(p, o, s))
+            ents = hpac.pac(d)
+            if ents is None:
+                raise ValueError('stage %s is not a PAC' % name)
+            return {i: unp(b) for i, b in ents}
+    raise ValueError('no stage %s' % name)
+
+
+def flag_lines(text):
+    """PS2 50001 text -> {id: [letters]} (comment / ';' lines skipped)"""
+    out = {}
+    for ln in text.decode('latin-1').splitlines():
+        ln = ln.split('//')[0].strip()
+        if not ln or ln[0] in ';/':
+            continue
+        f = ln.split()
+        if f[0].isdigit():
+            out[int(f[0])] = f[1:]
+    return out
+
+
+def host_flag_lines(text):
+    out = {}
+    for ln in text.decode('latin-1').splitlines():
+        f = ln.strip().split()
+        if f and f[0].isdigit():
+            out[int(f[0])] = f[1:]
+    return out
+
+
+def light_of(fl):
+    for k in fl:
+        m = re.fullmatch(r'l\((\d+)\)', k)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
+    notes = []
+    st = read_stage(disc, stage_name)
+    hostp = ap.find_host(game_dir, host)
+    hb, gb, tb = svrfmt.epac_read(open(hostp, 'rb').read())
+    hst = {i: x for i, x in svrfmt.pach_read(gb[0][1][0][1])}
+    hd = {i: unp(x) for i, x in hst.items()}
+    # the JBOY template: a vertex-colour mesh (bg78's park floor, as the HCTP rooms)
+    _, _, _, _, e78 = s8.stage(ap.find_host(game_dir, 78))
+    tmpl = hctp2jboy.template({i: s8.unpack(b) for i, b in e78})
+
+    # textures
+    tb_ps2 = hf.TexBank((n, img) for n, img in yobj.texbank(st[200]).items() if img is not None)
+    kinds = {n: hf.alpha_kind(img) for n, img in tb_ps2.items()}
+
+    def see_through(t):
+        return kinds.get(t) in ('cut', 'blend')
+
+    flags = flag_lines(st.get(50001, b''))
+    models, mflags, alpha_parts = {}, {}, []
+    for i in sorted(k for k, b in st.items() if k in DRESSING and b[:4] == b'YOBJ'):
+        fl = flags.get(i, [])
+        if 'e' in fl:   # (event-only models: the ring entrance pyro / lights - shown in entrances only)
+            pass
+        M = yobj.read(st[i])
+        if not M.meshes:
+            continue
+        add = 'a' in fl
+        parts = []
+        for Mi in [M] + [hf.copy_of(M, k) for k in ('r', 'y') if k in fl]:
+            if 's' in fl or add:
+                op, al = Mi, None
+            else:
+                op, al = hf.split_alpha(Mi, kinds)
+            J = (hctp2jboy.convert(op, tmpl, name='p2_%d' % i, double_sided=see_through,
+                                   alpha=0.25 if add else 1.0, both_below=30.0) if op.meshes else None)
+            if J:
+                parts.append(J)
+            if al is not None and al.meshes:
+                alpha_parts.append((i, al))
+        if not parts:
+            continue
+        J = hf.merge_jboy(parts, 'p2_%d' % i) if len(parts) > 1 else parts[0]
+        J.name = 'p2_%d' % i
+        J.nodes[0]['name'] = J.name
+        models[i] = J
+        keep = [('s' if k == 'a' else k) for k in fl if k in ('s', 'a', 'k', 'z', 'w', 'n', 'e') or k.startswith('l(')]
+        mflags[i] = list(dict.fromkeys(keep))
+    # blended parts of opaque models: one model each, drawn translucent
+    nid = ALPHA_BASE
+    for i, al in alpha_parts:
+        while nid in models or nid in st:
+            nid += 1
+        J = hctp2jboy.convert(al, tmpl, name='p2a_%d' % nid, double_sided=True)
+        if J is None:
+            continue
+        models[nid] = J
+        mflags[nid] = ['s'] + [k for k in mflags.get(i, []) if k.startswith('l(') or k in ('n', 'w', 'e')]
+        nid += 1
+    # big models split (a model of more than 64 meshes crashed a room's load)
+    for i in sorted(models):
+        while len(models[i].meshes) > MAX_MESHES:
+            while nid in models:
+                nid += 1
+            J = models[i]
+            rest = copy.copy(J)
+            rest.meshes, J.meshes = J.meshes[MAX_MESHES:], J.meshes[:MAX_MESHES]
+            for part in (J, rest):
+                part.nodes = [dict(n) for n in part.nodes]
+                part.nodes[0]['sphere'] = hctp2jboy.sphere_of([v[:3] for s in part.meshes for v in s.verts])
+            rest.name = 'p2_%d_%d' % (i, nid)
+            rest.nodes[0]['name'] = rest.name
+            models[nid], mflags[nid] = rest, list(mflags[i])
+            nid += 1
+    if nid >= 900:
+        raise RuntimeError('too many models for ids below 900')
+
+    # the host's models kept (ring etc.) and the textures they use
+    ents = {}
+    keep_host = {}
+    for i, x in hst.items():
+        if hd[i][:4] == b'JBOY':
+            if i in DRESSING:
+                continue
+            keep_host[i] = jboy.read(hd[i])
+        ents[i] = x
+    host_tex = ap.textures(hd[0x190])
+    used_by_host = {}
+    for i, u in hd.items():
+        if u[:4] == b'JBOY':
+            for t in jboy.read(u).textures:
+                used_by_host.setdefault(t.lower(), set()).add(i)
+    keep_tex = []
+    for n, d in host_tex:
+        us = used_by_host.get(n.lower())
+        if us is None or any(i not in DRESSING for i in us):   # (unused: looked up by name, aud_lightmap)
+            keep_tex.append((n, d))
+    host_names = {n.lower() for n, _ in host_tex}
+    rename = {}
+    need = []
+    for m in models.values():
+        for k, t in enumerate(m.textures):
+            if t.lower() in host_names:
+                rename[t] = ('p2' + t)[:15]
+            t2 = rename.get(t, t)
+            m.textures[k] = t2
+            if t2 not in need:
+                need.append(t2)
+    inv = {v: k for k, v in rename.items()}
+    add_tex = [(t, hf.dds(tb_ps2[inv.get(t, t)], kinds.get(inv.get(t, t)) or hf.alpha_kind(tb_ps2[inv.get(t, t)])))
+               for t in need]
+    notes.append('%d PS2 models (%d blended parts), %d PS2 textures; host %s keeps %d models, %d textures'
+                 % (len(models), len(alpha_parts), len(add_tex), os.path.basename(hostp), len(keep_host), len(keep_tex)))
+
+    for i, m in models.items():
+        ents[i] = ap.bpe(jboy.write(m))
+
+    # flags: host lines for the kept models, PS2 lines for the new ones
+    hfl = host_flag_lines(hd[50001])
+    lines = {i: fl for i, fl in hfl.items() if i not in DRESSING}
+    for i in models:
+        lines[i] = mflags.get(i) or ['n']
+    ftxt = '\r\n'.join('%d %s' % (i, ' '.join(lines[i]) or 'n') for i in sorted(lines)) + '\r\n'
+    ftxt = ftxt.encode() + b'//' + b'-' * 120 + b'\r\n'
+    have = ap.light_ids(ap.light_bank(hd[0x7530])) if 0x7530 in hd else []
+    if have:
+        ftxt, moved = ap.remap_lights(ftxt, have)
+        if moved:
+            notes.append('PS2 light sets moved to the host\'s: ' + ', '.join('%d -> %d' % kv for kv in sorted(moved.items())))
+    ents[0xC351] = ap.bpe(ftxt)
+
+    # collision: the PS2 stage's, in both pairs
+    if 999 in st and st[999][:4] == b'HMD ':
+        rec = s8.hmd_read(st[999])
+        hmd, idx = s8.hmd_write(rec), s8.index_build(rec)
+        for a, b in ((995, 996), (997, 999)):
+            ents[a], ents[b] = ap.bpe(idx), ap.bpe(hmd)
+        notes.append('collision: the PS2 stage\'s %d triangles' % len(rec))
+
+    if crowd == 'none':
+        for i in (0x4E20, 0x4E2A):
+            if i in ents:
+                ents[i] = ap.empty_crowd(ents[i])
+        notes.append('no crowd')
+
+    # visibility tree over the new models
+    tree = ap.vis_tree({i: ents[i] for i in ents if i < 0x190})
+    if tree:
+        ents[0xC364] = ap.bpe(tree)
+
+    head = hd[0x190][:16]
+
+    def pack(texs):
+        e = dict(ents)
+        e[0x190] = ap.bpe(ap.texture_set_write(texs, head))
+        g = [(gb[0][0], [(gb[0][1][0][0], svrfmt.pach_write(sorted(e.items())))])] + list(gb[1:])
+        return svrfmt.epac_write(hb, g, tb)
+
+    texs = keep_tex + add_tex
+    data = pack(texs)
+    budget = max(len(open(hostp, 'rb').read()), ap.ARENA_FILE_MAX) if len(gb) == 1 else len(open(hostp, 'rb').read())
+    rnd = 0
+    while len(data) > budget:
+        rnd += 1
+        if rnd > 8:
+            raise RuntimeError('cannot fit into %d bytes' % budget)
+        # halve the biggest PS2 textures first (upscaled from the PS2's), then the host's
+        order = sorted(range(len(texs)), key=lambda k: (k < len(keep_tex), -len(texs[k][1])))
+        over, saved = len(data) - budget, 0
+        for k in order:
+            if saved * 0.67 > over * 1.15:
+                break
+            sm = ap.drop_top_mip(texs[k][1])
+            if sm is None:
+                continue
+            saved += len(texs[k][1]) - len(sm)
+            texs[k] = (texs[k][0], sm)
+        data = pack(texs)
+        log('round %d: %d / %d' % (rnd, len(data), budget))
+    with open(out, 'wb') as f:
+        f.write(data)
+    notes.append('file %d bytes (host %d)' % (len(data), len(open(hostp, 'rb').read())))
+    if report:
+        for i in sorted(models):
+            m = models[i]
+            log('%4d %-14s meshes %3d verts %6d  %s' % (i, m.name, len(m.meshes), sum(len(s.verts) for s in m.meshes),
+                                                       ' '.join(lines[i])))
+    return notes
+
+
+# -- arena_port.py's PS2 games (ids as superstar_port's) --------------------------------------------------
+# status 'ready': one arena of the game seen in a 2011 match; 'research': listed, convert not proven
+GAMES = [
+    {'id': 'ps2_jbi', 'name': 'WWF SmackDown! Just Bring It', 'platform': 'ps2',
+     'disc_hints': ['SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22'], 'status': 'research'},
+    {'id': 'ps2_sym', 'name': 'WWE SmackDown! Shut Your Mouth', 'platform': 'ps2',
+     'disc_hints': ['SLES_512.83', 'SLUS_204.83', 'SLUS_205.12'], 'status': 'research'},
+    {'id': 'ps2_hctp', 'name': 'WWE SmackDown! Here Comes the Pain', 'platform': 'ps2',
+     'disc_hints': ['SLES_520.36', 'SLUS_207.87'], 'status': 'research'},
+    {'id': 'ps2_svr04', 'name': 'WWE SmackDown! vs. Raw (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_527.81', 'SLUS_210.60', 'SLUS_209.36'], 'status': 'research'},
+    {'id': 'ps2_svr06', 'name': 'WWE SmackDown! vs. Raw 2006 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_536.76', 'SLUS_212.86', 'SLUS_211.34'], 'status': 'research'},
+    {'id': 'ps2_svr07', 'name': 'WWE SmackDown vs. Raw 2007 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_544.89', 'SLUS_214.27'], 'status': 'research'},
+    {'id': 'ps2_svr08', 'name': 'WWE SmackDown vs. Raw 2008 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_548.79', 'SLUS_216.45'], 'status': 'research'},
+    {'id': 'ps2_svr09', 'name': 'WWE SmackDown vs. Raw 2009 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_552.51', 'SLUS_218.10'], 'status': 'research'},
+    {'id': 'ps2_svr10', 'name': 'WWE SmackDown vs. Raw 2010 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_555.45', 'SLUS_219.01'], 'status': 'research'},
+    {'id': 'ps2_svr11', 'name': 'WWE SmackDown vs. Raw 2011 (PS2)', 'platform': 'ps2',
+     'disc_hints': ['SLES_556.35', 'SLUS_219.39'], 'status': 'research'},
+]
+GAME_IDS = {g['id'] for g in GAMES}
+LABEL = {'ps2_jbi': 'JBI', 'ps2_sym': 'SYM', 'ps2_hctp': 'HCTP', 'ps2_svr04': 'SvR 2004', 'ps2_svr06': 'SvR 2006',
+         'ps2_svr07': 'PS2 2007', 'ps2_svr08': 'PS2 2008', 'ps2_svr09': 'PS2 2009', 'ps2_svr10': 'PS2 2010',
+         'ps2_svr11': 'PS2 2011'}
+# stage -> (show, 2011 base arena) where known (from each stage's own textures)
+NAMES = {
+    'ps2_sym': {'0000': ('SmackDown', 0), '0001': ('RAW', 1)},
+}
+
+
+def is_arena(ents):
+    """a stage with models, a texture bank, collision and flags (not a cutscene set or a gimmick pack)"""
+    return (200 in ents and 999 in ents and 50001 in ents
+            and sum(1 for i, b in ents.items() if i < 900 and b[:4] in (b'YOBJ', b'BPE ')) >= 20
+            and ents[200][:4] != b'TIM2' and ents[999][:4] == b'HMD ')
+
+
+def list_items(disc, game):
+    p, st = stages(disc)
+    names = NAMES.get(game, {})
+    items = []
+    for n, o, s in st:
+        if not n.isdigit():
+            continue
+        try:
+            d = unp(disc.read(p, o, s))
+            ents = hpac.pac(d)
+        except Exception:  # noqa: BLE001 - not a stage
+            continue
+        if not ents:
+            continue
+        e = {i: (unp(b) if b[:4] == b'BPE ' and i in (200, 999, 50001) else b) for i, b in ents}
+        if not is_arena(e):
+            continue
+        show, in11 = names.get(n, ('Stage %s' % n, None))
+        items.append({'key': n, 'name': show, 'arena': int(n), 'size': s, 'in_2011': in11})
+    return items
+
+
+def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', progress=None):
+    """-> arena_port report: a mod folder <out>/<id> + <id>.svrmod"""
+    prog = progress or (lambda p, t: None)
+    if not pac11:
+        raise ValueError('PS2 arenas need --pac11 <SvR 2011 game folder> (host arena, ring, crowd)')
+    show, in11 = NAMES.get(game, {}).get(key, ('Stage %s' % key, None))
+    if base is None:
+        base = in11 if in11 is not None else 1
+    label = LABEL.get(game, game)
+    name = name or '%s (%s)' % (show, label)
+    mod_id = game + '_' + ''.join(c if c.isalnum() else '_' for c in show.lower()).strip('_')
+    mod = os.path.join(out, mod_id)
+    os.makedirs(mod, exist_ok=True)
+    prog(5, 'converting stage %s' % key)
+    notes = build(disc, key, pac11, os.path.join(mod, 'arena.pac'), host=1, crowd=crowd)
+    prog(85, 'pictures')
+    banner = ap.host_banner(pac11, base)
+    if banner is not None:
+        with open(os.path.join(mod, 'banner.dds'), 'wb') as f:
+            f.write(ap.dds_dxt5(ap.fit(banner, 256, 128)))
+        notes.append("banner: 2011's %s banner (PS2 arena pictures not read yet)" % ap.BASE_NAMES[base])
+    host_len = os.path.getsize(ap.find_host(pac11, 1))
+    with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
+        f.write('type=arena\nid=%s\nname=%s\nauthor=%s stage %s, ported by port tools\nversion=1.0\nbase=%s\n'
+                % (mod_id, name, label, key, ap.BASE_NAMES[base])
+                + ap.needs_line(open(os.path.join(mod, 'arena.pac'), 'rb').read(), host_len) + ap.crowd_lines())
+    prog(92, 'packing the mod')
+    import wwe13_pack
+    svrmod = os.path.join(out, mod_id + '.svrmod')
+    old = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        wwe13_pack.pack(mod, svrmod, 'Port tools (%s)' % label)
+    finally:
+        sys.stdout = old
+    prog(100, 'done')
+    return {'ok': True, 'out': svrmod, 'folder': mod, 'opens': 'arena', 'warnings': [], 'dropped': [], 'notes': notes}
+
+
+def main(a):
+    if a[0] == 'list':
+        with discfs.open(a[1]) as d:
+            p, st = stages(d)
+            for n, o, s in st:
+                print(n, s)
+        return 0
+    if a[0] == 'build':
+        host = int(a[a.index('--host') + 1]) if '--host' in a else 1
+        crowd = a[a.index('--crowd') + 1] if '--crowd' in a else 'host'
+        with discfs.open(a[1]) as d:
+            for n in build(d, a[2], a[3], a[4], host=host, report='--report' in a, crowd=crowd):
+                print(n)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
