@@ -155,6 +155,7 @@ public class LauncherActivity extends Activity {
         // (the game's GRAPHICS page may have changed settings meanwhile)
         settings_.load();
         refresh();
+        lowStartResolution();
         if (drivers_ != null) {
             drivers_.checkCrash();
             drivers_.offerBuiltIn();  // (Adreno 710/720/722: once)
@@ -680,11 +681,16 @@ public class LauncherActivity extends Activity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (loading_ || !touched[0] || values[position].equals(current(key, fallback))) return;
-                String[] v = values[position].split(":");
+                // ("1@0.5": below 720p - native_render_scale, the in-game 360P / 480P)
+                String[] low = values[position].split("@");
+                String[] v = low[0].split(":");
                 if (quoted) settings_.setString(key, values[position]);
                 else settings_.setInt(key, Integer.parseInt(v[0]));
                 // (the in-game 900P / 1080P choice would win over this one: graphics_page.cpp)
-                if (key.equals("native_max_scale")) settings_.setInt("native_scene_height", v.length > 1 ? Integer.parseInt(v[1]) : 0);
+                if (key.equals("native_max_scale")) {
+                    settings_.setInt("native_scene_height", v.length > 1 ? Integer.parseInt(v[1]) : 0);
+                    settings_.setDouble("native_render_scale", low.length > 1 ? Double.parseDouble(low[1]) : 1.0);
+                }
                 saved(label);
             }
 
@@ -703,8 +709,48 @@ public class LauncherActivity extends Activity {
     // A choice's value now: the render resolution with the scene height the in-game 900P / 1080P set ("2:1080").
     String current(String key, String fallback) {
         String v = settings_.getString(key, fallback);
-        int h = key.equals("native_max_scale") ? settings_.getInt("native_scene_height", 0) : 0;
-        return h > 0 ? v + ":" + h : v;
+        if (!key.equals("native_max_scale")) return v;
+        int h = settings_.getInt("native_scene_height", 0);
+        if (h > 0) return v + ":" + h;
+        // (below 720p, as the game's GRAPHICS page reads it: the nearer of 360P / 480P)
+        double res = renderScale();
+        if (res > 0.0 && res < 0.99) return res < 0.58 ? "1@0.5" : "1@0.6667";
+        return v;
+    }
+
+    double renderScale() {
+        try {
+            return Double.parseDouble(settings_.getString("native_render_scale", "1.0"));
+        } catch (NumberFormatException e) {
+            return 1.0;
+        }
+    }
+
+    // A slow phone's first start (report 207688, Adreno 610 / 4 GB: "the GPU stopped answering" at 720p until the
+    // player got in and chose 360P): the scene at 360p, once, when no resolution was ever chosen - the launcher's
+    // and the game's choices raise it. Mali phones have their own mode (Drivers.setMali).
+    void lowStartResolution() {
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        if (prefs.getBoolean("low_start_res_checked", false)) return;
+        String gpu = GpuInfo.renderer(this);
+        if (gpu.isEmpty()) return;  // (not known yet: asked again)
+        prefs.edit().putBoolean("low_start_res_checked", true).apply();
+        if (settings_.get("native_render_scale") != null || settings_.get("native_max_scale") != null
+            || GpuInfo.isMali(gpu)) return;
+        android.app.ActivityManager.MemoryInfo mem = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mem);
+        if (!slowPhone(GpuInfo.adrenoModel(gpu), mem.totalMem)) return;
+        settings_.setInt("native_max_scale", 1);
+        settings_.setInt("native_scene_height", 0);
+        settings_.setDouble("native_render_scale", 0.5);
+        settings_.save();
+        refresh();
+    }
+
+    // Adreno 5xx and 610-619 (Snapdragon 4xx / 6xx / 7xx of the 720G's class and below), or 4 GB of memory or less
+    // (sold as 4 GB: 3.6-3.8 GB told).
+    static boolean slowPhone(int adreno, long totalMem) {
+        return (adreno >= 500 && adreno < 620) || totalMem < 4400L * 1024 * 1024;
     }
 
     View settingsPage() {
@@ -743,8 +789,9 @@ public class LauncherActivity extends Activity {
         // (above 720p: supersampling - rendered bigger, scaled down to the screen; "2:1080" is 2x with the in-game
         // 1080P's native_scene_height)
         choice(quality, "Render resolution", "The most the game renders at; lower is faster. Higher: sharper, warmer phone",
-            "native_max_scale", new String[] {"Auto", "720p (Xbox 360)", "1080p (1.5x)", "1440p (2x)", "2160p (3x)"},
-            new String[] {"4", "1", "2:1080", "2", "3"}, false, "4");
+            "native_max_scale",
+            new String[] {"Auto", "360p", "480p", "720p (Xbox 360)", "1080p (1.5x)", "1440p (2x)", "2160p (3x)"},
+            new String[] {"4", "1@0.5", "1@0.6667", "1", "2:1080", "2", "3"}, false, "4");
         toggle(quality, "Anti-aliasing", "Smoother edges, slower", "native_2x_msaa", true);
         choice(quality, "Textures", "Lower: big textures at half / a quarter size - less memory, faster loading",
             "native_texture_quality", new String[] {"High", "Medium", "Low"},
@@ -755,6 +802,9 @@ public class LauncherActivity extends Activity {
             "Low (empty seats)"}, new String[] {"auto", "on", "medium", "quarter", "off"}, true, "auto");
         toggle(quality, "Shadows & effects: high", "At the render resolution (off: the console's, faster)",
             "native_scale_effects", false);
+        // (native/textures.cpp EvictUnused: a match's textures let go when it is unloaded, not a minute later)
+        toggle(quality, "Immediate memory cleanup", "A match's textures leave memory as soon as it ends (off: after "
+            + "a minute unused). For phones with 4 GB or less", "native_cleanup_at_match_end", false);
         toggle(quality, "Entrances at 60 fps", "Off: 30 fps as on the Xbox 360 (half the work)", "unlock_30fps", true);
         toggle(quality, "Wide screens", "Matches fill the screen's width (menus stay 16:9)", "native_widescreen", true);
         toggle(quality, "Prepare graphics", "Builds the graphics ahead in the menus: no stutter in matches",
