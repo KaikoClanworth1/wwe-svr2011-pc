@@ -1,0 +1,308 @@
+# WWE Universe: map of the game's code and save data
+
+A working map of Universe mode in the Xbox 360 game as the port runs it: where its data sits in the save, how
+the calendar and the cards work, and which functions do what. It is for people fixing Universe reports or adding
+Universe features to the port.
+
+Each fact carries one of three marks:
+
+- **[code]** read from the recompiled game code (static reading, not yet watched in a running game)
+- **[seen]** watched in a running game or in a save file (from earlier port work)
+- **[guess]** a reasoned reading that still needs a test
+
+Version 1 is a static pass. The open list at the end says what is not known yet.
+
+## 1. Where things are
+
+| What | Where |
+| --- | --- |
+| Save image in memory | `0x82E407C0`, `0x812C0` bytes; pointer at `0x82E407B4` |
+| Universe block `P` | save + `0x364B4`, `0x5CA0` (23,712) bytes; getter `sub_8257A490` |
+| Teams and stables | save + `0xF5C8`, 70 x 270 bytes; getter `sub_8257B758` |
+| Title holders | save + `0x7CD70`, 14 titles x 2 u16 ids (`0x200` = none) |
+| Welcome screen flag | save + `0x7DBAF` (file `0x7DBC7`), 1 = show |
+| Brand of a superstar | roster record + 17: 0 RAW, 1 SmackDown, 4 legends, 6 free agent / unused id |
+| Universe code | about `0x825A4000`-`0x825CF000` (815 functions); core `0x825AA000`-`0x825CB000` |
+| Universe menus | about `0x82493000`-`0x824A7000` |
+| Match-end glue | `0x822FF000`, `0x82329000`-`0x8232A300` |
+
+SaveData.dat on disk: block A (image below `0x3C158`) is at image + `0x1C`; block B (image from `0x3C15C`) is at
+image + `0x18`. Checksum: big-endian u16 at file `0x1A` = byte sum of file `0x1C`..`0x812DC`. An edited save
+with a wrong sum is refused silently. [seen]
+
+The port adds files next to the save: `Saves\.universe\mods.bin` (the mods' Universe entries and pair bytes),
+`Saves\.mods\refs.bin` (mod ids in cards, teams and titles, stored by mod folder), and the title mods' own
+holders file.
+
+## 2. The Universe object
+
+Game code never keeps a pointer to `P`. Each user makes a small object on its stack with `sub_825AC1E8`
+(203 call sites) and drops it with `sub_825AC248` (283 call sites). [code]
+
+| Offset | Content |
+| --- | --- |
+| +0 | vtable `0x820321B0` |
+| +4 | `P` |
+| +8 | vtable `0x820321AC` (the pair-table part; pair functions get `this + 8`, so their +4 is the table) |
+| +12 | `P + 3616`, the pair table |
+
+## 3. The Universe block `P`
+
+All offsets are decimal from `P`. Layout read from the reset function `sub_825B6C60` and the accessors. [code]
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 12 | one byte per month: a rotating index for that month's pay-per-view (see 4.3) |
+| 12, 13, 14 | 1 each | rotating index for RAW, SmackDown, Superstars (reset: 0, 1, 0) |
+| 16 | 150 x 24 | superstar entries (3.1) |
+| 3616 | 11,325 | pair table, one signed byte per pair of places (3.2) |
+| 14942 | 16 x 88 | SmackDown cards: 4 weeks x 4 matches |
+| 16350 | 16 x 88 | RAW cards: 4 weeks x 4 matches |
+| 17758 | 12 x 88 | Superstars cards: 4 weeks x 3 matches |
+| 18814 | 6 x 88 | pay-per-view cards: 6 matches |
+| 19342 | 4 x 88 | added matches, SmackDown (this week's show only) |
+| 19694 | 4 x 88 | added matches, RAW |
+| 20046 | 4 x 88 | added matches, Superstars |
+| 20398 | 4 x 88 | added matches, pay-per-view |
+| 20750 | u16 | a superstar id, `0x200` none (getter `sub_825ACA88`) [purpose open] |
+| 20754 | u16 | a superstar id, `0x200` none (get `sub_825ACA78`, set `sub_825AD2D8`, clear `sub_825AD2F0`) |
+| 20756 | u8 | a value stored with the id at 20754 |
+| 20760 | u32 | a counter (`sub_825AD6D0` adds 1, called from `sub_825B22B0`) |
+| 20764-20772 | 3 x u32 | cleared at reset [purpose open] |
+| 20776 | 8 x 4 | one row per Universe title: u16 id of its number one contender (`0x200` none), cleared every month |
+| 20808 | 240 x 12 | event list (3.4) |
+| 23688 | u16 | cursor into a story list, moved after a weekly show (4.3) |
+| 23690 | u16 | cursor into a story list, moved after a pay-per-view (reset: 2) |
+| 23692 | u8 | set to 1 when an event is added to the list; cleared by `sub_825AD600` (menus) |
+| 23693 | u8 | flag (set `sub_825AD620`, clear `sub_825AD610`) [purpose open] |
+| 23696 | u32 | the day counter `D` (reset: 84) |
+| 23700 | 2 x u32 | 50 bits, one per created superstar id (get `sub_825ACCF0`, set `sub_825AD6A8`) |
+| 23708 | u8 | flag bits: `0x80` (set/clear `sub_825AD648`, read `sub_825ACCB0`), `0x40` (set `sub_825AD630`, read inverted by `sub_825ACC98`), `0x20` (`sub_825AD678`, `sub_825ACCD0`) |
+| 23709 | 3 | cleared at reset |
+
+Earlier port notes call the tables at 14942 / 16350 / 17758 / 18814 "T1 / T3 / T4 / T5". T1 is SmackDown and
+T3 is RAW; the numbers are not the show types.
+
+### 3.1 Superstar entry (24 bytes) and places
+
+150 places. `sub_825B7660(id)` gives the place, or -1: [code]
+
+| Place | Who |
+| --- | --- |
+| 0-49 | created superstars: place = id |
+| 50-69 | downloaded superstars (roster record +257 set): place = id |
+| 70-149 | disc superstars: 70 + index in the id list at `0x82DACA40` (80 u16; 68 used, the rest 321) |
+
+The disc list: 100 101 102 103 104 107 110 112 115 117 122 123 125 127 131 132 135 137 139 143 145 158 160 161
+164 165 169 174 175 176 177 178 179 182 201 205 208 218 219 224 234 251 261 262 263 265 267 268 271 272 275 276
+277 278 279 281 282 283 284 290 291 292 293 294 295 297 305 306.
+
+So the "150 superstar limit" is 50 created + 20 downloaded + 80 disc places, each with a fixed owner. A mod
+has no place of its own; the port gives it a side entry (`universe_mods.cpp`).
+
+`sub_825B75A8(id, need_owned)` = may this id be in Universe: not `0x200`, owned if asked (`sub_828C1288`),
+usable (`sub_828B7E70`), and created, downloaded, or in the disc list.
+
+Entry fields (all u16). Class order is the title class of 5.1: [code]
+
+| Offset | Content |
+| --- | --- |
+| +0, +4, +2, +6 | points for class 0 (world), 1 (tag), 2 (mid-card), 3 (women); set by `sub_825B7040`, capped at 998 by `sub_825AE3D0`; read by `sub_825B6F30` |
+| +8, +12, +10, +14 | rank in each class, stored every Monday by `sub_825AE858` (`sub_825B64F0`) |
+| +16, +20, +18, +22 | rank in each class, stored at each month change and after each pay-per-view by `sub_825AE980` (`sub_825B6530`); read by `sub_825B6FB8` |
+
+The two stored ranks are what a rankings screen can compare with the live rank (movement since last week /
+last month). [guess]
+
+### 3.2 Pair table (allies and enemies)
+
+11,325 = 150 x 151 / 2 signed bytes, one per pair of places. `sub_825AD850(this, id_a, id_b)` gives the byte's
+index, -1 for none. Callers add the index to their own table pointer. [code]
+
+- `sub_825AD950(this, a, b, delta)` adds, clamped to -128..127 (35 call sites)
+- `sub_825AD9C8(this, a, b)` reads; `sub_825AD8E0` sets
+- `0x32` (50) is the value a new team's members get [seen]
+- After a played match the relationship pass `sub_825C3D70` copies the whole table to its stack
+  (`sub_825AC1D0`), works there and copies it back (`sub_825AC1C0`). A simulated show never runs this pass.
+  [seen]
+
+### 3.3 A card (88 bytes)
+
+Cleared by `sub_825B66C0(card, 119)`. [code]
+
+| Offset | Content |
+| --- | --- |
+| +0 | match rule (119 = empty card) |
+| +1 | title at stake, `0xFF` none |
+| +2 | number of people slots in use |
+| +3 | state: 0 = not in use; a card is counted while this is not 0 (2 has its own meaning in the 30-man form) |
+| +4 | flag bits; bit 0 = title match [seen] |
+| +6 | signed: for an added match, the list position it goes after (-1 at clear) |
+| +7-+14 | cleared [purpose open] |
+| +16 | people: 6 slots x 12 bytes |
+
+Person slot: +0 u16 id (`0x200` none), +2 u8 title (14 = none), +3 and +4 signed (-1), +5-+7 bytes, +8-+11.
+`sub_825B6798(card, out, slot)` reads a slot and `sub_825B6968(card, slot, in)` writes one.
+
+Rules 20-24 and 86 (`sub_828B3E88` answers 1: the 30-man matches) use another form: 30 u16 ids at +16,
++76 a signed slot index, +77 four bytes of bits (one per slot).
+
+### 3.4 Event list (240 x 12 bytes)
+
+Entry: five u16 ids at +0..+8 (`0x200` none), +10 a kind byte (0 = end of the list). `sub_825ACBE0` counts
+entries; `sub_825AEAA8` appends one and sets `P + 23692`. An entry of kind 3 also makes a kind-20 entry
+through `sub_825AD468`. [code] What the kinds mean is open; the menus read the list from about ten places
+(`0x824936C0`-`0x8249FA68`).
+
+## 4. The calendar
+
+### 4.1 Day counter
+
+`D` at `P + 23696` counts days. A new Universe starts at `D` = 84. [code]
+
+| Value | Formula | Function |
+| --- | --- | --- |
+| day of week | `D % 7` (0 = Monday) | `sub_825B7710` |
+| week of the month | `(D / 7) & 3` | `sub_825B7828`, object form `sub_825AC488` |
+| month | `(D / 28) % 12` | `sub_825B7838`, `sub_825AC498` |
+| year | `D / 336` | `sub_825B7868`, `sub_825AC4A8` |
+| season | year, or year - 1 while month < 3 | `sub_825AC4C8` |
+| raw `D` | | `sub_825AC4B8` |
+
+A month is 28 days and a year 336. `D` = 84 is month 3, week 0, a Monday. `sub_825AD310` folds `D` back
+when it passes 1,680,000,000.
+
+### 4.2 Which show a day has
+
+`sub_825B7788(D)` (object form `sub_825AC278`) gives the show type from the table at `0x82032288`. [code]
+
+| Day | Show type | Cards | Matches |
+| --- | --- | --- | --- |
+| Monday | 1 RAW | `P + 16350 + week x 352` | 4 |
+| Thursday | 4 Superstars | `P + 17758 + week x 264` | 3 |
+| Friday | 2 SmackDown | `P + 14942 + week x 352` | 4 |
+| Sunday, only when `(D + 1) % 28 == 0` | 5 pay-per-view | `P + 18814` | 6 |
+| other days | 0 none | | |
+
+That is 4 / 4 / 3 / 6, as report 9075b8 saw. Earlier dumps agree: day 101 was a Superstars show with 3 cards
+and day 102 a SmackDown show with 4. [seen]
+
+`sub_825ABAD0(out, type, week)` fills a 16-byte "show" record: +0 type, +4 number of cards, +8 the cards,
++12 the added-matches block. It gives the added block only when `week` is the current week; for any other
+week +12 is 0.
+
+### 4.3 Moving to the next show
+
+`sub_825AFAC8` (called from `sub_824A1430` and `sub_8245B948` in the menus, and from `sub_825B0EC8`): [code]
+
+1. `sub_825C1EA0` and `sub_825C2690` run first (the show's people and title holders list; second one open).
+2. `D` goes up one day at a time until a day with a show. Each Monday on the way runs `sub_825AE858`
+   (weekly ranks).
+3. Year turned over (month 11 to 0): the twelve month bytes `P + 0..11` each go up by one, modulo counts
+   from the Universe data object at `*0x82EC4B74` (+4 onward).
+4. Otherwise, month changed: contender rows cleared (`sub_825B6B40`), `sub_825AE858` and `sub_825AE980`
+   run. Month 2 to 3 also runs `sub_825AD310` and `sub_82585C20(28 + season - 1)` for seasons 1-5 (an
+   unlock or award per completed season). [guess for the meaning]
+5. New day is a pay-per-view: `sub_825AE980`; `P + 12` and `P + 13` go up by 2 and `P + 14` by 1, modulo
+   counts in the data object (+52, +56); the cursor at `P + 23690` steps through the list at `*0x82EC4BBC`.
+   Any other show: the cursor at `P + 23688` steps through the list at `*0x82EC4BB8` (`sub_825C0840`).
+6. The new show's cards and its added-matches block are cleared (`sub_825ABC30`). The cards are then built
+   by the booking job (section 6).
+
+The pointers at `0x82EC4B50`-`0x82EC4BBC` are 0 at boot: Universe's data tables are loaded at run time
+(loader around `sub_825BA858`-`sub_825BC8F0`, 528-byte records). Their file and format are open.
+
+### 4.4 The list of matches on the hub
+
+`sub_825ABCB0(show, out)` builds the list the menus use: up to 8 rows of 12 bytes (card pointer, index,
+is-added flag). The regular cards come first; then each added match whose +3 is not 0 is inserted after the
+position in its +6. [code]
+
+- `sub_825ABE98(show, i)`: row `i`'s card; `sub_825AC5D0(this, i)` the same for today's show (41 call sites)
+- `sub_825AC908(this)`: number of matches today = regular count + added matches in use
+- `sub_825AC9C0(this)`: how many of them have +3 set
+- `sub_825AC640(this, out, i)`: a copy of match `i` with its people packed
+- `sub_825ADED8(this, i)`: match `i`'s rule; `sub_825AE108(this, out, i, slot)`: one person of match `i`
+
+So the game has room for 4 more matches per show, and the list code already merges them, up to 8 in all.
+Earlier testing never saw the added blocks filled and found no writer; a Custom Match replaced the next
+regular card instead. [seen] Functions that touch the added blocks and are not read yet: `sub_825B30E8`,
+`sub_825B3350`, `sub_825BE3F8`, and the small `sub_825B60E0`-`sub_825B6150` group. This is the lead for
+"more matches per show".
+
+## 5. Titles and rankings
+
+### 5.1 Classes and brands
+
+`sub_825B74D0(title)` gives the class (jump table at `0x825B74FC`): [code]
+
+| Class | Titles |
+| --- | --- |
+| 0 world | 0, 1 |
+| 1 tag | 12 |
+| 2 mid-card | 4, 5, 9 |
+| 3 women | 7, 11 |
+| 4 none | 2, 3, 6, 8, 10, 13 |
+
+`sub_825B8500(brand, class)` gives the brand's title for a class (table at `0x82032268`): RAW 0, 12, 5, 11;
+SmackDown 1, 12, 4, 7. Title 12 is shared by both brands.
+
+### 5.2 Functions
+
+- `sub_825AF0F0`: contenders of a title; it lists only people of the title's brand
+  (`sub_828B8038(id, 1)`), which is why a mod with brand 6 was missing (report e7e305) [seen]
+- `sub_825B0888(this, title, out, 50)`: ranking list for the rankings screen `sub_8249B208`
+- `sub_825ADBC8(this, id, title)`: the rank of `id` for a title (used by the weekly and monthly passes)
+- `sub_825ADE20`: holder by rank (used when a title has no holder)
+- `sub_825B6BE0(list, title, slot)`: the title's row in the contender table `P + 20776`
+- `sub_825B2710`: after a match, hands the title over; reads the card's result through `sub_825B7EB0`
+- `sub_825B1488` (from `sub_8245C2B0`): sets holders for titles outside the list of seven
+- `sub_825C1EA0`: lists the show's people and every title's holder in a 96-byte block
+
+## 6. Booking, match end, teams (known pieces)
+
+- `sub_825B3738`: the booking job; the menus ask it until it has copied the new cards. The cards come from
+  scripts (`sub_825C6BD8`) [seen]. The script engine is not mapped yet.
+- Match end: `sub_822FF720` / `sub_8232A048` -> `sub_825B5A98` -> `sub_825B4E38` -> `sub_825C3D70`
+  (relationship pass) and `sub_825C3A20` (teams).
+- Team joins: `sub_825C3A20` -> per side `sub_825C3498` -> `sub_825B7B40(a, b)` (may they team) ->
+  `sub_825AD188` (add to a team, no duplicate check) or `sub_825ACFF8` (new team). For the player's own
+  superstar the game asks first: `sub_825A6410` stores, `sub_82495660` asks (text 27202), `sub_825A6430` does it.
+- Team record (270 bytes): +0 u16 count, +2 five u16 ids, +12 a byte per member, +40 pair data, +0x50 name.
+- A stock event restarts a won match as a Submission or Falls Count Anywhere match (announcer lines in
+  string.pac). Its trigger is not found yet.
+
+## 7. What the port hooks
+
+| Function | Port file | Why |
+| --- | --- | --- |
+| `sub_825B7660`, `sub_825B75A8`, `sub_825B7B40`, `sub_825AD850`, `sub_825B6C60` | `superstar_mods.cpp`, `universe_mods.cpp` | mods get a side entry and side pair bytes |
+| `sub_828C1288` (callers `0x825AF190`, `0x825CA518`) | `superstar_mods.cpp` | mods count as owned for rankings |
+| `sub_825AC1E8`, `sub_825B2710`, `sub_825B3738`, `sub_825B74D0`, `sub_825B6BE0`, `sub_825C1EA0` | `title_new.cpp` | new title mods in Universe (behind a test switch) |
+| roster record +17 | `superstar_mods.cpp` (`UniverseBrand`) | a mod whose base has brand 6 gets a brand once |
+| save + `0x7DBAF` | `universe_welcome.cpp` | the welcome screen stays accepted |
+| teams table | `universe_mods.cpp` | log of team changes; repeated members removed |
+
+Test aids: `SVR2011_TEST_LOSE=<person>,<seconds>` ends a match, `SVR2011_TEST_UNIVERSE_CARD=<id>:<id>,...`
+swaps people on cards at load, `SVR2011_TEST_SAVE_DUMP=<dir>` dumps the save image, `SVR2011_TEST_TILE=2,2`
+opens the mods list on the select grid.
+
+## 8. Open list
+
+1. The added-matches blocks: who writes them, and whether the hub plays one (the "more matches" request).
+2. The booking scripts: `sub_825C6BD8`, the data tables at `0x82EC4B50`-`0x82EC4BBC`, their file.
+3. Pair bytes: the amounts each match result adds, and the levels where two people count as allies or enemies.
+4. Cutscene and run-in triggers, the match restart event, and the event list kinds.
+5. Card bytes +7-+14 and person slot bytes +3-+11.
+6. `P + 20750`, `20754`, `20756`, `20760`-`20772`, `23693`, the flag bits at `23708`, the 50 created-superstar bits.
+7. Points: how much a win, a loss and a title match move them.
+8. Turning Universe off and on, and what a new Universe regenerates.
+9. Everything marked [code] or [guess] needs one check in a running game with save dumps.
+
+## 9. How this map was made
+
+`E:\SvR2011 Work\universe` holds the kit: `idx.py` indexes `port\generated\default` into `funcs.pkl`
+(55,727 functions with their PowerPC lines, calls and return addresses), `q.py` lists a function, its callers
+or callees, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
+touched, globals, callees). Data tables were read from a dump of the loaded image
+(`SVR2011_DUMP_IMAGE=<file>`).
