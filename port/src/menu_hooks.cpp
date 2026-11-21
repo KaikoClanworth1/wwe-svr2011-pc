@@ -277,6 +277,7 @@ void ScriptMenuTable(const uint8_t* table, size_t size) {
 
 // (by its place, not its label: the label is in the player's language)
 bool InRoadToWrestleMania() { return g_main_row.load() == 2; }
+uint32_t MainMenuRow() { return g_main_row.load(); }
 
 uint32_t ScriptMenuSelects(uint32_t* group, uint32_t* row) {
   const uint32_t last = g_menu_selected.load();

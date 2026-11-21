@@ -899,6 +899,7 @@ void RestoreRule(uint8_t* base) {
 // there, with g_free_roam: every room shown, a fight box around the whole
 // backstage, the backstage camera.
 constexpr uint32_t kStoryContext = 0x82E3C1F4;
+bool g_in_match_setup = false;  // (sub_827374A0 running: the Royal Rumble arena below)
 
 void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, int keep_own = 0) {
   const uint32_t rules = Rd32(base + kRules);
@@ -1411,7 +1412,69 @@ REX_HOOK_RAW(sub_827374A0) {
     REXLOG_INFO("match types: WEAPONS EVERYWHERE - 6-man as a free-for-all (shaped like rule {:02X})", kSixFreeForAll);
   }
   ctx.r4.u64 = played;
+  g_in_match_setup = true;  // (the Royal Rumble's arena: the set-up keeps its own - the sub_828B5558 hook below)
   __imp__sub_827374A0(ctx, base);
+  g_in_match_setup = false;
+}
+
+// -- The Royal Rumble's arena (user, 21 Nov) --------------------------------
+//
+// A rule with RUL +36 = 4 allows only its RUL +40 arena (sub_828B5558(arena, rule)): the Rumbles 0x14-0x18 play
+// in arena 22 alone, so the match screen's ARENA row is locked (sub_826759D0: no other arena allowed) and SELECT
+// ARENA lists only it. For a Rumble in PLAY an arena a normal match allows (rule 0's test: the select grid's
+// tiles, so every arena mod too - each plays as its tile's base) is allowed as well. The match set-up
+// (sub_827374A0 -> the allowed list -> one at random when there are more) keeps the game's test, so a Rumble
+// still starts in arena 22 until the player picks another. Not in WWE Universe or the story (their shows' own
+// arenas), nor the other forced-arena rules (chamber 20, backstage 78, 0x56 in 19). Test aid
+// SVR2011_TEST_RUMBLE_ARENA_OLD=1: the game's own test.
+namespace {
+bool RumbleArenaOld() {
+  static const bool old = std::getenv("SVR2011_TEST_RUMBLE_ARENA_OLD") != nullptr;
+  return old;
+}
+}  // namespace
+
+// (test aid, the same switch: the VS screen's A - sub_8247AFC8(screen + 28): its cursor (+44) and the tab actions at
+// screen +280.. (1 play, 2 ?, 4 SELECT ARENA - sub_8247AE78, 8 ?) - and SELECT ARENA's open, to see the Rumble's screen)
+REX_EXTERN(__imp__sub_8247AFC8);
+REX_HOOK_RAW(sub_8247AFC8) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  if (log) {
+    const uint32_t w = ctx.r3.u32, screen = w - 28;
+    std::string tabs;
+    for (uint32_t k = 0; k < 8; ++k) tabs += fmt::format(" {}", int32_t(Rd32(base + screen + 280 + k * 4)));
+    REXLOG_INFO("match types: test - VS screen A: screen {:08X} vtable {:08X} cursor {} tabs{} (rule {:02X})", screen,
+                Rd32(base + screen), Rd32(base + w + 44), tabs, base[0x82E3DE00]);
+  }
+  __imp__sub_8247AFC8(ctx, base);
+}
+REX_EXTERN(__imp__sub_8247AE78);
+REX_HOOK_RAW(sub_8247AE78) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  if (log) REXLOG_INFO("match types: test - SELECT ARENA opens from {:08X} (lr {:08X})", ctx.r3.u32, uint32_t(ctx.lr));
+  __imp__sub_8247AE78(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_828B5558);
+REX_HOOK_RAW(sub_828B5558) {
+  const uint32_t arena = ctx.r3.u32, rule = ctx.r4.u32, lr = uint32_t(ctx.lr);
+  __imp__sub_828B5558(ctx, base);
+  // (test aid SVR2011_TEST_RUMBLE_ARENA_LOG=1: the first 200 checks - rule, arena, caller, the game's answer)
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  static std::atomic<int> logged{0};
+  if (log && logged.fetch_add(1) < 200)
+    REXLOG_INFO("match types: test - arena check rule {:02X} arena {} lr {:08X} -> {} (main row {}, set-up {})", rule, arena, lr,
+                ctx.r3.u32, svr2011::MainMenuRow(), g_in_match_setup);
+  if (ctx.r3.u32 || rule < 0x14 || rule > 0x18 || g_in_match_setup || RumbleArenaOld()) return;
+  const uint32_t row = svr2011::MainMenuRow();
+  if (row == 1 || row == 2 || Rd32(base + kStoryContext)) return;
+  PPCContext c = ctx;
+  c.r3.u64 = arena, c.r4.u64 = 0, c.lr = lr;
+  __imp__sub_828B5558(c, base);
+  ctx.r3.u64 = c.r3.u32 ? 1 : 0;
+  static std::atomic<int> told{0};
+  if (ctx.r3.u32 && told.fetch_add(1) < 3)
+    REXLOG_INFO("match types: the Royal Rumble ({:02X}) may play in arena {} too (lr {:08X})", rule, arena, lr);
 }
 
 // -- Lumberjack outside Road to WrestleMania ------------------------------
