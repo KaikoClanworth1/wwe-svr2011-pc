@@ -52,8 +52,8 @@ All offsets are decimal from `P`. Layout read from the reset function `sub_825B6
 
 | Offset | Size | Content |
 | --- | --- | --- |
-| 0 | 12 | one byte per month: a rotating index for that month's pay-per-view (see 4.3) |
-| 12, 13, 14 | 1 each | rotating index for RAW, SmackDown, Superstars (reset: 0, 1, 0) |
+| 0 | 12 | one byte per month: which script variant that month's pay-per-view uses (4.5) |
+| 12, 13, 14 | 1 each | script variant for RAW, SmackDown, Superstars (reset: 0, 1, 0) |
 | 16 | 150 x 24 | superstar entries (3.1) |
 | 3616 | 11,325 | pair table, one signed byte per pair of places (3.2) |
 | 14942 | 16 x 88 | SmackDown cards: 4 weeks x 4 matches |
@@ -209,8 +209,7 @@ week +12 is 0.
 6. The new show's cards and its added-matches block are cleared (`sub_825ABC30`). The cards are then built
    by the booking job (section 6).
 
-The pointers at `0x82EC4B50`-`0x82EC4BBC` are 0 at boot: Universe's data tables are loaded at run time
-(loader around `sub_825BA858`-`sub_825BC8F0`, 528-byte records). Their file and format are open.
+The pointers at `0x82EC4B5C`-`0x82EC4BC4` are 0 at boot: Universe's data comes from `pac\wuniData.pac` (4.5).
 
 ### 4.4 The list of matches on the hub
 
@@ -229,6 +228,69 @@ Earlier testing never saw the added blocks filled and found no writer; a Custom 
 regular card instead. [seen] Functions that touch the added blocks and are not read yet: `sub_825B30E8`,
 `sub_825B3350`, `sub_825BE3F8`, and the small `sub_825B60E0`-`sub_825B6150` group. This is the lead for
 "more matches per show".
+
+### 4.5 The booking data: `pac\wuniData.pac`
+
+A 135 KB EPAC with one group `WWEU` of three PACH entries. [seen: unpacked and parsed]
+
+| Entry | Content |
+| --- | --- |
+| `WCID` | 4 files, magic `WCI\x10` (not read yet; 20, 43, 40 and 68 records) |
+| `MTDT` | 14 match-script sets, magic `WMT\x10` (below) |
+| `BLTS` | a PACH with 310 entries (not read yet; the name says belts) |
+
+The game also names `UNVS/%1d%03d` and `UNVS/%04d` entries (Universe scenes; where they live is open).
+
+`MTDT` sets, pointers kept at `0x82EC4B80` (14 of them, getter `sub_825B6098`):
+
+| Set | Used for | Variants | Weeks | Matches a week |
+| --- | --- | --- | --- | --- |
+| 0-11 | the pay-per-view of month 0-11 | 3 (set 2 has 4) | 1 | 6 (one variant has 5) |
+| 12 | RAW and SmackDown | 11 | 4 | 4 |
+| 13 | Superstars | 11 | 4 | 3 |
+
+`sub_825B6178(show type)` picks the set (1 and 2 -> 12, 4 -> 13). The variant is the byte in `P`: `P + 12` for
+RAW, `P + 13` for SmackDown, `P + 14` for Superstars, `P + month` for a pay-per-view (`sub_825ADE88` ->
+`sub_825B6570`). RAW starts on variant 0 and SmackDown on 1, and both step by 2 after each pay-per-view, so the
+two brands never run the same script in a month. [code]
+
+File layout (little-endian in the file; `sub_825BD6E0` swaps it after loading):
+
+```
++0  "WMT\x10"
++4  u32 variants
+per variant:  u16 number (1-based), u16 weeks, "resv"
+  per week:   u32 matches, then matches x 140 bytes
+```
+
+Lookups: `sub_825BD7F8(set, variant)` -> `sub_825BCDD0(variant, week)` -> `sub_825BCCB0(week, match, x)`.
+
+A 140-byte match record: +0 match number (1-based), +4 and +8 small numbers, +16 and +20 the match kind and
+sub-kind (`sub_825BCE08(kind, sub)` turns them into a match rule; table at `0x82032350`), +24 a selector, then
+4-byte people selectors (`FF 00 FF FF` = unused). The selector codes (champion, contender, rival, random of a
+brand ...) are not decoded yet.
+
+So the number of matches of a show comes from this data, but the card tables in the save have fixed room:
+4 / 4 / 3 / 6.
+
+### 4.6 Where a show gets its name and pictures
+
+There is no "show" record. Every screen asks for the show type (`sub_825AC278`, 12 call sites outside the
+Universe code) and the month (`sub_825AC498`, 21 call sites) and switches on them itself. [code]
+
+| What | Where | How |
+| --- | --- | --- |
+| Show name | `sub_82443410` | string 27100 RAW, 27101 SmackDown, 27102 Superstars; a pay-per-view by month: months 0-2 = 27112-27114, months 3-11 = 27103-27111 |
+| "weeks until" text | `sub_82443558` | strings 27120-27131 and 27220-27231 by month |
+| Loading picture | `sub_82595F38`, `sub_82595D10` | `/LOAD/UN%02d`: 01-12 the month's pay-per-view, 13 RAW, 14 SmackDown, 15 Superstars |
+| Loading text | `sub_82595DA8` | strings 5300 / 5301 with the week number |
+| Hub show logo | `sub_82496F20` | four fixed logo widgets; one is shown by show type, a pay-per-view picks one of the four by month |
+
+Show type 3 exists in every switch but has no card table, no script set and no weekday. Tuesday, Wednesday and
+Saturday never have a show. These are the free places a custom show could use.
+
+Not found yet: where a show's arena, announcers and ring look are chosen. This is the first thing to log in a
+running game (the arena of each show type's matches, and of each month's pay-per-view).
 
 ## 5. Titles and rankings
 
@@ -290,7 +352,8 @@ opens the mods list on the select grid.
 ## 8. Open list
 
 1. The added-matches blocks: who writes them, and whether the hub plays one (the "more matches" request).
-2. The booking scripts: `sub_825C6BD8`, the data tables at `0x82EC4B50`-`0x82EC4BBC`, their file.
+2. The booking scripts: the people selector codes in `MTDT`, `WCID`, `BLTS`, the `UNVS` scenes, and the job that turns a script into cards (`sub_825B3738`, `sub_825C6BD8`, `sub_825C7848`).
+2a. Where a show's arena, announcers and ring look come from.
 3. Pair bytes: the amounts each match result adds, and the levels where two people count as allies or enemies.
 4. Cutscene and run-in triggers, the match restart event, and the event list kinds.
 5. Card bytes +7-+14 and person slot bytes +3-+11.
@@ -303,6 +366,6 @@ opens the mods list on the select grid.
 
 `E:\SvR2011 Work\universe` holds the kit: `idx.py` indexes `port\generated\default` into `funcs.pkl`
 (55,727 functions with their PowerPC lines, calls and return addresses), `q.py` lists a function, its callers
-or callees, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
+or callees, `wuni.py` unpacks `wuniData.pac` into `wuni\`, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
 touched, globals, callees). Data tables were read from a dump of the loaded image
 (`SVR2011_DUMP_IMAGE=<file>`).
