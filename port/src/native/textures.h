@@ -125,6 +125,9 @@ void UploadChanging(const Context& ctx);
 // match's arena, superstars and menus otherwise stay in memory for good; a used one is uploaded again).
 // Phones only (memory); SVR2011_TEST_TEXTURE_EVICT=1 / 0 turns it on or off anywhere (tests).
 void EvictUnused(const Context& ctx);
+// The game unloaded a scene (a match's end; any thread): with native_cleanup_at_match_end EvictUnused lets go of
+// what no draw used since, a moment later.
+void SceneUnloaded();
 
 struct Stats {
   uint32_t textures = 0;     // resident

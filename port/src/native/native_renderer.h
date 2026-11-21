@@ -30,6 +30,9 @@ namespace rex::memory {
 class Memory;
 }
 
+namespace svr2011::native::textures {
+void SceneUnloaded();  // (textures.h: a match was unloaded - model_mem.cpp)
+}
 namespace svr2011::native {
 
 bool Enabled();
@@ -70,6 +73,8 @@ uint64_t FramesShown();
 // Game state (any thread): a match (entrances on) or the menus - on a wide
 // window, matches fill it (native_widescreen), menus stay 16:9.
 void SetMatchScene(bool in_match);
+// LIGHT BEAMS off in a match (any thread): the beams' objects aren't made either (frame_rate.cpp, report 207688).
+bool LightBeamsCut();
 
 // REPORT A PROBLEM's screenshot (report_page.cpp): the next shown frame's image (the game's, without the port's
 // overlays) kept in memory - previous: the frame shown before the request instead (a pause menu drawn in the frame

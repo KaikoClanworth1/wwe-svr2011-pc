@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
+#include "mystery_opponent.h"
 #include "no_mods.h"
 #include "p2p.h"
 #include "superstar_mods.h"
@@ -54,6 +56,11 @@ struct NewTitle {
   std::string folder, name, champion;
   bool tag = false;
   int belt_of = 4;  // the game's title whose belt model it carries (belt=<key>; a tag title: the WWE tag title's)
+  // its own belt (title_port --new --belt-from: another game's belt as new evtobj.pac SOBJ entries in band
+  // belt_band = 7-9, added by its pack.txt; belt_ids= lists them): the game's entry for belt_of moved to the band -
+  // thousand and last two digits kept - when the port has it, else belt_of's own entry
+  std::set<uint32_t> own_ids;
+  int belt_band = 0;
   int brand = -1;   // Universe: 0 RAW, 1 SmackDown, 7 both (brand=raw / smackdown / both); -1 not in Universe
   int like = 4;     // the game's title whose rank class it counts in (like=<key>)
   uint32_t holder[2] = {kNoHolder, kNoHolder};
@@ -164,6 +171,26 @@ void InstallNewTitles(rex::memory::Memory* memory) {
         if (key == kKeys[k]) t.like = k;
       const std::string brand = Value(man, "brand");
       t.brand = brand == "raw" ? 0 : brand == "smackdown" ? 1 : brand == "both" ? 7 : -1;
+    }
+    // (bands 7-9 only: the game's placeholder ids - sub_82754A18's lists - reach into the 2300s, 2500s and 2600s)
+    if (const int band = std::atoi(Value(man, "belt_band").c_str()); band >= 7 && band <= 9) {
+      // (two new titles with own belts on one band: their entries share ids - the later one keeps belt_of's belt)
+      bool taken = false;
+      for (const NewTitle& o : g_new) taken = taken || o.belt_band == band;
+      if (taken) {
+        REXLOG_WARN("[svr2011] new titles: {}: its own belt's ids (band {}) are another new title's - it carries the {} belt",
+                    t.folder, band, t.belt_of);
+      } else {
+        std::string said;
+        std::istringstream ids(Value(man, "belt_ids"));
+        for (std::string v; std::getline(ids, v, ',');) {
+          const uint32_t id = uint32_t(std::strtoul(v.c_str(), nullptr, 10));
+          if (id >= 1000 && id / 100 % 10 == uint32_t(band))  // (only ids of its band: never another belt's)
+            t.own_ids.insert(id), said += (said.empty() ? "" : " / ") + std::to_string(id);
+        }
+        if (!t.own_ids.empty()) t.belt_band = band;
+        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {}", t.folder, said.empty() ? "none" : said);
+      }
     }
     if (t.name.empty()) {
       REXLOG_WARN("[svr2011] new titles: {} has no name - left out", t.folder);
@@ -375,6 +402,7 @@ REX_HOOK_RAW(sub_828BD548) {
 
 // A holder set: (title, id, slot).
 REX_HOOK_RAW(sub_828BD5B8) {
+  ctx.r4.u64 = svr2011::MysteryOpponentHolder(ctx.r4.u32);  // (mystery_opponent.h: report c00163)
   if (NewTitle* t = Row(ctx.r3.s32)) {
     t->holder[ctx.r5.u32 & 1] = ctx.r4.u32 & 0xFFFF;
     REXLOG_INFO("[svr2011] new titles: {} holder {} is now {}", t->folder, ctx.r5.u32 & 1, ctx.r4.u32 & 0xFFFF);
@@ -395,8 +423,9 @@ REX_HOOK_RAW(sub_828BD6C8) {
 
 // The titles a superstar holds: (id, out u32[], 0 singles / 1 tag / else both, check in play) -> count. The callers'
 // lists have room for the game's 14.
+thread_local bool g_stock_only = false;  // (sub_828BDEF8 below: the game's own titles only)
 REX_HOOK_RAW(sub_828BDB38) {
-  if (g_new.empty()) {
+  if (g_new.empty() || g_stock_only) {
     __imp__sub_828BDB38(ctx, base);
     return;
   }
@@ -413,6 +442,66 @@ REX_HOOK_RAW(sub_828BDB38) {
     ++n;
   }
   ctx.r3.u64 = n;
+}
+
+// The one title a superstar is announced and walks out with: (id, 0 singles / 1 tag / else both) -> title, 255 none.
+// The game's picks the lowest display order from its table of 14 (+13), which a new title's index reads past; so the
+// game's own titles first (as before), else his first new title (match slot +37: the entrance's belt, the ring
+// announcer's "champion").
+REX_EXTERN(__imp__sub_828BDEF8);
+REX_HOOK_RAW(sub_828BDEF8) {
+  if (g_new.empty()) {
+    __imp__sub_828BDEF8(ctx, base);
+    return;
+  }
+  const uint32_t id = ctx.r3.u32, which = ctx.r4.u32;
+  g_stock_only = true;
+  __imp__sub_828BDEF8(ctx, base);
+  g_stock_only = false;
+  if ((ctx.r3.u32 & 0xFF) != 255) return;
+  for (size_t k = 0; k < g_new.size(); ++k) {
+    const NewTitle& t = g_new[k];
+    if (t.tag ? which == 0 : which == 1) continue;
+    if (t.holder[0] != id && !(t.tag && t.holder[1] == id)) continue;
+    ctx.r3.u64 = uint64_t(kFirstNew + k);
+    return;
+  }
+}
+
+// A select-screen slot's titles: (setup, slot). The game's fills the slot's +124 count, the list at +128 and the stake
+// at +40 from sub_828BDB38 - but keeps only titles whose byte at the mode's +85 + title is set, a table of 14 that a new
+// title's index reads past, so a new title's holder was never asked "TITLE MATCH?" (sub_8245DD48 needs +124 > 0).
+// After the game's: the slot's person's new titles go on the list (none for a match that is itself a title, 38).
+REX_EXTERN(__imp__sub_82734100);
+REX_HOOK_RAW(sub_82734100) {
+  const uint32_t setup = ctx.r3.u32, slot = ctx.r4.u32;
+  __imp__sub_82734100(ctx, base);
+  if (g_new.empty() || svr2011::P2POnlineMode() || !setup) return;
+  const uint32_t mode = Be32(base + setup + 13520) * 1352;
+  const uint32_t rec = setup + mode + slot * 204 + 120;
+  if (!Be32(base + rec + 4) || Be32(base + setup + mode) == 38) return;
+  const uint32_t id = Be32(base + rec);
+  const auto put = [&](uint32_t a, uint32_t v) {
+    uint8_t* p = base + a;
+    p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v);
+  };
+  uint32_t n = Be32(base + rec + 124);
+  for (size_t k = 0; k < g_new.size() && n < uint32_t(kStockTitles); ++k) {
+    const NewTitle& t = g_new[k];
+    if (t.holder[0] != id && !(t.tag && t.holder[1] == id)) continue;
+    const uint32_t v = uint32_t(kFirstNew + k);
+    bool have = false;
+    for (uint32_t i = 0; i < n; ++i) have = have || Be32(base + rec + 128 + i * 4) == v;
+    if (have) continue;
+    put(rec + 128 + n * 4, v);
+    ++n;
+    static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+    if (belt_log) REXLOG_INFO("[svr2011] new titles: slot {} person {} holds title {}: on its list ({} titles)", slot, id, v, n);
+  }
+  if (n == Be32(base + rec + 124)) return;
+  put(rec + 124, n);
+  put(rec + 116, 1);
+  if (Be32(base + rec + 40) == 255) put(rec + 40, Be32(base + rec + 128));
 }
 
 // A title's name: (title, kind 0 the name / 1 the short name, for " CHAMPION" after it) -> the string.
@@ -646,11 +735,54 @@ REX_HOOK_RAW(sub_8244D040) {
   __imp__sub_8244D040(ctx, base);
 }
 
-// A title's belt model: (title, pose 0 / 1 / 2) -> the evtobj.pac SOBJ id, 0 none.
+// A title's belt model, four getters of one shape: (title, pose 0 / 1 / 2) -> the evtobj.pac SOBJ id, 0 none.
+// sub_82754A18 picks one by the placeholder id a scene carries (its lists: 82754750 -> 827540D8, 82754530 ->
+// 82753F10, 827542A0 -> 82753C78, 827544A8 -> 82753E40 - the 5000s, an entrance's 5009). Each reads a table of the
+// game's 14 titles, which a new title's index reads past (0: no belt). A new title asks for belt_of's entry; its
+// own belt's entry in its band where the port has one (2010's IC has no 5000s entry: the entrance shows belt_of's).
+void BeltGetter(PPCContext& ctx, uint8_t* base, void (*game)(PPCContext&, uint8_t*), char which) {
+  const NewTitle* t = Row(ctx.r3.s32);
+  const uint32_t title = ctx.r3.u32, pose = ctx.r4.u32;
+  if (t) ctx.r3.u64 = uint64_t(t->belt_of);
+  game(ctx, base);
+  const uint32_t stock = ctx.r3.u32;
+  if (t && t->belt_band && stock) {
+    const uint32_t own = stock / 1000 * 1000 + uint32_t(t->belt_band) * 100 + stock % 100;
+    if (t->own_ids.count(own)) ctx.r3.u64 = own;
+  }
+  // test aid SVR2011_TEST_BELT_LOG=1: each (getter, title, pose) asked and the SOBJ id it gives, once
+  static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+  static std::set<uint64_t> said;
+  if (belt_log && said.insert(uint64_t(uint8_t(which)) << 48 | uint64_t(title) << 16 | pose).second)
+    REXLOG_INFO("[svr2011] belt {}: title {} pose {} -> SOBJ {} (as {}: {})", which, int32_t(title), pose, ctx.r3.u32,
+                t ? t->belt_of : int32_t(title), stock);
+}
 REX_EXTERN(__imp__sub_827540D8);
-REX_HOOK_RAW(sub_827540D8) {
-  if (const NewTitle* t = Row(ctx.r3.s32)) ctx.r3.u64 = uint64_t(t->belt_of);
-  __imp__sub_827540D8(ctx, base);
+REX_EXTERN(__imp__sub_82753F10);
+REX_EXTERN(__imp__sub_82753C78);
+REX_EXTERN(__imp__sub_82753E40);
+REX_HOOK_RAW(sub_827540D8) { BeltGetter(ctx, base, __imp__sub_827540D8, 'a'); }
+REX_HOOK_RAW(sub_82753F10) { BeltGetter(ctx, base, __imp__sub_82753F10, 'b'); }
+REX_HOOK_RAW(sub_82753C78) { BeltGetter(ctx, base, __imp__sub_82753C78, 'c'); }
+REX_HOOK_RAW(sub_82753E40) { BeltGetter(ctx, base, __imp__sub_82753E40, 'e'); }
+
+// An object's id as a person carries it: (title, object id, r5) -> the object id to load. Tries poses 0-2 through four
+// kinds (sub_827542A0 / 827544A8 / 82754530 / 82754750), the last the belt lookup above. Log only (test aid
+// SVR2011_TEST_BELT_LOG=1, each (caller, title, id) once): which of its 6 callers an entrance, a match and a win
+// reach, and with which title - a new title's belt was never asked for (runs of 327382d7 / a3cdf502).
+REX_EXTERN(__imp__sub_82754A18);
+REX_HOOK_RAW(sub_82754A18) {
+  static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+  if (!belt_log) {
+    __imp__sub_82754A18(ctx, base);
+    return;
+  }
+  const uint32_t title = ctx.r3.u32, id = ctx.r4.u32 & 0xFFFF, r5 = ctx.r5.u32 & 0xFF, lr = uint32_t(ctx.lr);
+  __imp__sub_82754A18(ctx, base);
+  static std::set<uint64_t> said;
+  if (said.insert(uint64_t(lr) << 40 | uint64_t(title & 0xFF) << 24 | uint64_t(id) << 8 | r5).second)
+    REXLOG_INFO("[svr2011] belt carry: caller {:08X} title {} id {} r5 {} -> {}", lr, int32_t(title), id, r5,
+                ctx.r3.u32 & 0xFFFF);
 }
 
 // The match's title is set: (select, title, 1).

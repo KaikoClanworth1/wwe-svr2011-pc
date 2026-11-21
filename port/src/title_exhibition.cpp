@@ -12,6 +12,7 @@
 #include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
+#include "mystery_opponent.h"
 #include "p2p.h"
 
 REX_EXTERN(__imp__sub_8245DD48);
@@ -130,6 +131,9 @@ REX_HOOK_RAW(sub_8243D680) {
     return r;
   };
   __imp__sub_8243D680(ctx, base);
+  // MYSTERY OPPONENT off here too (after the holder fix-up in the game's call): a draw has no result step >= 1 in
+  // replays.cpp, so the mode stayed on until the next set-up (c00163 follow-up).
+  svr2011::MysteryOpponentMatchOver();
   if (Trace())
     REXLOG_INFO("[svr2011] exhibition titles: end of match title {} result {} holder 0: {} -> {} holder 4: {} -> {} tag 2: {} {} tag 3: {} {}", Be32(base, self + 112),
                 Be32(base, self + 120), h0, holder(ctx, base, 0), h4, holder(ctx, base, 4), holder(ctx, base, 2), second(ctx, base, 2),

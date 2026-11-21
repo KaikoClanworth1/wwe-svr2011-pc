@@ -36,4 +36,8 @@ void CrowdVaultUpdate(PPCContext& ctx, uint8_t* base, uint32_t frames, bool new_
 // The prompt over the match (svr2011_app.cpp).
 void InstallCrowdOverlay(rex::ui::ImGuiDrawer* drawer);
 
+// A weapon lying at (x, z) on the floor or the ring's mat (sub_821D2070): the object, or 0 (no free slot, or the
+// model isn't loaded).
+uint32_t SpawnWeapon(PPCContext& ctx, uint8_t* base, int model, float x, float z, bool ring);
+
 }  // namespace svr2011

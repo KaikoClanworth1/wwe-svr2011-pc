@@ -68,6 +68,7 @@ set(SVR2011_SOURCES
     src/match_record.cpp
     src/caw_check.cpp
     src/caw_face.cpp
+    src/blood.cpp
     src/caw_limits.cpp
     src/match_hud.cpp
     src/slobber_knocker.cpp
@@ -101,6 +102,8 @@ set(SVR2011_SOURCES
     src/hair_dump.cpp
     src/superstar_mods.cpp
     src/superstar_threads.cpp
+    src/stock_looks.cpp
+    src/stock_looks_page.cpp
     src/universe_mods.cpp
     src/universe_welcome.cpp
     src/crowd_signs.cpp
@@ -121,7 +124,9 @@ set(SVR2011_SOURCES
     src/title_belts.cpp
     src/text_guard.cpp
     src/menu_touch.cpp
+    src/cae_steps.cpp
     src/big_roster.cpp
+    src/infinite_finishers.cpp
     src/post_effects.cpp
     src/replays.cpp
     src/reel_save.cpp

@@ -28,6 +28,7 @@
 #include "cae_mod_motions.h"
 #include "no_mods.h"
 #include "caw_limits.h"
+#include "blood.h"
 #include "mem_trace.h"
 #include "superstar_mods.h"
 #include "title_new.h"
@@ -35,6 +36,7 @@
 #include "p2p.h"
 #include "match_box.h"
 #include "superstar_threads.h"
+#include "stock_looks.h"
 #include "story_mods.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
@@ -56,6 +58,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <set>
 #include <string>
 #include <thread>
@@ -368,8 +371,8 @@ bool BuildRenders(const fs::path& out, uint32_t base, uint32_t slot, const fs::p
 // won't do: an installed mod's files carry the zip's old dates).
 std::string Stamp(const std::vector<fs::path>& srcs) {
   // (the overlay format's version: a change rebuilds every overlay once -
-  // 2: models kept within the match's vertex budget, FitModelBudget)
-  std::string st = "overlay 2\n";
+  // 2: models kept within the match's vertex budget, FitModelBudget; "blood": blood overlays made, blood.h)
+  std::string st = svr2011::BloodForAll() ? "overlay 2\nblood 2\n" :"overlay 2\n";
   std::error_code ec;
   for (const auto& p : srcs) {
     if (!fs::exists(p, ec)) continue;
@@ -803,6 +806,86 @@ uint32_t AttireMask(const fs::path& pac, uint32_t id) {
   return mask;
 }
 
+// The attires a model pac has whatever character id its entries carry (a superstar mod's ch.pac keeps the id of the
+// superstar it was made from): attire digit -> bit, EMD kind 2 entries.
+uint32_t AnyAttireMask(const fs::path& pac) {
+  uint32_t mask = 0;
+  FILE* f = std::fopen(pac.string().c_str(), "rb");
+  if (!f) return 0;
+  svrfmt::Bytes d(0x4000);
+  const bool ok = std::fread(d.data(), 1, d.size(), f) == d.size();
+  std::fclose(f);
+  if (!ok || std::memcmp(d.data(), "EPK8", 4)) return 0;
+  for (size_t p = 0x800; p + 12 <= 0x4000;) {
+    if (!std::memcmp(&d[p], "\0\0\0\0", 4)) break;
+    const bool emd = !std::memcmp(&d[p], "EMD ", 4);
+    const uint32_t entries = (uint32_t(d[p + 4]) | uint32_t(d[p + 5]) << 8) / 4;
+    p += 12;
+    for (uint32_t k = 0; k < entries && p + 16 <= 0x4000; ++k, p += 16)
+      if (emd && d[p + 6] >= '0' && d[p + 6] <= '3' && d[p + 7] == '2') mask |= 1u << (d[p + 6] - '0');
+  }
+  return mask;
+}
+
+// Attire mods for a superstar MOD (suggestion cc6fbd: many mods of one superstar as one superstar's attires):
+// Mods\Attires\<folder> with type=attire, superstar=mod:<the superstar mod's folder>, attire=new and its model. The
+// superstar mod takes them after its own attires, as attire<N>= files (folder order A-Z, 4 attires at most).
+struct ModAttire {
+  fs::path model;
+  std::string folder, name;
+  int entrance = -1;
+};
+std::map<std::string, std::vector<ModAttire>> g_mod_attires;  // lower-case superstar mod folder -> its attire mods
+bool g_mod_attires_read = false;
+
+std::string LowerAscii(std::string s) {
+  for (char& c : s) c = char(std::tolower(uint8_t(c)));
+  return s;
+}
+
+const std::vector<ModAttire>& AttiresForMod(const std::string& folder) {
+  if (!g_mod_attires_read) {
+    g_mod_attires_read = true;
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    for (const auto& e : fs::directory_iterator(g_game / "Mods" / "Attires", ec))
+      if (e.is_directory(ec) && !fs::exists(e.path() / "disabled", ec) && fs::exists(e.path() / "manifest.txt", ec))
+        dirs.push_back(e.path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const auto& d : dirs) {
+      std::string type, star, model = "attire.pac";
+      ModAttire a;
+      a.folder = d.filename().string();
+      if (FILE* t = std::fopen((d / "manifest.txt").string().c_str(), "rb")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, t)) {
+          std::string l(line);
+          while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
+          const size_t eq = l.find('=');
+          if (eq == std::string::npos || l[0] == '#') continue;
+          const std::string k = l.substr(0, eq), v = l.substr(eq + 1);
+          if (k == "type") type = v;
+          else if (k == "superstar") star = v;
+          else if (k == "name") a.name = v.substr(0, 31);
+          else if (k == "model" && !v.empty()) model = v;
+          else if (k == "entrance") a.entrance = std::clamp(std::atoi(v.c_str()), 0, 65535);
+        }
+        std::fclose(t);
+      }
+      if (type != "attire" || star.rfind("mod:", 0) != 0 || star.size() <= 4) continue;
+      a.model = d / fs::u8path(model);
+      if (!fs::exists(a.model, ec)) {
+        REXLOG_WARN("[svr2011] attire mods: {}: no {} - left out", a.folder, model);
+        continue;
+      }
+      g_mod_attires[LowerAscii(star.substr(4))].push_back(std::move(a));
+    }
+  }
+  static const std::vector<ModAttire> kNone;
+  const auto it = g_mod_attires.find(LowerAscii(folder));
+  return it == g_mod_attires.end() ? kNone : it->second;
+}
+
 // ---- A wrestler's vertex memory in a match (tools/model_budget.py)
 // Each wrestler's model gets a 768 KB physical window (the game's XMemAlloc
 // allocator 128): 192 pages of 4 KB. The loader (sub_826E73F8) makes a vertex
@@ -846,6 +929,11 @@ uint32_t EntryPages(const svrfmt::Bytes& entry, std::vector<svrfmt::PachEntry>* 
 // overlays left out where needed. -> false: an attire still doesn't fit.
 // `notes` gets what was done.
 bool FitModelBudget(svrfmt::Bytes& pac, std::string& notes) {
+  // (blood overlays first, made where missing (blood.h) - then left out like the model's own where over)
+  {
+    std::string blood;
+    if (svr2011::GiveBlood(pac, g_game, blood)) notes += " blood overlays:" + blood;
+  }
   svrfmt::Epac e;
   if (!svrfmt::EpacRead(pac, e)) return true;  // (not readable here: left to the game)
   bool changed = false, fits = true;
@@ -884,7 +972,10 @@ void LoadMods() {
   const fs::path dir = g_game / "Mods" / "Superstars";
   if (!fs::is_directory(dir, ec)) return;
   if (FILE* t = std::fopen((dir / "limit.txt").string().c_str(), "wb")) {  // (the launcher's count: Mods tab)
-    std::fprintf(t, "%u\n", unsigned(std::size(kPool)));
+    // (big_roster: the ids past 322 too - it said 137 and the launchers marked the mods past it "NOT IN GAME",
+    // report 26ad41)
+    const unsigned high = svr2011::BigRosterOn() ? svr2011::kLastHighId - svr2011::kFirstHighId + 1 : 0;
+    std::fprintf(t, "%u\n", unsigned(std::size(kPool)) + high);
     std::fclose(t);
   }
   std::vector<fs::path> folders;
@@ -997,6 +1088,7 @@ void LoadMods() {
     }
     m.name = m.short_name = m.folder;
     std::string song, movie, moves;
+    int stock_movie = 0;  // titantron=<id>: one of the game's own entrance movies (movies\titantron\<id>.bik)
     float song_gain = 0.0f;  // theme_gain=<dB>: the theme's level (-20..+6, the Mod Maker's loudness match)
     std::string attires[4];  // attire<N>= (1-4): another pac's first attire as attire N
     if (FILE* t = std::fopen((f / "manifest.txt").string().c_str(), "rb")) {
@@ -1064,6 +1156,7 @@ void LoadMods() {
           else REXLOG_WARN("[svr2011] superstar mods: {}: cae={} is not a {}-byte entrance block ({} bytes): left out", m.folder,
                            l.substr(4), kCaeSize, b.size());
         }
+        if (l.rfind("titantron=", 0) == 0) stock_movie = std::atoi(l.c_str() + 10);
         if (l.rfind("music=", 0) == 0) {  // (1-253: the game's own themes; 254 is the user playlist, 255 none)
           const int v = std::atoi(l.c_str() + 6);
           if (v >= 1 && v <= 253) m.music = v;
@@ -1110,6 +1203,20 @@ void LoadMods() {
       m.sign_files = std::move(signs);
     }
     if (!temp) InstallMedia(m, f, song, movie, song_gain);  // (a fetched mod's theme / movie: not copied in)
+    // A titantron of the game's own (Mod Maker "A game titantron...", suggestion bd4b80): its movie id, when the mod
+    // has no movie file of its own and the game has that movie - nothing to copy, so a fetched mod gets it too.
+    if (!m.movie && stock_movie > 0 && stock_movie < 1000) {
+      char name[16];
+      std::snprintf(name, sizeof name, "%03d.bik", stock_movie);
+      std::error_code te;
+      if (fs::exists(rex::filesystem::GetExecutableFolder() / "movies" / "titantron" / name, te)) {
+        m.movie = stock_movie;
+        REXLOG_INFO("[svr2011] superstar mods: {}: the game's titantron {}", m.name, stock_movie);
+      } else {
+        REXLOG_WARN("[svr2011] superstar mods: {}: titantron={} - the game has no movies/titantron/{}: the base's plays", m.name,
+                    stock_movie, name);
+      }
+    }
     ReadApplied(m, f);
     m.slot = temp ? temp_slot() : slot_of(m.folder);
     // Test aid SVR2011_TEST_SLOT_SWAP=<folder>,<folder>: those two mods take each other's ids this run (slots.txt
@@ -1144,10 +1251,26 @@ void LoadMods() {
       if (!temp) left_out.push_back(m.folder);
       continue;
     }
+    if (!temp) {  // (attire mods made for this superstar mod: its next free attires - AttiresForMod)
+      const uint32_t own = AnyAttireMask(f / "ch.pac");
+      for (const ModAttire& am : AttiresForMod(m.folder)) {
+        int n = 1;
+        while (n < 4 && ((own >> n & 1) || !attires[n].empty())) ++n;
+        if (n >= 4) {
+          REXLOG_WARN("[svr2011] attire mods: {} -> superstar mod {}: it has 4 attires already - left out", am.folder,
+                      m.folder);
+          continue;
+        }
+        { const auto u = am.model.u8string(); attires[n].assign(reinterpret_cast<const char*>(u.data()), u.size()); }  // (absolute: f / it is it)
+        if (!am.name.empty()) m.attire_names[n] = am.name;
+        if (am.entrance > 0) m.attire_entrance[n] = am.entrance;
+        REXLOG_INFO("[svr2011] attire mods: {} -> superstar mod {} attire {} ({})", am.folder, m.folder, n + 1, am.name);
+      }
+    }
     char nm[32];
     uint32_t drop = 0;
     for (int a = 0; a < 4; ++a)
-      if (!attires[a].empty() && fs::exists(f / attires[a], ec)) drop |= 1u << a;
+      if (!attires[a].empty() && fs::exists(f / fs::u8path(attires[a]), ec)) drop |= 1u << a;
     std::snprintf(nm, sizeof nm, "ch%03u.pac", m.key);
     if (!Current(ov / nm, {f / "ch.pac", f / "manifest.txt"})) {
       svrfmt::Bytes ch;
@@ -1163,7 +1286,7 @@ void LoadMods() {
         left_out.push_back(m.folder);
         continue;
       }
-      if (!notes.empty()) REXLOG_INFO("[svr2011] superstar mods: {}: vertex memory:{}", m.folder, notes);
+      if (!notes.empty()) REXLOG_INFO("[svr2011] superstar mods: {}: model:{}", m.folder, notes);
       if (!RenameModel(ch, m.key, -1, 0, drop) || !svrfmt::WriteFile((ov / nm).string(), ch)) {
         REXLOG_WARN("[svr2011] superstar mods: {}: ch.pac is not a character model pac (EPK8 with EMD models)", m.folder);
         continue;
@@ -1175,7 +1298,7 @@ void LoadMods() {
       if (!(drop >> a & 1)) continue;
       char an[32];
       std::snprintf(an, sizeof an, "ch%03u_a%d.pac", m.key, a + 1);
-      const fs::path src = f / attires[a];
+      const fs::path src = f / fs::u8path(attires[a]);
       if (!Current(ov / an, {src, f / "manifest.txt"})) {
         svrfmt::Bytes d;
         std::string notes;
@@ -1386,6 +1509,16 @@ void LoadAttireMods() {
       std::fclose(t);
     }
     if (type != "attire") continue;
+    if (std::string star; [&] {  // (superstar=mod:<folder>: a superstar mod's attire - AttiresForMod, not here)
+          FILE* t = std::fopen((f / "manifest.txt").string().c_str(), "rb");
+          if (!t) return false;
+          char line[512];
+          while (std::fgets(line, sizeof line, t))
+            if (!std::strncmp(line, "superstar=mod:", 14)) star = line;
+          std::fclose(t);
+          return !star.empty();
+        }())
+      continue;
     if (((p.a.id < 100 || p.a.id > 321) && !DlcSuperstar(p.a.id)) || ModOf(p.a.id)) {
       REXLOG_WARN("[svr2011] attire mods: {}: superstar={} is not a stock or installed DLC superstar (a superstar mod "
                   "takes attireN= in its own manifest)", p.a.folder, p.a.id);
@@ -1536,19 +1669,129 @@ void GrowDirectory(uint8_t* base) {
               need >> 10);
 }
 
+// ---- Archive list guard (report 44d4c3: big roster, 221 mods - a crash at start, every time, not reproduced here)
+// The pac lookup sub_826B87B0(fs, name, out) walks the file system's archives: the first at **(fs+72), the next at
+// archive+76, each one's table at archive+64. There, 3 ms after smods:\ch588.pac was mounted, an archive's table
+// pointer led to unmapped memory (read of 0x31059004) and the game crashed. Which archive, and why, is not known:
+// so before each walk the archives not seen yet are checked (archive record and table readable); one that isn't
+// is taken out of the list (the walk skips it - its pac can't be read anyway) and named in the log, once.
+// Potential fix only. Test aid: SVR2011_TEST_BAD_ARCHIVE=<n> - after the mods are mounted, archive n of the list
+// (0 = the first) gets an unmapped table pointer (0x00001000), to see the guard take it out.
+bool Committed(uint32_t at);
+constexpr uint32_t kFsArchives = 72, kArchiveTable = 64, kArchiveNext = 76;
+std::mutex g_arch_mu;
+std::set<uint64_t> g_arch_ok;                           // (archive << 32 | table) pairs checked
+std::unordered_map<uint32_t, std::string> g_arch_file;  // archive -> the mounted file it came from (Mount)
+uint32_t g_lookup_fs = 0;                               // the file system the lookups are given (r3)
+
+std::string ArchiveName(uint32_t a) {
+  const auto it = g_arch_file.find(a);
+  return it == g_arch_file.end() ? std::string("a game pac, or one mounted before the mods") : it->second;
+}
+
+// The archives of fs in list order (at most 4096; stops at one whose record isn't readable). Records already seen
+// readable aren't asked again (Mount lists them twice a file).
+std::unordered_set<uint32_t> g_arch_rec_ok;
+std::vector<uint32_t> Archives(uint8_t* base, uint32_t fs) {
+  std::vector<uint32_t> out;
+  if (!fs || !Committed(fs + kFsArchives)) return out;
+  const uint32_t head = Rd32(base + fs + kFsArchives);
+  if (!head || !Committed(head)) return out;
+  std::lock_guard lock(g_arch_mu);
+  for (uint32_t a = Rd32(base + head); a && out.size() < 4096; a = Rd32(base + a + kArchiveNext)) {
+    if (!g_arch_rec_ok.count(a)) {
+      if (!Committed(a) || !Committed(a + kArchiveNext + 3)) break;
+      g_arch_rec_ok.insert(a);
+    }
+    out.push_back(a);
+  }
+  return out;
+}
+
+std::atomic<uint32_t> g_arch_epoch{0};  // (bumped by each mount of ours: the list changed)
+void GuardArchives(uint8_t* base, uint32_t fs) {
+  // (the whole list is walked when it may have changed - another fs, another first archive, a mount of ours - and
+  // every 64th lookup; the lookups come by the thousand while a match loads)
+  static std::atomic<uint64_t> seen{0};
+  static std::atomic<uint32_t> calls{0}, ok_fs{0}, ok_head{0};  // (fs and its list head, already seen readable)
+  if (!fs || (fs != ok_fs.load() && !Committed(fs + kFsArchives))) return;
+  ok_fs = fs;
+  const uint32_t head0 = Rd32(base + fs + kFsArchives);
+  if (!head0 || (head0 != ok_head.load() && !Committed(head0))) return;
+  ok_head = head0;
+  const uint32_t first = Rd32(base + head0);
+  const uint64_t sig = uint64_t(fs ^ first) << 32 | g_arch_epoch.load();
+  if (seen.load() == sig && (calls.fetch_add(1) & 63)) return;
+  std::lock_guard lock(g_arch_mu);
+  seen = sig;
+  if (!g_lookup_fs) g_lookup_fs = fs;
+  const uint32_t head = Rd32(base + fs + kFsArchives);
+  if (!head || !Committed(head)) return;
+  uint32_t prev = 0, link = head;  // (link: where the current archive's pointer is stored - *head, or prev + 76)
+  size_t pos = 0;
+  for (uint32_t a = Rd32(base + head); a && pos < 4096; ++pos) {
+    const bool rec_ok = g_arch_rec_ok.count(a) ||
+                        (Committed(a) && Committed(a + kArchiveNext + 3) && g_arch_rec_ok.insert(a).second);
+    const uint32_t table = rec_ok ? Rd32(base + a + kArchiveTable) : 0;
+    const uint64_t key = uint64_t(a) << 32 | table;
+    if (rec_ok && (g_arch_ok.count(key) || (table && Committed(table) && Committed(table + 7)))) {
+      g_arch_ok.insert(key);
+      prev = a, link = a + kArchiveNext, a = Rd32(base + a + kArchiveNext);
+      continue;
+    }
+    const uint32_t next = rec_ok ? Rd32(base + a + kArchiveNext) : 0;
+    REXLOG_ERROR("[svr2011] archive guard: archive {} of the list at {:08X} ({}): {} table pointer {:08X}; before "
+                 "it {:08X} ({}), after it {:08X} ({}) - taken out of the list (report 44d4c3)",
+                 pos, a, ArchiveName(a), rec_ok ? "unreadable" : "record UNREADABLE,", table, prev,
+                 prev ? ArchiveName(prev) : "list head", next, next ? ArchiveName(next) : "end");
+    Wr32(base + link, next);  // (the walk goes from prev straight to next; an unreadable record ends the list)
+    a = next;
+  }
+}
+
+// Which archives a mount added (the list before and after) - for the guard's line.
+void NoteMounted(uint8_t* base, uint32_t fs, const std::vector<uint32_t>& before, const std::string& file) {
+  const std::unordered_set<uint32_t> had(before.begin(), before.end());
+  const auto now = Archives(base, fs);
+  std::lock_guard lock(g_arch_mu);
+  for (uint32_t a : now)
+    if (!had.count(a)) g_arch_file[a] = file;
+  ++g_arch_epoch;
+}
+
+void BreakArchiveForTest(uint8_t* base, uint32_t fs) {
+  const char* e = std::getenv("SVR2011_TEST_BAD_ARCHIVE");
+  if (!e || !*e) return;
+  const auto list = Archives(base, fs);
+  const size_t n = size_t(std::strtoul(e, nullptr, 10));
+  if (n >= list.size()) {
+    REXLOG_WARN("[svr2011] archive guard test: no archive {} ({} in the list)", n, list.size());
+    return;
+  }
+  REXLOG_WARN("[svr2011] archive guard test: archive {} at {:08X} ({}) gets table pointer 00001000 (was {:08X})", n,
+              list[n], ArchiveName(list[n]), Rd32(base + list[n] + kArchiveTable));
+  Wr32(base + list[n] + kArchiveTable, 0x00001000);
+  ++g_arch_epoch;
+}
+
 void Mount(PPCContext& ctx, uint8_t* base) {
   if (g_mounted || (g_mods.empty() && g_extra_mounts.empty())) return;
   g_mounted = true;
   GrowDirectory(base);
   const auto saved = ctx;
   const uint32_t str = saved.r1.u32 - 0x300;
+  const uint32_t fs = g_lookup_fs ? g_lookup_fs : Rd32(base + kVfs);
+  REXLOG_INFO("[svr2011] archive guard: {} archives before the mods (file system {:08X}, {})", Archives(base, fs).size(),
+              fs, g_lookup_fs ? "the lookups'" : "82ED5FEC's");
   for (const auto& f : g_extra_mounts) {
     std::memcpy(base + str, f.c_str(), f.size() + 1);
+    const auto before = Archives(base, fs);
     ctx = saved;
     ctx.r1.u64 = saved.r1.u32 - 0x400;
     ctx.r3.u64 = str;
     ctx.r4.u64 = 0;
     sub_826A1780(ctx, base);
+    NoteMounted(base, fs, before, f);
     REXLOG_INFO("[svr2011] superstar mods: mounted {} ({})", f, ctx.r3.u32);
   }
   for (const auto& m : g_mods) {
@@ -1557,14 +1800,19 @@ void Mount(PPCContext& ctx, uint8_t* base) {
     for (const std::string* p : files) {
       if (p->empty()) continue;
       std::memcpy(base + str, p->c_str(), p->size() + 1);
+      const auto before = Archives(base, fs);
       ctx = saved;
       ctx.r1.u64 = saved.r1.u32 - 0x400;
       ctx.r3.u64 = str;
       ctx.r4.u64 = 0;
       sub_826A1780(ctx, base);
+      NoteMounted(base, fs, before, *p);
       REXLOG_INFO("[svr2011] superstar mods: mounted {} ({})", *p, ctx.r3.u32);
     }
   }
+  REXLOG_INFO("[svr2011] archive guard: {} archives after the mods, {} named", Archives(base, fs).size(),
+              g_arch_file.size());
+  BreakArchiveForTest(base, fs);
   ctx = saved;
 }
 
@@ -1812,6 +2060,23 @@ void SetOwned(uint32_t slot) {
   std::lock_guard lock(g_owned_mutex);
   g_owned.insert(slot);
 }
+// The mod's display name when the save was written (the marks' 4th field, from 2.2.6): an update that renames the
+// mod keeps its slot's record - with the player's edits - as the mod's (ApplyRecords' second-name test).
+std::map<uint32_t, std::string> g_marked_name;
+std::string MarkedName(uint32_t slot) {
+  std::lock_guard lock(g_owned_mutex);
+  const auto it = g_marked_name.find(slot);
+  return it == g_marked_name.end() ? std::string() : it->second;
+}
+// Two record names the same (the game's 31 characters), letter case aside.
+bool SameName(const char* a, const std::string& b) {
+  for (uint32_t i = 0; i < kNameLen - 1; ++i) {
+    const unsigned char x = static_cast<unsigned char>(a[i]), y = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+    if (std::tolower(x) != std::tolower(y)) return false;
+    if (!x) return true;
+  }
+  return true;
+}
 
 std::set<uint32_t> g_stale;  // slots to hand over at this load's ApplyRecords
 fs::file_time_type g_marks_seen;
@@ -1829,7 +2094,12 @@ void WriteMarks() {
   fs::create_directories(f.parent_path(), ec);
   if (FILE* t = std::fopen(f.string().c_str(), "wb")) {
     for (const auto& m : g_mods)
-      if (!m.temp) std::fprintf(t, "%u\t%s\t%08X\n", m.slot, m.folder.c_str(), m.fingerprint);
+      if (!m.temp) {
+        std::string name = m.name;  // (the mod's display name now: an update that renames it is still it)
+        for (char& c : name)
+          if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        std::fprintf(t, "%u\t%s\t%08X\t%s\n", m.slot, m.folder.c_str(), m.fingerprint, name.c_str());
+      }
     std::fclose(t);
   }
   REXLOG_INFO("[svr2011] superstar mods: the save written - which mod each slot's profile is: {}", f.string());
@@ -1841,6 +2111,7 @@ void CheckSavedProfiles(uint8_t* base) {
   {
     std::lock_guard lock(g_owned_mutex);
     g_owned.clear();  // (a save loaded: who owns each slot is this save's, below and in ApplyRecords)
+    g_marked_name.clear();
   }
   g_marks_seen = SaveWriteTime();  // (the save just loaded: not a write)
   svrfmt::Bytes file;
@@ -1850,14 +2121,19 @@ void CheckSavedProfiles(uint8_t* base) {
   struct Mark {
     std::string folder;
     uint32_t fp = 0;
+    std::string name;  // (the mod's display name at the write; "" in a mark from before 2.2.6)
   };
   std::map<uint32_t, Mark> marks;
   if (FILE* t = std::fopen(MarksFile().string().c_str(), "rb")) {
     char line[600];
     while (std::fgets(line, sizeof line, t)) {
-      char folder[512] = {};
+      char folder[512] = {}, name[128] = {};
       unsigned id = 0, fp = 0;
-      if (std::sscanf(line, "%u\t%511[^\t]\t%x", &id, folder, &fp) == 3) marks[id] = {folder, fp};
+      int at = 0;
+      if (std::sscanf(line, "%u\t%511[^\t]\t%x%n", &id, folder, &fp, &at) == 3) {
+        if (line[at] == '\t') std::sscanf(line + at + 1, "%127[^\r\n]", name);
+        marks[id] = {folder, fp, name};
+      }
     }
     std::fclose(t);
   }
@@ -1874,7 +2150,11 @@ void CheckSavedProfiles(uint8_t* base) {
     if (const auto k = marks.find(m.slot); k != marks.end()) {
       if (k->second.folder != m.folder) why = "made for " + k->second.folder;
       else if (!SameVersion(m, k->second.fp)) why = "made for an older " + m.folder;
-      else SetOwned(m.slot);  // (this mod's, this version: a renamed record stays its)
+      else {
+        SetOwned(m.slot);  // (this mod's, this version: a renamed record stays its)
+        std::lock_guard lock(g_owned_mutex);
+        if (!k->second.name.empty()) g_marked_name[m.slot] = k->second.name;
+      }
     } else {
       // (a save from before the file, or a slot new to it: does the profile look like this mod's?)
       size_t own = 0, same = 0;
@@ -2004,10 +2284,33 @@ void ApplyRecords(uint8_t* base) {
       REXLOG_INFO("[svr2011] superstar mods: profile {} -> id {} (its saved profile was another mod's)", m.base, m.slot);
     }
     const bool same_name = !std::strncmp(reinterpret_cast<char*>(sr + kFullName), m.name.c_str(), kNameLen - 1);
-    const bool owned = !same_name && !stale && Owned(m.slot) &&
-                       !PlaceholderName(m.slot, std::string(reinterpret_cast<char*>(sr + kFullName), 0,
-                                                             strnlen(reinterpret_cast<char*>(sr + kFullName), kNameLen)));
-    if (owned && FirstTime(fmt::format("renamed {} {:.32}", m.slot, reinterpret_cast<char*>(sr + kFullName))))
+    // A player's rename changes the full name only (+34); the second name (+102) stays the one the mod's record
+    // was given (354d4e: "Mitsuharu Misawa" renamed, +102 kept). A record with another second name is another
+    // mod's, left in the save on this id - a removed mod's (report e5c301, 2.2.5: "Cody Rhodes" on 148 in both names,
+    // the id given to Edge '99 after a reinstall; the marks named Edge '99 once a save was written, and from then on
+    // Edge '99 played as Cody Rhodes with his moves and entrance). The marks say which mod the slot was given, not
+    // whose record the save holds there: so it is handed over.
+    const std::string held(reinterpret_cast<char*>(sr + kFullName), 0, strnlen(reinterpret_cast<char*>(sr + kFullName), kNameLen));
+    // (letter case aside; an update that renamed the mod: its name in the save's marks)
+    const std::string was_named = MarkedName(m.slot);
+    const char* second = reinterpret_cast<char*>(sr + kSecondName);
+    const bool renamed_mod = !was_named.empty() && !SameName(second, m.name) && SameName(second, was_named);
+    const bool own_second = SameName(second, m.name) || renamed_mod;
+    const bool marked = !same_name && !stale && Owned(m.slot) && !PlaceholderName(m.slot, held);
+    if (marked && !own_second && FirstTime(fmt::format("other record {} {:.32}", m.slot, held)))
+      REXLOG_INFO("[svr2011] superstar mods: id {} ({}) holds \"{:.32}\" (second name \"{:.32}\") in the save - another "
+                  "mod's record, not a rename (a rename keeps the second name {}): handed over", m.slot, m.folder,
+                  held, reinterpret_cast<char*>(sr + kSecondName), m.name);
+    const bool owned = marked && own_second;
+    if (owned && renamed_mod) {
+      // (the mod's update renamed it: the record takes the new names - a player's own full name stays)
+      REXLOG_INFO("[svr2011] superstar mods: id {} ({}) - its update renamed it \"{:.32}\" -> \"{}\": its record and the "
+                  "player's edits kept, the names updated", m.slot, m.folder, was_named, m.name);
+      if (SameName(reinterpret_cast<char*>(sr + kFullName), was_named)) PutName(sr, kFullName, m.name);
+      if (SameName(reinterpret_cast<char*>(sr + kShortName), was_named)) PutName(sr, kShortName, m.short_name);
+      PutName(sr, kSecondName, m.name);
+    }
+    if (owned && !renamed_mod && FirstTime(fmt::format("renamed {} {:.32}", m.slot, reinterpret_cast<char*>(sr + kFullName))))
       REXLOG_INFO("[svr2011] superstar mods: id {} ({}) is named \"{:.32}\" in the save - renamed by the player, its "
                   "moves, entrance and edits kept", m.slot, m.folder, reinterpret_cast<char*>(sr + kFullName));
     if (same_name || owned) {
@@ -2551,6 +2854,7 @@ uint32_t KeyAlias(uint8_t* base, const char* n) {
 
 REX_EXTERN(__imp__sub_826B87B0);
 REX_HOOK_RAW(sub_826B87B0) {
+  GuardArchives(base, ctx.r3.u32);  // (an archive whose table can't be read: out of the list, named once - 44d4c3)
   static const bool log = [] {
     const char* e = std::getenv("SVR2011_TEST_VFS_LOG");
     return e && *e == '1';
@@ -3010,6 +3314,22 @@ thread_local bool t_match_sequencer = false;  // (inside the match's sequencer: 
 uint32_t g_ready_args[2] = {};  // (sub_825FF618's last run: r3 r4)
 int64_t g_ready_args_at = 0, g_ready_called_at = 0;
 int g_ready_calls = 0;
+uint32_t g_fb_clock = 0;  // (the fallback: the match clock last seen, readyings this match, the last one, its ids)
+int g_fb_calls = 0;
+int64_t g_fb_last = 0;
+bool g_fb_logged = false;
+std::vector<uint32_t> g_fb_ids;
+thread_local bool t_fb_running = false;
+// (report 278f37, log only: a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match - the hold
+// below never passed its checks there. While a wrestler's bank stays missing 10 s, one line says what the bell's check
+// saw: its calls, how many inside the match's sequencer, the stages' vtables there, the sequencers' vtables)
+int64_t g_gate_missing_from = 0;
+bool g_gate_logged = false;
+uint32_t g_gate_calls = 0, g_gate_in_seq = 0, g_gate_done_in_seq = 0;
+std::vector<uint32_t> g_gate_stage_vts, g_gate_seq_vts;
+void GateNote(std::vector<uint32_t>& v, uint32_t vt) {
+  if (v.size() < 8 && std::find(v.begin(), v.end(), vt) == v.end()) v.push_back(vt);
+}
 
 uint32_t CallR3(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4 = 0) {
   PPCContext c = ctx;
@@ -3043,10 +3363,64 @@ REX_HOOK_RAW(sub_825FF060) {
     if (!id || !CallR3(c, base, sub_825FDCD8, id)) continue;
     if (Rd32(base + e) != id) missing.push_back(id);
   }
-  std::lock_guard<std::mutex> lock(g_bank_mutex);
+  uint32_t fb_args[2] = {};  // (the fallback below: the readying to run, after the lock)
+  std::unique_lock<std::mutex> lock(g_bank_mutex);
+  const int64_t seen = NowMs();
+  // The fallback (report 278f37, 2.2.7): the hold at the bell only runs where the match's sequencer and its entrance
+  // stage are the ones it knows - a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match, and with
+  // ENTRANCES off some wrestlers' banks never came. So in a match's first 10 s (its clock, 0x82E3CD0C), offline, with
+  // the bell's check not seen this match and a bank still missing: the slots readied and the loader run as the game
+  // does as an entrance starts (sub_825FF618, its last arguments - the commentary object, checked to own this
+  // loader), every 2 s, 5 times at most. One line per match. Test aid SVR2011_TEST_BANK_FALLBACK_ONLY=1: the hold
+  // at the bell does nothing (as on the player's PC), so the fallback alone is seen.
+  {
+    const uint32_t clock = Rd32(base + 0x82E3CD0C);
+    if (clock < g_fb_clock) g_fb_calls = 0, g_fb_logged = false, g_fb_ids.clear();  // (a new match)
+    g_fb_clock = clock;
+    static const bool fb_off = std::getenv("SVR2011_TEST_BANK_FALLBACK_OFF") != nullptr;  // (test aid: as 2.2.6)
+    if (!fb_off && !missing.empty() && !g_bank_told && !t_fb_running && clock > 0 && clock < 600 && g_fb_calls < 5 &&
+        seen - g_fb_last >= 2000 && g_ready_args[0] && Rd32(base + g_ready_args[0] + 20) == loader &&
+        !svr2011::P2POnlineMode()) {
+      fb_args[0] = g_ready_args[0], fb_args[1] = g_ready_args[1], g_fb_last = seen, ++g_fb_calls;
+      for (uint32_t id : missing)
+        if (std::find(g_fb_ids.begin(), g_fb_ids.end(), id) == g_fb_ids.end()) g_fb_ids.push_back(id);
+    }
+    if (g_fb_calls && !g_fb_logged && (missing.empty() || clock >= 600)) {
+      g_fb_logged = true;
+      std::string ids, left;
+      for (uint32_t id : g_fb_ids) ids += fmt::format(" {}", id);
+      for (uint32_t id : missing) left += fmt::format(" {}", id);
+      REXLOG_INFO("[svr2011] commentary banks: fallback - readied {}x in the match's first seconds for{}; {} at clock {}",
+                  g_fb_calls, ids, missing.empty() ? std::string("all loaded") : "still missing:" + left, clock);
+    }
+  }
+  if (missing.empty()) {
+    g_gate_missing_from = 0, g_gate_logged = false;
+  } else if (!g_gate_missing_from) {
+    g_gate_missing_from = seen, g_gate_calls = g_gate_in_seq = g_gate_done_in_seq = 0;
+    g_gate_stage_vts.clear(), g_gate_seq_vts.clear();
+  } else if (!g_gate_logged && seen - g_gate_missing_from > 10000) {
+    g_gate_logged = true;
+    std::string ids, st, sq;
+    for (uint32_t id : missing) ids += fmt::format(" {}", id);
+    for (uint32_t v : g_gate_stage_vts) st += fmt::format(" {:08X}", v);
+    for (uint32_t v : g_gate_seq_vts) sq += fmt::format(" {:08X}", v);
+    REXLOG_INFO("[svr2011] commentary banks: still missing{} after 10 s - the bell's check ran {}x, {}x in the match's "
+                "sequencer ({}x done), stages there:{}; sequencers:{}; told {}, online {}", ids, g_gate_calls,
+                g_gate_in_seq, g_gate_done_in_seq, st.empty() ? " -" : st, sq.empty() ? " -" : sq, g_bank_told,
+                svr2011::P2POnlineMode());
+  }
   g_banks_missing = std::move(missing);
-  g_banks_seen_at = NowMs();
+  g_banks_seen_at = seen;
   if (BankLog()) g_banks_table = std::move(table);
+  lock.unlock();
+  if (fb_args[0]) {
+    t_fb_running = true;
+    PPCContext f = entry;
+    f.r3.u64 = fb_args[0], f.r4.u64 = fb_args[1];
+    sub_825FF618(f, base);
+    t_fb_running = false;
+  }
 }
 
 REX_EXTERN(__imp__sub_825FF618);
@@ -3063,6 +3437,10 @@ REX_EXTERN(__imp__sub_82320DD0);
 REX_HOOK_RAW(sub_82320DD0) {
   const bool was = t_match_sequencer;
   t_match_sequencer = ctx.r3.u32 && Rd32(base + ctx.r3.u32) == kMatchSequencerVt;
+  if (ctx.r3.u32) {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    GateNote(g_gate_seq_vts, Rd32(base + ctx.r3.u32));
+  }
   __imp__sub_82320DD0(ctx, base);
   t_match_sequencer = was;
 }
@@ -3071,7 +3449,17 @@ REX_EXTERN(__imp__sub_8286E4C8);
 REX_HOOK_RAW(sub_8286E4C8) {
   const uint32_t stage = ctx.r3.u32;
   __imp__sub_8286E4C8(ctx, base);
-  if (!t_match_sequencer || !ctx.r3.u32 || !stage || Rd32(base + stage) != kEntrancesStageVt) return;
+  {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    ++g_gate_calls;
+    if (t_match_sequencer) {
+      ++g_gate_in_seq;
+      if (ctx.r3.u32) ++g_gate_done_in_seq;
+      if (stage) GateNote(g_gate_stage_vts, Rd32(base + stage));
+    }
+  }
+  static const bool fallback_only = std::getenv("SVR2011_TEST_BANK_FALLBACK_ONLY") != nullptr;
+  if (fallback_only || !t_match_sequencer || !ctx.r3.u32 || !stage || Rd32(base + stage) != kEntrancesStageVt) return;
   int64_t now = NowMs();
   uint32_t args[2] = {};
   {
@@ -3634,21 +4022,49 @@ REX_HOOK_RAW(sub_8273D978) {
 // select motions loop by themselves, and a held pose read as "static"). sub_8273F9A0(mgr) runs every frame on the
 // select screen: a panel playing its pose kPoseLoop after its last start gets it again (sub_8273D978, as the game
 // asks a panel's motion; the hook above sets the pose's x and notes the start).
+// Report b0ee60 (2.2.5): the loop above restarts fine (also in the CAW list), but an EDIT/MOT pose is a still pose -
+// it plays its way in and holds, so starting it again looks the same: the CAW stayed a static render on the grid
+// (the VS screen animates it with the game's own motion). Now the pose plays once, then after kPoseLoop the panel
+// gets the motion the game would give it (sub_8273D4A0's own pick: a rotating select motion, which loops by itself).
+// A new pick on that panel (the cursor moves, another CAW) plays the pose again.
+bool g_panel_idle[6] = {}, g_panel_ready[6] = {};
+REX_EXTERN(__imp__sub_8273D4A0);
 REX_EXTERN(__imp__sub_8273F9A0);
 REX_HOOK_RAW(sub_8273F9A0) {
   const uint32_t mgr = ctx.r3.u32;
   __imp__sub_8273F9A0(ctx, base);
   if (!g_pose_bank) return;
+  static const bool log = std::getenv("SVR2011_TEST_POSE_LOG") != nullptr;
+  static const bool old = std::getenv("SVR2011_TEST_POSE_HOLD_OLD") != nullptr;  // (test aid: 2.2.5's restart)
   const auto now = std::chrono::steady_clock::now();
   for (uint32_t panel = 0; panel < 6; ++panel) {
-    if (g_panel_pose_x[panel] < 0 || now - g_pose_started[panel] < kPoseLoop) continue;
+    if (g_panel_pose_x[panel] < 0 || g_panel_idle[panel]) continue;
+    // (a panel plays motions only at state 4 or 5: its pose shows from then on, so kPoseLoop counts from then)
+    const uint32_t slot = mgr + panel * 116, state = Rd32(base + slot + 16);
+    if (state != 4 && state != 5) {
+      g_panel_ready[panel] = false;
+      continue;
+    }
+    if (!g_panel_ready[panel]) g_panel_ready[panel] = true, g_pose_started[panel] = now;
+    if (now - g_pose_started[panel] < kPoseLoop) continue;
     g_pose_started[panel] = now;  // (tried: not again before kPoseLoop, started or not)
     const auto saved = ctx;
     ctx.r1.u64 = saved.r1.u32 - 0x100;
-    ctx.r3.u64 = mgr, ctx.r4.u64 = panel, ctx.r5.u64 = kCawPoseMotion, ctx.r6.u64 = uint32_t(g_panel_pose_x[panel]);
+    uint32_t motion = kCawPoseMotion, x = uint32_t(g_panel_pose_x[panel]);
+    if (!old) {
+      ctx.r3.u64 = mgr, ctx.r4.u64 = panel;
+      __imp__sub_8273D4A0(ctx, base);  // (the game's own pick for this panel, not the pose)
+      motion = ctx.r3.u32, x = 0;
+    }
+    ctx.r3.u64 = mgr, ctx.r4.u64 = panel, ctx.r5.u64 = motion, ctx.r6.u64 = x;
     ctx.r7.u64 = 0, ctx.r8.u64 = 0;
     sub_8273D978(ctx, base);
+    const uint32_t started = ctx.r3.u32;
     ctx = saved;
+    if (started && !old) g_panel_idle[panel] = true;
+    if (log)
+      REXLOG_INFO("[svr2011] select pose: panel {} state {} list {} -> {} {}", panel, state,
+                  Rd32(base + slot + 20), motion, started ? "started" : "not started");
   }
 }
 // (r3 the screen, r4 the panel) A panel's first motion starts here, with x 0 or the +120 sub_8273D978 put off: while it
@@ -3672,7 +4088,6 @@ REX_HOOK_RAW(sub_8273DF80) {
   g_starting_pose_x = -1;
 }
 
-REX_EXTERN(__imp__sub_8273D4A0);
 REX_HOOK_RAW(sub_8273D4A0) {
   const uint32_t mgr = ctx.r3.u32, slot = mgr + ctx.r4.u32 * 116;
   const uint32_t id = Rd32(base + slot + (Rd32(base + slot + 20) == 1 ? 64 : 44));
@@ -3697,7 +4112,7 @@ REX_HOOK_RAW(sub_8273D4A0) {
   if (const char* v = std::getenv("SVR2011_TEST_POSE_AS"); v && uint32_t(std::atoi(v)) == id)
     if (const char* q = std::strchr(v, '=')) as = uint32_t(std::atoi(q + 1));
   // (a Created Superstar with a pose set, once its bank has a slot; else as any CAW)
-  if (ctx.r4.u32 < 6) g_panel_pose_x[ctx.r4.u32] = -1;
+  if (ctx.r4.u32 < 6) g_panel_pose_x[ctx.r4.u32] = -1, g_panel_idle[ctx.r4.u32] = g_panel_ready[ctx.r4.u32] = false;
   // (test aid SVR2011_TEST_POSE_ALL=<pose>: every panel plays that Menu Screen Pose, as a Created Superstar's - the
   // select cursor starts on a disc superstar: A on it picks him, this asks; with SVR2011_TEST_CAW_POSE set, so the
   // screen loads EDIT/MOT)
@@ -5542,6 +5957,102 @@ void PrepareAttirePacks(const fs::path& game, const fs::path& dlc_root) {
     if (e.is_directory(ec) && !keep.count(e.path().filename().string())) fs::remove_all(e.path(), ec);
 }
 
+// ---- Stock looks (stock_looks.h, suggestion 0df1ea): Mods\StockLooks\looks.txt -> a generated pack per look,
+// Mods\SuperstarOverlay\stocklooks\<look id>\ (pack.txt: one pacentry line replacing the attire's model entry,
+// entry.bin), merged by the move packs as the attire mods' are. Built again only when its stamp changes: the line
+// (look.txt), the game's chNNN.pac and the edit pacs, the builder's format. A look on an attire an attire mod
+// already replaces, a stock superstar's attire the game's pac doesn't have (DLC ones: not yet), a broken line or
+// part, or a model over the match's vertex budget: left out with one log line. Saves are not touched.
+std::vector<std::string> g_stock_look_ids;  // (the looks in use, for the online mod set: StockLookIds)
+
+void PrepareStockLooks(const fs::path& game) {
+  namespace sl = svr2011::stock_looks;
+  g_stock_look_ids.clear();
+  std::error_code ec;
+  const fs::path file = game / "Mods" / "StockLooks" / "looks.txt", out = game / "Mods" / "SuperstarOverlay" / "stocklooks";
+  const fs::path pac_dir = game / "pac";
+  std::set<std::string> keep, taken;
+  // (the attires the attire mods replace: their generated packs' pacentry lines)
+  for (const auto& e : fs::directory_iterator(game / "Mods" / "SuperstarOverlay" / "attirepacks", ec)) {
+    std::ifstream p(e.path() / "pack.txt");
+    std::string w0, pac, grp, name;
+    if (p >> w0 >> pac >> grp >> name && w0 == "pacentry") taken.insert(LowerAscii(pac) + " " + name);
+  }
+  std::set<std::pair<uint32_t, uint32_t>> done;
+  for (const auto& l : (fs::exists(file, ec) && !NoMods()) ? sl::ReadLooks(file) : std::vector<sl::Look>{}) {
+    const std::string id = sl::LookId(l);
+    char stock[32], name[16];
+    std::snprintf(stock, sizeof stock, "ch%03u.pac", l.superstar);
+    std::snprintf(name, sizeof name, "%06u%u2", l.superstar, l.attire - 1);
+    const std::string target = std::string("ch\\") + stock;
+    const fs::path src = pac_dir / "ch" / stock;
+    if (!done.insert({l.superstar, l.attire}).second) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: superstar {} attire {} has a look already (an earlier line) - left out",
+                  l.line_no, l.superstar, l.attire);
+      continue;
+    }
+    if (taken.count(LowerAscii(target) + " " + name)) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: superstar {} attire {} is replaced by an attire mod - left out",
+                  l.line_no, l.superstar, l.attire);
+      continue;
+    }
+    if (!fs::exists(src, ec) || !(AttireMask(src, l.superstar) >> (l.attire - 1) & 1)) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: the game's {} has no attire {} - left out", l.line_no, stock, l.attire);
+      continue;
+    }
+    const fs::path pd = out / id;
+    fs::create_directories(pd, ec);
+    {  // (the line and the format, written only when they change: the stamp sees its date)
+      const std::string want = "format " + std::to_string(sl::kFormat) + "\n" + l.line + "\n";
+      std::ifstream was(pd / "look.txt", std::ios::binary);
+      const std::string had((std::istreambuf_iterator<char>(was)), std::istreambuf_iterator<char>());
+      was.close();
+      if (had != want) svrfmt::WriteFile((pd / "look.txt").string(), svrfmt::Bytes(want.begin(), want.end()));
+    }
+    std::vector<fs::path> srcs = sl::LookSources(pac_dir, l);
+    srcs.push_back(src), srcs.push_back(pd / "look.txt");
+    keep.insert(id);
+    if (Current(pd / "pack.txt", srcs)) {
+      g_stock_look_ids.push_back(id);
+      REXLOG_INFO("[svr2011] stock looks: {} up to date", id);
+      continue;
+    }
+    fs::remove(pd / "pack.txt", ec);
+    svrfmt::Bytes d, built;
+    svrfmt::Epac e;
+    const svrfmt::EpacEntry* en = nullptr;
+    if (svrfmt::ReadFile(src.string(), d) && svrfmt::EpacRead(d, e))
+      for (const auto& g : e.groups)
+        for (const auto& x : g.entries)
+          if (g.type == "EMD " && x.name.substr(0, 8) == name) en = &x;
+    std::string why;
+    if (!en) why = std::string("no EMD ") + name + " in " + stock;
+    else if (!sl::BuildLook(pac_dir, svrfmt::Unpack(en->data), l, built, why)) {
+    } else if (const uint32_t pages = EntryPages(built); pages > svr2011::ModelPageLimit())
+      why = "over the match's vertex budget (" + std::to_string(pages) + " pages, " +
+            std::to_string(svr2011::ModelPageLimit()) + " at most)";
+    if (!why.empty()) {
+      REXLOG_WARN("[svr2011] stock looks: line {} left out: {} ({})", l.line_no, why, l.line);
+      keep.erase(id);
+      continue;
+    }
+    const std::string line = "pacentry " + target + " EMD " + name + " entry.bin\n";
+    if (!svrfmt::WriteFile((pd / "entry.bin").string(), built) ||
+        !svrfmt::WriteFile((pd / "pack.txt").string(), svrfmt::Bytes(line.begin(), line.end()))) {
+      REXLOG_WARN("[svr2011] stock looks: line {}: could not write {}", l.line_no, pd.string());
+      keep.erase(id);
+      continue;
+    }
+    MarkCurrent(pd / "pack.txt", srcs);
+    g_stock_look_ids.push_back(id);
+    REXLOG_INFO("[svr2011] stock looks: {}: {} attire {} through the pac overlay ({})", id, target, l.attire, name);
+  }
+  for (const auto& e : fs::directory_iterator(out, ec))  // (looks gone or changed: their packs)
+    if (e.is_directory(ec) && !keep.count(e.path().filename().string())) fs::remove_all(e.path(), ec);
+}
+
+std::vector<std::string> StockLookIds() { return g_stock_look_ids; }
+
 uint32_t SuperstarModString(uint32_t id) {
   for (const auto& n : g_attire_names)
     if (n.first == id) return n.second;
@@ -5758,8 +6269,46 @@ REX_HOOK_RAW(sub_82394740) {
   ctx.r3.u64 = FindInUnsortedBanks(base, banks, key, 0, true, &slot) ? *GuestAt(base, banks + 272 + slot) : 0u;
 }
 
+// The bank lists the motion searches use (model_mem.cpp's fallback reclaim: a block a list's bank still points into is
+// not freed). The last 64 lists seen; a list freed since may still be named - the reclaim then keeps a block it
+// could have freed, never the other way.
+namespace {
+std::mutex g_bank_lists_mutex;
+uint32_t g_bank_lists[64] = {};
+uint32_t g_bank_lists_next = 0;
+std::atomic<uint32_t> g_bank_list_last{0};
+void NoteBankList(uint32_t banks) {
+  if (!banks || g_bank_list_last.exchange(banks, std::memory_order_relaxed) == banks) return;
+  std::lock_guard lock(g_bank_lists_mutex);
+  for (uint32_t l : g_bank_lists)
+    if (l == banks) return;
+  g_bank_lists[g_bank_lists_next++ % 64] = banks;
+}
+}  // namespace
+
+namespace svr2011 {
+// "list L slot K (bank B)" for the first bank of a noted list inside [lo, lo + size), or empty; *lists: how many
+// lists were looked at.
+std::string BankListPointingInto(uint8_t* base, uint32_t lo, uint32_t size, uint32_t* lists) {
+  std::lock_guard lock(g_bank_lists_mutex);
+  uint32_t n = 0;
+  std::string hit;
+  for (uint32_t l : g_bank_lists) {
+    if (!l) continue;
+    ++n;
+    for (uint32_t k = 0; k < 68 && hit.empty(); ++k) {
+      const uint32_t b = Rd32(GuestAt(base, l + 4 * k));
+      if (b >= lo && b - lo < size) hit = fmt::format("list {:08X} slot {} (bank {:08X})", l, k, b);
+    }
+  }
+  if (lists) *lists = n;
+  return hit;
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_823941F8);
 REX_HOOK_RAW(sub_823941F8) {
+  NoteBankList(ctx.r3.u32);
   const auto& ids = MoveLogIds();
   uint32_t id = ctx.r4.u32 & 0xFFFF, x = ctx.r5.u32 & 0xFF;
   const uint32_t y = ctx.r6.u32 & 0xFF;
@@ -5917,6 +6466,26 @@ REX_HOOK_RAW(sub_8269BBA0) {
     return;
   }
   __imp__sub_8269BBA0(ctx, base);
+  // The motion buffer of heap 42 (a match's 34/36 MB, sub_821636D8 - and sub_82164050's; CREATE A MOVE-SET's 43 MB, sub_82389350): heap 42
+  // full and the physical fallback (sub_8269A8D8's hook) without room either - the 0 went to the motion reader, which
+  // wrote to it (report 3e2958: a Fatal 4-Way after CAM visits, lr 821638F4). Only the CPU reads motions: the virtual
+  // fallback, given back by the delete hook. Test aid SVR2011_TEST_MOTION_BUFFER_FAIL=1: the heap's answer is 0.
+  if (lr == 0x82163740 || lr == 0x821640F4 || lr == 0x823893D0) {
+    static const bool fail = std::getenv("SVR2011_TEST_MOTION_BUFFER_FAIL") != nullptr;
+    if (fail && ctx.r3.u32) {  // (the heap's block given back first)
+      PPCContext c = ctx;
+      sub_8269B2D0(c, base);
+      ctx.r3.u64 = 0;
+    }
+    if (!ctx.r3.u32 && size) {
+      ctx.r3.u64 = svr2011::FallbackBlock(size, true, 0x1000);
+      REXLOG_WARN("[svr2011] motion buffer: heap 42 has no {:.1f} MB for {} - {}", size / 1048576.0,
+                  lr != 0x823893D0 ? "the match's motions" : "CREATE A MOVE-SET's motions",
+                  ctx.r3.u32 ? fmt::format("from the virtual fallback memory, at {:08X}", ctx.r3.u32)
+                             : std::string("no fallback memory either (the game's own failure follows)"));
+    }
+    return;
+  }
   // Big models: a wrestler's model heap full copying its blood overlays (sub_826B6BA8; 2K17 Asuka crashed there) -
   // the block from the fallback memory, given back by the delete hook (CawHeapFree, frame_rate.cpp)
   if (!ctx.r3.u32 && size && lr == 0x826B6C4C && svr2011::BigModelMemory())

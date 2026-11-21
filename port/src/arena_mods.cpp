@@ -760,6 +760,66 @@ void ShowPage(uint8_t* base) {
 // textures); a custom arena's vs/<name>.dds replace its base arena's
 // pictures of that name (see the loading and VS screens below).
 const void* g_redirected_custom = nullptr;
+std::atomic<bool> g_crowd_all_off{false};  // (the match's custom arena has every crowd stand off: ArenaCrowdAllOff)
+
+// Report f3dd4f: a custom arena whose crowd parts are all off - its manifest's crowd.parts lists stands, every one
+// at 0 rows, and its file's seat table (pack 0x4E20, 21100) has no one left in any people group. The far crowd (the
+// game's own ~10,600 seats, the same in every arena - not in the seat table) is then left out too: a port without
+// the stock bowl showed it floating. Read once per arena (its file at the match's load).
+bool CrowdAllOff(const CustomArena& c) {
+  static std::mutex mu;
+  static std::map<std::string, bool> known;  // (by its file)
+  std::lock_guard lock(mu);
+  if (const auto it = known.find(c.file); it != known.end()) return it->second;
+  bool& off = known[c.file] = false;
+  std::string parts;
+  for (size_t at = 0; at < c.manifest.size();) {
+    size_t end = c.manifest.find('\n', at);
+    if (end == std::string::npos) end = c.manifest.size();
+    if (c.manifest.compare(at, 12, "crowd.parts=") == 0) parts = c.manifest.substr(at + 12, end - at - 12);
+    at = end + 1;
+  }
+  bool listed = false, all_zero = true;
+  for (size_t at = 0; at < parts.size();) {
+    size_t end = parts.find(',', at);
+    if (end == std::string::npos) end = parts.size();
+    const std::string one = parts.substr(at, end - at);
+    const size_t colon = one.find(':');
+    if (colon != std::string::npos) listed = true, all_zero = all_zero && std::atoi(one.c_str() + colon + 1) == 0;
+    at = end + 1;
+  }
+  if (!listed || !all_zero) return off;
+  svrfmt::Bytes d;
+  svrfmt::Epac e;
+  if (!svrfmt::ReadFile((g_game / c.file).string(), d) || !svrfmt::EpacRead(d, e)) return off;
+  bool seen = false, people = false;
+  for (const auto& g : e.groups)
+    for (const auto& en : g.entries) {
+      std::vector<svrfmt::PachEntry> top;
+      if (seen || !svrfmt::IsPach(en.data) || !svrfmt::PachRead(en.data, top)) continue;
+      for (const auto& t : top) {
+        if (t.id != 0x4E20) continue;
+        std::vector<svrfmt::PachEntry> pack;
+        if (!svrfmt::PachRead(svrfmt::Unpack(t.data), pack)) continue;
+        for (const auto& p : pack) {
+          if (p.id != 21100) continue;
+          const svrfmt::Bytes raw = svrfmt::Unpack(p.data);
+          const std::string text(raw.begin(), raw.end());
+          seen = true;
+          // people groups: "[n] count" lines after the seat block
+          for (size_t at = text.find("\n["); at != std::string::npos; at = text.find("\n[", at + 1)) {
+            const size_t close = text.find(']', at);
+            if (close != std::string::npos && std::atoi(text.c_str() + close + 1) > 0) people = true;
+          }
+        }
+      }
+    }
+  off = seen && !people;
+  REXLOG_INFO("[svr2011] arena mods: {} - crowd parts all off{}", c.name,
+              off ? ": its far crowd is left out too" : seen ? ", but its seat table still has people (far crowd kept)"
+                                                       : ", no seat table found (far crowd kept)");
+  return off;
+}
 // what the last pick (A) or the screen's opening left chosen (B restores it)
 const void* g_committed_custom = nullptr;
 int g_committed_host = -1;
@@ -1445,13 +1505,17 @@ REX_HOOK_RAW(sub_82773F00) {
                   as, arena, rd(0x82E3DE40), as, file.empty() ? "original" : file);
     }
     // (for reports: a custom arena chosen whose file the match doesn't load - the stock arena plays)
+    bool all_off = false;
     if (const auto* c = static_cast<const CustomArena*>(g_redirected_custom); c && g_redirected_file >= 0) {
-      if (as != g_redirected_file && svr2011::ArenaNumberFor(g_redirected_file) != as)
+      if (as != g_redirected_file && svr2011::ArenaNumberFor(g_redirected_file) != as) {
         REXLOG_WARN("[svr2011] arena mods: {} chosen (arena {} plays as {}), but the match is in arena {} (as {}) - not it",
                     c->name, g_redirected_host, g_redirected_file, arena, as);
-      else
+      } else {
         REXLOG_INFO("[svr2011] arena mods: the match plays {} (BG{:02})", c->name, g_redirected_file);
+        all_off = CrowdAllOff(*c);
+      }
     }
+    g_crowd_all_off = all_off;
   } else {
     REXLOG_INFO("[svr2011] arena mods: a match loads with no match screen (arena not checked)");
   }
@@ -1865,6 +1929,8 @@ std::string ArenaModInUse(int* tile) {
   return c->id;
 }
 
+bool ArenaCrowdAllOff() { return g_crowd_all_off.load(std::memory_order_relaxed); }
+
 std::string ArenaModManifest() {
   const auto* c = static_cast<const CustomArena*>(g_redirected_custom);
   return c && g_redirected_host >= 0 ? c->manifest : std::string();
@@ -2143,8 +2209,9 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
     // (the arenas come through the overlay from the start: their copies)
     std::lock_guard lock(g_mutex);
     PrepareOverlay();
-    REXLOG_INFO("[svr2011] crowd: {}", crowd::Level() == 1 ? "medium - arenas with half their crowd"
-                                                           : "off - arenas without their crowd");
+    REXLOG_INFO("[svr2011] crowd: {}", crowd::Level() != 1 ? "off - arenas without their crowd"
+                                       : crowd::Quarter()  ? "quarter - arenas with half their crowd, a quarter drawn"
+                                                           : "medium - arenas with half their crowd");
   }
   LoadCustomArenas();
   // Test aid: SVR2011_TEST_ARENA_MOD=<custom arena folder> - it is picked from the start, on its base arena's tile

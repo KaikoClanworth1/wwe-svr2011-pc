@@ -229,23 +229,37 @@ void LogSpinningThread(uint32_t host_tid, double pct, double logic) {
 // The load watch (thread_cpu.h).
 std::mutex g_watch_mutex;
 std::string g_watch_label;              // the last menu row chosen
+bool g_watch_cam = false;               // it was CREATE A MOVE-SET (group 4 row 5, any language)
 uint32_t g_watch_placements = 0;        // matches placed by then
 bool g_watch_armed = false, g_watch_noted = false;
 Clock::time_point g_watch_since{};
 
+// (the CREATE A MOVE-SET superstar pick's model reads: thread_cpu.h)
+bool g_pick_armed = false, g_pick_noted = false;
+std::string g_pick_name;
+Clock::time_point g_pick_asked{}, g_pick_answered{};
+
 void CheckLoadWatch(double logic) {
-  std::string label;
+  std::string label, why;
   {
     std::lock_guard lock(g_watch_mutex);
-    if (!g_watch_armed || g_watch_noted || Clock::now() - g_watch_since < std::chrono::seconds(25)) return;
-    g_watch_noted = true;
-    label = g_watch_label;
+    const auto now = Clock::now();
+    if (g_pick_armed && !g_pick_noted && g_pick_answered < g_pick_asked && now - g_pick_asked >= std::chrono::seconds(25)) {
+      g_pick_noted = true;
+      why = fmt::format("CREATE A MOVE-SET's superstar preview asked for {} 25 s ago and no read has been answered since",
+                        g_pick_name);
+    } else if (!g_watch_armed || g_watch_noted || now - g_watch_since < std::chrono::seconds(25)) {
+      return;
+    } else {
+      g_watch_noted = true;
+      label = g_watch_label;
+      why = fmt::format("{} left the practice ring 25 s ago and its scene hasn't loaded", label.empty() ? "a mode" : label);
+    }
   }
   auto* kernel = REX_KERNEL_STATE();
   auto* memory = kernel ? kernel->memory() : nullptr;
   if (!memory) return;
-  REXLOG_WARN("load stall? {} left the practice ring 25 s ago and its scene hasn't loaded (logic {:.1f}%) - "
-              "the game's threads:", label.empty() ? "a mode" : label, logic);
+  REXLOG_WARN("load stall? {} (logic {:.1f}%) - the game's threads:", why, logic);
   for (auto& t : kernel->object_table()->GetObjectsByType<rex::system::XThread>()) {
     if (!t || !t->thread()) continue;
     const std::string place = GuestPlace(t.get(), memory->virtual_membase(), memory);
@@ -336,9 +350,11 @@ std::string Line() {
 
 }  // namespace
 
-void LoadWatchMenuSelect(const char* label) {
+void LoadWatchMenuSelect(const char* label, uint32_t group, uint32_t row) {
   std::lock_guard lock(g_watch_mutex);
   g_watch_label = label ? label : "";
+  g_watch_cam = group == 4 && row == 5;
+  g_pick_armed = false;  // (a menu row chosen: out of CREATE A MOVE-SET's picks, or into them anew)
   g_watch_placements = MatchPlacements();
   g_watch_armed = false;
 }
@@ -346,10 +362,10 @@ void LoadWatchMenuSelect(const char* label) {
 void LoadWatchStart() {
   std::lock_guard lock(g_watch_mutex);
   if (g_watch_armed || MatchPlacements() != g_watch_placements) return;  // (a match's own end: not this)
-  // (CREATE A MOVE-SET only: other modes - the CAW editor - may never read the menu table or place a match;
+  // (CREATE A MOVE-SET only - group 4 row 5, whatever the language: other modes - the CAW editor - may never read the menu table or place a match;
   // test aid SVR2011_TEST_LOAD_WATCH=all watches every mode)
   static const bool all = [] { const char* v = std::getenv("SVR2011_TEST_LOAD_WATCH"); return v && !std::strcmp(v, "all"); }();
-  if (!all && g_watch_label.rfind("CREATE A MOVE-SET", 0) != 0) return;
+  if (!all && !g_watch_cam) return;
   g_watch_armed = true, g_watch_noted = false, g_watch_since = Clock::now();
 }
 
@@ -363,6 +379,26 @@ void LoadWatchDone(const char* what) {
   if (std::getenv("SVR2011_TEST_LOAD_WATCH_LOG"))  // (test: a watch that ended in time)
     REXLOG_INFO("load watch: {} loaded ({}, {:.1f} s)", g_watch_label, what,
                 std::chrono::duration<double>(Clock::now() - g_watch_since).count());
+}
+
+void LoadWatchModelRead(const char* name) {
+  std::lock_guard lock(g_watch_mutex);
+  static const bool all = [] { const char* v = std::getenv("SVR2011_TEST_LOAD_WATCH"); return v && !std::strcmp(v, "all"); }();
+  if (!g_watch_cam && !all) return;
+  g_pick_armed = true, g_pick_noted = false, g_pick_asked = Clock::now(), g_pick_name = name ? name : "";
+}
+
+void LoadWatchReadAnswered() {
+  // (test aid SVR2011_TEST_LOAD_WATCH=pickstall: the answers ignored - the pick's stall note, on purpose)
+  static const bool stall = [] { const char* v = std::getenv("SVR2011_TEST_LOAD_WATCH"); return v && !std::strcmp(v, "pickstall"); }();
+  if (stall) return;
+  std::lock_guard lock(g_watch_mutex);
+  if (!g_pick_armed) return;
+  const auto now = Clock::now();
+  if (g_pick_answered < g_pick_asked && std::getenv("SVR2011_TEST_LOAD_WATCH_LOG"))  // (test: answered in time)
+    REXLOG_INFO("load watch: a read answered {:.1f} s after the preview asked for {}",
+                std::chrono::duration<double>(now - g_pick_asked).count(), g_pick_name);
+  g_pick_answered = now;
 }
 
 void StartThreadCpuLog() {

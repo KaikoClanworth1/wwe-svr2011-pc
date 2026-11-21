@@ -138,6 +138,27 @@ A new title (behind the gate): `py tools/title_port.py make --new --name "SvR PC
 folder and, with `--svrmod`, the file to install (launcher Mods tab, or copy the folder into
 `Mods\Titles`).
 
+### A belt from another game (suggestion 5ee174)
+
+SvR 2008, 2009 and 2010 keep their belts as 2011 does: SOBJ entries with the same ids (2004, 2014, 2024, 3004 ...
+for the WWE title; `data/belt_weapon_textures.json` lists each title's) in `pac/evt/_EvtObj.pac`. Each is a model
+(part 0), its textures (0xA) and its attach text (0x64). Most of 2011's own entries add a second texture set and bend
+data (0x1E, 0x3E8, 0x3F2), but some of its belts (Hardcore 2015 / 2025, 2309, 2310, 2513) are the three old parts byte
+for byte, so an old entry loads as it is.
+
+```
+py tools/title_port.py belts --game svr2010 --src <2010 disc> --game11 <2011 game folder>
+py tools/title_port.py make --title WWE --name "WWE Championship" --belt-from svr2010 --belt-src <2010 disc> --out <dir>
+```
+
+`belts` lists the source game's title belts and whether each differs from 2011's (by its model). `--belt-from` copies
+that game's entries for the title into `belt/<id>.bin` with `pacentry evt\evtobj.pac SOBJ <id> belt/<id>.bin` lines in
+`pack.txt` (the move packs add them; `Mods\Titles` is a move-pack root) and notes `belt_from=` in the manifest. The
+Mod Maker's Championship titles page has it as "Belt model", using the disc set on My game discs. WWE '12 / '13 belts
+(another model format) come later.
+
+A new title can have its own belt (2.2.7, behind the new-titles gate): `make --new ... --belt-from <game> --belt-src <disc> --belt-title <KEY>` copies that belt's entries under new SOBJ ids in a free band (hundreds 7-9 of each thousand - not 6: the game's placeholder ids reach 2605-2607; the band from the mod id), with `belt_band=` and `belt_ids=` (every new id) in the manifest. The game asks for a belt through four getters, picked by the placeholder id a scene carries (sub_82754A18: 827540D8, 82753F10, 82753C78, 82753E40 - the 5000s, which an entrance asks for). For a new title (`title_new.cpp`, `BeltGetter`) each asks for its `belt=` title's entry and gives the band's copy of it when the port has one, else that title's own: 2010's IC belt has no 5000s entry, so an entrance shows 2011's IC belt. Two new titles on one band: the later keeps its `belt=` title's belt. `SVR2011_TEST_BELT_LOG=1` logs each getter's (title, pose) -> id.
+
 ## How the game does it
 
 - Name: `src/title_mods.cpp`. Each title has a fixed list of string ids, found by text in the English

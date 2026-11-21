@@ -40,6 +40,7 @@
 #include "cpu_smart.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
+#include "stock_looks_page.h"
 #include "report_page.h"
 #include "weapons_page.h"
 #include "title_mods.h"
@@ -864,6 +865,7 @@ void Svr2011App::OnConfigureFonts(ImFontAtlas* atlas) {
   svr2011::SetAchievementsPageFonts(menu, title ? title : menu);
   svr2011::SetJukeboxPageFonts(menu, title ? title : menu);
   svr2011::SetBackgroundsPageFonts(menu, title ? title : menu);
+  svr2011::SetStockLooksPageFonts(menu, title ? title : menu);
   svr2011::SetWeaponsPageFonts(menu, title ? title : menu);
   svr2011::SetReportPageFonts(menu, title ? title : menu);
   svr2011::SetMatchHudFonts(menu, title ? title : menu);
@@ -900,7 +902,7 @@ void Svr2011App::OnPostLoadXexImage() {
                      "frame_rate full_speed unlock_30fps "
                      "process_priority"},
         {"effects", "depth_of_field motion_blur soft_filter"},
-        {"gameplay", "replays managers_tile mixed_gender_matches caw_logos_anywhere caw_face_per_attire unlock_everything user_language per_mod_saves"},
+        {"gameplay", "replays managers_tile mixed_gender_matches caw_logos_anywhere caw_face_per_attire blood_all unlock_everything user_language per_mod_saves"},
         {"input", "input_backend mnk_mode touch_controls touch_auto_layout vibration device_vibration pad_map_p1 pad_map_p2 pad_map_p3 pad_map_p4"},
         {"audio", "audio_backend audio_mute"},
         {"online", "online_enabled online_server"},
@@ -1144,6 +1146,8 @@ void Svr2011App::OnPostLoadXexImage() {
         static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallJukeboxPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallBackgroundsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    svr2011::InstallStockLooksPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()),
+                                   runtime()->memory());  // (CREATE MODES -> SUPERSTAR LOOKS: stock_looks_page.h)
     svr2011::InstallWeaponsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallReportPage(imgui_drawer(), immediate_drawer(), window(),
                                static_cast<rex::input::InputSystem*>(runtime()->input_system()), runtime()->memory(),

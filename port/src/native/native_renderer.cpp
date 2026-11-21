@@ -58,6 +58,13 @@
 #include <plume_d3d11.h>  // (slot tables: a view's swizzle)
 #endif
 
+namespace svr2011 { bool GuestReadable(uint32_t address); }  // (frame_rate.cpp)
+namespace svr2011 { std::string DrawMakerChain(); }  // (frame_rate.cpp: test aid, the census)
+namespace svr2011 {  // (frame_rate.cpp: LIGHT BEAMS off - what the running command's draw is; objects left out)
+void BeamDrawSeen(bool beam, bool in_match);
+uint32_t BeamObjectsCutTake();
+}
+
 #include <rex/cvar.h>
 #include <rex/external_frame.h>
 #include <rex/filesystem.h>
@@ -102,6 +109,10 @@ REXCVAR_DEFINE_BOOL(native_scale_effects, kScaleEffectsDefault, "GPU",
 REXCVAR_DEFINE_DOUBLE(native_shadow_size, 1.0, "GPU",
                       "Native renderer: the shadow map's size, a share of its full size (1, 0.5, 0.25: SHADOW QUALITY "
                       "HIGH, MEDIUM, LOW) - smaller is cheaper and blurrier.");
+REXCVAR_DEFINE_BOOL(native_light_beams, true, "GPU",
+                    "Native renderer: the arena's light beams in matches - spotlight cones, lamp flares, banner glow "
+                    "(false: left out - about a quarter fewer draws, for phones whose render thread is per-draw "
+                    "bound). Applies at once.");
 REXCVAR_DEFINE_BOOL(native_shadows, true, "GPU",
                     "Native renderer: the characters' and the arena's real-time shadows (false: nothing "
                     "is drawn into the shadow map - no shadows, fewer draws). Applies at once.");
@@ -830,6 +841,23 @@ struct ScopeTimer {
   }
 };
 
+// Test aid SVR2011_TEST_DRAW_TIMES=1: Draw's own time split into its stages (laps) on the native perf line - which
+// part of a draw's recording costs what (phones are per-draw bound on the render thread).
+const bool g_draw_times = std::getenv("SVR2011_TEST_DRAW_TIMES") != nullptr;
+constexpr int kDrawLaps = 8;
+const char* const kDrawLapNames[kDrawLaps] = {"start", "pipeline", "vertices", "indices", "state", "constants", "bind", "call"};
+double g_draw_lap_ms[kDrawLaps] = {};
+struct DrawLaps {
+  std::chrono::steady_clock::time_point t = g_draw_times ? std::chrono::steady_clock::now()
+                                                         : std::chrono::steady_clock::time_point{};
+  void Lap(int i) {
+    if (!g_draw_times) return;
+    const auto now = std::chrono::steady_clock::now();
+    g_draw_lap_ms[i] += std::chrono::duration<double, std::milli>(now - t).count();
+    t = now;
+  }
+};
+
 Renderer* g_r = nullptr;
 Stream g_streams[16];
 
@@ -864,6 +892,9 @@ bool g_scale_effects = true;
 // native_shadows off: draws into the shadow map (the 1120 x 1120 32-bit float
 // target) are skipped; its clear stays, so nothing reads as shadowed.
 bool g_shadows = true;
+// native_light_beams off: the match scene's additive light draws (blend 0x01060106, depth tested - the arena's
+// spotlight cones, lamp flares and banner glow: ~160 of a 1v1's ~650 draws, 3% of its vertices) are skipped.
+bool g_light_beams = true;
 // native_shadow_size: the shadow map's host size as a share of its scaled size (SHADOW QUALITY: 1, 0.5, 0.25).
 float g_shadow_size = 1.0f;
 bool ShadowMap(uint32_t width, uint32_t height) { return width == 1120 && height == 1120; }
@@ -2044,6 +2075,8 @@ void ApplyOutputSettings(Renderer* r) {
       REXCVAR_GET(native_shadows) ? float(std::clamp(REXCVAR_GET(native_shadow_size), 0.125, 1.0)) : 0.0625f;
   static const bool shadows_once = (g_shadows = REXCVAR_GET(native_shadows));
   (void)shadows_once;
+  static const bool beams_once = (g_light_beams = REXCVAR_GET(native_light_beams));
+  (void)beams_once;
   static float user_res = float(REXCVAR_GET(native_render_scale));
   static bool dynamic = REXCVAR_GET(native_dynamic_scale);
   static float dynamic_min = float(REXCVAR_GET(native_dynamic_scale_min));
@@ -2065,6 +2098,7 @@ void ApplyOutputSettings(Renderer* r) {
     effects = REXCVAR_GET(native_scale_effects);
     shadow_size = REXCVAR_GET(native_shadows) ? float(std::clamp(REXCVAR_GET(native_shadow_size), 0.125, 1.0)) : 0.0625f;
     g_shadows = REXCVAR_GET(native_shadows);
+    g_light_beams = REXCVAR_GET(native_light_beams);
     user_res = float(REXCVAR_GET(native_render_scale));
     dynamic = REXCVAR_GET(native_dynamic_scale);
     dynamic_min = float(std::clamp(REXCVAR_GET(native_dynamic_scale_min), 0.5, 1.0));
@@ -2410,6 +2444,69 @@ bool BeginFrame(Renderer* r) {
 uint32_t g_write_backs = 0, g_write_back_w = 0, g_write_back_h = 0;  // (native perf line)
 double g_write_back_ms = 0;
 std::mutex g_costs_mutex;  // (LastFrameCosts: the overlay's)
+// Test aid SVR2011_NATIVE_CENSUS=1: draws per render target and per shader pair, by index count (< 96, < 600,
+// < 3000, more), the busiest in the 5 s perf log - which draws a wide shot adds. (The render thread only.)
+struct CensusRow {
+  uint64_t draws = 0, indices = 0, by_size[4] = {};
+};
+const bool g_census_on = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
+std::unordered_map<uint64_t, CensusRow> g_census_targets, g_census_shaders;
+// (report 207688: the match scene's 3D draws by blend and depth test - which the LIGHT BEAMS skip catches)
+std::unordered_map<uint64_t, CensusRow> g_census_blends;
+std::unordered_map<std::string, uint64_t> g_census_chains;
+// The guest call chain: lr, then the saved LRs up the back chain (each word only from a readable page: a stack's top
+// can be the end of its mapping - model_mem.cpp's walk).
+std::string CensusChain(const PPCContext& ctx, int depth) {
+  std::string s = fmt::format(" {:08X}", uint32_t(ctx.lr));
+  uint32_t sp = ctx.r1.u32;
+  const uint32_t top = sp + 0x40000;
+  for (int k = 0; k < depth && sp >= 0x70000000 && sp < 0x80000000 && svr2011::GuestReadable(sp); ++k) {
+    const uint32_t back = Be32(Virtual(sp));
+    if (back <= sp || back >= top || !svr2011::GuestReadable(back - 8)) break;
+    s += fmt::format(" < {:08X}", Be32(Virtual(back - 8)));
+    sp = back;
+  }
+  return s;
+}
+void CensusAdd(std::unordered_map<uint64_t, CensusRow>& m, uint64_t key, uint32_t count) {
+  CensusRow& c = m[key];
+  ++c.draws;
+  c.indices += count;
+  ++c.by_size[count < 96 ? 0 : count < 600 ? 1 : count < 3000 ? 2 : 3];
+}
+void CensusLog(double frames) {
+  for (int pass = 0; pass < 2; ++pass) {
+    auto& m = pass ? g_census_shaders : g_census_targets;
+    std::vector<std::pair<uint64_t, CensusRow>> rows(m.begin(), m.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+    for (size_t i = 0; i < rows.size() && i < (pass ? 14u : 8u); ++i) {
+      const auto& [k, c] = rows[i];
+      const std::string what = pass ? fmt::format("vs {:08X} ps {:08X}", k >> 32, k & 0xFFFFFFFF)
+                                    : fmt::format("target {}x{} format {}{}", k >> 40, (k >> 24) & 0xFFFF,
+                                                  (k >> 8) & 0xFFFF, (k & 1) ? " depth" : "");
+      REXLOG_INFO("native census: {}: {:.1f} draws a frame, {:.0f} indices; <96 {:.1f} / <600 {:.1f} / <3000 {:.1f} / "
+                  "more {:.1f}",
+                  what, c.draws / frames, c.indices / frames, c.by_size[0] / frames, c.by_size[1] / frames,
+                  c.by_size[2] / frames, c.by_size[3] / frames);
+    }
+    m.clear();
+  }
+  {
+    std::vector<std::pair<uint64_t, CensusRow>> rows(g_census_blends.begin(), g_census_blends.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+    for (size_t i = 0; i < rows.size() && i < 10; ++i)
+      REXLOG_INFO("native census: match 3D blend {:08X}{}: {:.1f} draws a frame, {:.0f} indices", rows[i].first >> 1,
+                  (rows[i].first & 1) ? " depth" : "", rows[i].second.draws / frames, rows[i].second.indices / frames);
+    g_census_blends.clear();
+  }
+  // (the crowd's shaders: who calls DrawIndexedVertices - the guest call chain, lr then the back chain's saved LRs)
+  std::vector<std::pair<std::string, uint64_t>> chains(g_census_chains.begin(), g_census_chains.end());
+  std::sort(chains.begin(), chains.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+  for (size_t i = 0; i < chains.size() && i < 14; ++i)
+    REXLOG_INFO("native census: crowd / beam shader draw from {}: {:.1f} a frame", chains[i].first, chains[i].second / frames);
+  g_census_chains.clear();
+}
+
 FrameCosts g_costs;
 double g_resident_mb = 0;  // (the textures' host memory at the last 5 s perf log)
 
@@ -2482,6 +2579,17 @@ void UpdateTitle(Renderer* r) {
                 "span {:.2f} ms, draws {:.0f} (drawn {:.0f}), pipeline builds {:.0f} ms",
                 f / psecs, r->perf_draw_ms / f, r->perf_wait_ms / f, r->perf_submit_ms / f, r->perf_span_ms / f,
                 r->perf_draws / f, r->perf_drawn / f, g_pipeline_ms);
+    if (!g_light_beams && g_match_scene.load())
+      REXLOG_INFO("native perf: light beams off: {:.1f} beam objects a frame not made", svr2011::BeamObjectsCutTake() / f);
+    if (g_census_on) CensusLog(f);
+    if (g_draw_times) {
+      std::string laps;
+      for (int i = 0; i < kDrawLaps; ++i) {
+        laps += fmt::format(" {} {:.3f}", kDrawLapNames[i], g_draw_lap_ms[i] / f);
+        g_draw_lap_ms[i] = 0;
+      }
+      REXLOG_INFO("native perf: draw stages per frame (ms):{}", laps);
+    }
     if (g_write_backs) {
       REXLOG_INFO("native perf: {} resolves written back to guest memory ({:.0f} ms waiting; last {}x{})",
                   g_write_backs, g_write_back_ms, g_write_back_w, g_write_back_h);
@@ -3964,6 +4072,59 @@ bool FlatPixels(const std::vector<Element>& decl, const PendingUP* up, bool inde
   return false;
 }
 
+// Wide / tall screens: a 2D box showing a scene copy (the pause menu's preview of the match, report 9378d8). The
+// scene's targets and their resolves are window-shaped there (HostWidth), but the game's 2D draws sample them with
+// the uvs of its 16:9 picture - the whole wide copy squeezed into the box, the wrestlers narrower. Such a draw (flat
+// 2D in pixels, no depth, not covering its whole target - screen passes, which do, keep sampling all of the copy)
+// samples the copy's 16:9 middle: its first texture coordinates, u -> 0.5 + (u - 0.5) * kx (v likewise, ky). The
+// element to change (a float pair, TEXCOORD0) or null; `crop`: kx, ky. Test aid SVR2011_TEST_NO_COPY_CROP=1: off.
+const Element* CropOfReshapedCopy(Renderer* r, const Shader* ps, const std::vector<Element>& decl, const PendingUP* up,
+                                  bool indexed, uint32_t start, uint32_t count, int32_t base_vertex, float tw, float th,
+                                  float crop[2]) {
+  static const bool off = EnvFlag("SVR2011_TEST_NO_COPY_CROP");
+  if (off || (g_wide <= 1.0f && g_tall <= 1.0f) || !ps) return nullptr;
+  float kx = 1.0f, ky = 1.0f;
+  for (const auto& [slot, dimension] : ps->textures) {
+    if (dimension != 0) continue;
+    const uint8_t* fc = Device() + guest::RegisterOffset(0x4800) + slot * 24;
+    const auto it = r->resolved.find(Be32(fc + 4) & 0xFFFFF000u);
+    if (it == r->resolved.end() || !it->second.width || !it->second.height || !it->second.host_w ||
+        !it->second.host_h)
+      continue;
+    const ResolvedTexture& t = it->second;
+    const float guest = float(t.width) / float(t.height), host = float(t.host_w) / float(t.host_h);
+    if (host > guest * 1.01f) kx = guest / host;
+    else if (host < guest / 1.01f) ky = host / guest;
+    if (kx != 1.0f || ky != 1.0f) break;
+  }
+  if (kx == 1.0f && ky == 1.0f) return nullptr;
+  bool full = false;
+  if (!FlatPixels(decl, up, indexed, start, count, base_vertex, tw, th, &full) || full) return nullptr;
+  for (const Element& tc : decl) {
+    if (tc.usage != 5 || tc.index != 0) continue;
+    if (VertexFormat(tc.type, false) != RenderFormat::R32G32_FLOAT) break;
+    crop[0] = kx, crop[1] = ky;
+    static uint32_t told = 0;
+    if (told++ < 4)
+      REXLOG_INFO("native renderer: a 2D box shows a {} scene copy - its 16:9 middle (u x {:.3f}, v x {:.3f})",
+                  kx != 1.0f ? "wide" : "tall", kx, ky);
+    return &tc;
+  }
+  static uint32_t told = 0;
+  if (told++ < 4) REXLOG_INFO("native renderer: a 2D box shows a reshaped scene copy, but no float-pair TEXCOORD0 - left as it is");
+  return nullptr;
+}
+
+// The crop above on converted vertices: `dst` (write-only ring memory) holds `n` vertices of `stride` from guest
+// `src` (big-endian); their TEXCOORD0 written again from the guest's.
+void CropCopyUvs(uint8_t* dst, const uint8_t* src, uint32_t n, uint32_t stride, const Element& tc, const float crop[2]) {
+  for (uint32_t v = 0; v < n; ++v) {
+    const uint8_t* q = src + size_t(v) * stride + tc.offset;
+    const float uv[2] = {0.5f + (BeFloat(q) - 0.5f) * crop[0], 0.5f + (BeFloat(q + 4) - 0.5f) * crop[1]};
+    std::memcpy(dst + size_t(v) * stride + tc.offset, uv, sizeof(uv));
+  }
+}
+
 // `up`: a DrawVerticesUP (stream 0 is the game's vertex data, not a buffer).
 #if SVR2011_FSR2
 // FSR 2's mask values (reactive) for the HUD, blended draws, skinned ones and the crowd; composition 1 for all.
@@ -4264,8 +4425,14 @@ void DrawFsr2SkinMotion(Renderer* r, DepthTarget* depth, uint32_t w, uint32_t h)
 void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, uint32_t count,
           bool indexed, const PendingUP* up = nullptr) {
   ScopeTimer timer(r->perf_draw_ms);
+  DrawLaps laps;
   ApplyPendingConstants();
   ++r->frame_stats.draws;
+  // LIGHT BEAMS off: each draw's kind for the beam objects' learning (frame_rate.cpp) - a beam: the match's additive,
+  // depth-tested light draw left out below; anything else (2D, shadows, opaque) keeps its object.
+  if (!g_light_beams)
+    svr2011::BeamDrawSeen(!g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 && ((Reg(RB_DEPTHCONTROL) >> 1) & 1),
+                          g_match_scene.load());
   if (r->hidden_frame) return;  // (a frame not shown: SetHalfFrames)
   if (g_stop_at_resolve && g_resolved_this_frame) return;
   const Targets targets = CurrentTargets(r);
@@ -4281,10 +4448,43 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     ++r->frame_stats.skipped_target;  // (native_shadows off: the shadow map keeps its clear)
     return;
   }
+  // Test aid SVR2011_TEST_SKIP_BLEND=<hex RB_BLENDCONTROL0>: draws with that blend left out (what a class of draws is);
+  // SVR2011_TEST_SKIP_BLEND_ODD=1: only in odd frames (two frame shots in a row: the same moment with and without).
+  static const uint32_t skip_blend = [] {
+    const char* v = std::getenv("SVR2011_TEST_SKIP_BLEND");
+    return v ? uint32_t(std::strtoul(v, nullptr, 16)) : 0u;
+  }();
+  static const bool skip_odd = std::getenv("SVR2011_TEST_SKIP_BLEND_ODD") != nullptr;
+  if (skip_blend && Reg(RB_BLENDCONTROL0) == skip_blend && (!skip_odd || (r->frames & 1))) {
+    ++r->frame_stats.skipped_target;
+    return;
+  }
+  if (g_census_on && g_match_scene.load() && !g_frame_2d)
+    CensusAdd(g_census_blends, uint64_t(Reg(RB_BLENDCONTROL0)) << 1 | ((Reg(RB_DEPTHCONTROL) >> 1) & 1), count);
+  // native_light_beams off: the match's additive, depth-tested light draws (the arena's beams and flares).
+  if (!g_light_beams && g_match_scene.load() && !g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 &&
+      ((Reg(RB_DEPTHCONTROL) >> 1) & 1)) {
+    ++r->frame_stats.skipped_target;
+    return;
+  }
   Shader* vs = FindShader(Be32(Device() + guest::kDeviceCurrentVertexShader));
   Shader* ps = FindShader(Be32(Device() + guest::kDeviceCurrentPixelShader));
   if (!vs || !ps) {
     ++r->frame_stats.skipped_shader;
+    return;
+  }
+  if (g_census_on) {  // (test aid SVR2011_NATIVE_CENSUS: what a frame's draws are, in the 5 s perf log)
+    const uint64_t depth = (Reg(RB_DEPTHCONTROL) >> 1) & 1;
+    CensusAdd(g_census_targets, uint64_t(targets.color->width) << 40 | uint64_t(targets.color->height) << 24 |
+                                    uint64_t(targets.color->format) << 8 | depth, count);
+    CensusAdd(g_census_shaders, (vs->hash & 0xFFFFFFFF) << 32 | (ps->hash & 0xFFFFFFFF), count);
+  }
+  // Nothing to draw (report 98aeb0: CROWD OFF leaves the arena's people as meshes without triangles, and the game
+  // still draws each one - up to 2,800 a frame in a wide shot, every one through the pipeline, constants and
+  // binding below on a phone's CPU). SVR2011_TEST_EMPTY_DRAWS=1: drawn as before.
+  static const bool empty_old = std::getenv("SVR2011_TEST_EMPTY_DRAWS") != nullptr;
+  if (count == 0 && !up && !empty_old) {
+    ++r->frame_stats.skipped_prim;
     return;
   }
 
@@ -4304,6 +4504,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       return;
   }
 
+  laps.Lap(0);
   // Input layout: every input the vertex shader declares, from the game's
   // vertex declaration (or a zero stream when the declaration lacks it).
   // Built once per (shader, declaration contents) - not per draw.
@@ -4337,6 +4538,13 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     return;
   }
 
+  laps.Lap(1);
+  // (wide / tall screens: a 2D box showing a scene copy - its 16:9 middle, CropOfReshapedCopy)
+  float crop[2] = {1.0f, 1.0f};
+  const Element* crop_tc = ((Reg(RB_DEPTHCONTROL) >> 1) & 1)
+                               ? nullptr
+                               : CropOfReshapedCopy(r, ps, decl, up, indexed, start, count, base_vertex,
+                                                    float(targets.color->width), float(targets.color->height), crop);
   // Vertex buffers for the streams the layout uses.
   plume::RenderVertexBufferView views[16] = {};
   uint32_t max_slot = 0;
@@ -4346,6 +4554,8 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     auto [cpu, ref] = Allocate(r, bytes, 16);
     if (!cpu || !bytes) return;
     ConvertVertices(cpu, ObjectData(up->data), bytes, up->stride, 0, decl, 0);
+    if (crop_tc && crop_tc->stream == 0 && crop_tc->offset + 8 <= up->stride)
+      CropCopyUvs(cpu, ObjectData(up->data), up->count, up->stride, *crop_tc, crop);
     views[0] = plume::RenderVertexBufferView(ref, uint32_t(bytes));
   }
   for (const auto& e : layout) {
@@ -4356,6 +4566,18 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     uint32_t size = 0;
     const RenderBufferReference vb = VertexBuffer(r, s.buffer, e.slotIndex, s, decl, &size);
     if (!vb.ref || s.offset >= size) continue;
+    if (crop_tc && crop_tc->stream == e.slotIndex && s.stride >= crop_tc->offset + 8) {
+      // (the box's stream: converted again into the ring for this draw, its uvs cropped - the cached copy stays)
+      const uint8_t* src = ObjectData(Be32(Virtual(s.buffer) + 0x18) & ~3u);
+      auto [cpu, ref] = Allocate(r, size, 256);
+      if (cpu && src) {
+        ConvertVertices(cpu, src, size, s.stride, s.offset, decl, e.slotIndex);
+        CropCopyUvs(cpu + s.offset, src + s.offset, (size - s.offset) / s.stride, s.stride, *crop_tc, crop);
+        views[e.slotIndex] = plume::RenderVertexBufferView(RenderBufferReference(ref.ref, ref.offset + s.offset),
+                                                           size - s.offset);
+        continue;
+      }
+    }
     views[e.slotIndex] = plume::RenderVertexBufferView(
         RenderBufferReference(vb.ref, vb.offset + s.offset), size - s.offset);
   }
@@ -4363,6 +4585,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     views[15] = plume::RenderVertexBufferView(r->zero_buffer->at(0), 256);
   }
 
+  laps.Lap(2);
   // Indices (16-bit big-endian), converted into the ring.
   uint32_t draw_count = count;
   bool draw_indexed = indexed;
@@ -4420,6 +4643,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     draw_base = int32_t(start);
   }
 
+  laps.Lap(3);
   // Viewport from the Xenos viewport transform.
   const float xs = RegFloat(PA_CL_VPORT_XSCALE), xo = RegFloat(PA_CL_VPORT_XOFFSET);
   const float ys = RegFloat(PA_CL_VPORT_YSCALE), yo = RegFloat(PA_CL_VPORT_YOFFSET);
@@ -4548,13 +4772,15 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
                         it->second.width, it->second.height, base, Be32(fc + 4) & 0x3F,
                         (Be32(fc + 8) & 0x1FFF) + 1, ((Be32(fc + 8) >> 13) & 0x1FFF) + 1);
         } else {
-          std::snprintf(one, sizeof(one), " %s%u:t", sh == vs ? "v" : "p", slot);
+          // (a texture: its base and size - which picture a draw samples)
+          std::snprintf(one, sizeof(one), " %s%u:t@%X/%ux%u", sh == vs ? "v" : "p", slot, base,
+                        (Be32(fc + 8) & 0x1FFF) + 1, ((Be32(fc + 8) >> 13) & 0x1FFF) + 1);
         }
         std::strncat(tex, one, sizeof(tex) - std::strlen(tex) - 1);
       }
     }
     // The positions' extent (float positions only; the first 64 vertices).
-    char pos[96] = "?";
+    char pos[160] = "?";
     for (const Element& el : decl) {
       if (el.usage != 0 || el.index != 0) continue;
       const RenderFormat pf = VertexFormat(el.type, false);
@@ -4590,6 +4816,23 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       }
       std::snprintf(pos, sizeof(pos), "x %.1f..%.1f y %.1f..%.1f z %.2f..%.2f", mn[0], mx[0], mn[1], mx[1],
                     comps > 2 ? mn[2] : 0.0f, comps > 2 ? mx[2] : 0.0f);
+      // (a 2D draw's first texture coordinates' extent, float pairs: which part of its picture it shows)
+      for (const Element& tc : decl) {
+        if (tc.usage != 5 || tc.index != 0 || tc.stream != el.stream ||
+            VertexFormat(tc.type, false) != RenderFormat::R32G32_FLOAT)
+          continue;
+        float a[2] = {1e30f, 1e30f}, b[2] = {-1e30f, -1e30f};
+        for (uint32_t k = 0; k < n; ++k) {
+          const int64_t v = ib ? int64_t(Be16(ib + 2 * k)) + base_vertex : int64_t(up ? k : start + k);
+          for (int c = 0; c < 2; ++c) {
+            const float f = BeFloat(data + v * stride + tc.offset + 4 * c);
+            a[c] = std::min(a[c], f), b[c] = std::max(b[c], f);
+          }
+        }
+        const size_t len = std::strlen(pos);
+        std::snprintf(pos + len, sizeof(pos) - len, " uv %.3f..%.3f %.3f..%.3f", a[0], b[0], a[1], b[1]);
+        break;
+      }
       break;
     }
     std::fprintf(g_drawlog, "f%llu %4u tgt %ux%u vte %02X z %u blend %08X prim %u n %u%s vs %08X ps %08X vp %.0f,%.0f %.0fx%.0f |%s | pos %s\n",
@@ -4687,12 +4930,14 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
 
   auto* list = r->list;
   auto& ls = r->list_state;
+  laps.Lap(4);
   BindTargets(r, targets);  // (barriers first: they end a Vulkan render pass)
   if (!ls.bound) {
     list->setGraphicsPipelineLayout(r->layout.get());
     BindTables(r, list);
     ls.bound = true;
   }
+  laps.Lap(6);
   RenderBufferReference draw_constants[4];
   {
     // (Superstar Threads' attire bake - the 2080x1024 target: its paint layers checked at every draw)
@@ -4702,6 +4947,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
                                            GpuConstants(r, 256, kPixelConstantsBytes),
                                            SharedConstants(r, alpha_test, vs, ps, ndc), {}};
     textures::SetCheckEveryUse(false);
+    laps.Lap(5);
     auto [cpu, gpu] = Allocate(r, 256);
     if (cpu) {
       const uint32_t n = r->frame_stats.drawn * 2654435761u;
@@ -4786,10 +5032,13 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       list->setIndexBuffer(&ibv);
       ls.ibv = ibv;
     }
+    laps.Lap(6);
     list->drawIndexedInstanced(draw_count, 1, 0, draw_base, 0);
   } else {
+    laps.Lap(6);
     list->drawInstanced(draw_count, 1, start, 0);
   }
+  laps.Lap(7);
   ++r->frame_stats.drawn;
 #if SVR2011_FSR2
   // FSR 2's masks: this draw noted for them (drawn again at the scene's resolve) when it is the HUD (no depth
@@ -4958,6 +5207,11 @@ std::string FailureReason() {
 bool NativeActive() { return g_main && !g_failed && !g_suspended; }
 
 void SetMatchScene(bool in_match) { g_match_scene = in_match; }
+// (test aid SVR2011_TEST_BEAM_DRAWS=1: the old way - every beam object made, only its draws left out)
+bool LightBeamsCut() {
+  static const bool old = std::getenv("SVR2011_TEST_BEAM_DRAWS") != nullptr;
+  return !old && !g_light_beams && g_match_scene.load(std::memory_order_relaxed);
+}
 
 void RequestFrameCapture(bool previous) {
   {
@@ -5782,6 +6036,17 @@ void OnDrawIndexed(const PPCContext& ctx) {
   Renderer* r = Get();
   if (!r) return;
   if (!BeginFrame(r)) return;
+  if (g_census_on) {
+    const Shader* vs = FindShader(Be32(Device() + guest::kDeviceCurrentVertexShader));
+    const uint32_t h = vs ? uint32_t(vs->hash) : 0;
+    if (h == 0xCCCD34E5 || h == 0xE52D1CD0) {
+      std::string s = fmt::format("{:08X} {}", h, ctx.r7.u32 ? "drawn" : "empty");
+      ++g_census_chains[s + CensusChain(ctx, 9)];
+    }
+    // (report 207688: the LIGHT BEAMS class - additive, depth tested, in a match - and who draws it)
+    if (g_match_scene.load() && !g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 && ((Reg(RB_DEPTHCONTROL) >> 1) & 1))
+      ++g_census_chains[fmt::format("beam vs {:08X} made by", h) + svr2011::DrawMakerChain()];
+  }
   Draw(r, ctx.r4.u32, static_cast<int32_t>(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, true);
 }
 

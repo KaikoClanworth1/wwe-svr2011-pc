@@ -241,7 +241,8 @@ Manifest keys (in the order the converters write them,
 | `victory_gain=<dB>` | optional | that track's level, -20.0..+6.0 dB. Left out, it plays at the file's level |
 | `theme_gain_auto=<size>:<time>` | written by the launcher | marks a `theme_gain=` the launcher measured (the song's size and time then): measured again when the song changes. Without it, `theme_gain=` is the author's and is never changed |
 | `music=<1-253>` | optional | instead of `song=`: one of the game's own themes by music id. 254 (the user playlist) and 255 (none) are not accepted. `song=` wins when both are given |
-| `movie=<file>` | optional | the entrance (titantron) movie: a 320 x 320 Bink `.bik`, or an `.mp4` ([5.8](#58-media-theme-titantron)) |
+| `movie=<file>` | optional | the entrance (titantron) movie: a 320 x 320 Bink `.bik`, or an `.mp4` ([5.8](#58-media-theme-titantron)) - one picture: the top 320 x 220 the big screen (titantron), the bottom 320 x 100 strip the stage and ramp screens (minitron); the Mod Maker's "From a video..." puts a video for each in one movie |
+| `titantron=<id>` | optional | instead of `movie=`: one of the game's own entrance movies by number (`movies\titantron\<id>.bik`), so the mod carries no file. Ignored when the game has no such movie; `movie=` wins when both are given |
 | `attire<N>=<file>` | optional | N 1-4: another model pac whose first attire becomes attire N. When it is over the model budget, that attire alone is left out |
 | `attire<N>_name=` | optional | the attire's name on CHANGE ATTIRE (attire 1: the game's ORIGINAL ATTIRE) |
 | `needs=` | optional | see [1](#versioning) |
@@ -251,13 +252,13 @@ The game's record and profile offsets used above are listed in
 
 ### 3.2 type=attire
 
-Another attire for a **stock** superstar (`superstar_mods.cpp`, attire mods;
+Another attire for a **stock** superstar, or for a **superstar mod** (`superstar_mods.cpp`, attire mods;
 `modmaker/attire_page.cpp`).
 
 | key / file | |
 |---|---|
 | `attire.pac` | **required**: a model pac; its first attire is used |
-| `superstar=<id>` | the stock superstar it is for |
+| `superstar=<id>` or `mod:<folder>` | the stock superstar it is for, or an installed superstar mod (its folder in `Mods\Superstars`): the mod takes it as its next attire after its own and its `attire<N>=` files, in folder order, 4 at most (`attire=new`; `name=` and `entrance=` become that attire's). The launchers' attire clash rules leave these alone |
 | `attire=<1-4>` or `new` | which attire it replaces; `new` takes the first attire the superstar's own pac does not have |
 | `model=attire.pac` | the model file (written by the Mod Maker) |
 | `entrance=<n>` | optional: this attire's entrance |
@@ -294,7 +295,7 @@ LoadCustomArenas`). Older mods may have `info.txt` in place of
 | `titantron=live` | keep the match camera on the arena's screens (models 800-899); default: entrances only ([5.8](#58-media-theme-titantron)) |
 | `source=` | Mod Maker: where the arena came from (not read by the game) |
 | `crowd_source=own` / `host` / `none` | arena_port (SvR 2007-2010, LoW ports): whose crowd the arena carries - the source game's own, 2011 RAW's, or none (`crowd=0` too). A note, not read by the game |
-| `ring.tints=`, `ring.turnbuckles=`, `ring.pads=`, `light.color=`, `light.strength=`, `crowd=0`, `crowd.light=neutral | as made | <r g b>`, `crowd.bright=` | Mod Maker notes. Already baked into `arena.pac`, read back when the mod reopens (`modmaker/svrfmt/ring_kit.cpp`, `modmaker/editor.cpp`) |
+| `ring.tints=`, `ring.turnbuckles=`, `ring.pads=`, `light.color=`, `light.strength=`, `crowd=0`, `crowd.light=neutral | as made | <r g b>`, `crowd.bright=`, `crowd.parts=<stand>:<rows>,...` | Mod Maker notes. Already baked into `arena.pac`, read back when the mod reopens (`modmaker/svrfmt/ring_kit.cpp`, `modmaker/editor.cpp`). `crowd.parts=`: the crowd stands (in the seat file's order) and how many of their rows from the ring keep their people; the people left out stay in the seat files as `; off <seat>` comments, so they come back when the mod reopens and the rows are put back (`modmaker/svrfmt/arena_build.cpp CropCrowd`) |
 
 ### 3.4 type=backstage
 

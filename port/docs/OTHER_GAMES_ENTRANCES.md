@@ -364,9 +364,16 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
 - **A team's entrance:** the save's team table (+0xF5C8, 70 x 270 B) has a tag block (+0x14 entrance, +0x16 /
   +0x18) and a trio block (+0x1A, +0x1C / +0x1E), set in TEAM MANAGER (ENTRANCE SETTING). The match slot record
   (`*(0x82E3DDFC) + 132 + idx * 52`) has a team index at +48 (-1 none; the select screen's slot +40). With it set,
-  the slot asks no singles number (sub_82756538) - but `sub_823373A8`, which reads the team's entrance, was never
-  called in a test match: +48 seems to index the match's own team list (sub_823370D0 -> sub_828B9520), which the
-  select screen fills when a team is picked. Not worked out yet.
+  the slot asks no singles number (sub_82756538). A team plays its entrance when sub_82756260(mgr, idx) says yes:
+  the record's +48 set and the match's copy of that team record (`*(0x82EDEB48) + 0xFA6C + team * 270`) +106 == 0;
+  part 0 is then the copy's +20 (tag) or +26 (trio). Exhibition marks it itself: picking a registered team's members
+  on one side gives them +48 (21 Nov: Hart Dynasty 0 / Jericho & The Miz 1, no aid).
+  - **A trio with 2 picked** (Hart Dynasty 281 / 282 of 281, 282, 290 in a tag match): the copy's +106 is 1 and both
+    walk out singly - stock behaviour, kept. A 2-man team (Jericho & The Miz) gets its tag entrance.
+  - **The random entrance ambush** can skip any team's entrance (the second side attacks on the ramp; the second
+    "entrances over" comes ~25 s after the first). It hit the stock 720 as well (2 of 4 runs) - not a porter fault.
+  - Proof (21 Nov, potential: one clean run): '13 Too Cool 741 ported as tag 712 on Jericho & The Miz played as their
+    team entrance in an exhibition TAG TEAM match (script 712 found in evt\Nyujyo9.pac, both on the stage).
 - **The sources:** 2010, '12-2K17 use 2011's 700-799 (2010 36, '12 42, '13 50, 2K14 58, 2K15 14, 2K16 31, 2K17 48);
   SvR 2007 / 2008 4200-4259, 2009 / Legends 4300-4359. Every converter keeps the members on objects 0 / 4 / 5 with
   their tracks (checked: '13 Too Cool 741 and The Brood 778, 2007 MNM 4250, 2008 MNM Trio 4230 and Cade & Murdoch
@@ -378,6 +385,16 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
   share data offsets). List rows carry `team`. The Mod Maker's From another game -> Entrances has an Entrance kind
   (Automatic / Singles / Tag team / Trios); the superstar paths (superstar_port, the superstar page, Simple) stay
   singles.
+- **Tag & trio entrances tab** (19 Nov, suggestion 5f5787): Moves & entrances -> From another game -> Tag & trio
+  entrances - the same converter, only the team rows (`team` tag / trio / team), Automatic / Tag / Trios, and the free
+  team numbers ("N tag (of 70), M trios (of 30)": `free-numbers --team tag|trio`, counted again after a convert). Room
+  for mods: 32 tag (712, 717-719, 731 ... 769) and 24 trios (776-799) on a stock game. Team entrances on the discs (all /
+  2011 lacks): 2007 15 / 13, 2008 23 / 12, 2009 28 / 13, Legends 34 / 24, 2010 36 / 0, '12 42 / 16, '13 50 / 26, 2K14
+  58 / 35.
+- With it: the Move pack page takes an entrance pack (pacentry / propfallback lines; it said "no motion or waze lines"
+  and wouldn't install one) and names it by the pack's label; free numbers skip `Mods\.convert` (a convert done again
+  took a new number each time); a convert again into the same folder empties the pack's entrance / props / pyro
+  folders first (the last number's files went into the mod).
 - **Game:** a mod's tag number shows in CREATE AN ENTRANCE's tag list, a trio number in the trio list
   (cae_mod_motions `TeamKind`; before, both lists showed every mod 7xx number).
 - **Test aid** `SVR2011_TEST_TEAM_ENTRANCE=<team>,<tag>[,<trio>]` (test games only - the exe in runs\svrtest\, its
@@ -543,3 +560,39 @@ use the entrance's own tracks (`wwe13_entrance.global_track`), not a stock donor
 Record: u8 hold (that many skipped frames follow; at most 0x5f), 3 f32 LE position, 3 s16 LE angles, 3 u16 LE colour. Position = source x 100, from y 50 x 10;
 colour = the source's second channel x 4096; angles: zyx, 2011's matrix = the source's x `GLOBAL_AXES`. Source events: 87 starts (nothing in 2011), 88 / 256 end (op 1, 00), 208 = op 137.
 Checked against the entrances 2K14 and 2011 share, tracks of equal length only: position exact to the 90th percentile, angles within 115 / 65536; other differences look re-authored.
+
+## Props, lights and pyro by game (suggestion 2beeff, 19 Nov)
+
+What an entrance brings along, and the warning (report.json `warnings`) when something can't come across. Counted by
+converting every entrance of each disc offline (the inventory below); only the rows marked "played" are seen in game.
+
+| game | props 2011 lacks | lights (the global object) | pyro |
+|---|---|---|---|
+| SvR 2008 | from 2008's own `pac/evt/_EvtObj.pac` (8 entrances: 2040, 2100, 2116, 2151, 2152, 2154, 3142) | its own tracks | older `PCEN` format: **warned** (122 / 140 have a set) |
+| SvR 2009 | from 2009's own `_EvtObj.pac` (2116, 2152, 2262) | its own tracks | `PCEN`: **warned** |
+| Legends of WrestleMania | from its own `_EvtObj.pac` (21 props + the ring carts) | its own tracks | `PCEN`: **warned** |
+| SvR 2010 | from 2010's own `_EvtObj.pac` (2403, 2405) - **played** 19 Nov: The Miz 218 as 950 wears his hat 2405 from the stage to the ring (without the pack's entry: no hat) | its own tracks | its own `PCE6` / `LPE6` (191 of 211; 19 have none) |
+| WWE '12 | its disc's `evtobj.pac` through `svrmod wwe13prop` (9 entrances: Del Rio's car 2636, Cena's 2649, the DLC alt gears' 2653-2658 ...) - before only with DLC pacs; **played** 19 Nov: Del Rio 322 as 950 steps out of his car (before: no car) | its own tracks (since 19 Nov) in 222 of 247 - **played**: 322's stage dim and his own colours where the donor's (2011's 101) was bright red; 22 can't be read: a 2011 donor, **warned** | its own `PCE6` / `LPE6` (224 of 247; 23 have none) |
+| WWE '13 | DLC pacs, then its disc's `evtobj.pac` (35 entrances; Gangrel's goblet / fire, report 08b661) | its own tracks (played 14 Nov) in 293 of 317; 22 can't be read: a donor, **warned** | its own (285 of 317), also `prtcls_dlc<nn>.pac` |
+| WWE 2K14 | as WWE '13 | its own tracks | its own `PCE6` |
+| HCTP | 2011's ids, the Undertaker's bike as its own model; **warned** for 2040 / 2044 / 2104 / 2112 (12 entrances: PS2 models not ported) | no lights object; op 118 crowd-lighting cues (3002, 3047, 3202, 3247): **warned** | none in the data (flashes are op 18, kept) |
+| not done yet | SvR 2007 (props in `evt0.pac`), SvR 2004 / SYM / SvR 2006 / JBI (PS2 models), 2K15-2K17 (63+ props, `wwe13prop` not checked on them) | 2K15-2K17: a 2011 donor, **warned** | 2007: **warned**; PS2 games: PS2 textures |
+
+- **Why 2008-2010's props copy as they are:** their `_EvtObj.pac` SOBJ entries are 2011's PACH {0: JBOY, 10: textures}
+  (2011's own add parts 30 / 200 / 1000 / 1010, which the game does without - Legends' carts played that way). 2010 /
+  2009 share 150 / 84 entries with 2011 byte for byte; 2008 none byte for byte, but its JBOY headers, sizes and
+  texture banks match 2011's (2038). `entrance_port.source_props` adds a missing one under its own id with
+  `propfallback <id> 2006`; the converters' fixed "not in 2011" lists are replaced by a check against 2011's
+  `evtobj.pac` (`entrance_props.game_ids`), which also caught HCTP's ids that never had a warning. Model 0 is an
+  empty prop object, not a prop.
+- **Lights:** a donor's tracks are a warning now, unless the donor is 2011's own take of the same entrance (the same
+  number and name). WWE '12's own: on the 183 entrances it shares with 2011, positions within 1 cm at the 90th
+  percentile on 141, colours 1.000 x 2011's at the median (the rest: keys re-timed or re-authored, as 102 / 103).
+- **Pyro:** 2007-2009 and Legends' `PCEN` entries are PACH packs of numbered sub-packs (PCCH 5001: 2008 children 0-7 of
+  1039 bytes, 2010 / 2011 {0, 16000}); their emitters are not mapped, so the entrance plays without them (a warning -
+  SvR 2008 and Legends said nothing before).
+- Played 19 Nov (svrtest slot 2, hidden, muted, scripted; a test superstar with `attire1_entrance=950`, frame shots
+  every 2 s): the props and WWE '12 lights above. Pyro: the set loads (`move packs: prtcls.pac: 2 entries`) but the 2 s
+  shots caught no difference against the same entrance without it (as with 2010 411 before) - a burst between shots.
+- Conversions that fail on main as well: SvR 2008 4077 / 4180, 2009 and Legends 4200, 2010 160 (an event block that
+  doesn't walk 2011's size table).

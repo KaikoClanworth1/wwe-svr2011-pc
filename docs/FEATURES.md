@@ -32,6 +32,7 @@ still being tested.
 
 ## Game additions
 
+- **Superstar Looks**: *Create Modes → Superstar Looks* puts a Created Superstar's hair, beard, hat, glasses, horns, headwear, piercings and clothes on a stock superstar's attire, fitted to their head and body (saved in `Mods\StockLooks\looks.txt`). Limits: parts painted on the CAW's skin (moustaches, painted beards, masks, face paint, trunks, tights) can't move to another body; clothes go on over the superstar's own trunks, boots and pads, which can't be hidden, and bulky gear (knee braces, big trunks) can show through tight clothes when they move; loose parts (jacket tails and the like) don't sway. *(New in 2.2.7.)*
 - **User entrance music**: *Create An Entrance → Music → USER PLAYLIST* plays songs from the `Music` folder, on Windows and Android. *(Android: new in 2.0.)*
 - **User entrance movies**: *Create An Entrance → Movie → USER MOVIES*, any video turned into a Bink titantron movie by the launcher's movie maker; movies fill the big screen, with the superstar's bottom strip.
 - **10 HD logos** per Created Superstar instead of 2 (`Saves\.logos`).

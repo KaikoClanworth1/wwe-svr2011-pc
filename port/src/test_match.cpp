@@ -222,6 +222,15 @@ REX_HOOK_RAW(sub_828BC5E8) {
     for (uint32_t i = 0; i < kMaxPeople; ++i) picked_count += Rd32(base + ctx.r3.u32 + kSlots + i * kSlotSize + 8) != kNoPick;
   if (Applies() && ctx.r3.u32 && picked_count >= m.min_people) {
     const uint32_t match = ctx.r3.u32;
+    // Test aid SVR2011_TEST_MATCH_TITLE=<title>: a title match on it, as the select screen's "TITLE MATCH?" sets it
+    // (sub_82735910(setup, title, 1); the setup at 0x82EDE630) - a new title's (32..) belt hand-over at the end
+    if (const char* t = std::getenv("SVR2011_TEST_MATCH_TITLE")) {
+      const auto saved = ctx;
+      ctx.r3.u64 = Rd32(base + 0x82EDE630u), ctx.r4.u64 = uint32_t(std::atoi(t)), ctx.r5.u64 = 1;
+      if (ctx.r3.u32) sub_82735910(ctx, base);
+      ctx = saved;
+      REXLOG_INFO("test match: a title match on title {}", std::atoi(t));
+    }
     std::string done;
     for (uint32_t i = 0; i < m.people.size(); ++i) {
       // (CAW<N>: the Created Superstar in save slot N, character id N - not

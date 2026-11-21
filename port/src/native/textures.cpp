@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,9 @@
 #include "native/texture_packs.h"
 #include "pad_icons.h"
 
+REXCVAR_DEFINE_BOOL(native_cleanup_at_match_end, false, "GPU",
+                    "Native renderer, phones: a match's textures are let go as soon as the match is unloaded "
+                    "(false: when nothing drew them for a minute). The next match uploads its own again.");
 REXCVAR_DEFINE_BOOL(native_mat_fix, true, "GPU",
                     "Native renderer: the stock ring mats without their light bands (rows of light patches in "
                     "the game's mat art; false: the original). Applies from the next arena.");
@@ -1703,8 +1707,17 @@ uint32_t ResidentCount() {
 // (the game's pages swapped out: its threads idle, frames 100-200 ms). A texture nothing has drawn for a minute
 // (another match's arena and superstars, a menu left) gives its host copy back; its entry and descriptor slot stay,
 // so its next use uploads it again into the same slot. Not one a texture pack is still reading in (pending).
-constexpr uint64_t kEvictUnusedFrames = 3600;  // (a minute at 60 fps; longer at a phone's 30)
+// Report 207688 (the same phone, 30 fps): the minute was counted in frames - two minutes at 30 fps, and "1 minute is
+// sometimes not enough" between matches. The minute is now the clock's (each pass notes its frame and time: the
+// frame of the newest pass a minute old or more is the limit), and with native_cleanup_at_match_end (the launcher's "Immediate memory cleanup") a scene's unload
+// (SceneUnloaded: the game freed its block heap - model_mem.cpp) lets go of everything not drawn since, a moment
+// later: the loading screen's own textures were drawn meanwhile and stay.
+constexpr auto kEvictUnused = std::chrono::seconds(60);
 constexpr uint64_t kEvictEveryFrames = 300;
+constexpr uint64_t kEvictSceneAfterFrames = 90;
+std::atomic<bool> g_scene_unloaded{false};
+
+void SceneUnloaded() { g_scene_unloaded.store(true, std::memory_order_relaxed); }
 
 void EvictUnused(const Context& ctx) {
   static const bool on = [] {
@@ -1716,13 +1729,32 @@ void EvictUnused(const Context& ctx) {
     return false;
 #endif
   }();
-  static uint64_t next = 0;
-  if (!on || g_no_cache || g_check_every_use || ctx.frame < next) return;
-  next = ctx.frame + kEvictEveryFrames;
+  static uint64_t next = 0, scene_frame = 0, scene_at = 0, old_frame = 0;
+  static std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>> passes;
+  if (!on || g_no_cache || g_check_every_use) return;
+  if (g_scene_unloaded.exchange(false, std::memory_order_relaxed) && REXCVAR_GET(native_cleanup_at_match_end)) {
+    scene_frame = ctx.frame;
+    scene_at = ctx.frame + kEvictSceneAfterFrames;
+  }
+  const bool scene = scene_at && ctx.frame >= scene_at;
+  if (!scene && ctx.frame < next) return;
+  if (!scene) {
+    next = ctx.frame + kEvictEveryFrames;
+    // (the frame the newest pass a minute old was at: what no draw used since then goes; 0 - nothing - until a
+    // pass is that old)
+    const auto now = std::chrono::steady_clock::now();
+    while (!passes.empty() && now - passes.front().first >= kEvictUnused) {
+      old_frame = passes.front().second;
+      passes.pop_front();
+    }
+    passes.emplace_back(now, ctx.frame);
+    if (!old_frame) return;
+  }
   uint32_t evicted = 0;
   uint64_t bytes = 0;
   for (auto& [key, e] : g_textures) {
-    if (!e.resource || e.pending || e.failed || ctx.frame < e.used_frame + kEvictUnusedFrames) continue;
+    if (!e.resource || e.pending || e.failed) continue;
+    if (e.used_frame >= (scene ? scene_frame : old_frame)) continue;
     if (e.view) ctx.retire(std::move(e.view));
     if (!IsPadPicture(e.resource)) ctx.retire(std::move(e.resource));
     e.resource = nullptr;
@@ -1739,9 +1771,11 @@ void EvictUnused(const Context& ctx) {
   }
   if (evicted) {
     ++g_generation;
-    REXLOG_INFO("native renderer: {} textures unused for a minute let go ({:.1f} MB); {:.1f} MB resident", evicted,
-                bytes / 1048576.0, g_resident_bytes / 1048576.0);
+    REXLOG_INFO("native renderer: {} textures {} let go ({:.1f} MB); {:.1f} MB resident", evicted,
+                scene ? "of the scene unloaded" : "unused for a minute", bytes / 1048576.0,
+                g_resident_bytes / 1048576.0);
   }
+  if (scene) scene_at = 0;
 }
 
 Stats TakePerf() {

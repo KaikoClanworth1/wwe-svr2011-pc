@@ -9,6 +9,7 @@
 // k * 4.2. Units: 1 = 10 cm, y points down.
 #include "util.h"
 #include "ring_rules.h"
+#include "cae_steps.h"
 #include "caw_limits.h"
 #include "fps_overlay.h"
 
@@ -446,7 +447,11 @@ std::string GuestCallChain(PPCContext& ctx, uint8_t* base, int depth) {
 namespace {
 uint32_t g_zero_slot = 0;  // (guest: a zeroed slot - +12 its record at +64, zero too)
 bool EntryNone(uint8_t* base, uint32_t entry) {
-  if (!entry || Rd32(base + entry + 12) < 16 || !g_memory) return false;
+  if (!entry || !g_memory) return false;
+  const uint32_t person = Rd32(base + entry + 12);
+  // (report 4c49f9, Android 2.2.6, CREATE AN ENTRANCE's preview restarting: the same crash with the person below 16 -
+  // that person's slot at +288 is 0, and sub_8275B230 read 0 + 12. An empty slot names no one too.)
+  if (person < 16 && Rd32(base + entry + 288 + person * 4)) return false;
   if (!g_zero_slot && (g_zero_slot = g_memory->SystemHeapAlloc(256, 16))) {
     std::memset(base + g_zero_slot, 0, 256);
     Wr32(base + g_zero_slot + 12, g_zero_slot + 64);
@@ -454,8 +459,8 @@ bool EntryNone(uint8_t* base, uint32_t entry) {
   if (!g_zero_slot) return false;
   static std::atomic<int> told{0};
   if (const int n = told.fetch_add(1); n < 4 || n % 1000 == 0)
-    REXLOG_WARN("[svr2011] entrance state: the current entry names no one (person {}) - an empty slot instead of page 0 "
-                "({} times)", Rd32(base + entry + 12), n + 1);
+    REXLOG_WARN("[svr2011] entrance state: the current entry names no one (person {}{}) - an empty slot instead of page 0 "
+                "({} times)", person, person < 16 ? ", its slot 0" : "", n + 1);
   return true;
 }
 }  // namespace
@@ -495,11 +500,25 @@ REX_HOOK_RAW(sub_827535C0) {
       Wr32(base + entry + 12, 16);
     }
   }
+  // (test aid SVR2011_TEST_ENTRY_SLOT0=<n>: on the nth such call the current person's slot reads 0 for that call -
+  // report 4c49f9's case)
+  static const int aid0 = std::atoi(svr2011::Env("SVR2011_TEST_ENTRY_SLOT0").c_str());
+  static std::atomic<int> via_person_call0{0};
+  uint32_t slot_at = 0, slot_was = 0;
+  if (aid0 && entry && uint32_t(saved.lr) == 0x82757320u && Rd32(base + entry + 12) < 16 && ++via_person_call0 == aid0) {
+    slot_at = entry + 288 + Rd32(base + entry + 12) * 4;
+    slot_was = Rd32(base + slot_at);
+    REXLOG_WARN("[svr2011] entrance state: test - the current entry's person {} slot made 0 for one call",
+                Rd32(base + entry + 12));
+    Wr32(base + slot_at, 0);
+  }
   if (EntryNone(base, entry)) {
     ctx.r3.u64 = 0xFFFFFFFFu;
+    if (slot_at) Wr32(base + slot_at, slot_was);
     return;
   }
   __imp__sub_827535C0(ctx, base);
+  if (slot_at) Wr32(base + slot_at, slot_was);
 }
 REX_EXTERN(__imp__sub_8275B230);
 REX_HOOK_RAW(sub_8275B230) {  // (the records: an empty list)
@@ -536,6 +555,7 @@ REX_HOOK_RAW(sub_823236D0) {
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
                                                     std::chrono::steady_clock::duration(g_state_made_at.load())).count();
   REXLOG_INFO("[svr2011] entrance state: object removed ({:08X}) {:.2f} s after it was made - by {}", was, secs, chain);
+  svr2011::CaeStepsLeave("its entrance scene ended");  // (CREATE AN ENTRANCE's editor: cae_steps.h)
   if (MatchStateLateAid() && g_last_update_arg) {
     const auto saved = ctx;
     ctx.r3.u64 = g_last_update_arg;

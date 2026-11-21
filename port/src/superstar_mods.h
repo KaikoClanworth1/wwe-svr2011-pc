@@ -28,6 +28,11 @@ void InstallSuperstarMods(rex::memory::Memory* memory, rex::filesystem::VirtualF
 // packages (their pac\ch\ch<id>_dlcNN.pac: the DLC superstars' attires and DLC attires of disc superstars count
 // as the superstar's own; an attire mod replacing one of those is mounted as a guest pac, LoadAttireMods).
 void PrepareAttirePacks(const std::filesystem::path& game, const std::filesystem::path& dlc_root);
+// Stock looks (stock_looks.h): Mods\StockLooks\looks.txt -> Mods\SuperstarOverlay\stocklooks\<look>\ packs (a
+// pacentry line each), merged with the attire mods' packs. Called by InstallMovePacks after PrepareAttirePacks.
+void PrepareStockLooks(const std::filesystem::path& game);
+// The looks in use (their ids: "<superstar>_a<attire>_<hash>"), for the online mod set.
+std::vector<std::string> StockLookIds();
 // Before the Custom Movies folder is mounted (its device lists the files
 // once): the mods' entrance movies are copied into it.
 void CopySuperstarMovies(const std::filesystem::path& movies);

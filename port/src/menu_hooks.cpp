@@ -11,6 +11,7 @@
 
 #include "frame_rate.h"
 #include "menu_hooks.h"
+#include "cae_steps.h"
 #include "thread_cpu.h"
 
 #if defined(_WIN32)
@@ -43,6 +44,7 @@
 #include "graphics_page.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
+#include "stock_looks_page.h"
 #include "report_page.h"
 #include "weapons_page.h"
 #include "discord_presence.h"
@@ -397,6 +399,10 @@ REX_HOOK_RAW(sub_82153EF8) {
     ctx.r3.u64 = s;
     return;
   }
+  if (const uint32_t s = svr2011::StockLooksString(ctx.r4.u32)) {  // (CREATE MODES -> SUPERSTAR LOOKS)
+    ctx.r3.u64 = s;
+    return;
+  }
   if (const uint32_t s = svr2011::MatchTypeString(ctx.r4.u32)) {  // (match_types.h: added rows)
     ctx.r3.u64 = s;
     return;
@@ -532,7 +538,8 @@ REX_HOOK_RAW(sub_82447210) {
       label = LabelText(ctx, base, it->second);
     REXLOG_INFO("[svr2011] menu select: {}{}group {:X} row {}{}", label, label.empty() ? "" : " (", group, cursor,
                 label.empty() ? "" : ")");
-    svr2011::LoadWatchMenuSelect(label.c_str());
+    svr2011::LoadWatchMenuSelect(label.c_str(), group, cursor);
+    svr2011::CaeStepsLeave("a menu entry chosen");  // (CREATE AN ENTRANCE: cae_steps.h)
     svr2011::TouchGameInMatch(false);  // (the touch controller's MENU layout)
     svr2011::SetFrameRateInMatch(false);  // (menus at 60 fps)
     svr2011::native::SetMatchScene(false);  // (wide screens: menus at 16:9)
@@ -559,6 +566,10 @@ REX_HOOK_RAW(sub_82447210) {
     }
     if (group == kOptionsGroup && cursor == kReportRow) {
       svr2011::OpenReportPage(false);
+      return;
+    }
+    if (group == svr2011::kCreateModesGroup && cursor == svr2011::kStockLooksRow) {  // (stock_looks_page.h)
+      svr2011::OpenStockLooksPage(base);
       return;
     }
     if (group == kMyWweGroup && cursor == kAchievementsRow) {

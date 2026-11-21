@@ -3,6 +3,7 @@
 
 #include "../modmaker/svrfmt/mod_travel.h"
 #include "mod_transfer.h"
+#include "superstar_mods.h"
 #include "no_mods.h"
 
 #include <regex>
@@ -549,6 +550,8 @@ const std::vector<std::string>& ActiveMatchMods() {
         if (e.is_directory() && !fs::exists(e.path() / "disabled", ec))
           out.push_back(std::string(kind) + "/" + e.path().filename().string());
     }
+    // (stock looks change a stock superstar's model on this machine only: part of the set, as an attire mod)
+    for (const auto& id : svr2011::StockLookIds()) out.push_back("StockLooks/" + id);
     for (const auto& [id, on] : MatchTypeSwitches())  // (the restored match types: on unless "disabled")
       if (on) out.push_back("MatchTypes/" + id);
     // (the online mod tests' extra mod, SVR2011_TEST_MOD_SET_EXTRA "<kind>|<id>|...": BuildModSet)
