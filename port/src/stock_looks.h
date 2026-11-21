@@ -12,7 +12,7 @@
 
 namespace svr2011::stock_looks {
 
-constexpr int kFormat = 3;  // (part of each built look's stamp: a change of the builder rebuilds them; 2: per-part colours; 3: clothes refused)
+constexpr int kFormat = 9;  // (part of each built look's stamp: a change of the builder rebuilds them; 2: per-part colours; 3: clothes refused; 4: clothes with the body fit; 5: clothes bend with the skin; 6: pushed out, not in; 7: normals turned vertex by vertex; 8: clothes maps by UVs; 9: 1 cm margin)
 
 using Colour = std::array<uint8_t, 3>;
 
@@ -56,6 +56,11 @@ bool PartUsable(const std::filesystem::path& pac_dir, uint32_t category, uint32_
 
 // The editor's name of a part category ("HAIR", "CHIN BEARD"...; "" for one not known).
 const char* CategoryName(uint32_t category);
+// A usable part's note for the page ("" when none): clothes go on over the stock superstar's own gear, no sway.
+const char* PartNote(uint32_t category);
+// The note for one record: PartNote's, or "MOSTLY PAINTED ON - LITTLE OF IT SHOWS" for clothes whose model is
+// mostly on clear texels (the rest is painted on the CAW's skin and can't move).
+std::string PartNoteFor(const std::filesystem::path& pac_dir, uint32_t category, uint32_t record);
 
 // The attire's EMD entry (unpacked PACH) with the look's parts added to its 0x2710 model (made when the attire has
 // none), their textures tinted into the pac's texture bundle (DXT5 / DXT1, at most 512 px). false + why: a part

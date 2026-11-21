@@ -156,6 +156,20 @@ bool PartTextures(const fs::path& pac_dir, uint32_t cat, uint32_t tex, std::vect
   return !cols.empty();
 }
 
+// The share of a mesh's UVs on texels of t that aren't clear (0-1). (Clothes: a CAW clothing texture is one colour
+// map per body area - torso 512 x 512, arms 256 x 512... - and the mesh's material number doesn't say which; its
+// UVs fit one map's drawn area, the others' mostly clear)
+float OnDrawn(const Tga& t, const std::vector<std::array<float, 2>>& uvs) {
+  if (uvs.empty() || t.w <= 0 || t.h <= 0) return 0;
+  size_t on = 0;
+  for (const auto& uv : uvs) {
+    const float u = uv[0] - std::floor(uv[0]), v = uv[1] - std::floor(uv[1]);
+    const int x = std::min(int(u * float(t.w)), t.w - 1), y = std::min(int(v * float(t.h)), t.h - 1);
+    on += t.pal[t.idx[size_t(y) * t.w + size_t(x)]][3] > 0;
+  }
+  return float(on) / float(uvs.size());
+}
+
 // A TGA as a DDS: the palette tinted band by band (bands: the record's band ends, colours one per band), at most
 // 512 px, DXT5 (alpha: hair cards cut out) or DXT1 (normals, drawn opaque).
 Bytes TgaDds(const Tga& t, const uint8_t bands[4], const std::vector<std::array<uint8_t, 3>>& colours, bool normal) {
@@ -220,6 +234,307 @@ int JoinNode(svrfmt::Model& to, const svrfmt::Model& from, int i, int depth = 0)
   c.parent = JoinNode(to, from, n.parent, depth + 1);
   to.nodes.push_back(c);
   return int(to.nodes.size() - 1);
+}
+
+// -- The body fit (clothes) -----------------------------------------------------------------------------------------
+// A CAW part and a stock body share the T-pose and the bone lengths; the stock forearm is bent 20 degrees at the
+// elbow (l_kote r.z 0.35) and the head bone sits lower. Clothing parts mostly carry no node table: their palettes
+// index the CAW's standard skeleton (ed24 M000 has it, 115 nodes; the stock one lacks only the cloth-sway hira_a06..
+// a15). A) each vertex goes from the CAW bind pose to this body's, blended by its own weights (per bone: stock world
+// x CAW world^-1, a missing bone by its nearest ancestor's); the part's nodes then take the body's t / r, so the
+// joined model binds them as the body does. B) stock bodies are bulkier: a vertex inside the body or nearer than
+// kMargin to it (the nearest body vertex on the same bone or a neighbour, along that vertex's normal) is pushed out,
+// and the pushes are smoothed over the part's mesh so its panels move together - never below the push a vertex needs.
+struct M34 {
+  float m[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+};
+M34 Mul(const M34& a, const M34& b) {
+  M34 c;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 4; ++j)
+      c.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + (j == 3 ? a.m[i][3] : 0);
+  return c;
+}
+M34 Rigid(const float t[3], const float r[3]) {  // T(t) Rz Ry Rx
+  const float cx = std::cos(r[0]), sx = std::sin(r[0]), cy = std::cos(r[1]), sy = std::sin(r[1]), cz = std::cos(r[2]),
+              sz = std::sin(r[2]);
+  M34 o;
+  o.m[0][0] = cz * cy, o.m[0][1] = cz * sy * sx - sz * cx, o.m[0][2] = cz * sy * cx + sz * sx;
+  o.m[1][0] = sz * cy, o.m[1][1] = sz * sy * sx + cz * cx, o.m[1][2] = sz * sy * cx - cz * sx;
+  o.m[2][0] = -sy, o.m[2][1] = cy * sx, o.m[2][2] = cy * cx;
+  for (int i = 0; i < 3; ++i) o.m[i][3] = t[i];
+  return o;
+}
+M34 InvRigid(const M34& a) {
+  M34 o;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) o.m[i][j] = a.m[j][i];
+  for (int i = 0; i < 3; ++i) o.m[i][3] = -(o.m[i][0] * a.m[0][3] + o.m[i][1] * a.m[1][3] + o.m[i][2] * a.m[2][3]);
+  return o;
+}
+std::vector<M34> Worlds(const std::vector<svrfmt::Node>& nodes) {
+  std::vector<M34> w(nodes.size());
+  std::vector<int8_t> done(nodes.size(), 0);
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    std::vector<size_t> chain;  // (i up to the first done or root)
+    for (size_t k = i; k < nodes.size() && !done[k] && chain.size() <= nodes.size(); k = size_t(nodes[k].parent)) {
+      chain.push_back(k);
+      if (nodes[k].parent < 0) break;
+    }
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+      const auto& n = nodes[*it];
+      const M34 l = Rigid(n.t, n.r);
+      w[*it] = n.parent >= 0 && size_t(n.parent) < nodes.size() ? Mul(w[size_t(n.parent)], l) : l;
+      done[*it] = 1;
+    }
+  }
+  return w;
+}
+// The node a vertex leans on most (-1: none), as a node index of m.
+int TopNode(const svrfmt::Model& m, const svrfmt::Mesh& s, size_t k) {
+  int best = -1;
+  float bw = 0;
+  for (const auto& blk : s.weights) {
+    if (k >= blk.size()) continue;
+    const auto& w = blk[k];
+    const uint8_t slot = w.bones[0];
+    if (slot == 255 || slot >= s.palette.size() || s.palette[slot] <= 0 || w.weight <= bw) continue;
+    if (size_t(s.palette[slot] - 1) < m.nodes.size()) best = s.palette[slot] - 1, bw = w.weight;
+  }
+  return best;
+}
+
+struct BodyFitStats {
+  size_t verts = 0, pushed = 0, skinned = 0;
+  float most = 0;
+};
+
+void BodyFit(svrfmt::Model& part, const svrfmt::Model& body, const svrfmt::Model& skel, BodyFitStats& st) {
+  constexpr float kMargin = 0.10f, kCell = 0.25f;
+  constexpr int kReach = 2;  // (cells each way: the nearest body vertex within ~0.5)
+  if (part.nodes.empty()) part.nodes = skel.nodes;
+  std::map<std::string, int> body_ix;
+  for (size_t i = 0; i < body.nodes.size(); ++i) body_ix.emplace(body.nodes[i].name, int(i));
+  const auto wc = Worlds(part.nodes), wb = Worlds(body.nodes);
+  // per part node: its body node (itself or its nearest ancestor there) and the move
+  std::vector<int> on_body(part.nodes.size(), -1);
+  std::vector<M34> d(part.nodes.size());
+  for (size_t i = 0; i < part.nodes.size(); ++i) {
+    size_t k = i;
+    for (int depth = 0; depth < 64 && k < part.nodes.size(); ++depth) {
+      if (const auto f = body_ix.find(part.nodes[k].name); f != body_ix.end()) {
+        on_body[i] = f->second;
+        d[i] = Mul(wb[size_t(f->second)], InvRigid(wc[k]));
+        break;
+      }
+      if (part.nodes[k].parent < 0) break;
+      k = size_t(part.nodes[k].parent);
+    }
+  }
+  // the body's vertices in a grid: position, normal, top node
+  struct BV {
+    float p[3], n[3];
+    int node;
+    uint32_t ms, vi;  // (its mesh and vertex: C takes its weights)
+  };
+  std::vector<BV> bv;
+  size_t pal_cap = 0;  // (a part mesh's palette grows to at most the body's biggest: the game draws those)
+  for (size_t mi = 0; mi < body.meshes.size(); ++mi) {
+    const auto& s = body.meshes[mi];
+    pal_cap = std::max(pal_cap, s.palette.size());
+    for (size_t k = 0; k < s.verts.size(); ++k) {
+      const auto& v = s.verts[k];
+      bv.push_back({{v.pos[0], v.pos[1], v.pos[2]}, {v.normal[0], v.normal[1], v.normal[2]}, TopNode(body, s, k),
+                    uint32_t(mi), uint32_t(k)});
+    }
+  }
+  pal_cap = std::min<size_t>(pal_cap, 255);
+  // (the models' normals point into the body - stock and CAW alike, 95-100% of a torso mesh's: measured against
+  // each mesh's centre, and turned outward when most point in, so the push goes out of the body, not into it)
+  {
+    double out = 0;
+    size_t at = 0;
+    for (const auto& s : body.meshes) {
+      if (s.verts.empty()) continue;
+      float c[3] = {};
+      for (size_t k = 0; k < s.verts.size(); ++k)
+        for (int i = 0; i < 3; ++i) c[i] += bv[at + k].p[i] / float(s.verts.size());
+      for (size_t k = 0; k < s.verts.size(); ++k, ++at)
+        for (int i = 0; i < 3; ++i) out += double(bv[at].n[i]) * (bv[at].p[i] - c[i]);
+    }
+    if (out < 0)
+      for (auto& b : bv)
+        for (float& x : b.n) x = -x;
+    // (then vertex by vertex against its bone's axis - from the bone to its first child: a normal clearly pointing
+    // at the axis is turned; a limb's mesh is no help to the mesh-centre test above)
+    std::vector<int> child(body.nodes.size(), -1);
+    for (size_t i = body.nodes.size(); i-- > 0;)
+      if (const int pa = body.nodes[i].parent; pa >= 0 && size_t(pa) < child.size()) child[size_t(pa)] = int(i);
+    for (auto& b : bv) {
+      if (b.node < 0 || size_t(b.node) >= wb.size()) continue;
+      const M34& a = wb[size_t(b.node)];
+      float A[3] = {a.m[0][3], a.m[1][3], a.m[2][3]}, B[3] = {A[0], A[1], A[2]};
+      if (const int ch = child[size_t(b.node)]; ch >= 0)
+        for (int i = 0; i < 3; ++i) B[i] = wb[size_t(ch)].m[i][3];
+      float ab[3], ap[3], l2 = 0, t = 0;
+      for (int i = 0; i < 3; ++i) ab[i] = B[i] - A[i], ap[i] = b.p[i] - A[i], l2 += ab[i] * ab[i], t += ab[i] * ap[i];
+      t = l2 > 1e-8f ? std::clamp(t / l2, 0.0f, 1.0f) : 0.0f;
+      float ref[3], rl = 0, dn = 0;
+      for (int i = 0; i < 3; ++i) ref[i] = ap[i] - t * ab[i], rl += ref[i] * ref[i], dn += ref[i] * b.n[i];
+      if (dn < -0.3f * std::sqrt(rl))
+        for (float& x : b.n) x = -x;
+    }
+  }
+  std::map<std::string, int> part_ix;
+  for (size_t i = 0; i < part.nodes.size(); ++i) part_ix.emplace(part.nodes[i].name, int(i));
+  const auto key = [&](const float* p, int dx, int dy, int dz) {
+    return std::array<int, 3>{int(std::floor(p[0] / kCell)) + dx, int(std::floor(p[1] / kCell)) + dy,
+                              int(std::floor(p[2] / kCell)) + dz};
+  };
+  std::map<std::array<int, 3>, std::vector<uint32_t>> grid;
+  for (size_t i = 0; i < bv.size(); ++i) grid[key(bv[i].p, 0, 0, 0)].push_back(uint32_t(i));
+  const auto near_bones = [&](int a, int b) {  // (body node indices: the same bone, a parent or a child)
+    if (a < 0 || b < 0) return true;
+    return a == b || body.nodes[size_t(a)].parent == b || body.nodes[size_t(b)].parent == a;
+  };
+  for (auto& s : part.meshes) {
+    const size_t nv = s.verts.size();
+    std::vector<std::array<float, 3>> need(nv, {0, 0, 0});
+    std::vector<int> top(nv, -1);
+    std::vector<const BV*> skin(nv, nullptr);  // (the body vertex each one was measured against)
+    // A) the bone move
+    for (size_t k = 0; k < nv; ++k) {
+      float pos[3] = {}, nrm[3] = {}, total = 0;
+      for (const auto& blk : s.weights) {
+        if (k >= blk.size()) continue;
+        const auto& w = blk[k];
+        const uint8_t slot = w.bones[0];
+        if (slot == 255 || slot >= s.palette.size() || s.palette[slot] <= 0 || w.weight <= 0) continue;
+        const size_t node = size_t(s.palette[slot] - 1);
+        if (node >= part.nodes.size()) continue;
+        const M34& m = d[node];
+        const float* p = s.verts[k].pos;
+        const float* n = s.verts[k].normal;
+        for (int c = 0; c < 3; ++c) {
+          pos[c] += w.weight * (m.m[c][0] * p[0] + m.m[c][1] * p[1] + m.m[c][2] * p[2] + m.m[c][3]);
+          nrm[c] += w.weight * (m.m[c][0] * n[0] + m.m[c][1] * n[1] + m.m[c][2] * n[2]);
+        }
+        total += w.weight;
+      }
+      if (total > 0) {
+        const float len = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        for (int c = 0; c < 3; ++c) {
+          s.verts[k].pos[c] = pos[c] / total;
+          if (len > 1e-6f) s.verts[k].normal[c] = nrm[c] / len;
+        }
+      }
+      const int t = TopNode(part, s, k);
+      top[k] = t >= 0 ? on_body[size_t(t)] : -1;
+    }
+    // B) the push out of the body
+    for (size_t k = 0; k < nv; ++k) {
+      const float* p = s.verts[k].pos;
+      const BV* best = nullptr;
+      float bd = 1e30f;
+      for (int pass = 0; pass < 2 && !best; ++pass)  // (the same bone or a neighbour; else any)
+        for (int dx = -kReach; dx <= kReach; ++dx)
+          for (int dy = -kReach; dy <= kReach; ++dy)
+            for (int dz = -kReach; dz <= kReach; ++dz) {
+              const auto g = grid.find(key(p, dx, dy, dz));
+              if (g == grid.end()) continue;
+              for (uint32_t i : g->second) {
+                const BV& b = bv[i];
+                if (pass == 0 && !near_bones(b.node, top[k])) continue;
+                const float e = (b.p[0] - p[0]) * (b.p[0] - p[0]) + (b.p[1] - p[1]) * (b.p[1] - p[1]) +
+                                (b.p[2] - p[2]) * (b.p[2] - p[2]);
+                if (e < bd) bd = e, best = &b;
+              }
+            }
+      if (!best) continue;
+      skin[k] = best;
+      const float gap = (p[0] - best->p[0]) * best->n[0] + (p[1] - best->p[1]) * best->n[1] + (p[2] - best->p[2]) * best->n[2];
+      if (gap < kMargin)
+        for (int c = 0; c < 3; ++c) need[k][c] = (kMargin - gap) * best->n[c];
+    }
+    // the pushes smoothed over the mesh (4 passes), each vertex keeping at least its own along its own direction
+    std::vector<std::vector<uint32_t>> adj(nv);
+    for (const auto& strip : s.strips)
+      for (const auto& t : svrfmt::StripToTriangles(strip.indices))
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b)
+            if (a != b && t[size_t(a)] < nv && t[size_t(b)] < nv) adj[t[size_t(a)]].push_back(t[size_t(b)]);
+    auto push = need;
+    for (int pass = 0; pass < 4; ++pass) {
+      auto next = push;
+      for (size_t k = 0; k < nv; ++k) {
+        if (adj[k].empty()) continue;
+        std::array<float, 3> sum = push[k];
+        for (uint32_t j : adj[k])
+          for (int c = 0; c < 3; ++c) sum[c] += push[j][c];
+        for (int c = 0; c < 3; ++c) next[k][c] = sum[c] / float(adj[k].size() + 1);
+        const float own2 = need[k][0] * need[k][0] + need[k][1] * need[k][1] + need[k][2] * need[k][2];
+        if (own2 > 0) {  // (not less than its own push along that push)
+          const float along = (next[k][0] * need[k][0] + next[k][1] * need[k][1] + next[k][2] * need[k][2]) / own2;
+          if (along < 1)
+            for (int c = 0; c < 3; ++c) next[k][c] += (1 - along) * need[k][c];
+        }
+      }
+      push.swap(next);
+    }
+    for (size_t k = 0; k < nv; ++k) {
+      const float len = std::sqrt(push[k][0] * push[k][0] + push[k][1] * push[k][1] + push[k][2] * push[k][2]);
+      if (len > 1e-5f) ++st.pushed, st.most = std::max(st.most, len);
+      for (int c = 0; c < 3; ++c) s.verts[k].pos[c] += push[k][c];
+    }
+    // C) the skin's weights: a vertex bends as the body vertex under it does (with the CAW weights a stock body's
+    // skin, weighted its own way, came through the clothes once posed). Kept as it was: a body bone the part has
+    // no node for, or a palette that would outgrow the body's.
+    const size_t blocks = s.weights.size();
+    for (size_t k = 0; k < nv && blocks; ++k) {
+      if (!skin[k]) continue;
+      const auto& bs = body.meshes[skin[k]->ms];
+      const size_t bi = skin[k]->vi;
+      std::vector<std::pair<int, float>> inf;  // (part node, weight)
+      bool ok = true;
+      for (const auto& blk : bs.weights) {
+        if (bi >= blk.size()) continue;
+        const auto& w = blk[bi];
+        const uint8_t slot = w.bones[0];
+        if (slot == 255 || slot >= bs.palette.size() || bs.palette[slot] <= 0 || w.weight <= 0) continue;
+        const size_t bn = size_t(bs.palette[slot] - 1);
+        const auto f = bn < body.nodes.size() ? part_ix.find(body.nodes[bn].name) : part_ix.end();
+        if (f == part_ix.end()) { ok = false; break; }
+        inf.push_back({f->second, w.weight});
+      }
+      if (!ok || inf.empty()) continue;
+      std::sort(inf.begin(), inf.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+      if (inf.size() > blocks) inf.resize(blocks);
+      float total = 0;
+      for (const auto& i : inf) total += i.second;
+      std::vector<uint8_t> slots;
+      for (const auto& i : inf) {
+        const auto at = std::find(s.palette.begin(), s.palette.end(), i.first + 1);
+        if (at != s.palette.end()) slots.push_back(uint8_t(at - s.palette.begin()));
+        else if (s.palette.size() < pal_cap) slots.push_back(uint8_t(s.palette.size())), s.palette.push_back(i.first + 1);
+        else { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (size_t j = 0; j < blocks; ++j) {
+        if (k >= s.weights[j].size()) continue;
+        auto& w = s.weights[j][k];
+        w.bones[0] = j < slots.size() ? slots[j] : slots[0];  // (a spare influence: the first bone at weight 0)
+        w.weight = j < inf.size() ? inf[j].second / total : 0.0f;
+      }
+      ++st.skinned;
+    }
+    st.verts += nv;
+  }
+  // the part's nodes as the body's (so the joined model binds them as the body does)
+  for (auto& n : part.nodes)
+    if (const auto f = body_ix.find(n.name); f != body_ix.end()) {
+      const auto& b = body.nodes[size_t(f->second)];
+      std::copy(b.t, b.t + 3, n.t), std::copy(b.r, b.r + 3, n.r);
+    }
 }
 
 uint32_t Fnv(const std::string& s) {
@@ -340,14 +655,41 @@ bool SaveLook(const fs::path& file, uint32_t superstar, uint32_t attire, const s
   return !ec;
 }
 
-// Parts that go on a stock superstar: the head's - hair, chin beards, hats, glasses, horns, headwear, piercings. Clothes
-// (shirts, jackets, gloves, pants, boots...), necklaces and belts wait for a body fit: the head and face fits below
-// would put them wrong (a jacket has head bones, so it got the crown fit), and nothing else fits them yet.
+// Parts that go on a stock superstar: the head's - hair, chin beards, hats, glasses, horns, headwear, piercings - with
+// the head / face fit, and the body's - clothes with a model (trunks 29 and tights 30 are painted on the skin), a
+// necklace, a belt - with the body fit (BodyFit). (A jacket has head bones: the head fit is for head parts only.)
 static bool HeadPart(uint32_t category) {
   switch (category) {
     case 10: case 14: case 16: case 18: case 19: case 20: case 44: case 47: return true;
     default: return false;
   }
+}
+static bool BodyPart(uint32_t category) {
+  return (category >= 21 && category <= 35 && category != 23 && category != 29 && category != 30) || category == 45 ||
+         category == 48;
+}
+
+const char* PartNote(uint32_t category) {
+  return BodyPart(category) ? "GOES ON OVER THE SUPERSTAR'S OWN GEAR - LOOSE PARTS DON'T SWAY" : "";
+}
+
+std::string PartNoteFor(const fs::path& pac_dir, uint32_t category, uint32_t record) {
+  // (a clothing record mostly painted on the CAW's skin - a forearm wrap with a bit at the wrist, glove 28:5 - has
+  // a model whose UVs are mostly on clear texels of every map: under 30% drawn, the page says little of it shows)
+  if (!BodyPart(category)) return PartNote(category);
+  Bytes rec;
+  svrfmt::Model m;
+  std::vector<Tga> cols, nrms;
+  if (!MenuRecord(pac_dir, category, record, rec) || Le16(&rec[12]) == 0xFFFF ||
+      !PartModel(pac_dir, category, Le16(&rec[12]), m) || !PartTextures(pac_dir, category, Le16(&rec[14]), cols, nrms))
+    return PartNote(category);
+  float drawn = 0, total = 0;
+  for (const auto& s : m.meshes) {  // (each mesh on its best map, as BuildLook picks)
+    float best = 0;
+    for (size_t j = 0; j < cols.size() && j < 3; ++j) best = std::max(best, OnDrawn(cols[j], s.uvs));
+    drawn += best * float(s.uvs.size()), total += float(s.uvs.size());
+  }
+  return total > 0 && drawn < 0.3f * total ? "MOSTLY PAINTED ON - LITTLE OF IT SHOWS" : PartNote(category);
 }
 
 bool PartUsable(const fs::path& pac_dir, uint32_t category, uint32_t record, std::string& why) {
@@ -355,7 +697,7 @@ bool PartUsable(const fs::path& pac_dir, uint32_t category, uint32_t record, std
   if (!MenuRecord(pac_dir, category, record, rec)) return why = "NOT IN THIS GAME", false;
   const uint32_t model = Le16(&rec[12]);
   if (model == 0xFFFF) return why = "PAINTED ON THE CAW'S SKIN - CAN'T MOVE", false;
-  if (!HeadPart(category)) return why = "NOT YET", false;
+  if (!HeadPart(category) && !BodyPart(category)) return why = "NOT YET", false;
   svrfmt::Model m;
   if (!PartModel(pac_dir, category, model, m) || m.meshes.empty()) return why = "NO MODEL", false;
   return true;
@@ -402,7 +744,10 @@ std::string LookId(const Look& l) {
 
 std::vector<fs::path> LookSources(const fs::path& pac_dir, const Look& l) {
   std::set<std::string> eds = {"edit.pac", "ed04.pac"};
-  for (const auto& p : l.parts) eds.insert(EdPac(p.category));
+  for (const auto& p : l.parts) {
+    eds.insert(EdPac(p.category));
+    if (BodyPart(p.category)) eds.insert(EdPac(24));  // (the CAW skeleton for the body fit)
+  }
   std::vector<fs::path> out;
   for (const auto& e : eds) out.push_back(pac_dir / "edit" / e);
   return out;
@@ -454,19 +799,26 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
   bool have = false;
   if (const auto h = kid(kHairModel); h != kids.end()) have = svrfmt::JboyRead(svrfmt::Unpack(h->data), joined);
   std::vector<svrfmt::BundleTexture> added;
+  svrfmt::Model skel;  // (the CAW skeleton, loaded for the first clothing part)
+  BodyFitStats body_fit;
   for (size_t pi = 0; pi < l.parts.size(); ++pi) {
     const Part& p = l.parts[pi];
     Bytes rec;
     if (!MenuRecord(pac_dir, p.category, p.record, rec))
       return why = "no record " + std::to_string(p.record) + " in category " + std::to_string(p.category), false;
     const uint32_t model_ix = Le16(&rec[12]), tex_ix = Le16(&rec[14]);
-    if (!HeadPart(p.category))
+    if (!HeadPart(p.category) && !BodyPart(p.category))
       return why = "category " + std::to_string(p.category) + " (" + CategoryName(p.category) + ") record " +
-                   std::to_string(p.record) + ": not yet - only head parts go on a stock superstar", false;
+                   std::to_string(p.record) + ": not yet - only head parts and clothes go on a stock superstar", false;
     svrfmt::Model part;
     if (model_ix == 0xFFFF || !PartModel(pac_dir, p.category, model_ix, part))
       return why = "category " + std::to_string(p.category) + " record " + std::to_string(p.record) +
                    " has no model (a texture-only part can't go on a stock model)", false;
+    if (BodyPart(p.category)) {  // (clothes: onto this body - the CAW skeleton for a part with no node table)
+      if (skel.nodes.empty() && !PartModel(pac_dir, 24, 0, skel))
+        return why = "no CAW skeleton (ed24 M000) for the body fit", false;
+      BodyFit(part, body, skel, body_fit);
+    }
     std::vector<Tga> cols, nrms;
     if (!PartTextures(pac_dir, p.category, tex_ix, cols, nrms))
       return why = "category " + std::to_string(p.category) + " record " + std::to_string(p.record) + ": no texture", false;
@@ -495,7 +847,12 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
     for (auto s : part.meshes) {
       for (auto& q : s.palette)
         if (q > 0) q = JoinNode(joined, part, q - 1) + 1;
-      const size_t k = size_t(std::clamp<int>(int(s.material) - 9, 0, 2));
+      size_t k = size_t(std::clamp<int>(int(s.material) - 9, 0, 2));
+      if (BodyPart(p.category) && cols.size() > 1) {  // (clothes: the map the mesh's UVs are drawn on)
+        float best = -1;
+        for (size_t j = 0; j < cols.size() && j < 3; ++j)
+          if (const float f = OnDrawn(cols[j], s.uvs); f > best) best = f, k = j;
+      }
       const int d = dslot[k] >= 0 ? dslot[k] : dslot[0], n = nslot[k] >= 0 ? nslot[k] : nslot[0];
       for (auto& prm : s.params) {
         if (prm.value.size() < 4) continue;
@@ -537,14 +894,18 @@ bool BuildLook(const fs::path& pac_dir, const Bytes& emd, const Look& l, Bytes& 
   else kids.push_back({kHairModel, stored});
   std::sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
   out = svrfmt::PachWrite(kids);
-  REXLOG_INFO("[svr2011] stock looks: {}: {} part(s), {} meshes in the 0x2710 model, {} textures{}{}", LookId(l),
+  REXLOG_INFO("[svr2011] stock looks: {}: {} part(s), {} meshes in the 0x2710 model, {} textures{}{}{}", LookId(l),
               l.parts.size(), joined.meshes.size(), added.size(),
               fit ? fmt::format(", head fit x{:.3f} by ({:.2f}, {:.2f}, {:.2f})", scale, ps[0] - pc[0], ps[1] - pc[1],
                                 ps[2] - pc[2])
                   : std::string(),
               box_fit && std::any_of(l.parts.begin(), l.parts.end(), [](const Part& p) { return FacePart(p.category); })
                   ? fmt::format(", face fit: crown to chin y x{:.3f}", ky)
-                  : std::string());
+                  : std::string(),
+              body_fit.verts ? fmt::format(", body fit: {} of {} clothing vertices pushed out of the body (at most {:.3f}), "
+                                           "{} bend with the body's skin",
+                                           body_fit.pushed, body_fit.verts, body_fit.most, body_fit.skinned)
+                             : std::string());
   return true;
 }
 
