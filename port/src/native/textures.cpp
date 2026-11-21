@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -1707,12 +1708,11 @@ uint32_t ResidentCount() {
 // (another match's arena and superstars, a menu left) gives its host copy back; its entry and descriptor slot stay,
 // so its next use uploads it again into the same slot. Not one a texture pack is still reading in (pending).
 // Report 207688 (the same phone, 30 fps): the minute was counted in frames - two minutes at 30 fps, and "1 minute is
-// sometimes not enough" between matches. The minute is now the clock's (the frames a minute had, measured between
-// two passes), and with native_cleanup_at_match_end (the launcher's "Immediate memory cleanup") a scene's unload
+// sometimes not enough" between matches. The minute is now the clock's (each pass notes its frame and time: the
+// frame of the newest pass a minute old or more is the limit), and with native_cleanup_at_match_end (the launcher's "Immediate memory cleanup") a scene's unload
 // (SceneUnloaded: the game freed its block heap - model_mem.cpp) lets go of everything not drawn since, a moment
 // later: the loading screen's own textures were drawn meanwhile and stay.
-constexpr uint64_t kEvictUnusedFrames = 3600;  // (a minute at 60 fps: the most)
-constexpr uint64_t kEvictUnusedFramesLeast = 600;
+constexpr auto kEvictUnused = std::chrono::seconds(60);
 constexpr uint64_t kEvictEveryFrames = 300;
 constexpr uint64_t kEvictSceneAfterFrames = 90;
 std::atomic<bool> g_scene_unloaded{false};
@@ -1729,8 +1729,8 @@ void EvictUnused(const Context& ctx) {
     return false;
 #endif
   }();
-  static uint64_t next = 0, scene_frame = 0, scene_at = 0, minute = kEvictUnusedFrames, last_frame = 0;
-  static std::chrono::steady_clock::time_point last_time;
+  static uint64_t next = 0, scene_frame = 0, scene_at = 0, old_frame = 0;
+  static std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>> passes;
   if (!on || g_no_cache || g_check_every_use) return;
   if (g_scene_unloaded.exchange(false, std::memory_order_relaxed) && REXCVAR_GET(native_cleanup_at_match_end)) {
     scene_frame = ctx.frame;
@@ -1740,23 +1740,21 @@ void EvictUnused(const Context& ctx) {
   if (!scene && ctx.frame < next) return;
   if (!scene) {
     next = ctx.frame + kEvictEveryFrames;
-    // (the frames a minute has at this frame rate; a pass after a pause - a load, the app in the background -
-    // would count too few: never under the least, and those textures weren't drawn for the pause either)
+    // (the frame the newest pass a minute old was at: what no draw used since then goes; 0 - nothing - until a
+    // pass is that old)
     const auto now = std::chrono::steady_clock::now();
-    if (last_frame && ctx.frame > last_frame) {
-      const double seconds = std::chrono::duration<double>(now - last_time).count();
-      if (seconds > 0.5)
-        minute = std::clamp<uint64_t>(uint64_t(60.0 * double(ctx.frame - last_frame) / seconds),
-                                      kEvictUnusedFramesLeast, kEvictUnusedFrames);
+    while (!passes.empty() && now - passes.front().first >= kEvictUnused) {
+      old_frame = passes.front().second;
+      passes.pop_front();
     }
-    last_frame = ctx.frame;
-    last_time = now;
+    passes.emplace_back(now, ctx.frame);
+    if (!old_frame) return;
   }
   uint32_t evicted = 0;
   uint64_t bytes = 0;
   for (auto& [key, e] : g_textures) {
     if (!e.resource || e.pending || e.failed) continue;
-    if (scene ? e.used_frame >= scene_frame : ctx.frame < e.used_frame + minute) continue;
+    if (e.used_frame >= (scene ? scene_frame : old_frame)) continue;
     if (e.view) ctx.retire(std::move(e.view));
     if (!IsPadPicture(e.resource)) ctx.retire(std::move(e.resource));
     e.resource = nullptr;
