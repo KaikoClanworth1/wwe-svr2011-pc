@@ -74,6 +74,8 @@ def make_new(a):
         raise BadInput('a new title needs --name')
     if a.title or a.picture or a.art or a.set:
         raise BadInput('--new makes a title of its own: no --title, --picture, --art or --set yet')
+    if a.belt_from and not a.belt_title:
+        raise BadInput('--belt-from with --new needs --belt-title: which of that game\'s title belts (%s)' % ', '.join(KEYS))
     for opt, v in (('--belt', a.belt), ('--like', a.like)):
         if v and v.upper() not in NEW_KEYS:
             raise BadInput('%s %r: one of %s' % (opt, v, ', '.join(NEW_KEYS)))
@@ -85,11 +87,15 @@ def make_new(a):
     mod = os.path.join(a.out, folder_id)
     os.makedirs(mod, exist_ok=True)
     lines = ['type=title', 'new=1', 'id=' + folder_id, 'name=' + a.name]
+    notes = ['new title "%s"%s' % (a.name, ' in Universe' if a.brand else '')]
+    if a.belt_from:
+        band, own = add_own_belt(a, folder_id, mod, notes)
+        lines += ['belt_band=%d' % band, 'belt_ids=' + ','.join(str(i) for i in own), 'belt_from=' + a.belt_from]
     for k, v in (('champion', a.champion), ('short', a.short), ('belt', a.belt and a.belt.upper()),
                  ('like', a.like and a.like.upper()), ('brand', a.brand), ('kind', 'tag' if a.tag else None), ('author', a.author)):
         if v:
             lines.append('%s=%s' % (k, v))
-    return finish(a, mod, folder_id, lines, [], ['new title "%s"%s' % (a.name, ' in Universe' if a.brand else '')])
+    return finish(a, mod, folder_id, lines, [], notes)
 
 
 def finish(a, mod, folder_id, lines, warnings, notes):
@@ -201,6 +207,46 @@ def add_belt(a, key, mod, notes):
     return ids
 
 
+# A new title's own belt (2.2.7, new titles): another game's belt entries under new SOBJ ids. 2011's evtobj.pac uses
+# the hundreds 0-5 of each thousand (2000s: 0-5, 3000s / 4000s: 0, 3, 5, 5000s: 0); a new belt takes band 7, 8 or 9
+# (not 6: the game's placeholder ids reach 2605-2607): each entry keeps its thousand and its last two digits (IC's
+# 2002 / 2012 / 3002 -> 2702 / 2712 / 3702 in band 7). The game asks for belt= title's entry and gets the band's when
+# the port has it - else that title's own (2010's IC has no 5000s entry: an entrance shows 2011's IC belt).
+# The band comes from the mod's id (two new titles on one band: the game gives the second its belt= title's belt).
+OWN_BELT_BANDS = (7, 8, 9)
+
+
+def add_own_belt(a, folder_id, mod, notes):
+    import zlib
+    old = old_belts(a.belt_from, a.belt_src)
+    key = a.belt_title.upper()
+    belt = next((b for b in reskin_port.table('belt') if b['key'] == key), None)
+    if not belt:
+        raise BadInput('--belt-title %r: one of %s' % (a.belt_title, ', '.join(b['key'] for b in reskin_port.table('belt'))))
+    ids = [i for i in belt['sobj'] if i in old]
+    if not ids:
+        raise BadInput('%s has no %s belt' % (BELT_GAMES[a.belt_from], key))
+    band = OWN_BELT_BANDS[zlib.crc32(folder_id.encode()) % len(OWN_BELT_BANDS)]
+    new = {i: (i // 1000) * 1000 + band * 100 + i % 100 for i in ids}
+    if len(set(new.values())) != len(new):
+        raise BadInput('the %s belt\'s entries can\'t be given new ids (two would share one)' % key)
+    os.makedirs(os.path.join(mod, 'belt'), exist_ok=True)
+    lines = []
+    for i in ids:
+        with open(os.path.join(mod, 'belt', '%d.bin' % new[i]), 'wb') as f:
+            f.write(old[i])
+        lines.append('pacentry evt\\evtobj.pac SOBJ %d belt/%d.bin' % (new[i], new[i]))
+    with open(os.path.join(mod, 'pack.txt'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+    missing = [i for i in belt['sobj'] if i not in old]
+    if missing:
+        notes.append('%s has no entry for %s: the game shows the %s belt there' % (BELT_GAMES[a.belt_from],
+                     ', '.join(str(i) for i in missing), key))
+    notes.append('own belt: %s\'s %s belt as SOBJ %s (band %d)' % (BELT_GAMES[a.belt_from], key,
+                                                                ', '.join(str(new[i]) for i in ids), band))
+    return band, sorted(new.values())
+
+
 def make(a):
     if a.new:
         return make_new(a)
@@ -298,6 +344,7 @@ def main(argv):
     p.add_argument('--set', action='append', default=[])
     p.add_argument('--belt-from')
     p.add_argument('--belt-src')
+    p.add_argument('--belt-title')
     p.add_argument('--id')
     p.add_argument('--author')
     p.add_argument('--version')
