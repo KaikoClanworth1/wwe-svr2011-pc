@@ -429,3 +429,36 @@ REX_HOOK_RAW(sub_82195BA0) {
   REXLOG_INFO("[svr2011] rtwm build: sub_82195BA0({:08X}, entry {:08X} pick {}) ->{}", r3, entry,
               entry ? Rd32(base + entry) : 0, chars);
 }
+
+// A backstage brawl from a walk (report 937351, 21 Nov: the mod played by the CPU): sub_8252E4A8 builds the brawl's
+// people from the walk's picks (sub_8236A630) and gives the pad only to the person whose id (sub_828B7028: pick / 100)
+// is the story's player - the CAW's; the others get -1, the CPU (sub_828BB290's r6). The walk's person holds the mod's
+// pick (23002), so the player was nobody: the mod was built as a CPU, and the player's follow-up (sub_828B5AC0, after
+// sub_828BC5E8) was skipped too. So while it runs, the mod's pick reads as the CAW's id: the brawl is built as in a CAW
+// story, and RtwmStreakPeople (sub_828BC5E8's hook) swaps that CAW to the mod as in every story match.
+namespace {
+bool g_brawl_build = false;
+}
+REX_EXTERN(__imp__sub_8252E4A8);
+REX_HOOK_RAW(sub_8252E4A8) {
+  g_brawl_build = g_swap_id && svr2011::InRoadToWrestleMania();
+  if (g_brawl_build) REXLOG_INFO("[svr2011] rtwm streak: a brawl from the walk - the mod's pick is the CAW {} for its people", g_swap_caw);
+  __imp__sub_8252E4A8(ctx, base);
+  if (!g_brawl_build) return;
+  g_brawl_build = false;
+  // (the people as built: pick, slot -8 (1: a CPU) and slot -4's low bits (the pad) - the match screen 0x82EDEB48)
+  if (const uint32_t m = Rd32(base + 0x82EDEB48)) {
+    std::string s;
+    for (uint32_t i = 0; i < 6; ++i) {
+      const uint8_t* slot = base + m + 432 + i * 2116;
+      if (Rd32(slot + 8) != 51200) s += fmt::format(" [{} pick {} cpu {} pad {}]", i, Rd32(slot + 8), slot[-8], slot[-4] & 7);
+    }
+    REXLOG_INFO("[svr2011] rtwm streak: the brawl's people:{}", s);
+  }
+}
+REX_EXTERN(__imp__sub_828B7028);
+REX_HOOK_RAW(sub_828B7028) {
+  __imp__sub_828B7028(ctx, base);
+  static const bool old = std::getenv("SVR2011_TEST_RTWM_BRAWL_OLD") != nullptr;  // (test: the brawl as before - a CPU)
+  if (g_brawl_build && !old && ctx.r3.u32 == g_swap_id) ctx.r3.u64 = g_swap_caw;
+}
