@@ -466,7 +466,8 @@ void StockLooksPage::OnDraw(ImGuiIO& io) {
   // the chosen part's reason, the saved look, the last action
   {
     std::string info;
-    if (col_ == 2 && row_ < int(parts_.size()) && !parts_[size_t(row_)].why.empty()) info = parts_[size_t(row_)].why;
+    if (col_ == 2 && row_ < int(parts_.size()))
+      info = parts_[size_t(row_)].why.empty() ? sl::PartNote(parts_[size_t(row_)].part.category) : parts_[size_t(row_)].why;
     Text(dl, g_menu_font, 15 * s, P(80, 590), kGold, info.c_str());
     Text(dl, g_menu_font, 15 * s, P(80, 612), kDim,
          saved_.empty() ? "THIS ATTIRE HAS NO LOOK (THE GAME'S OWN)" : "THIS ATTIRE HAS A LOOK - X SAVES OVER IT, Y REMOVES IT");
