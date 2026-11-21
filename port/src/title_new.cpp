@@ -466,6 +466,42 @@ REX_HOOK_RAW(sub_828BDEF8) {
   }
 }
 
+// A select-screen slot's titles: (setup, slot). The game's fills the slot's +124 count, the list at +128 and the stake
+// at +40 from sub_828BDB38 - but keeps only titles whose byte at the mode's +85 + title is set, a table of 14 that a new
+// title's index reads past, so a new title's holder was never asked "TITLE MATCH?" (sub_8245DD48 needs +124 > 0).
+// After the game's: the slot's person's new titles go on the list (none for a match that is itself a title, 38).
+REX_EXTERN(__imp__sub_82734100);
+REX_HOOK_RAW(sub_82734100) {
+  const uint32_t setup = ctx.r3.u32, slot = ctx.r4.u32;
+  __imp__sub_82734100(ctx, base);
+  if (g_new.empty() || svr2011::P2POnlineMode() || !setup) return;
+  const uint32_t mode = Be32(base + setup + 13520) * 1352;
+  const uint32_t rec = setup + mode + slot * 204 + 120;
+  if (!Be32(base + rec + 4) || Be32(base + setup + mode) == 38) return;
+  const uint32_t id = Be32(base + rec);
+  const auto put = [&](uint32_t a, uint32_t v) {
+    uint8_t* p = base + a;
+    p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v);
+  };
+  uint32_t n = Be32(base + rec + 124);
+  for (size_t k = 0; k < g_new.size() && n < uint32_t(kStockTitles); ++k) {
+    const NewTitle& t = g_new[k];
+    if (t.holder[0] != id && !(t.tag && t.holder[1] == id)) continue;
+    const uint32_t v = uint32_t(kFirstNew + k);
+    bool have = false;
+    for (uint32_t i = 0; i < n; ++i) have = have || Be32(base + rec + 128 + i * 4) == v;
+    if (have) continue;
+    put(rec + 128 + n * 4, v);
+    ++n;
+    static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+    if (belt_log) REXLOG_INFO("[svr2011] new titles: slot {} person {} holds title {}: on its list ({} titles)", slot, id, v, n);
+  }
+  if (n == Be32(base + rec + 124)) return;
+  put(rec + 124, n);
+  put(rec + 116, 1);
+  if (Be32(base + rec + 40) == 255) put(rec + 40, Be32(base + rec + 128));
+}
+
 // A title's name: (title, kind 0 the name / 1 the short name, for " CHAMPION" after it) -> the string.
 REX_HOOK_RAW(sub_82588698) {
   if (const NewTitle* t = Row(ctx.r3.s32)) {
