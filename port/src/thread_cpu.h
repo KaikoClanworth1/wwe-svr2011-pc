@@ -28,5 +28,10 @@ void StartThreadCpuLog();
 void LoadWatchMenuSelect(const char* label, uint32_t group, uint32_t row);  // (menu_hooks: a menu row chosen - also ends a watch)
 void LoadWatchStart();                         // (replays: "match end: step 0")
 void LoadWatchDone(const char* what);          // (match_types: the menu table read / a match placed)
+// CREATE A MOVE-SET's superstar pick (report 757f79: the preview ring stayed empty, nothing logged): a picked
+// superstar's preview reads its models (/EMD/<id><attire>); a model read asked for while CREATE A MOVE-SET is
+// open and no read answered in the 25 s after it -> every guest thread's place logged once ("load stall?").
+void LoadWatchModelRead(const char* name);      // (model_mem: the loader asked for a /EMD/ file)
+void LoadWatchReadAnswered();                   // (model_mem: a read's answer, sub_826A2D78)
 
 }  // namespace svr2011

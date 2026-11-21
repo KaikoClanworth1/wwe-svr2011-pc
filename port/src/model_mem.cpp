@@ -35,6 +35,7 @@
 #include "frame_rate.h"
 #include "native/native_renderer.h"
 #include "fps_overlay.h"
+#include "thread_cpu.h"
 #include "match_box.h"
 #include "mem_trace.h"
 #include "generated/default/svr2011_init.h"
@@ -465,6 +466,10 @@ REX_EXTERN(__imp__sub_826A1C70);
 REX_HOOK_RAW(sub_826A1C70) {
   const bool loader = uint32_t(ctx.lr) == 0x826A1F1C;  // (sub_826A1D38's file read: r31 = the request)
   if (loader) t_request = SVR_CALLER_NV(ctx, r31);
+  if (loader) {  // (CREATE A MOVE-SET's superstar preview: its model reads - thread_cpu.h's load watch)
+    const std::string name = GuestName(base, t_request + 50);
+    if (name.rfind("/EMD/", 0) == 0) svr2011::LoadWatchModelRead(name.c_str());
+  }
   // (SVR2011_TEST_EMD_LOG=1: each model read - the request's first 50 bytes and its size: which pac a scene's
   // character model is looked up in - research for the Streak walk's mod, rtwm_streak.cpp)
   if (static const bool emd_log = std::getenv("SVR2011_TEST_EMD_LOG") != nullptr; emd_log && loader) {
@@ -728,6 +733,7 @@ REX_EXTERN(__imp__sub_826A2D78);
 REX_HOOK_RAW(sub_826A2D78) {
   const uint32_t reader = ctx.r5.u32;
   __imp__sub_826A2D78(ctx, base);
+  svr2011::LoadWatchReadAnswered();  // (thread_cpu.h: the CREATE A MOVE-SET preview's reads)
   std::lock_guard lock(g_motion_file_mutex);
   for (size_t i = 0; i < g_motion_file_blocks.size(); ++i)
     if (g_motion_file_blocks[i].reader == reader) {
