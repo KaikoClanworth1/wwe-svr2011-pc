@@ -321,10 +321,38 @@ SmackDown 1, 12, 4, 7. Title 12 is shared by both brands.
 - `sub_825B1488` (from `sub_8245C2B0`): sets holders for titles outside the list of seven
 - `sub_825C1EA0`: lists the show's people and every title's holder in a 96-byte block
 
-## 6. Booking, match end, teams (known pieces)
+## 6. Booking, match end, teams
 
-- `sub_825B3738`: the booking job; the menus ask it until it has copied the new cards. The cards come from
-  scripts (`sub_825C6BD8`) [seen]. The script engine is not mapped yet.
+### 6.1 The booking job
+
+Cards are built by a job object on a worker thread and copied into the save when it is done. [code]
+
+- Job classes (vtables near `0x82032C18`-`0x82032C7C`): three weekly ones whose "build match" entry is
+  `sub_825C7848` with the show type fixed to 1, 2 or 4 (`sub_825C79D8` / `79E0` / `79E8`), a pay-per-view one
+  (`sub_825C7A48`) and one more (`sub_825C7E30`). The job's main function is `sub_825C80B0`.
+- A weekly job reads its script as: set = `sub_825B6178(type)`, variant = the `P` byte for that type, week =
+  the current week, then one 140-byte record per match.
+- Record +8 is a title code (1-27) that `sub_825C7150` turns into a title: fixed ones (9 and 20 = title 5,
+  10 = 11, 11 and 26 = 0, 12 and 22 = 4, 13 = 7, 14 and 27 = 1, 15 and 25 = 12, 24 = 9) or one of four values
+  the job holds at +4 / +8 / +12 / +16 (codes 4, 8, 19 / 2, 6, 17 / 1, 5, 16 / 3, 7, 18, 21, 23), which look
+  like the show's own brand titles. [guess for the last part]
+- Record +16 / +20 become the match rule through `sub_825BCE08`. For kind 0 the rule is
+  `[119, 0, 1, 2, 3, 5, 6, 8, 13, 14, 16, 18, 19, 37, 38, 24][sub-kind]`.
+- `sub_825B3738` is the poll the menus call: when the job says done it takes today's show
+  (`sub_825ABAD0`), and for each built match copies 88 bytes into the save's card - only into a card whose
+  state byte +3 is 0 (or, in its second mode, not 2). So a card that was already made, played or edited is
+  not overwritten by a rebuild.
+- How the job picks the people for each record (the 4-byte selectors) is not decoded; it is easier to learn
+  from a logging run than from the code.
+
+### 6.2 Relationship rules
+
+The pass `sub_825C3D70` runs about twenty small rule functions (`sub_825C28D0`-`sub_825C3400`). Each gets a
+2-byte row (a signed amount and a cap) and the match's people, and calls `sub_825AD950` with the amount, some
+scaled by a value from the two superstars' roster records (+219). The rules look at each person's side
+(slot +3) and result (slot +5; `sub_825C0EB0` tests it). The amounts are data, not constants in code; one
+fixed -12 is in `sub_825C3D70` itself. Menus set pairs directly: 50 for new allies (`sub_82489EB8`), 80 in
+`sub_8257B268`, 0 to clear (`sub_824ACE38`, `sub_824ACF78`); `sub_82489EB8` compares a pair with 30. [code]
 - Match end: `sub_822FF720` / `sub_8232A048` -> `sub_825B5A98` -> `sub_825B4E38` -> `sub_825C3D70`
   (relationship pass) and `sub_825C3A20` (teams).
 - Team joins: `sub_825C3A20` -> per side `sub_825C3498` -> `sub_825B7B40(a, b)` (may they team) ->
@@ -354,7 +382,7 @@ opens the mods list on the select grid.
 1. The added-matches blocks: who writes them, and whether the hub plays one (the "more matches" request).
 2. The booking scripts: the people selector codes in `MTDT`, `WCID`, `BLTS`, the `UNVS` scenes, and the job that turns a script into cards (`sub_825B3738`, `sub_825C6BD8`, `sub_825C7848`).
 2a. Where a show's arena, announcers and ring look come from.
-3. Pair bytes: the amounts each match result adds, and the levels where two people count as allies or enemies.
+3. Pair bytes: the rule rows (amount, cap) the relationship pass uses, and the levels where two people count as allies or enemies.
 4. Cutscene and run-in triggers, the match restart event, and the event list kinds.
 5. Card bytes +7-+14 and person slot bytes +3-+11.
 6. `P + 20750`, `20754`, `20756`, `20760`-`20772`, `23693`, the flag bits at `23708`, the 50 created-superstar bits.
