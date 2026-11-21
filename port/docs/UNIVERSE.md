@@ -353,6 +353,8 @@ scaled by a value from the two superstars' roster records (+219). The rules look
 (slot +3) and result (slot +5; `sub_825C0EB0` tests it). The amounts are data, not constants in code; one
 fixed -12 is in `sub_825C3D70` itself. Menus set pairs directly: 50 for new allies (`sub_82489EB8`), 80 in
 `sub_8257B268`, 0 to clear (`sub_824ACE38`, `sub_824ACF78`); `sub_82489EB8` compares a pair with 30. [code]
+### 6.3 Match end and teams
+
 - Match end: `sub_822FF720` / `sub_8232A048` -> `sub_825B5A98` -> `sub_825B4E38` -> `sub_825C3D70`
   (relationship pass) and `sub_825C3A20` (teams).
 - Team joins: `sub_825C3A20` -> per side `sub_825C3498` -> `sub_825B7B40(a, b)` (may they team) ->
