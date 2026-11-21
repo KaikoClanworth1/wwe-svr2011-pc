@@ -109,7 +109,10 @@ $j2p = 36740, 36760, 36780 | Where-Object { $_ -notin $udp } | Select-Object -La
 if (-not $sp -or -not $hp -or -not $jp -or ($o.games -ge 3 -and -not $j2p)) { throw "svrtest lan: no free server / p2p port" }
 foreach ($side in @(@{ n = "host"; from = "test_config_ent_down.toml" }, @{ n = "join"; from = "test_config_ent_up_p2.toml" }, @{ n = "join2"; from = "test_config_ent_up_p2.toml" })) {
     if ($side.n -eq "join2" -and $o.games -lt 3) { continue }
-    $t = (Get-Content (Join-Path $src $side.from) -Raw) -replace '(?m)^online_server = .*$', "online_server = `"http://127.0.0.1:$sp`"" `
+    # (no sources: an earlier run's config of this side - the first joiner's for join2 - with this run's server)
+    $from = if ($src) { Join-Path $src $side.from } elseif ($side.n -eq "join2") { Join-Path $root "lan_join.toml" } else { Join-Path $root "lan_$($side.n).toml" }
+    if (-not (Test-Path $from)) { throw "svrtest lan: no $from (the test player's config) to start from" }
+    $t = (Get-Content $from -Raw) -replace '(?m)^online_server = .*$', "online_server = `"http://127.0.0.1:$sp`"" `
          -replace '(?m)^p2p_(port|address|peers) = .*\r?\n', ''
     # (the second joiner: its own account on the test server - open accounts take any token - and its own xuid)
     if ($side.n -eq "join2") {
