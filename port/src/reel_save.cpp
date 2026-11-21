@@ -240,6 +240,35 @@ void Smash(uint8_t* base) {
 }
 }  // namespace
 
+namespace svr2011 {
+// (replay_worker.cpp, research 8a93e6 / 373ff4: before and after each worker command) The first block whose header
+// doesn't hold - next outside its region, its previous link not back, or inside the block before - as "block X
+// after Y: why (header ...); the block before: owner, room", or empty when every region holds. No log of its own.
+std::string BlockHeapFirstBad(uint8_t* base) {
+  const uint32_t desc0 = Rd32(At(base, kRegions));
+  if (!desc0) return {};
+  for (int i = 0; i < 8; ++i) {
+    uint32_t lo, size;
+    if (!RegionOf(base, desc0 + 16 * i, lo, size)) continue;
+    uint32_t b = Rd32(At(base, desc0 + 16 * i));
+    for (int n = 0; b && n < 200000; ++n) {
+      const uint32_t next = Rd32(At(base, b)), room = Rd32(At(base, b + 8)) & 0x7FFFFFFF;
+      const char* bad = !next ? nullptr
+                        : !InRegion(next, lo, size)       ? "next outside the region"
+                        : Rd32(At(base, next + 4)) != b   ? "its previous link not back"
+                        : next < b + 20 + room            ? "inside the block before"
+                                                          : nullptr;
+      if (bad)
+        return fmt::format("block {:08X} after {:08X}: {} (header {:08X} {:08X} {:08X} {:08X} {:08X}); the block before: {}, "
+                           "room {} bytes", next, b, bad, Rd32(At(base, next)), Rd32(At(base, next + 4)),
+                           Rd32(At(base, next + 8)), Rd32(At(base, next + 12)), Rd32(At(base, next + 16)), Owner(b, base), room);
+      b = next;
+    }
+  }
+  return {};
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_821DBCA0);
 REX_HOOK_RAW(sub_821DBCA0) {
   const uint32_t d = ctx.r3.u32, b = ctx.r4.u32;
