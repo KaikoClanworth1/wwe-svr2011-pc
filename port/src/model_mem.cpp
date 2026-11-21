@@ -481,6 +481,9 @@ void LogLoaderCache(const uint8_t* base, uint32_t cache, const CacheAlloc& r, do
 // SVR2011_TEST_RECLAIM_OFF=1 (no reclaim: the report's way).
 REX_EXTERN(__imp__RtlEnterCriticalSection);
 REX_EXTERN(__imp__RtlLeaveCriticalSection);
+namespace svr2011 {
+std::string BankListPointingInto(uint8_t* base, uint32_t lo, uint32_t size, uint32_t* lists);  // (superstar_mods.cpp)
+}
 
 namespace {
 std::mutex g_fb_names_mutex;
@@ -528,11 +531,18 @@ uint32_t ReclaimIdleFallbackFiles(PPCContext& ctx, uint8_t* base, const char* wh
   c.r3.u64 = cache + 36;
   __imp__RtlEnterCriticalSection(c, base);  // (the cache's lock: RtlEnterCriticalSection - the game's own calls take it again)
   std::vector<CacheEntry> idle_other;
-  std::string names;
-  uint32_t targets = 0;
+  std::string names, kept;
+  uint32_t targets = 0, lists = 0;
   for (const CacheEntry& x : CacheEntries(base, cache)) {
     if (x.state != 11) continue;
-    if (x.buf && svr2011::InFallbackBlock(x.buf)) {
+    const uint32_t bytes = Rd32(base, x.e + 44) << 8;
+    // (a motion bank list that still points into the file: not freed - Main 21 Nov, the 20500 miss in a reclaimed match)
+    const std::string ref = x.buf && svr2011::InFallbackBlock(x.buf) ? svr2011::BankListPointingInto(base, x.buf, bytes, &lists)
+                                                                     : std::string();
+    if (!ref.empty()) {
+      kept += fmt::format("{}'{}' ({})", kept.empty() ? "" : ", ", GuestName(base, x.e + 50), ref);
+      idle_other.push_back(x);
+    } else if (x.buf && svr2011::InFallbackBlock(x.buf)) {
       ++targets;
       names += fmt::format("{}'{}' {:.1f} MB", names.empty() ? "" : ", ", GuestName(base, x.e + 50),
                            (Rd32(base, x.e + 44) << 8) / 1048576.0);
@@ -554,11 +564,13 @@ uint32_t ReclaimIdleFallbackFiles(PPCContext& ctx, uint8_t* base, const char* wh
   }
   c.r3.u64 = cache + 36;
   __imp__RtlLeaveCriticalSection(c, base);  // (RtlLeaveCriticalSection)
+  if (!kept.empty())
+    REXLOG_WARN("[svr2011] fallback reclaim ({}): kept - a motion bank list still points into it: {}", why, kept);
   if (!freed) return 0;
   const uint32_t after = svr2011::FallbackBytesInUse();
   REXLOG_WARN("[svr2011] fallback reclaim ({}): {} idle cached file(s) held in the fallback memory given back - {} - "
-              "{:.1f} MB; fallback in use {:.1f} -> {:.1f} MB",
-              why, freed, names, (before - after) / 1048576.0, before / 1048576.0, after / 1048576.0);
+              "{:.1f} MB; fallback in use {:.1f} -> {:.1f} MB ({} motion bank lists checked: none points into them)",
+              why, freed, names, (before - after) / 1048576.0, before / 1048576.0, after / 1048576.0, lists);
   return before - after;
 }
 

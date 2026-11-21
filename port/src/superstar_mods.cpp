@@ -6269,8 +6269,46 @@ REX_HOOK_RAW(sub_82394740) {
   ctx.r3.u64 = FindInUnsortedBanks(base, banks, key, 0, true, &slot) ? *GuestAt(base, banks + 272 + slot) : 0u;
 }
 
+// The bank lists the motion searches use (model_mem.cpp's fallback reclaim: a block a list's bank still points into is
+// not freed). The last 64 lists seen; a list freed since may still be named - the reclaim then keeps a block it
+// could have freed, never the other way.
+namespace {
+std::mutex g_bank_lists_mutex;
+uint32_t g_bank_lists[64] = {};
+uint32_t g_bank_lists_next = 0;
+std::atomic<uint32_t> g_bank_list_last{0};
+void NoteBankList(uint32_t banks) {
+  if (!banks || g_bank_list_last.exchange(banks, std::memory_order_relaxed) == banks) return;
+  std::lock_guard lock(g_bank_lists_mutex);
+  for (uint32_t l : g_bank_lists)
+    if (l == banks) return;
+  g_bank_lists[g_bank_lists_next++ % 64] = banks;
+}
+}  // namespace
+
+namespace svr2011 {
+// "list L slot K (bank B)" for the first bank of a noted list inside [lo, lo + size), or empty; *lists: how many
+// lists were looked at.
+std::string BankListPointingInto(uint8_t* base, uint32_t lo, uint32_t size, uint32_t* lists) {
+  std::lock_guard lock(g_bank_lists_mutex);
+  uint32_t n = 0;
+  std::string hit;
+  for (uint32_t l : g_bank_lists) {
+    if (!l) continue;
+    ++n;
+    for (uint32_t k = 0; k < 68 && hit.empty(); ++k) {
+      const uint32_t b = Rd32(GuestAt(base, l + 4 * k));
+      if (b >= lo && b - lo < size) hit = fmt::format("list {:08X} slot {} (bank {:08X})", l, k, b);
+    }
+  }
+  if (lists) *lists = n;
+  return hit;
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_823941F8);
 REX_HOOK_RAW(sub_823941F8) {
+  NoteBankList(ctx.r3.u32);
   const auto& ids = MoveLogIds();
   uint32_t id = ctx.r4.u32 & 0xFFFF, x = ctx.r5.u32 & 0xFF;
   const uint32_t y = ctx.r6.u32 & 0xFF;
