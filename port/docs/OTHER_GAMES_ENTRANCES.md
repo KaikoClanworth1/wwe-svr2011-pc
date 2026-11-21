@@ -364,9 +364,16 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
 - **A team's entrance:** the save's team table (+0xF5C8, 70 x 270 B) has a tag block (+0x14 entrance, +0x16 /
   +0x18) and a trio block (+0x1A, +0x1C / +0x1E), set in TEAM MANAGER (ENTRANCE SETTING). The match slot record
   (`*(0x82E3DDFC) + 132 + idx * 52`) has a team index at +48 (-1 none; the select screen's slot +40). With it set,
-  the slot asks no singles number (sub_82756538) - but `sub_823373A8`, which reads the team's entrance, was never
-  called in a test match: +48 seems to index the match's own team list (sub_823370D0 -> sub_828B9520), which the
-  select screen fills when a team is picked. Not worked out yet.
+  the slot asks no singles number (sub_82756538). A team plays its entrance when sub_82756260(mgr, idx) says yes:
+  the record's +48 set and the match's copy of that team record (`*(0x82EDEB48) + 0xFA6C + team * 270`) +106 == 0;
+  part 0 is then the copy's +20 (tag) or +26 (trio). Exhibition marks it itself: picking a registered team's members
+  on one side gives them +48 (21 Nov: Hart Dynasty 0 / Jericho & The Miz 1, no aid).
+  - **A trio with 2 picked** (Hart Dynasty 281 / 282 of 281, 282, 290 in a tag match): the copy's +106 is 1 and both
+    walk out singly - stock behaviour, kept. A 2-man team (Jericho & The Miz) gets its tag entrance.
+  - **The random entrance ambush** can skip any team's entrance (the second side attacks on the ramp; the second
+    "entrances over" comes ~25 s after the first). It hit the stock 720 as well (2 of 4 runs) - not a porter fault.
+  - Proof (21 Nov, potential: one clean run): '13 Too Cool 741 ported as tag 712 on Jericho & The Miz played as their
+    team entrance in an exhibition TAG TEAM match (script 712 found in evt\Nyujyo9.pac, both on the stage).
 - **The sources:** 2010, '12-2K17 use 2011's 700-799 (2010 36, '12 42, '13 50, 2K14 58, 2K15 14, 2K16 31, 2K17 48);
   SvR 2007 / 2008 4200-4259, 2009 / Legends 4300-4359. Every converter keeps the members on objects 0 / 4 / 5 with
   their tracks (checked: '13 Too Cool 741 and The Brood 778, 2007 MNM 4250, 2008 MNM Trio 4230 and Cade & Murdoch
@@ -378,6 +385,16 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
   share data offsets). List rows carry `team`. The Mod Maker's From another game -> Entrances has an Entrance kind
   (Automatic / Singles / Tag team / Trios); the superstar paths (superstar_port, the superstar page, Simple) stay
   singles.
+- **Tag & trio entrances tab** (19 Nov, suggestion 5f5787): Moves & entrances -> From another game -> Tag & trio
+  entrances - the same converter, only the team rows (`team` tag / trio / team), Automatic / Tag / Trios, and the free
+  team numbers ("N tag (of 70), M trios (of 30)": `free-numbers --team tag|trio`, counted again after a convert). Room
+  for mods: 32 tag (712, 717-719, 731 ... 769) and 24 trios (776-799) on a stock game. Team entrances on the discs (all /
+  2011 lacks): 2007 15 / 13, 2008 23 / 12, 2009 28 / 13, Legends 34 / 24, 2010 36 / 0, '12 42 / 16, '13 50 / 26, 2K14
+  58 / 35.
+- With it: the Move pack page takes an entrance pack (pacentry / propfallback lines; it said "no motion or waze lines"
+  and wouldn't install one) and names it by the pack's label; free numbers skip `Mods\.convert` (a convert done again
+  took a new number each time); a convert again into the same folder empties the pack's entrance / props / pyro
+  folders first (the last number's files went into the mod).
 - **Game:** a mod's tag number shows in CREATE AN ENTRANCE's tag list, a trio number in the trio list
   (cae_mod_motions `TeamKind`; before, both lists showed every mod 7xx number).
 - **Test aid** `SVR2011_TEST_TEAM_ENTRANCE=<team>,<tag>[,<trio>]` (test games only - the exe in runs\svrtest\, its

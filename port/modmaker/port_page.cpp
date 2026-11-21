@@ -47,8 +47,22 @@ const Kind kKinds[] = {
                                         "so a built room is kept but not loaded."},
     {"VS screens", L"vs_port.py", "An older game's VS screens (SvR 2008 - 2010: the match set-up page behind the two superstars) as a VS style, "
                                   "installed into the game's Mods\\VsStyles: pick it in GRAPHICS > VS SCREEN STYLE."},
+    // (suggestion 5f5787: the team entrances alone - the same converter, its team rows, tag / trios numbers only)
+    {"Tag & trio entrances", L"entrance_port.py", "A tag team or trios entrance from another game, with every member's own motion, "
+                                                  "as a move pack on a free team number (2011 has 70 tag and 30 trio numbers; the "
+                                                  "game's own take most). Install it, then give it to a team in TEAM MANAGER (the "
+                                                  "team, ENTRANCE SETTING, MOTION: the MOD row) or pick it in CREATE AN ENTRANCE's "
+                                                  "tag / trio list."},
 };
 constexpr int kKindCount = int(sizeof kKinds / sizeof kKinds[0]);
+// the Tag & trio entrances tab (the entrance converter's team rows only)
+bool TeamTab(int k) { return k >= 0 && k < kKindCount && std::string(kKinds[k].title) == "Tag & trio entrances"; }
+// a kind by its script: the first tab that runs it (Entrances before Tag & trio entrances)
+int KindOfScript(const std::wstring& script) {
+  for (int k = 0; k < kKindCount; ++k)
+    if (script == kKinds[k].script) return k;
+  return -1;
+}
 
 int g_kind = 0;
 int g_disc = -1;               // index into Discs()
@@ -304,6 +318,42 @@ const wchar_t* const kCrowdArg[] = {L"own", L"host", L"none"};
 // (the arena games arena_port.py converts itself; WWE '12+ go through the Mod Maker's own converter: other_page)
 bool ArenaPortGame(const std::string& g) { return g.rfind("svr200", 0) == 0 || g == "svr2010" || g == "low"; }
 const wchar_t* const kTeamArg[] = {L"auto", L"singles", L"tag", L"trio"};
+
+// The Tag & trio tab: how many team numbers are still free (installed mods' packs included) - each ported team
+// entrance takes one, and 2011's own take most (tag 700-769, trios 770-799). Asked once per game folder, again after
+// a convert (entrance_port free-numbers --team tag / trio).
+int g_free_tag = -1, g_free_trio = -1;
+std::wstring g_free_for;
+bool g_free_asking = false;
+void ForgetTeamNumbers() { g_free_for.clear(), g_free_tag = g_free_trio = -1; }
+void TeamNumbersRow() {
+  if (g_game.empty()) return;
+  if (g_free_for != g_game && !g_free_asking && !Busy()) {
+    g_free_for = g_game, g_free_asking = true, g_free_tag = g_free_trio = -1;
+    auto ask = [](const wchar_t* team, int* out, std::function<void()> then) {
+      RunToolJson(L"entrance_port.py", {L"free-numbers", L"--game-pac", (fs::path(g_game) / L"pac").wstring(), L"--mods",
+                                        (fs::path(g_game) / L"Mods").wstring(), L"--team", team},
+                  [out, then](int code, const std::string& text) {
+                    Json j;
+                    *out = code == 0 && ParseJson(text, j) && j.type == Json::Type::kArray ? int(j.items.size()) : -2;
+                    if (then) then();
+                  });
+    };
+    ask(L"tag", &g_free_tag, [ask] { WhenIdle([ask] { ask(L"trio", &g_free_trio, [] { g_free_asking = false; }); }); });
+  }
+  if (g_free_tag == -2 || g_free_trio == -2) {
+    ImGui::TextDisabled("Free team numbers: not known (the converter's free-numbers failed - see the log)");
+  } else if (g_free_tag >= 0 && g_free_trio >= 0) {
+    ImGui::TextColored(g_free_tag && g_free_trio ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : kWarn,
+                       "Free team numbers: %d tag (of 70), %d trios (of 30) - each installed team entrance takes one",
+                       g_free_tag, g_free_trio);
+    if (!g_free_tag || !g_free_trio)
+      ImGui::TextColored(kWarn, "No %s number is left: remove a team entrance you don't use (Installed mods) first.",
+                         !g_free_tag ? "tag" : "trios");
+  } else {
+    ImGui::TextDisabled("Free team numbers: counting ...");
+  }
+}
 char g_template_find[48] = "";
 
 // A free 2011 move record for a converted move (moves_port --id): a WAZE record with no motion in any m.pac bank and
@@ -479,9 +529,12 @@ void Convert(int k, const std::string& game, const Json& item) {
   else args.push_back(L"--item"), args.push_back(Wide(key));
   // (singles / tag / trios: the members it plays and its number's range; automatic = the entrance's own kind, the
   // converter re-picking the number when the list's guess was wrong - SvR 2007-2009's team rows say only "team")
-  const int team = std::clamp(g_team, 0, 3);
+  int team = std::clamp(g_team, 0, 3);
+  if (TeamTab(k) && team == 1) team = 0;  // (the Tag & trio tab has no Singles: the Entrances tab's choice doesn't carry)
   const std::string hint = item["team"].Str();
-  const std::wstring team_numbers = team ? kTeamArg[team] : hint == "tag" || hint == "trio" ? Wide(hint) : L"singles";
+  // (the Tag & trio tab: SvR 2007-2009's rows say only "team" - a tag number first, the converter re-picks a trios one)
+  const std::wstring team_numbers = team ? kTeamArg[team] : hint == "tag" || hint == "trio" ? Wide(hint)
+                                                        : TeamTab(k) ? L"tag" : L"singles";
   if (entrance) args.push_back(L"--team"), args.push_back(kTeamArg[team]), args.push_back(L"--mods"),
                 args.push_back((fs::path(g_game) / L"Mods").wstring());
   const bool moves = std::wstring(kKinds[k].script) == L"moves_port.py";
@@ -533,7 +586,7 @@ void Convert(int k, const std::string& game, const Json& item) {
     if (code != 0 || !g_result["ok"].Truthy())
       g_result_error = g_result["error"].Str().empty() ? "the conversion failed (exit " + std::to_string(code) + ")" : g_result["error"].Str();
     else
-      Status("Converted: " + g_result["out"].Str());
+      Status("Converted: " + g_result["out"].Str()), ForgetTeamNumbers();  // (Tag & trio: counted again)
     CacheJob(true, false, fs::path(Wide(g_result["out"].Str())).parent_path());  // (measure, trim above 3 GB)
     });
   };
@@ -888,8 +941,7 @@ void TabForFile(const std::wstring& f) {
   for (char c : n) digits &= std::isdigit(uint8_t(c)) != 0;
   const bool entrance = digits || n.rfind("nyujyo", 0) == 0 || n.rfind("entrance", 0) == 0 || n.rfind("evt", 0) == 0 || n.rfind("en3", 0) == 0;
   const wchar_t* script = CharacterName(n) ? L"superstar_port.py" : entrance ? L"entrance_port.py" : L"arena_port.py";
-  for (int k = 0; k < kKindCount; ++k)
-    if (std::wstring(kKinds[k].script) == script) g_kind = g_force_kind = k;
+  if (const int k = KindOfScript(script); k >= 0) g_kind = g_force_kind = k;
 }
 
 // One file (no disc): the kind's detect says the game (or a few it may be) and what a lone file can't bring. Arenas
@@ -1305,6 +1357,7 @@ void KindBody(int k) {
       const Json& it = g_list.items[size_t(i)];
       const bool have = it["in_2011"].Truthy();  // (a name / id, or true; false / missing = new)
       if (have && g_hide_have) continue;
+      if (TeamTab(g_kind) && (it["team"].Str().empty() || it["team"].Str() == "singles")) continue;  // (team rows only)
       const std::string name = it["name"].Str().empty() ? ItemKey(it) : it["name"].Str();
       if (!f.empty() && Lower(name).find(f) == std::string::npos && Lower(ItemKey(it)).find(f) == std::string::npos) continue;
       ImGui::TableNextRow();
@@ -1363,7 +1416,19 @@ void KindBody(int k) {
          "2011's crowd, laid out for 2011's stands (people can float or sink in another arena's seats). None: empty seats. "
          "Saved in the mod (crowd_source=).");
   }
-  if (std::wstring(kKinds[k].script) == L"entrance_port.py") {  // singles / tag / trios
+  if (TeamTab(k)) {  // tag / trios only (the Entrances tab has Singles too)
+    const std::string hint = item["team"].Str();
+    const std::string autoname = "Automatic (" + std::string(hint == "tag" ? "a tag entrance" : hint == "trio" ? "a trios entrance"
+                                                            : "tag or trios: by its members") + ")";
+    const char* names[] = {autoname.c_str(), "Tag team (2 people)", "Trios (3 people)"};
+    int pick = g_team == 2 ? 1 : g_team == 3 ? 2 : 0;
+    ImGui::SetNextItemWidth(360 * g_scale);
+    if (ImGui::Combo("Entrance kind", &pick, names, 3)) g_team = pick == 1 ? 2 : pick == 2 ? 3 : 0;
+    Hint("Tag / Trios: the team entrance with its partners' own motions, on a free tag (700-769) or trios (770-799) "
+         "number. Automatic: by the members the source entrance moves. A trios entrance as a tag one leaves the third "
+         "member out.");
+    TeamNumbersRow();
+  } else if (std::wstring(kKinds[k].script) == L"entrance_port.py") {  // singles / tag / trios
     const std::string hint = item["team"].Str();
     const std::string autoname = "Automatic (" + std::string(hint == "tag" ? "a tag entrance" : hint == "trio" ? "a trios entrance"
                                                             : hint == "team" ? "a team entrance: tag or trios" : "singles") + ")";
@@ -1466,8 +1531,13 @@ void TestStart(const std::string& spec) {
   }
   if (p.size() < 3) return;
   if (const size_t at = p[0].find('@'); at != std::string::npos) g_test_game = p[0].substr(at + 1), p[0].resize(at);
-  for (int k = 0; k < kKindCount; ++k)
-    if (Lower(kKinds[k].title) == Lower(p[0]) || Utf8(kKinds[k].script) == p[0] + "_port.py") g_kind = g_force_kind = k;
+  {  // (a tab by its title - "tag & trio entrances" - else the first one running <p0>_port.py)
+    int pick = -1;
+    for (int k = 0; k < kKindCount && pick < 0; ++k)
+      if (Lower(kKinds[k].title) == Lower(p[0])) pick = k;
+    if (pick < 0) pick = KindOfScript(Wide(p[0] + "_port.py"));
+    if (pick >= 0) g_kind = g_force_kind = pick;
+  }
   const std::wstring src = Wide(p[1]);
   std::error_code ec;
   SetSource(src);
@@ -1570,8 +1640,7 @@ void SetSource(const std::wstring& path) {
 std::wstring CurrentSource() { return Source(); }
 
 void Open(const wchar_t* script, const std::wstring& source) {
-  for (int k = 0; k < kKindCount; ++k)
-    if (std::wstring(kKinds[k].script) == script) g_kind = g_force_kind = k;
+  if (const int k = KindOfScript(script); k >= 0) g_kind = g_force_kind = k;
   SetSource(source);
   GoTo(PageId::kPort);  // (the app shows the kind's own "From another game" tab)
 }

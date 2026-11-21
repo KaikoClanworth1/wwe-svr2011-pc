@@ -2542,7 +2542,7 @@ const PageDesc kPages[] = {
      [] {
        FromAnotherGame("A superstar's moves or an entrance from another game, with every option (the Moves, Taunts and "
                        "Entrance tabs are the quick way).",
-                       port_page::kMovesKind | port_page::kEntrances, other_page::kSvr10Moves,
+                       port_page::kMovesKind | port_page::kEntrances | port_page::kTeamEntrances, other_page::kSvr10Moves,
                        "an entrance pac (Nyujyo0.pac, Entrance01.pac ...)");
      }},
     {PageId::kBelts, "Belts & weapons", "", nullptr,
@@ -2605,7 +2605,7 @@ void ResolvePage() {
   if (g_page == PageId::kPort) {
     const unsigned bit = 1u << port_page::Kind();
     g_page = bit & (port_page::kSuperstars | port_page::kAttires)    ? PageId::kStarPort
-             : bit & (port_page::kMovesKind | port_page::kEntrances) ? PageId::kMovesPort
+             : bit & (port_page::kMovesKind | port_page::kEntrances | port_page::kTeamEntrances) ? PageId::kMovesPort
              : bit & (port_page::kBelts | port_page::kWeapons)       ? PageId::kBelts
                                                                      : PageId::kArenaPort;
   } else if (g_page == PageId::kOther) {

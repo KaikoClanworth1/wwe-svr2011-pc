@@ -25,8 +25,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc.h>
@@ -55,8 +58,39 @@ constexpr uint32_t kTileKindRandom = 4;
 
 using svrfmt::Rd32, svrfmt::Wr32;
 
+// Test aid SVR2011_TEST_PICK=<id>,<id>,... (test games only - the exe in runs\svrtest\): scripted input can't steer the
+// grid cursor to a given superstar, so each A on the grid goes to the "?" tile and its list holds only the next id of
+// the queue; the next A picks it through the game's own checks (a team's two members in a tag match: report 5f5787).
+std::vector<uint32_t> g_test_pick;
+size_t g_test_pick_next = 0;
+uint32_t g_test_pick_id = 0;  // (the id the "?" list holds now; 0 = the managers as usual)
+void TestPickInit() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  const char* e = std::getenv("SVR2011_TEST_PICK");
+  if (!e) return;
+  std::string exe = rex::filesystem::GetExecutableFolder().string();
+  std::transform(exe.begin(), exe.end(), exe.begin(), [](unsigned char c) { return c == '/' ? '\\' : char(std::tolower(c)); });
+  if (exe.find("\\runs\\svrtest\\") == std::string::npos) return;  // (a test game only)
+  for (const char* p = e; *p;) {
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(p, &end, 10);
+    if (end == p) break;
+    if (v) g_test_pick.push_back(uint32_t(v));
+    p = *end ? end + 1 : end;
+  }
+  REXLOG_INFO("[svr2011] character select: test picks {} id(s) (SVR2011_TEST_PICK)", g_test_pick.size());
+}
+
 // Fills the list at `list` (count, ids, enable flags) with the managers.
 void FillManagers(uint8_t* base, uint32_t list) {
+  if (g_test_pick_id) {  // (SVR2011_TEST_PICK: only that one)
+    Wr32(base, list + 4, g_test_pick_id);
+    Wr32(base, list + 4 + 1288, 1);
+    Wr32(base, list, 1);
+    return;
+  }
   uint32_t n = 0;
   for (uint32_t id : kManagers) {
     Wr32(base, list + 4 + n * 4, id);
@@ -123,6 +157,41 @@ REX_HOOK_RAW(sub_8244B238) {
 REX_EXTERN(__imp__sub_824621F8);
 REX_HOOK_RAW(sub_824621F8) {
   const uint32_t cursor = ctx.r3.u32;
+  TestPickInit();
+  const uint32_t pick_mode = Rd32(base, cursor + kListMode);
+  static uint32_t pick_opened = 0;  // (the cursor whose "?" list a pick just opened: its next A takes that pick)
+  if (pick_mode != 0 && cursor == pick_opened) {
+    pick_opened = 0;
+  } else if (g_test_pick_next < g_test_pick.size() && pick_mode >= 1 && pick_mode <= 3 && ManagersOpen(base, cursor)) {
+    // (SVR2011_TEST_PICK: the game left the "?" list open for this player - it holds the next id, the A takes it)
+    g_test_pick_id = g_test_pick[g_test_pick_next++];
+    FillManagers(base, cursor + kLists + kManagerList * kListSize);
+    Wr32(base, cursor + kRow, 0);
+    REXLOG_INFO("[svr2011] character select: test pick {} (player {}, list open, {} left)", g_test_pick_id,
+                Rd32(base, cursor + kPlayer), g_test_pick.size() - g_test_pick_next);
+  } else if (g_test_pick_next < g_test_pick.size() && pick_mode == 0) {
+    // (SVR2011_TEST_PICK: this A is on the "?" tile, whose list holds the queue's next id)
+    const auto saved = ctx;
+    const uint32_t screen = Rd32(base, cursor + kScreen);
+    bool found = false;
+    for (uint32_t row = 0; row < 8 && !found; ++row)
+      for (uint32_t col = 0; col < 32 && !found; ++col) {
+        ctx.r3.u64 = screen, ctx.r4.u64 = col, ctx.r5.u64 = row;
+        sub_8244C710(ctx, base);
+        if (ctx.r3.u32 == kTileKindRandom) Wr32(base, cursor + kCol, col), Wr32(base, cursor + kRow, row), found = true;
+      }
+    ctx = saved;
+    if (found) {
+      g_test_pick_id = g_test_pick[g_test_pick_next++];
+      // (the lists were filled when the screen set up - with the managers or an earlier pick: fill this one again)
+      FillManagers(base, cursor + kLists + kManagerList * kListSize);
+      pick_opened = cursor;
+      REXLOG_INFO("[svr2011] character select: test pick {} (player {}, {} left)", g_test_pick_id,
+                  Rd32(base, cursor + kPlayer), g_test_pick.size() - g_test_pick_next);
+    } else {
+      REXLOG_WARN("[svr2011] character select: test pick - no \"?\" tile on this grid");
+    }
+  }
   // Test aid SVR2011_TEST_TILE=<column>,<row>: A on the grid is A on that tile (scripted input can't steer the
   // cursor reliably there - big roster's portrait shots open the Mods list this way)
   if (const char* tile = std::getenv("SVR2011_TEST_TILE"); tile && Rd32(base, cursor + kListMode) == 0) {

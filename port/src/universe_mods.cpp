@@ -423,13 +423,15 @@ void UniverseTeamsTick(uint8_t* base) {
       team_entrance_done = true;
       REXLOG_WARN("[svr2011] test: SVR2011_TEST_TEAM_ENTRANCE ignored - not a test game (runs\\svrtest\\)");
     } else if (uint8_t* t = base + save + kTeams + uint32_t(team_entrance[0]) * kTeamSize; ReadTeam(t).members.size() >= 2) {
-      team_entrance_done = true;
+      // (not once: the save loads again after the title screen's check and brings the team's own back - put again
+      // whenever it differs; 20 Nov the Hart Dynasty walked out to their stock 720 that way)
+      bool wrote = false;
       const auto put = [&](uint32_t off, int n) {
-        if (n > 0) t[off] = uint8_t(n >> 8), t[off + 1] = uint8_t(n);
+        if (n > 0 && (uint32_t(t[off]) << 8 | t[off + 1]) != uint32_t(n)) t[off] = uint8_t(n >> 8), t[off + 1] = uint8_t(n), wrote = true;
       };
       put(0x14, team_entrance[1]);
       put(0x1A, team_entrance[2]);
-      REXLOG_INFO("[svr2011] test: team {} ({}) entrances tag {} trio {}", team_entrance[0], ReadTeam(t).name,
+      if (wrote) REXLOG_INFO("[svr2011] test: team {} ({}) entrances tag {} trio {}", team_entrance[0], ReadTeam(t).name,
                   uint32_t(t[0x14]) << 8 | t[0x15], uint32_t(t[0x1A]) << 8 | t[0x1B]);
     }
   }
