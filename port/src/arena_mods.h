@@ -47,6 +47,9 @@ void SetMatchLoading(bool loading);
 std::string ArenaModInUse(int* tile);
 // The manifest text of the custom arena the next match loads ("" when a stock arena): crowd_fight.cpp.
 std::string ArenaModManifest();
+// The match's custom arena has every crowd stand off (Arena Editor crowd parts; checked in its file at the match's
+// load): crowd_off.cpp then leaves out its far crowd too (report f3dd4f).
+bool ArenaCrowdAllOff();
 bool UseArenaMod(const std::string& folder, int tile);
 
 // String lookups (menu_hooks.cpp, r3 for the lookup from `caller`, 0 for the
