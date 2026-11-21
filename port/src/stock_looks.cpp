@@ -673,6 +673,25 @@ const char* PartNote(uint32_t category) {
   return BodyPart(category) ? "GOES ON OVER THE SUPERSTAR'S OWN GEAR - LOOSE PARTS DON'T SWAY" : "";
 }
 
+std::string PartNoteFor(const fs::path& pac_dir, uint32_t category, uint32_t record) {
+  // (a clothing record mostly painted on the CAW's skin - a forearm wrap with a bit at the wrist, glove 28:5 - has
+  // a model whose UVs are mostly on clear texels of every map: under 30% drawn, the page says little of it shows)
+  if (!BodyPart(category)) return PartNote(category);
+  Bytes rec;
+  svrfmt::Model m;
+  std::vector<Tga> cols, nrms;
+  if (!MenuRecord(pac_dir, category, record, rec) || Le16(&rec[12]) == 0xFFFF ||
+      !PartModel(pac_dir, category, Le16(&rec[12]), m) || !PartTextures(pac_dir, category, Le16(&rec[14]), cols, nrms))
+    return PartNote(category);
+  float drawn = 0, total = 0;
+  for (const auto& s : m.meshes) {  // (each mesh on its best map, as BuildLook picks)
+    float best = 0;
+    for (size_t j = 0; j < cols.size() && j < 3; ++j) best = std::max(best, OnDrawn(cols[j], s.uvs));
+    drawn += best * float(s.uvs.size()), total += float(s.uvs.size());
+  }
+  return total > 0 && drawn < 0.3f * total ? "MOSTLY PAINTED ON - LITTLE OF IT SHOWS" : PartNote(category);
+}
+
 bool PartUsable(const fs::path& pac_dir, uint32_t category, uint32_t record, std::string& why) {
   Bytes rec;
   if (!MenuRecord(pac_dir, category, record, rec)) return why = "NOT IN THIS GAME", false;

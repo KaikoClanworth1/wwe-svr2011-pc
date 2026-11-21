@@ -81,6 +81,7 @@ struct Caw {
 struct PartRow {
   sl::Part part;
   std::string name, why;  // why: not usable (empty: usable)
+  std::string note;       // (shown when usable: sl::PartNoteFor)
   bool on = true;
 };
 
@@ -161,6 +162,7 @@ std::vector<PartRow> ScanParts(const Caw& c, uint32_t attire) {
     if (!*name) return;  // (logos, layers the page doesn't know)
     row.name = name;
     if (!sl::PartUsable(pac, row.part.category, row.part.record, row.why)) row.on = false;
+    else row.note = sl::PartNoteFor(pac, row.part.category, row.part.record);
     out.push_back(std::move(row));
   };
   // the hair: ORIGINAL's base record, an attire's own copy (base when it has none)
@@ -467,7 +469,7 @@ void StockLooksPage::OnDraw(ImGuiIO& io) {
   {
     std::string info;
     if (col_ == 2 && row_ < int(parts_.size()))
-      info = parts_[size_t(row_)].why.empty() ? sl::PartNote(parts_[size_t(row_)].part.category) : parts_[size_t(row_)].why;
+      info = parts_[size_t(row_)].why.empty() ? parts_[size_t(row_)].note : parts_[size_t(row_)].why;
     Text(dl, g_menu_font, 15 * s, P(80, 590), kGold, info.c_str());
     Text(dl, g_menu_font, 15 * s, P(80, 612), kDim,
          saved_.empty() ? "THIS ATTIRE HAS NO LOOK (THE GAME'S OWN)" : "THIS ATTIRE HAS A LOOK - X SAVES OVER IT, Y REMOVES IT");
