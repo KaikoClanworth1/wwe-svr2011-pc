@@ -153,7 +153,7 @@ enum {
     /* settings */
     ID_WINDOWED, ID_FULLSCREEN, ID_RESOLUTION, ID_VSYNC, ID_INPUT, ID_AUDIO, ID_MUTE, ID_SHOWFPS, ID_MSAA, ID_RENDERER, ID_LANGUAGE, ID_FRAMERATE, ID_MUSIC_OPEN, ID_DEFAULTS, ID_SAVE,
     ID_SETTINGS_STATUS, ID_PREPARE, ID_PRIORITY, ID_UNLOCK_ALL, ID_TEXTURES, ID_ARENA_LIGHT, ID_UPSCALE, ID_MATCH_CAMERA, ID_VIBRATION,
-    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
+    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
     /* online */
     ID_ON_ENABLE, ID_ON_NAME, ID_ON_SERVER, ID_ON_SERVER_KIND, ID_ON_SAVE, ID_ON_STATUS,
     ID_ON_PASSWORD, ID_ON_SIGNIN, ID_ON_REGISTER, ID_ON_SIGNOUT, ID_ON_ACCOUNT, ID_ON_SERVER_LABEL, ID_ON_PEERS, ID_ON_ROUTE,
@@ -2419,6 +2419,20 @@ static void friends_change(int add)
 static const int k_frame_rates[] = { 30, 60 };
 #define N_FRAME_RATES 2
 
+/* Crowd choices (the game's arena_crowd - ADV. GRAPHICS -> CROWD DENSITY HIGH / MED / QUARTER / LOW; auto: off in
+ * Mali mode, else everyone). A new level applies the next time the game starts. */
+static const char *k_crowds[] = { "auto", "on", "medium", "quarter", "off" };
+#define N_CROWDS 5
+
+static int crowd_index(const char *v)
+{
+    int i;
+    for (i = 0; i < N_CROWDS; i++)
+        if (!_stricmp(k_crowds[i], v))
+            return i;
+    return 0;
+}
+
 static int frame_rate_index(int fps)
 {
     int i;
@@ -2524,7 +2538,7 @@ static void settings_load(void)
     int i, fullscreen = 0, vsync = 1, sdl = 0, sdl_audio = 0, mute = 0, fps = 1, perf = -1, w = 1280, h = 720, res = 0, in_section = 0;
     int msaa = 0, aa = 0, emulated = 0, api = 0, language = 1, online = 0, prepare = 1, frame_rate = 60, light_beams = 1, infinite_fin = 0;
     int priority = 0, unlock_all = 1, textures = 0, skip_intros = 0, skip_training = 0, fast_loads = 0, arena_light = 100, vibration = 1;
-    int match_camera = 0;
+    int match_camera = 0, crowd = 0;
     int share = 1, up_kbs = 0, up_peers = 0, mod_mb = 0, mods_mb = 0;  /* (the game's online mod settings) */
     int exclusive = 0, max_scale = 4, scene_height = 0, upscale = 0, upscale_quality = 1;
     double render_scale = 1.0;
@@ -2568,6 +2582,7 @@ static void settings_load(void)
             else if (!strcmp(key, "vibration")) vibration = strcmp(val, "false") != 0;
             else if (!strcmp(key, "arena_brightness")) arena_light = atoi(val);
             else if (!strcmp(key, "match_camera")) match_camera = atoi(val);
+            else if (!strcmp(key, "arena_crowd")) crowd = crowd_index(val);
             else if (!strcmp(key, "native_texture_quality"))
                 textures = !_stricmp(val, "low") ? 2 : !_stricmp(val, "medium") ? 1 : 0;
             else if (!strcmp(key, "native_renderer")) emulated = !_stricmp(val, "off");
@@ -2647,6 +2662,7 @@ static void settings_load(void)
     SendMessageW(ctl(ID_ARENA_LIGHT), CB_SETCURSEL, (WPARAM)((arena_light - 50 + 5) / 10), 0);
     SendMessageW(ctl(ID_MATCH_CAMERA), CB_SETCURSEL, (WPARAM)(match_camera >= 0 && match_camera <= 5 ? match_camera : 0), 0);
     SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, (WPARAM)frame_rate_index(frame_rate), 0);
+    SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, (WPARAM)crowd, 0);
     s_settings_dirty = 0;
     set_text(ID_SETTINGS_STATUS, L"");
     set_text(ID_ON_STATUS, L"");
@@ -2654,7 +2670,7 @@ static void settings_load(void)
 
 static int settings_save(void)
 {
-    enum { NK = 47 };
+    enum { NK = 48 };
     static const char *keys[NK] = { "gpu_plugin", "input_backend", "resolution", "resolution_scale", "window_width",
                                     "window_height", "fullscreen", "vsync", "audio_mute", "audio_backend", "show_fps",
                                     "native_2x_msaa", "native_renderer", "gpu_backend", "user_language",
@@ -2666,7 +2682,7 @@ static int settings_save(void)
                                     "native_upscale", "native_upscale_quality", "match_camera",
                                     "online_mod_upload", "online_mod_upload_kbs", "online_mod_upload_peers",
                                     "online_mod_max_mb", "online_mods_max_mb", "fast_loads", "vibration",
-                                    "native_light_beams", "infinite_finishers" };
+                                    "native_light_beams", "infinite_finishers", "arena_crowd" };
     const int renderer = (int)SendMessageW(ctl(ID_RENDERER), CB_GETCURSEL, 0, 0);
     char vals[NK][160];
     int done[NK] = { 0 };
@@ -2764,6 +2780,10 @@ static int settings_save(void)
     {
         const int fi = (int)SendMessageW(ctl(ID_FRAMERATE), CB_GETCURSEL, 0, 0);
         sprintf_s(vals[21], 64, "%d", k_frame_rates[fi >= 0 && fi < N_FRAME_RATES ? fi : 1]);
+    }
+    {   /* (the game's ADV. GRAPHICS -> CROWD DENSITY: arena_crowd) */
+        const int ci = (int)SendMessageW(ctl(ID_CROWD), CB_GETCURSEL, 0, 0);
+        sprintf_s(vals[47], 64, "\"%s\"", k_crowds[ci >= 0 && ci < N_CROWDS ? ci : 0]);
     }
     toml_quote_ctl(ID_ON_PEERS, 140, vals[22], sizeof vals[22]);
     {   /* (the game's online mod settings, kept in its ranges) */
@@ -2869,6 +2889,7 @@ static void settings_defaults(void)
     SendMessageW(ctl(ID_ARENA_LIGHT), CB_SETCURSEL, 5, 0);
     SendMessageW(ctl(ID_MATCH_CAMERA), CB_SETCURSEL, 0, 0);
     SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, 1, 0);
+    SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, 0, 0);
     s_settings_dirty = 1;
     set_text(ID_SETTINGS_STATUS, L"Defaults restored. Press Save or Play to keep them.");
 }
@@ -4654,23 +4675,23 @@ static void build_ui(void)
         ID_VIBRATION);
     /* Launcher: its own settings (launcher.ini) - the update check (up_setup puts it here). Entrance music is on
        the Music page. */
-    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 374, 560, 68, 0);
-    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 450, 560, 78, 0);
-    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 474, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 470, 200, 200,
+    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 374, 560, 46, 0);
+    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 426, 560, 104, 0);
+    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 450, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 446, 200, 200,
             ID_LANGUAGE);
     for (i = 0; i < N_LANGUAGES; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
     add(TAB_SETTINGS, L"Static", L"Menus and text (commentary stays English). "
                                  L"Also in game: GRAPHICS.",
-        SS_LEFT, X0 + 362, 464, 186, 34, 0);
+        SS_LEFT, X0 + 362, 440, 186, 34, 0);
     add(TAB_SETTINGS, L"Button", L"Everything unlocked (DLC stays)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 500, 226, 22, ID_UNLOCK_ALL);
+        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 476, 226, 22, ID_UNLOCK_ALL);
     /* infinite_finishers (the game's OPTIONS -> CPU -> INFINITE FINISHERS): a finisher doesn't use the meter up */
-    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 500, 128, 22,
+    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 476, 128, 22,
         ID_INFINITE_FIN);
     /* match_camera (the game's GRAPHICS -> MATCH CAMERA; BACK + R3 / F4 in a match) */
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 498, 166, 200,
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 474, 166, 200,
             ID_MATCH_CAMERA);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Normal");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Far");
@@ -4678,6 +4699,17 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: High");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Low");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Ramp");
+    /* arena_crowd (the game's ADV. GRAPHICS -> CROWD DENSITY): the people in the seats - k_crowds */
+    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 504, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 500, 200, 200,
+            ID_CROWD);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High (everyone)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Medium (about half)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Quarter (about a quarter)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low (empty seats)");
+    add(TAB_SETTINGS, L"Static", L"Fewer people: faster on weak PCs. Applies at the next start.",
+        SS_LEFT, X0 + 362, 498, 186, 30, 0);
     add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 534, 140, 30, ID_DEFAULTS);
     add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 534, 108, 30, ID_SAVE);
     add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0, 568, 560, 32, ID_SETTINGS_STATUS);
@@ -8743,7 +8775,7 @@ static void up_setup(void)
     add(TAB_PLAY, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, X0 + 290, 550, 156, 36, ID_UP_STATUS);
     add(TAB_PLAY, L"Button", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, X0 + 724 - 16 - 160, 414, 160, 28, ID_UP_BUTTON);
     add(TAB_SETTINGS, L"Button", L"Check for updates when the launcher starts", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 404, 400, 22, ID_UP_AUTO);
+        X0 + 16, 392, 400, 22, ID_UP_AUTO);
     add(TAB_PLAY, PROGRESS_CLASSW, L"", PBS_SMOOTH, X0 + 290, 584, 156, 4, ID_UP_PROGRESS);
     ShowWindow(ctl(ID_UP_PROGRESS), SW_HIDE);
     CheckDlgButton(s_wnd, ID_UP_AUTO,
@@ -9532,7 +9564,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         case ID_ARENA_LIGHT:
         case ID_RESOLUTION: case ID_RENDER_RES: case ID_INPUT: case ID_AUDIO: case ID_RENDERER: case ID_LANGUAGE: case ID_FRAMERATE: case ID_MSAA: case ID_TEXTURES: case ID_SHOWFPS:
-        case ID_UPSCALE: case ID_MATCH_CAMERA:
+        case ID_UPSCALE: case ID_MATCH_CAMERA: case ID_CROWD:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 if (LOWORD(wp) == ID_RENDERER)  /* (FSR 2 offered or not) */
                     upscale_fill((int)SendMessageW(ctl(ID_UPSCALE), CB_GETCURSEL, 0, 0));
