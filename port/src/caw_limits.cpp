@@ -32,6 +32,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 #if defined(__ANDROID__)
 #include <unistd.h>
 #endif
@@ -118,7 +120,11 @@ REX_HOOK_RAW(sub_828D6388) {
 // (sub_8269B2D0) gives it back there.
 namespace {
 rex::memory::Memory* g_memory = nullptr;
-constexpr uint32_t kFallbackMax = 192u << 20;
+// (test aid SVR2011_TEST_FALLBACK_CAP_MB=<MB>: a lower cap - a full fallback memory sooner)
+const uint32_t kFallbackMax = [] {
+  if (const char* v = std::getenv("SVR2011_TEST_FALLBACK_CAP_MB"); v && *v) return uint32_t(std::strtoul(v, nullptr, 10)) << 20;
+  return 192u << 20;
+}();
 std::mutex g_fallback_mutex;
 std::unordered_map<uint32_t, uint32_t> g_fallback;  // guest pointer -> size
 uint32_t g_fallback_bytes = 0;
@@ -258,6 +264,13 @@ uint32_t ModelPageLimit() {
 uint32_t FallbackBytesInUse() {
   std::lock_guard lock(g_fallback_mutex);
   return g_fallback_bytes;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> FallbackBlockList() {
+  std::lock_guard lock(g_fallback_mutex);
+  std::vector<std::pair<uint32_t, uint32_t>> v(g_fallback.begin(), g_fallback.end());
+  std::sort(v.begin(), v.end());
+  return v;
 }
 
 bool InFallbackBlock(uint32_t address) {

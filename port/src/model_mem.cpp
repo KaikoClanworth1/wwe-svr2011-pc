@@ -22,6 +22,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/hook.h>
@@ -148,6 +149,7 @@ std::mutex g_oom_mutex;
 std::string g_oom_what;  // (the first failure since the last scene: window, size, physical pages free)
 std::atomic<bool> g_oom_armed{false};
 std::atomic<bool> g_match_loading{false};  // (NoteMatchLoading)
+std::atomic<bool> g_reclaim_at_load{false};  // (NoteMatchLoading: the loader's next file - the fallback reclaim)
 void StartLoadWatch(uint32_t lo, uint32_t hi, uint32_t size);
 
 void NoteOutOfRoom(uint32_t lo, uint32_t hi, uint32_t size) {
@@ -218,6 +220,7 @@ void StartLoadWatch(uint32_t lo, uint32_t hi, uint32_t size) {
 namespace svr2011 {
 void NoteMatchLoading(bool loading) {
   g_match_loading = loading;
+  if (loading) g_reclaim_at_load = true;
   // Test aid SVR2011_TEST_OOM_ARM=1: armed at every match load, as if physical memory had run out (the message path)
   static const bool arm = std::getenv("SVR2011_TEST_OOM_ARM") != nullptr;
   if (loading && arm && !g_oom_armed.exchange(true)) StartLoadWatch(0, 0, 0);
@@ -461,9 +464,134 @@ void LogLoaderCache(const uint8_t* base, uint32_t cache, const CacheAlloc& r, do
 }
 }  // namespace
 
+// -- Fallback reclaim (report 30d0a4) ----------------------------------------
+//
+// A session of many matches with big move packs: the file cache's files read into the fallback memory (MOT/RR00-02,
+// /MOTP/GAME - packs grew them past the cache's 20 MB heap) stayed held after their match, 72 -> 143 -> 173 MB of the
+// 192 MB cap by match 19, and then MOT/BM01 (36.6 MB) found no room: "it overwrites the motions before it", strike
+// motions missed by every bank, both wrestlers flat at the first strike. The cache frees an idle file (state 11,
+// sub_826BA590: the oldest idle) only when its own heap 16 needs the room - and its retry loop frees every idle file
+// before a file ever takes the fallback memory, so the blocks held between matches are not idle files (step 1:
+// find out what holds them). At a match load the fallback blocks of 1 MB or more are listed with the file each was
+// given for and its cache entry's state, or "no cache entry holds it". When a motion file (BM01 - read outside the
+// cache's loop, idle files may exist then) finds no room, and when a match loads, the cache's idle files whose buffer
+// is a fallback block are freed (the game's own sub_826BA590, the other idle files hidden from it meanwhile, under
+// the cache's lock).
+// Test aids: SVR2011_TEST_FALLBACK_CAP_MB=<MB> (caw_limits.cpp: a lower cap - the full case sooner),
+// SVR2011_TEST_RECLAIM_OFF=1 (no reclaim: the report's way).
+REX_EXTERN(__imp__RtlEnterCriticalSection);
+REX_EXTERN(__imp__RtlLeaveCriticalSection);
+
+namespace {
+std::mutex g_fb_names_mutex;
+std::unordered_map<uint32_t, std::string> g_fb_names;  // fallback block -> the file it was given for
+
+void NoteFallbackName(uint32_t block, const std::string& name) {
+  std::lock_guard lock(g_fb_names_mutex);
+  g_fb_names[block] = name;
+}
+std::string FallbackName(uint32_t block) {
+  std::lock_guard lock(g_fb_names_mutex);
+  const auto it = g_fb_names.find(block);
+  return it == g_fb_names.end() ? std::string("?") : it->second;
+}
+
+bool ReclaimOff() {
+  static const bool off = std::getenv("SVR2011_TEST_RECLAIM_OFF") != nullptr;
+  return off;
+}
+
+// The cache's entries: {entry, state, buffer}, from cache+4 (nodes {next, prev, entry}).
+struct CacheEntry {
+  uint32_t e, state, buf;
+};
+std::vector<CacheEntry> CacheEntries(const uint8_t* base, uint32_t cache) {
+  std::vector<CacheEntry> v;
+  uint32_t node = Rd32(base, cache + 4);
+  for (uint32_t n = 0; node && n < 400; ++n) {
+    const uint32_t e = Rd32(base, node + 8);
+    if (!e) break;
+    v.push_back({e, Rd32(base, e + 100), Rd32(base, e + 96)});
+    const uint32_t next = Rd32(base, node);
+    if (next == node) break;
+    node = next;
+  }
+  return v;
+}
+
+// Frees the cache's idle files held in the fallback memory; returns the bytes given back. On the loader's thread.
+uint32_t ReclaimIdleFallbackFiles(PPCContext& ctx, uint8_t* base, const char* why) {
+  if (ReclaimOff()) return 0;
+  const uint32_t cache = Rd32(base, kLoaderCache);
+  if (!cache) return 0;
+  PPCContext c = ctx;
+  c.r3.u64 = cache + 36;
+  __imp__RtlEnterCriticalSection(c, base);  // (the cache's lock: RtlEnterCriticalSection - the game's own calls take it again)
+  std::vector<CacheEntry> idle_other;
+  std::string names;
+  uint32_t targets = 0;
+  for (const CacheEntry& x : CacheEntries(base, cache)) {
+    if (x.state != 11) continue;
+    if (x.buf && svr2011::InFallbackBlock(x.buf)) {
+      ++targets;
+      names += fmt::format("{}'{}' {:.1f} MB", names.empty() ? "" : ", ", GuestName(base, x.e + 50),
+                           (Rd32(base, x.e + 44) << 8) / 1048576.0);
+    } else {
+      idle_other.push_back(x);
+    }
+  }
+  const uint32_t before = svr2011::FallbackBytesInUse();
+  uint32_t freed = 0;
+  if (targets) {
+    for (const CacheEntry& x : idle_other) Wr32(base, x.e + 100, 0x7E11);  // (hidden: sub_826BA590 takes state 11)
+    for (uint32_t i = 0; i < targets; ++i) {
+      c.r3.u64 = cache;
+      sub_826BA590(c, base);
+      if (!c.r3.u32) break;
+      ++freed;
+    }
+    for (const CacheEntry& x : idle_other) Wr32(base, x.e + 100, 11);
+  }
+  c.r3.u64 = cache + 36;
+  __imp__RtlLeaveCriticalSection(c, base);  // (RtlLeaveCriticalSection)
+  if (!freed) return 0;
+  const uint32_t after = svr2011::FallbackBytesInUse();
+  REXLOG_WARN("[svr2011] fallback reclaim ({}): {} idle cached file(s) held in the fallback memory given back - {} - "
+              "{:.1f} MB; fallback in use {:.1f} -> {:.1f} MB",
+              why, freed, names, (before - after) / 1048576.0, before / 1048576.0, after / 1048576.0);
+  return before - after;
+}
+
+// At a match load: the fallback blocks of 1 MB or more, the file each was given for, its cache entry's state.
+void LogFallbackHolders(const uint8_t* base) {
+  const uint32_t cache = Rd32(base, kLoaderCache);
+  const std::vector<CacheEntry> entries = cache ? CacheEntries(base, cache) : std::vector<CacheEntry>{};
+  std::string line;
+  uint32_t n = 0, orphans = 0;
+  for (const auto& [ptr, size] : svr2011::FallbackBlockList()) {
+    if (size < (1u << 20)) continue;
+    const CacheEntry* owner = nullptr;
+    for (const CacheEntry& x : entries)
+      if (x.buf == ptr) owner = &x;
+    if (!owner) ++orphans;
+    if (n++ < 24)
+      line += fmt::format("{}{:08X} {:.1f} MB {} ({})", line.empty() ? "" : "; ", ptr, size / 1048576.0,
+                          FallbackName(ptr), owner ? fmt::format("cache state {}", owner->state)
+                                                   : std::string("no cache entry holds it"));
+  }
+  if (n)
+    REXLOG_INFO("[svr2011] fallback at a match load: {:.1f} MB in use; {} block(s) of 1 MB or more ({} held by no "
+                "cache entry): {}", svr2011::FallbackBytesInUse() / 1048576.0, n, orphans, line);
+}
+}  // namespace
+
 REX_EXTERN(__imp__sub_826A1C70);
 REX_HOOK_RAW(sub_826A1C70) {
   const bool loader = uint32_t(ctx.lr) == 0x826A1F1C;  // (sub_826A1D38's file read: r31 = the request)
+  if (loader && g_reclaim_at_load.exchange(false)) {  // (a match loads: what holds the fallback memory, and the reclaim)
+    LogFallbackHolders(base);
+    ReclaimIdleFallbackFiles(ctx, base, "a match loads");
+  }
   if (loader) t_request = SVR_CALLER_NV(ctx, r31);
   // (SVR2011_TEST_EMD_LOG=1: each model read - the request's first 50 bytes and its size: which pac a scene's
   // character model is looked up in - research for the Streak walk's mod, rtwm_streak.cpp)
@@ -619,6 +747,7 @@ uint32_t LoaderCacheFallback(uint32_t size) {
   const auto now = std::chrono::steady_clock::now();
   if (p) {
     r.refused_at = {};
+    NoteFallbackName(p, r.name);
   } else if (r.refused_at == std::chrono::steady_clock::time_point{}) {
     r.refused_at = now;
   } else if (!motion && !r.virtual_tried && now - r.refused_at >= std::chrono::seconds(5)) {
@@ -690,8 +819,10 @@ void MotionFileRead(PPCContext& ctx, uint8_t* base) {
   if (dest >= buffer + used + kMotionFileMargin) return;
   const uint32_t bytes = buffer + size - dest;  // (the game's place: its size, rounded up to 2 KB)
   // (the virtual system heap: only the CPU reads it, and the physical pool may have no 37 MB in one piece by now)
-  const uint32_t block = FallbackBlock(bytes, true, 0x1000);
+  uint32_t block = FallbackBlock(bytes, true, 0x1000);
   const std::string name = GuestName(base, ctx.r4.u32);
+  if (!block && ReclaimIdleFallbackFiles(ctx, base, "a motion file found no room")) block = FallbackBlock(bytes, true, 0x1000);
+  if (block) NoteFallbackName(block, "motion file " + name);
   if (!block) {
     REXLOG_ERROR("[svr2011] motion file {} ({} bytes): no fallback memory - it overwrites the motions before it", name, bytes);
     return;

@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace rex::memory {
 class Memory;
@@ -57,5 +59,7 @@ bool CawHeapFree(uint32_t ptr);
 bool InFallbackBlock(uint32_t address);
 // The fallback memory in use now (bytes): match recordings' loaded.txt.
 uint32_t FallbackBytesInUse();
+// The fallback blocks given now: {guest pointer, size}, by address (model_mem.cpp's list at a match load).
+std::vector<std::pair<uint32_t, uint32_t>> FallbackBlockList();
 
 }  // namespace svr2011
