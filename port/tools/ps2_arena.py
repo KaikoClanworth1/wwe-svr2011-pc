@@ -125,8 +125,12 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
     models, mflags, alpha_parts = {}, {}, []
     for i in sorted(k for k, b in st.items() if k in DRESSING and b[:4] == b'YOBJ'):
         fl = flags.get(i, [])
-        if 'e' in fl:   # (event-only models: the ring entrance pyro / lights - shown in entrances only)
-            pass
+        # additive light beams hung from the roof ('a' + 'w': drawn in matches only): 2011 has no additive arena draw,
+        # and plain see-through they laid a grey haze over the stands (SYM RAW 77-80 / 90 / 93) - left out
+        # (PS2_ARENA_BEAMS=1 keeps them); the small additive glows stay, faint
+        if 'a' in fl and 'w' in fl and os.environ.get('PS2_ARENA_BEAMS') != '1':
+            notes.append('light beam %d left out' % i)
+            continue
         M = yobj.read(st[i])
         if not M.meshes:
             continue
@@ -332,8 +336,46 @@ LABEL = {'ps2_jbi': 'JBI', 'ps2_sym': 'SYM', 'ps2_hctp': 'HCTP', 'ps2_svr04': 'S
          'ps2_svr07': 'PS2 2007', 'ps2_svr08': 'PS2 2008', 'ps2_svr09': 'PS2 2009', 'ps2_svr10': 'PS2 2010',
          'ps2_svr11': 'PS2 2011'}
 # stage -> (show, 2011 base arena) where known (from each stage's own textures)
+def _seq(names, start=0):
+    return {'%04d' % (start + k): (n, None) for k, n in enumerate(names) if n}
+
+
+# The disc's own venue names (ELF string tables, in the games' own spelling), by stage number:
+# - SYM (SLES_512.83, table at file 0x2991C0): name n = stage n for the 18 arenas (0002 HeAT shares RAW's set)
+# - SvR 2004 (SLES_527.81, 0x24E400): the same for 0000-0017; 0020-0023 unnamed
+# - HCTP (SLES_520.36): the select pages are stage lists (0x36963C): ARENAS 0, 1, 4, 5, 8, 9 (SmackDown! A / B,
+#   RAW A / B, Velocity, HEAT - C / D are the same stages), PPV ARENAS 15, 16, 17, 18, 19, 24, 21, 10, 11, 12, 13, 14,
+#   22, 23 in the order of the PPV names
+# - PS2 SvR 2007-2010: the same arena numbers as their Xbox 360 twins (arena_port's tables); PS2 2011 = 2011's own
 NAMES = {
-    'ps2_sym': {'0000': ('SmackDown', 0), '0001': ('RAW', 1)},
+    'ps2_sym': {**_seq(['SmackDown', 'Raw', 'HeAT', 'Royal Rumble', 'No Way Out', 'WrestleMania X8', 'Backlash',
+                        'Judgment Day', 'King of the Ring', 'Vengeance A', 'Vengeance B', 'SummerSlam', 'Unforgiven',
+                        'No Mercy', 'Survivor Series', 'Armageddon', 'Rebellion', 'Insurrextion']),
+                '0000': ('SmackDown', 0), '0001': ('Raw', 1), '0003': ('Royal Rumble', 9), '0011': ('SummerSlam', 4),
+                '0014': ('Survivor Series', 7), '0007': ('Judgment Day', 13)},
+    'ps2_svr04': {**_seq(['SmackDown!', 'SmackDown! B', 'RAW', 'RAW B', 'Velocity', 'HEAT', 'SummerSlam', 'Unforgiven',
+                          'No Mercy', 'Survivor Series', 'Armageddon', 'Royal Rumble', 'No Way Out', 'WrestleMania XX',
+                          'Backlash', 'Judgment Day', 'Vengeance', 'Bad Blood']),
+                  '0000': ('SmackDown!', 0), '0002': ('RAW', 1), '0006': ('SummerSlam', 4), '0009': ('Survivor Series', 7),
+                  '0011': ('Royal Rumble', 9), '0015': ('Judgment Day', 13)},
+    'ps2_hctp': {'0000': ('SmackDown! A', 0), '0001': ('SmackDown! B', 0), '0004': ('RAW A', 1), '0005': ('RAW B', 1),
+                 '0008': ('Velocity', None), '0009': ('HEAT', None),
+                 **{'%04d' % s: (n, b) for s, (n, b) in zip(
+                     (15, 16, 17, 18, 19, 24, 21, 10, 11, 12, 13, 14, 22, 23),
+                     (('SummerSlam', 4), ('Unforgiven', None), ('No Mercy', None), ('Survivor Series', 7),
+                      ('Armageddon', None), ('No Way Out', None), ('WrestleMania XIX', None), ('Backlash', None),
+                      ('Judgment Day', 13), ('Vengeance', None), ('Rebellion', None), ('Insurrextion', None),
+                      ('Bad Blood', None), ('Royal Rumble', 9)))}},
+    'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
+    'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
+    'ps2_svr09': {'%04d' % n: v for n, v in ap.SVR2009.items()},
+    'ps2_svr10': {'%04d' % n: (show, b) for n, (_, show, b) in ap.SVR2010.items()},
+    'ps2_svr11': {'%04d' % n: v for n, v in {
+        0: ('SmackDown', 0), 1: ('RAW', 1), 2: ('ECW', 2), 3: ('Tribute to the Troops', 3), 4: ('SummerSlam', 4),
+        5: ('Breaking Point', 5), 6: ('Hell in a Cell', 6), 7: ('Survivor Series', 7), 8: ('TLC', 8),
+        9: ('Royal Rumble', 9), 10: ('Elimination Chamber', 10), 11: ('WrestleMania XXVI', 11),
+        13: ('Judgment Day', 13), 14: ('Night of Champions', 14), 16: ('Extreme Rules', 16),
+        18: ('Bragging Rights', 18)}.items()},
 }
 
 
@@ -357,6 +399,8 @@ def list_items(disc, game):
     items = []
     for n, o, s in st:
         if not n.isdigit() or n in NOT_ARENAS.get(game, ()):
+            continue
+        if names and n not in names:   # (past the disc's venue table: backstage rooms, story copies)
             continue
         try:
             d = unp(disc.read(p, o, s))
