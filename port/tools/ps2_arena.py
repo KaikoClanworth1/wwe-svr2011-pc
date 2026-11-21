@@ -151,16 +151,26 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host'):
         models[i] = J
         keep = [('s' if k == 'a' else k) for k in fl if k in ('s', 'a', 'k', 'z', 'w', 'n', 'e') or k.startswith('l(')]
         mflags[i] = list(dict.fromkeys(keep))
-    # blended parts of opaque models: one model each, drawn translucent
+    # blended parts of opaque models, drawn translucent: one model per flag set, meshes joined by texture
+    # (one model each came to 92 models and pushed the arena past 2011's mesh count)
     nid = ALPHA_BASE
+    groups = {}
     for i, al in alpha_parts:
-        while nid in models or nid in st:
-            nid += 1
-        J = hctp2jboy.convert(al, tmpl, name='p2a_%d' % nid, double_sided=True)
+        J = hctp2jboy.convert(al, tmpl, name='p2a', double_sided=True)
         if J is None:
             continue
+        fl = tuple(['s'] + [k for k in mflags.get(i, []) if k.startswith('l(') or k in ('n', 'w', 'e')])
+        groups.setdefault(fl, []).append(J)
+    for fl, parts in sorted(groups.items()):
+        while nid in models or nid in st:
+            nid += 1
+        J = hf.merge_jboy(parts, 'p2a_%d' % nid) if len(parts) > 1 else parts[0]
+        J.meshes = hctp2jboy.merge_by_texture(J.meshes)
+        J.name = 'p2a_%d' % nid
+        J.nodes[0]['name'] = J.name
+        J.nodes[0]['sphere'] = hctp2jboy.sphere_of([v[:3] for s in J.meshes for v in s.verts])
         models[nid] = J
-        mflags[nid] = ['s'] + [k for k in mflags.get(i, []) if k.startswith('l(') or k in ('n', 'w', 'e')]
+        mflags[nid] = list(fl)
         nid += 1
     # big models split (a model of more than 64 meshes crashed a room's load)
     for i in sorted(models):
@@ -327,6 +337,13 @@ NAMES = {
 }
 
 
+# stages that are not arenas: backstage rooms (tools/backstage_port.py has them) and cutscene sets
+NOT_ARENAS = {
+    'ps2_hctp': {'%04d' % n for n in range(30, 37)},
+    'ps2_svr04': {'0025', '0026'} | {'%04d' % n for n in range(30, 44)},
+}
+
+
 def is_arena(ents):
     """a stage with models, a texture bank, collision and flags (not a cutscene set or a gimmick pack)"""
     return (200 in ents and 999 in ents and 50001 in ents
@@ -339,7 +356,7 @@ def list_items(disc, game):
     names = NAMES.get(game, {})
     items = []
     for n, o, s in st:
-        if not n.isdigit():
+        if not n.isdigit() or n in NOT_ARENAS.get(game, ()):
             continue
         try:
             d = unp(disc.read(p, o, s))
@@ -381,7 +398,9 @@ def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', pro
     with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
         f.write('type=arena\nid=%s\nname=%s\nauthor=%s stage %s, ported by port tools\nversion=1.0\nbase=%s\n'
                 % (mod_id, name, label, key, ap.BASE_NAMES[base])
-                + ap.needs_line(open(os.path.join(mod, 'arena.pac'), 'rb').read(), host_len) + ap.crowd_lines())
+                + ap.needs_line(open(os.path.join(mod, 'arena.pac'), 'rb').read(), host_len)
+                + ('crowd=0\n' if crowd == 'none' else '')
+                + 'crowd_source=%s\n' % ('none' if crowd == 'none' else 'host'))
     prog(92, 'packing the mod')
     import wwe13_pack
     svrmod = os.path.join(out, mod_id + '.svrmod')
