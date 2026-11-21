@@ -229,6 +229,7 @@ void LogSpinningThread(uint32_t host_tid, double pct, double logic) {
 // The load watch (thread_cpu.h).
 std::mutex g_watch_mutex;
 std::string g_watch_label;              // the last menu row chosen
+bool g_watch_cam = false;               // it was CREATE A MOVE-SET (group 4 row 5, any language)
 uint32_t g_watch_placements = 0;        // matches placed by then
 bool g_watch_armed = false, g_watch_noted = false;
 Clock::time_point g_watch_since{};
@@ -336,9 +337,10 @@ std::string Line() {
 
 }  // namespace
 
-void LoadWatchMenuSelect(const char* label) {
+void LoadWatchMenuSelect(const char* label, uint32_t group, uint32_t row) {
   std::lock_guard lock(g_watch_mutex);
   g_watch_label = label ? label : "";
+  g_watch_cam = group == 4 && row == 5;
   g_watch_placements = MatchPlacements();
   g_watch_armed = false;
 }
@@ -346,10 +348,10 @@ void LoadWatchMenuSelect(const char* label) {
 void LoadWatchStart() {
   std::lock_guard lock(g_watch_mutex);
   if (g_watch_armed || MatchPlacements() != g_watch_placements) return;  // (a match's own end: not this)
-  // (CREATE A MOVE-SET only: other modes - the CAW editor - may never read the menu table or place a match;
+  // (CREATE A MOVE-SET only - group 4 row 5, whatever the language: other modes - the CAW editor - may never read the menu table or place a match;
   // test aid SVR2011_TEST_LOAD_WATCH=all watches every mode)
   static const bool all = [] { const char* v = std::getenv("SVR2011_TEST_LOAD_WATCH"); return v && !std::strcmp(v, "all"); }();
-  if (!all && g_watch_label.rfind("CREATE A MOVE-SET", 0) != 0) return;
+  if (!all && !g_watch_cam) return;
   g_watch_armed = true, g_watch_noted = false, g_watch_since = Clock::now();
 }
 

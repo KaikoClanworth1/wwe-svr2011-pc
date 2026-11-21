@@ -2,6 +2,7 @@
 // where a weak PC's time goes, in every player's report.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace svr2011 {
@@ -22,7 +23,9 @@ void StartThreadCpuLog();
 // (last call, ctr, r3, the stack's return addresses) is logged once - where the load waits. CREATE A
 // MOVE-SET only (SVR2011_TEST_LOAD_WATCH=all: every mode, =stall: the loads' ends ignored - the note's proof;
 // SVR2011_TEST_LOAD_WATCH_LOG: a load in time logged too).
-void LoadWatchMenuSelect(const char* label);  // (menu_hooks: a menu row chosen - also ends a watch)
+// (CREATE A MOVE-SET is told by its menu place, group 4 row 5, not its label: a Spanish game's "CREAR GRUPO DE
+// MOVIMIENTOS" never armed the watch - report 757f79)
+void LoadWatchMenuSelect(const char* label, uint32_t group, uint32_t row);  // (menu_hooks: a menu row chosen - also ends a watch)
 void LoadWatchStart();                         // (replays: "match end: step 0")
 void LoadWatchDone(const char* what);          // (match_types: the menu table read / a match placed)
 
