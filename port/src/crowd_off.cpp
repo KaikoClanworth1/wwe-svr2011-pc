@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -20,7 +22,8 @@
 #include "modmaker/svrfmt/pac.h"
 
 REXCVAR_DEFINE_STRING(arena_crowd, "auto", "GPU",
-                      "The arena crowd: on, medium (about half the people), off (no people in the seats: weak phones), "
+                      "The arena crowd: on, medium (about half the people), quarter (about a quarter), off (no people in the "
+                      "seats: weak phones), "
                       "auto (off in Mali mode)");
 
 namespace svr2011::crowd {
@@ -180,7 +183,7 @@ int Level() {
   static const int level = [] {
     const std::string v = REXCVAR_GET(arena_crowd);
     if (v == "off") return 0;
-    if (v == "medium") return 1;
+    if (v == "medium" || v == "quarter") return 1;
     if (v == "on") return 2;
     const char* why = "";
     const bool mali = MaliAtStart(&why);
@@ -188,6 +191,11 @@ int Level() {
     return mali ? 0 : 2;
   }();
   return level;
+}
+
+bool Quarter() {
+  static const bool quarter = REXCVAR_GET(arena_crowd) == "quarter";
+  return quarter;
 }
 
 bool UsesCopies() { return Level() != 2; }
@@ -223,10 +231,50 @@ fs::path Serve(const fs::path& source, const fs::path& cache_dir, std::function<
 // constants, his vertices and his draw (sub_826DE248). With CROWD OFF the people are meshes without triangles and
 // every one of them was still made and run - up to 2,400 empty draws a frame in a wide shot, a weak phone's CPU at
 // 12-16 fps there (report 98aeb0). OFF: no section is made. (The rest of sub_82180BE0 - its states, the second
-// section pass, the constant it resets - runs as always.) Test aid SVR2011_TEST_CROWD_DRAWS=1: made as before.
+// section pass, the constant it resets - runs as always.)
+// MEDIUM (and QUARTER): a section is one person model in three levels of detail - the stage (guest 0x82DE9CE0) + section
+// x 28 + level x 560: +780 points at the model's index count (its draw: a strip of count - 2). MEDIUM's copies empty
+// half the people (every other model); a section whose three models all have no indices draws nothing and isn't
+// made - one with any indices always is, so the picture stays MEDIUM's. QUARTER: only sections 0, 4, 8, 12 and 16 (about a
+// quarter of the people). Test aid SVR2011_TEST_CROWD_DRAWS=1: every section made as before. SVR2011_NATIVE_CENSUS:
+// each section's index counts and what it got, logged when they change.
+namespace {
+uint32_t G32(const uint8_t* base, uint32_t a) {
+  uint32_t v;
+  std::memcpy(&v, base + a, 4);
+  return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
+}
+}  // namespace
 REX_EXTERN(__imp__sub_821809F8);
 REX_HOOK_RAW(sub_821809F8) {
   static const bool old = std::getenv("SVR2011_TEST_CROWD_DRAWS") != nullptr;
-  if (!old && svr2011::crowd::Level() == 0) return;
+  static const bool census = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
+  const int level = svr2011::crowd::Level();
+  if (!old && level == 0) return;
+  const uint32_t section = ctx.r4.u32;
+  if (level == 1 && section < 20) {
+    const uint32_t stage = G32(base, 0x82DE9CE0u);
+    uint32_t counts[3] = {};
+    bool empty = stage >= 0x10000;
+    for (uint32_t lod = 0; lod < 3 && stage >= 0x10000; ++lod) {
+      const uint32_t at = G32(base, stage + section * 28 + lod * 560 + 780);
+      counts[lod] = at >= 0x10000 ? G32(base, at) : 0;
+      if (counts[lod]) empty = false;
+    }
+    const bool quarter_cut = svr2011::crowd::Quarter() && section % 4 != 0;
+    const bool skip = !old && (empty || quarter_cut);
+    if (census) {
+      static uint32_t logged[20][4] = {};
+      const uint32_t was = skip ? 1 : 2;
+      if (logged[section][0] != counts[0] || logged[section][1] != counts[1] || logged[section][2] != counts[2] ||
+          logged[section][3] != was) {
+        logged[section][0] = counts[0], logged[section][1] = counts[1], logged[section][2] = counts[2];
+        logged[section][3] = was;
+        REXLOG_INFO("[svr2011] crowd: section {} - indices {} / {} / {} - {}", section, counts[0], counts[1], counts[2],
+                    skip ? (empty ? "empty, not made" : "quarter, not made") : (empty ? "empty, made (test aid)" : "made"));
+      }
+    }
+    if (skip) return;
+  }
   __imp__sub_821809F8(ctx, base);
 }
