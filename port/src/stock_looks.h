@@ -12,7 +12,7 @@
 
 namespace svr2011::stock_looks {
 
-constexpr int kFormat = 2;  // (part of each built look's stamp: a change of the builder rebuilds them; 2: per-part colours)
+constexpr int kFormat = 3;  // (part of each built look's stamp: a change of the builder rebuilds them; 2: per-part colours; 3: clothes refused)
 
 using Colour = std::array<uint8_t, 3>;
 
