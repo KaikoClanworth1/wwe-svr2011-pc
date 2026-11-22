@@ -11,7 +11,8 @@
  * off. Each Show list: the fixed items, "New custom show...", then the installed show mods.
  *
  * Arena: "Base show's arena" (no number written), then the stock arenas by name (numbers 0-19, the Mod Maker's
- * g_arenas names); a number outside them (an arena mod's) shows as "Arena <n>". Later: installed arena mods. */
+ * g_arenas names). The game takes only those numbers; another number read from a plan or a manifest shows as
+ * "Arena <n> (not used - base show's arena)" and is saved without it. Later: arena mods through arena_mod=<folder>. */
 #include "week_tab.h"
 
 #include <stdio.h>
@@ -69,9 +70,9 @@ static void arena_set(int d, int n)
     HWND c = row(d, R_ARENA);
     if ((int)SendMessageW(c, CB_GETCOUNT, 0, 0) > A_EXTRA)
         SendMessageW(c, CB_DELETESTRING, A_EXTRA, 0);
-    if (n >= N_ARENAS) {
-        WCHAR t[32];
-        swprintf_s(t, 32, L"Arena %d", n);
+    if (n >= N_ARENAS) {   /* (the game takes stock arena numbers only: an arena mod has none) */
+        WCHAR t[64];
+        swprintf_s(t, 64, L"Arena %d (not used - base show's arena)", n);
         SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
         s_arena_extra[d] = n;
     }
@@ -80,8 +81,9 @@ static void arena_set(int d, int n)
 static int arena_get(int d)
 {
     const int a = (int)SendMessageW(row(d, R_ARENA), CB_GETCURSEL, 0, 0);
-    return a <= 0 ? -1 : a <= N_ARENAS ? a - 1 : s_arena_extra[d];
+    return a > 0 && a <= N_ARENAS ? a - 1 : -1;   /* (an "Arena <n>" outside the stock ones: saved without it) */
 }
+static int arena_unused(int d) { return (int)SendMessageW(row(d, R_ARENA), CB_GETCURSEL, 0, 0) == A_EXTRA; }
 
 /* A row's Name / Based on / Arena: typed for a new custom show, the manifest's (greyed) for a show mod. */
 static void row_enable(int d)
@@ -265,6 +267,7 @@ static int check(WCHAR *msg, size_t n)
 static void show_state(void)
 {
     WCHAR msg[400];
+    int d;
     if (!s_file[0]) {
         status(L"Choose the game folder on the Play tab first.");
         return;
@@ -273,6 +276,13 @@ static void show_state(void)
         status(msg);
         return;
     }
+    for (d = 0; d < 7; d++)
+        if (sel_of(d) == S_CUSTOM && arena_unused(d)) {
+            swprintf_s(msg, 400, L"%s: arena %d is not a stock arena - the game uses the base show's arena there, and "
+                                 L"Save week writes the day without it.", k_days[d], s_arena_extra[d]);
+            status(msg);
+            return;
+        }
     status(s_mode_on ? (s_dirty ? L"Not saved yet." : L"")
                      : L"Extra Universe Mode is off (Settings -> Universe): the game keeps the stock week until it "
                        L"is ticked.");
