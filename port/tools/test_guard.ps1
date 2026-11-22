@@ -17,7 +17,7 @@ $env:SVR2011_WINDOW_HIDDEN = "1"
 
 # Test games run on CPU cores 8-15 only (user, 12 Nov 2026): the player's own games (Valorant...) keep 0-7. The game
 # reads SVR2011_AFFINITY at start (svr2011_app.cpp); every script that dot-sources this file passes it on. Builds use
-# 12-15 (start /low /affinity F000). Set SVR2011_AFFINITY yourself first to use another mask.
+# 12-15 (start /affinity F000, normal priority). Set SVR2011_AFFINITY yourself first to use another mask.
 if (-not $env:SVR2011_AFFINITY) { $env:SVR2011_AFFINITY = "FF00" }
 
 # Where a test window is parked: the second screen if there is one (x 1920 +),
@@ -191,19 +191,18 @@ function Get-SvrBusyReason {
     return ""
 }
 
-# Below-normal priority for a test game while the PC is busy (call right after Start-Process).
+# Test cores for a test game (call right after Start-Process). Priority stays normal (user, 22 Nov 2026).
 function Set-SvrTestPriority($proc) {
     # (and the test cores, also for a game built before it read SVR2011_AFFINITY itself)
     if ($proc -and $env:SVR2011_AFFINITY) {
         try { (Get-Process -Id $proc.Id -ErrorAction Stop).ProcessorAffinity = [IntPtr][Convert]::ToInt64($env:SVR2011_AFFINITY, 16) } catch { }
     }
-    if (-not $proc -or -not (Get-SvrBusyReason)) { return }
-    try { (Get-Process -Id $proc.Id -ErrorAction Stop).PriorityClass = "BelowNormal" } catch { }
+    # (22 Nov 2026, user: test games run at NORMAL priority - no below-normal drop any more)
 }
 
 # Before every game start: waits until $Games more test games fit under the limit
 # (2 when busy, 4 otherwise); throws after SVR2011_SLOT_WAIT seconds (default 600).
-# While busy, test games already running drop to below-normal priority too.
+# Test games already running are moved to the test cores too.
 function Wait-SvrTestSlot([int]$Games = 1) {
     $wait = if ($env:SVR2011_SLOT_WAIT) { [int]$env:SVR2011_SLOT_WAIT } else { 600 }
     $until = (Get-Date).AddSeconds($wait)
@@ -218,7 +217,6 @@ function Wait-SvrTestSlot([int]$Games = 1) {
         }
         if ($busy) {
             foreach ($t in $tests) {
-                try { $g = Get-Process -Id $t.ProcessId -ErrorAction Stop; if ($g.PriorityClass -ne "BelowNormal" -and $g.PriorityClass -ne "Idle") { $g.PriorityClass = "BelowNormal" } } catch { }
             }
         }
         if ($tests.Count + $Games -le $limit) { return }
