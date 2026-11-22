@@ -295,8 +295,9 @@ Universe code) and the month (`sub_825AC498`, 21 call sites) and switches on the
 Show type 3 exists in every switch but has no card table, no script set and no weekday. Tuesday, Wednesday and
 Saturday never have a show. These are the free places a custom show could use.
 
-Not found yet: where a show's arena, announcers and ring look are chosen. This is the first thing to log in a
-running game (the arena of each show type's matches, and of each month's pay-per-view).
+Arena by show [seen, section 10.2]: RAW 1, Superstars 17, SmackDown 0, the month-3 pay-per-view 12. The
+function that picks it is not found yet. Show type 3 is not usable as it is: forced on a day, the booking
+poll crashes (section 10.4).
 
 ## 5. Titles and rankings
 
@@ -389,7 +390,7 @@ opens the mods list on the select grid.
 
 1. The added-matches blocks: who writes them, and whether the hub plays one (the "more matches" request).
 2. The booking scripts: the people selector codes in `MTDT`, `WCID`, `BLTS`, the `UNVS` scenes, and the job that turns a script into cards (`sub_825B3738`, `sub_825C6BD8`, `sub_825C7848`).
-2a. Where a show's arena, announcers and ring look come from.
+2a. The function that picks a show's arena (values in section 10.2), each month's pay-per-view arena, announcers and ring look.
 3. Pair bytes: the rule rows (amount, cap) the relationship pass uses, and the levels where two people count as allies or enemies.
 4. Cutscene and run-in triggers, the match restart event, and the event list kinds.
 5. Card bytes +7-+14 and person slot bytes +3-+11.
@@ -405,3 +406,76 @@ opens the mods list on the select grid.
 or callees, `udump.py` prints the Universe block of a SaveData.dat, `wuni.py` unpacks `wuniData.pac` into `wuni\`, and `summ.py` writes `table.txt`, one line per Universe function (size, callers, save regions
 touched, globals, callees). Data tables were read from a dump of the loaded image
 (`SVR2011_DUMP_IMAGE=<file>`).
+
+## 10. Seen in a running game (21-22 November 2026)
+
+All in hidden test games with this branch's build, a private user data folder and the logging aid
+(`SVR2011_TEST_UNIVERSE_LOG`). The filtered log of the month run is `month_ulog.txt` in the kit.
+
+### 10.1 A new Universe and a month of shows
+
+- The default block is in memory before any save loads: day 84, variants RAW 0 / SmackDown 1 / Superstars 0,
+  176 pair bytes set, all cards empty. The save loads only after the title screen.
+- Entering the hub starts the booking job; about 10 s later today's cards are in the save (state 1). The same
+  happens after each advance. Cards of later weeks stay empty until their day.
+- Days seen: 84 RAW, 87 Superstars, 88 SmackDown, ... 109 SmackDown, 111 pay-per-view, 112 RAW (month 4, week 0),
+  115, 116. Matches: RAW 4, Superstars 3, SmackDown 4, pay-per-view 6.
+- A simulated match sets the card's state to 2 and each person's slot byte +5 to the finishing place
+  (1 = winner).
+- Points: winners gain and losers lose a few points in the classes they have (about +6 and -9 to -16 in a
+  singles match). Pair bytes: opponents about -21, tag partners about +19 (108 -> 127), a few bystanders +-5.
+- Each advance: the event list is cleared (it holds only the current show's news), about 90 pair bytes step
+  towards 0 (enemies by about 8, allies by 2-6), and 20 (Thursday) to 50-58 (Monday, pay-per-view) superstars
+  lose a few points.
+- Event kinds seen: 0 (cleared), 1, 11, 14, 16, 19, 20. Kind 20 came with a tag win (the two partners), kinds 16
+  and 19 with singles results. Meanings still open.
+- The save file is not written on an advance. The file stayed at day 84 until something else saved.
+
+### 10.2 Arena and announcers
+
+| Show | Arena (live record +64) |
+|---|---|
+| RAW | 1 |
+| Superstars | 17 |
+| SmackDown | 0 |
+| Pay-per-view, month 3 | 12 |
+
+Michael Cole and Jerry Lawler were the announcers in all four. The first RAW match (a one on one) loaded a third
+wrestler on team 0: a run-in.
+
+### 10.3 Contenders and the pay-per-view
+
+- The 8 contender rows fill during the month, one by one, after "#1 contender's" matches. Rows by title:
+  0 -> title 0, 1 -> title 1, 2 -> title 4, 3 -> title 5, 4 -> title 7, 5 -> title 11, 6 and 7 -> the two
+  contenders for title 12 (tag).
+- The pay-per-view card was 6 title matches (flags 01): titles 5 (three people), 12, 4, 11, 1, 0 - each
+  champion against the row's contender. Row 4 (title 7) had a contender but no match.
+- A simulated title match changed the holder at once (title 4: 275 -> 276).
+- The rows are cleared (0x200) on the first day after the pay-per-view.
+- When the pay-per-view day starts, the three weekly variants change (0/1/0 -> 2/3/1): next month's scripts.
+
+### 10.4 A show on a free day (test aid `SVR2011_TEST_UNIVERSE_DOW`)
+
+- Tuesday answered as type 1 (RAW): after Monday's RAW the game stops on day 85, builds RAW cards, simulates
+  and advances to Thursday. It builds them in the same week's slots: Monday's finished cards are overwritten.
+- Tuesday answered as type 4 (Superstars): the same; Thursday's Superstars is then built again over them.
+- Tuesday answered as type 3: crash in the booking poll `sub_825B3738` (lr 825B37DC, a null card table).
+- So `sub_825B7788` alone decides where the calendar stops, cards are rebuilt on arrival whatever their state,
+  and a custom show needs its own card slots and its own branch in the booking poll.
+
+### 10.5 Test recipe
+
+Kit `E:\SvR2011 Work\universe`: `run.ps1` (one hidden run in a shared test folder; restores the base save
+first), `mkroute.py` (a route for N shows), `img2save.py` (a save folder from a save image dump), `sheet.py`
+(a contact sheet of shots).
+
+Hub route: SELECT MATCH is highlighted on arrival, A enters the list, X simulates the cursor's match, DOWN
+moves on; after the last, X asks to go to the next event (NO first): LEFT with a short press, then A. After
+an advance the cursor is already in the list - no A, or it opens the match. A played match: A through the
+select screens (`pressuntil A match: rule`); `SVR2011_TEST_LOSE=1,8` ends it.
+
+Save image to file: file[0x1C + i] = image[i] below 0x3C154, file[0x18 + i] = image[i] from 0x3C158. Saves built
+this way loaded on days 87, 88 and 111.
+
+The hidden window gives no window shots; hub shots came from a debug-suite build (`--dbg_from=start
+--dbg_shot=every:3:60`).
