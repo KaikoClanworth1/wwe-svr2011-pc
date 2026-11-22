@@ -299,7 +299,7 @@ leaves the game's own behaviour.
 
 ### Before and after, CPU against CPU (JOHN CENA v RANDY ORTON, per CPU; 21-22 Nov)
 
-One build (cpu-ai with main b4a72484), each match to its end or the test's 9 minutes; 35 matches, none with a
+One build (cpu-ai with main b4a72484), each match to its end or the test's 9 minutes; 40 matches, none with a
 fault. "Special moves" = the finisher / signature button's actions (64-66; the set-up machines press the same one
 for either, so the two are not told apart - the game's separate signature machines never ran in any match).
 
@@ -321,13 +321,15 @@ The first defaults (AUTO before the early-match rules; kick-outs EASY 0, NORMAL 
 | HARD | 6.2 | 27.1 | 6.3 | 2.2 | 2.2 | 6 / 8 |
 | LEGEND | 7.3 | 27.7 | 5.9 | 1.8 | 1.4 | 3 / 6 |
 
-The defaults as they are now (kick-outs EASY 2, NORMAL 4; the early-match rules), EASY and NORMAL 2 matches, HARD 1:
+The defaults as they are now (kick-outs EASY 2, NORMAL 4; the early-match rules), EASY and NORMAL 2 matches, HARD
+and LEGEND 3:
 
 | | min / match | decisions / min | attacks / min | special moves / 10 min | pins / 10 min | kick-outs / pins |
 |---|---|---|---|---|---|---|
 | EASY | 5.3 | 22.9 | 5.5 | 1.4 | 1.9 | 2 / 4 |
 | NORMAL | 4.2 | 25.8 | 5.9 | 1.8 | 1.8 | 1 / 3 |
-| HARD | 2.8 | 32.4 | 2.9 | 0.0 | 1.8 | 0 / 1 |
+| HARD | 6.1 | 29.3 | 6.8 | 1.1 | 1.4 | 3 / 5 |
+| LEGEND | 6.4 | 28.0 | 7.0 | 1.3 | 2.3 | 7 / 9 |
 
 New against old in one match (the first defaults, one wrestler with the levers, the other stock): NORMAL - the new
 CPU won both (once as each wrestler); HARD - one match unfinished at 9 minutes, one lost by the new CPU.
@@ -336,10 +338,13 @@ CPU won both (once as each wrestler); HARD - one match unfinished at 9 minutes, 
 9 minutes. What holds across the rows: special moves come at every difficulty (stock EASY / NORMAL: almost never -
 their set-up machines' go-chance is 0); HARD and LEGEND matches last about twice as long with more kick-outs. What
 does not show: more decisions or attacks a minute - the AGGRESSION and MOVE VARIETY levers change which machine
-steps pass, but the count of actions a minute stayed where it was. LEGEND's special moves did not rise (2.8 -> 1.8).
-The last HARD row is one match. Not measured at all: a human against the new CPU, weapons, ring-out and the
+steps pass, but the count of actions a minute stayed where it was. LEGEND's special moves fell (2.8 -> 1.3: the early grace and longer matches spread them, and stock LEGEND's 50 %
+set-up chance was there already). NORMAL matches are still a little shorter than stock (5.4 -> 4.2 min). Not measured at all: a human against the new CPU, weapons, ring-out and the
 READS lever's effect on a player (it fired in every match - a repeated kind's reversal charge x 1.1 up to the x 3 cap).
 
-**Open.** HARD and LEGEND on the final build want more matches. The game's signature machines (`S01Front`...) never
-start - worth a look at their strategy conditions. Match replays do not carry the eight levers' values yet (they
-are in the match box and match.json).
+**Open.** The game's signature machines (`S01Front`...) never
+start - worth a look at their strategy conditions. 
+**Replays** (22 Nov). match.json's `cpu_ai` has `in_use` - the eight values the CPUs play with (AUTO resolved by
+the difficulty, online the host's) - and the difficulty, read every world update so a recording cut short has them
+right from the bell; `tools/replay_match.ps1` starts the replay's game with them and the CPU tab's five values.
+Replays stay approximate (format 1): the same levers, not every decision the same.

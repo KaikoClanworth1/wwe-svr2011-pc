@@ -139,6 +139,15 @@ void WF(uint8_t* base, uint32_t a, float f) {
 }
 bool Ptr(uint32_t p) { return p >= 0x40000000u && p < 0xF0000000u && !(p & 3); }
 
+// The difficulty as the game's AI uses it: its DIFFICULTY in a single-player match (the mode block sub_82573F18
+// returns - *0x82E3DDFC + 8696 - has 0 at +4), else NORMAL.
+int MatchLevel(const uint8_t* base) {
+  const uint32_t root = R32(base, 0x82E3DDFC);
+  if (!Ptr(root)) return 1;
+  const int level = R32(base, root + 8696 + 4) == 0 ? int(int8_t(base[kGame + kDifficulty])) : 1;
+  return level >= 0 && level <= 3 ? level : 1;
+}
+
 // The AI being thought for on this thread (sub_827F0F70's object: its +0 the AI, whose +0 is the character).
 thread_local int t_person = -1;
 thread_local int t_kick = 0;  // (inside the kick-out roll: the lever)
@@ -357,6 +366,8 @@ std::unordered_map<uint32_t, Memory> g_memory;  // by the roll object
 
 void InstallSmartCpu() { Load(); }
 
+void SmartNoteLevel(const uint8_t* base) { g_level = MatchLevel(base); }
+
 SmartTuning LocalSmartTuning() {
   Load();
   return Unpack(g_local.load());
@@ -471,13 +482,7 @@ REX_HOOK_RAW(sub_828526E0) {
     __imp__sub_828526E0(ctx, base);
     return;
   }
-  {  // (the difficulty as the game uses it: its DIFFICULTY in a single-player match, else NORMAL)
-    PPCContext c = ctx;
-    sub_82573F18(c, base);
-    const uint32_t mode = c.r3.u32;
-    const int level = Ptr(mode) && R32(base, mode + 4) == 0 ? int(int8_t(base[kGame + kDifficulty])) : 1;
-    g_level = level >= 0 && level <= 3 ? level : 1;
-  }
+  g_level = MatchLevel(base);
   const SmartTuning t = For(t_person);
   if (t == kSmartStock) {
     __imp__sub_828526E0(ctx, base);

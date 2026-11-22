@@ -119,7 +119,8 @@ try {
         Set-SvrTestPriority $p
         try {
             # (the route to the match, the match until the recording's frames are played - and room for slow loads)
-            $limit = [DateTime]::Now.AddSeconds(240 + [int]($m.frames / 30))
+            # (a recording cut short - a crash, a stopped game - has "frames": 0 in its match.json: room for a long match then)
+            $limit = [DateTime]::Now.AddSeconds(240 + [int]($(if ($m.frames) { $m.frames } else { 36000 }) / 30))
             $line = $null; $checked = $false
             while (-not $p.HasExited -and [DateTime]::Now -lt $limit) {
                 Start-Sleep 2

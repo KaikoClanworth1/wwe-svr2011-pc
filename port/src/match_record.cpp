@@ -771,6 +771,7 @@ void MatchRecordUpdate(PPCContext& ctx, uint8_t* base) {
   t_logic = true;
   g_base = base;
   ++g_updates;
+  svr2011::SmartNoteLevel(base);
   const uint32_t clock = Rd32(base + kMatchFrames);
   // Replay research: SVR2011_TEST_PRE_BELL_SLOW_MS=<ms> - each frame from a match's load to its bell this much
   // longer (does the people's loading pace decide the pre-bell intro?)

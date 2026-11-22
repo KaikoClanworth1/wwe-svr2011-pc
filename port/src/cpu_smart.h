@@ -44,6 +44,9 @@ SmartTuning EffectiveSmartTuning(int level);
 // For the logs (the match box, match.json): this game's levers as set (-1 AUTO) and the difficulty in use.
 std::string SmartTuningLine();
 std::string SmartTuningJson();
+// The match's difficulty as the game's AI uses it, read now (match_record.cpp, each world update: match.json's
+// "difficulty" and "in_use" are right from the bell on, before any CPU has thought).
+void SmartNoteLevel(const uint8_t* base);
 
 // cpu_difficulty.cpp's hooks: the reversal charge of kind 0-5 (standing strike, standing grapple, ground strike,
 // ground grapple, finisher, foreign object) asked for the CPU's roll object `self` - the charge to use.
