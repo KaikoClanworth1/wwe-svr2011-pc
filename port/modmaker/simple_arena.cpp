@@ -37,9 +37,9 @@ const simple::Step kSteps[kSaCount] = {
 };
 
 // The games with arenas the converters take (arena_port.py `games`: SvR 2007 - 2010 and Legends of WrestleMania ready,
-// WWE '12 - 2K17 native; the PS2 discs through tools/ps2_arena.py - JBI not yet, its arenas aren't assembled).
+// WWE '12 - 2K17 native; the PS2 discs, JBI to PS2 2011, through tools/ps2_arena.py).
 const char* const kArenaGames[] = {"svr2007", "svr2008", "svr2009", "svr2010", "low", "wwe12", "wwe13", "wwe2k14", "wwe2k15", "wwe2k16", "wwe2k17",
-                                   "ps2_sym", "ps2_hctp", "ps2_svr04", "ps2_svr06", "ps2_svr07", "ps2_svr08", "ps2_svr09", "ps2_svr10", "ps2_svr11"};
+                                   "ps2_jbi", "ps2_sym", "ps2_hctp", "ps2_svr04", "ps2_svr06", "ps2_svr07", "ps2_svr08", "ps2_svr09", "ps2_svr10", "ps2_svr11"};
 bool NativeGame(const std::string& key) { return key.rfind("wwe", 0) == 0; }
 
 int g_start_mode = -1;      // 0 an arena in the game, 1 from my other games, 2 an empty hall
