@@ -520,6 +520,8 @@ def is_arena(ents):
 
 
 def list_items(disc, game):
+    if game == 'ps2_jbi' and os.environ.get('PS2_ARENA_JBI') != '1':
+        return []   # (not offered until one of its arenas is seen in a 2011 match; PS2_ARENA_JBI=1 lists them)
     p, st = stages(disc)
     names = NAMES.get(game, {})
     items = []
