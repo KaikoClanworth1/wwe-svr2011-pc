@@ -15,7 +15,10 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 namespace rex::memory {
 class Memory;
@@ -30,6 +33,15 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id);
 
 // The option extra_universe (on or off, whatever the plan).
 bool ExtraUniverseOption();
+
+// The in-game editor (universe_edit.cpp). A day's choice is the word its plan line would hold: none, raw, smackdown,
+// superstars, or a custom show (a show mod's folder; or "<name>,<base>[,<arena>]").
+//   PlanTokens: the seven days' choices now. Choices: every choice there is. ChoiceName: its name for the screen.
+//   SetPlan: writes the plan file and takes it at once - except today's show, which stays until the next advance.
+std::array<std::string, 7> ExtraUniversePlanTokens();
+std::vector<std::string> ExtraUniverseChoices();
+std::string ExtraUniverseChoiceName(const std::string& token);
+void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens);
 
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);

@@ -54,6 +54,7 @@ constexpr uint32_t kBlockSize = 0x5CA0;     // (the Universe block)
 struct Entry {
   int type = -1;      // -1: the game's own show for the day; 0 none; 1 RAW, 2 SmackDown, 4 Superstars
   std::string show;   // a custom show's name (type = its base show's)
+  std::string token;  // as the plan's line says it: raw, none, a show mod's folder, "<name>,<base>[,<arena>]"
   int arena = -1;     // a custom show's arena (-1: its base show's)
   std::string arena_mod;  // an arena mod's folder (Mods/Arenas): its matches play there, on the arena's tile
   uint32_t text = 0;  // the name as a game string (guest memory)
@@ -80,6 +81,8 @@ rex::memory::Memory* g_memory = nullptr;
 fs::path g_plan_file, g_side_file, g_side_backup;
 std::array<Entry, 7> g_plan;
 bool g_plan_ok = false;
+uint32_t g_plan_generation = 0;   // (goes up with every plan read: what was made for the old one is stale)
+bool g_plan_reload_at_advance = false;  // (the editor changed today's entry: taken at the next advance)
 std::vector<Show> g_shows;
 Stash g_stash;
 // (around a save)
@@ -285,6 +288,7 @@ void ReadPlan() {
   ReadShowMods();
   g_plan = {};
   g_plan_ok = false;
+  ++g_plan_generation;
   std::ifstream in(g_plan_file);
   if (!in) {
     REXLOG_INFO("[svr2011] extra universe: on, no plan ({}) - the stock week", g_plan_file.string());
@@ -326,6 +330,7 @@ void ReadPlan() {
       if (parts.size() > 2 && !parts[2].empty()) e.arena = std::atoi(parts[2].c_str());
       bad |= e.type <= 0 || e.show.empty() || parts.size() > 3;
     }
+    e.token = what;
     g_plan[d] = e;
   }
   // each stock show at most once a week: a second one would be booked over the first (UNIVERSE.md 10.4)
@@ -572,6 +577,76 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
   WriteSide(day, file_day, e->show, BlockHash(p));
 }
 
+// ---- the in-game editor (universe_edit.cpp)
+namespace {
+const char* StockToken(uint32_t day) {
+  const int t = StockType(day % 7);  // (a plain weekday: never the pay-per-view's Sunday)
+  return t == 1 ? "raw" : t == 2 ? "smackdown" : t == 4 ? "superstars" : "none";
+}
+}  // namespace
+
+std::array<std::string, 7> ExtraUniversePlanTokens() {
+  std::lock_guard lock(g_mutex);
+  std::array<std::string, 7> out;
+  for (uint32_t d = 0; d < 7; ++d) out[d] = g_plan_ok && g_plan[d].type >= 0 ? g_plan[d].token : StockToken(d);
+  for (uint32_t d = 0; d < 7; ++d)  // (a stock show's line in any case: the plain word)
+    if (g_plan_ok && g_plan[d].type >= 0 && g_plan[d].show.empty()) out[d] = g_plan[d].type == 1 ? "raw" : g_plan[d].type == 2 ? "smackdown" : g_plan[d].type == 4 ? "superstars" : "none";
+  return out;
+}
+
+std::vector<std::string> ExtraUniverseChoices() {
+  std::lock_guard lock(g_mutex);
+  std::vector<std::string> out = {"none", "raw", "smackdown", "superstars"};
+  for (const ShowMod& m : g_show_mods) out.push_back(m.folder);
+  for (const Entry& e : g_plan)  // (a show written into the plan by hand, without a mod)
+    if (g_plan_ok && !e.show.empty() && !FindShowMod(e.token) && std::find(out.begin(), out.end(), e.token) == out.end()) out.push_back(e.token);
+  return out;
+}
+
+std::string ExtraUniverseChoiceName(const std::string& token) {
+  std::lock_guard lock(g_mutex);
+  if (token == "none") return "NO SHOW";
+  if (token == "raw") return "RAW";
+  if (token == "smackdown") return "SMACKDOWN";
+  if (token == "superstars") return "SUPERSTARS";
+  std::string name = token.substr(0, token.find(','));
+  if (const ShowMod* m = FindShowMod(token)) name = m->name;
+  for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+  return name;
+}
+
+void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens) {
+  std::lock_guard lock(g_mutex);
+  static const char* kDays[7] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+  std::string text = "# Extra Universe Mode - the week plan (EDIT UNIVERSE -> EDIT SCHEDULE in the game, or the launcher).\n"
+                     "# A day left out keeps its stock show.\n";
+  for (uint32_t d = 0; d < 7; ++d)
+    if (tokens[d] != StockToken(d)) text += std::string(kDays[d]) + "=" + tokens[d] + "\n";
+  std::error_code ec;
+  fs::create_directories(g_plan_file.parent_path(), ec);
+  {
+    std::ofstream out(g_plan_file, std::ios::binary | std::ios::trunc);
+    out << text;
+  }
+  // today's show stays as it is until the calendar leaves it: its entry is taken at the next advance
+  uint8_t* p = Block(base);
+  const uint32_t today = p ? Rd32(p + kDay) : 0;
+  const bool had = g_plan_ok;
+  const Entry keep = g_plan[today % 7];
+  const int type_now = had ? PlanType(today) : StockType(today);
+  ReadPlan();
+  if (p && g_plan_ok && StockType(today) != 5) {
+    Entry& e = g_plan[today % 7];
+    const bool same = had ? e.type == keep.type && e.show == keep.show : (e.type < 0 ? StockType(today) : e.type) == type_now && e.show.empty();
+    if (!same) {
+      if (had) e = keep;
+      else e = Entry{}, e.type = type_now, e.token = StockToken(today);
+      g_plan_reload_at_advance = true;
+    }
+  }
+  REXLOG_INFO("[svr2011] extra universe: the plan written by the editor ({})", g_plan_file.string());
+}
+
 uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
   if (!t_in_name || id < 27100 || id > 27102 || !On()) return 0;
   std::lock_guard lock(g_mutex);
@@ -603,6 +678,25 @@ void ExtraUniverseTestTick(uint8_t* base) {
           std::fwrite(base + recs, 1, size_t(count) * 256, f);
         }
         std::fclose(f);
+        // (the other layouts hanging off the same root: the same kind of object - its first word is the hub layout's)
+        for (uint32_t o = 0; o < 1024; o += 4) {
+          const uint32_t other = Rd32(base + root + o);
+          // (only addresses in the heap the hub layout itself is in, word-aligned: anything else may not be memory)
+          if (other == layout || (other & 3) || (other >> 24) != (layout >> 24) || Rd32(base + other) != Rd32(base + layout)) continue;
+          const uint32_t og = Rd32(base + other + 12);
+          if ((og & 3) || (og >> 26) != (layout >> 26)) continue;
+          if (FILE* f2 = std::fopen(fmt::format("{}/layout_{}_at{}.bin", ldir, n, o).c_str(), "wb")) {
+            for (uint32_t g = 0; g < 160; ++g) {
+              const uint32_t count = Rd32(base + og + g * 12), recs = Rd32(base + og + g * 12 + 4);
+              if (!recs || !count || count > 512 || (recs & 3) || (recs >> 26) != (layout >> 26)) continue;
+              uint8_t head[8];
+              Wr32(head, g), Wr32(head + 4, count);
+              std::fwrite(head, 1, 8, f2);
+              std::fwrite(base + recs, 1, size_t(count) * 256, f2);
+            }
+            std::fclose(f2);
+          }
+        }
         REXLOG_INFO("[svr2011] extra universe: test - layout dump {} (layout {:08X}, +0 {:08X} +4 {:08X} +8 {:08X})", n, layout,
                     Rd32(base + layout), Rd32(base + layout + 4), Rd32(base + layout + 8));
         ++n;
@@ -710,6 +804,15 @@ REX_HOOK_RAW(sub_825AFAC8) {
   if (!p) return;
   g_last_day = Rd32(p + kDay);
   if (to && g_last_day == next) PutVariant(p, *to, next);
+  // (the editor's change to the day just left: the plan read again once this pass is over - it still works on the
+  // old plan's entries)
+  struct Reload {
+    ~Reload() {
+      if (!g_plan_reload_at_advance) return;
+      g_plan_reload_at_advance = false;
+      ReadPlan();
+    }
+  } reload;
   if (same) {
     g_stash.day = next;
     REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" -> day {} \"{}\"", day, from->show, next, to->show);
@@ -840,7 +943,8 @@ REX_HOOK_RAW(sub_824A12A0) {
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
   if (!p) return;
-  if (layout != g_sched_layout) g_sched_layout = layout, g_sched_objects = {};
+  static uint32_t plan_seen = 0;
+  if (layout != g_sched_layout || plan_seen != g_plan_generation) g_sched_layout = layout, g_sched_objects = {}, plan_seen = g_plan_generation;
   const uint32_t today = Rd32(p + kDay), shown = (rd(screen + 288) * 12 + rd(screen + 284)) * 28;
   const uint32_t tile = rd(groups + 57 * 12 + 4) + 13 * 256;  // (the pay-per-view's bright tile: the custom cells' model)
   const uint32_t model = rd(tile + 220), bank = rd(root + 228);

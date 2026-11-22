@@ -5,19 +5,26 @@
 // (SUPERSTARS, TEAMS). Group 1 has a sprite per arrangement; the one whose hidden flag (+196) is 0 is drawn. The
 // cursor runs down all the rows in turn and wraps from TEAMS to SELECT MATCH.
 //
-// A sprite is 256 bytes: +4 x, +8 y (in its arrangement), +20 width, +24 height, +196 hidden; a text sprite has its
+// A sprite is 256 bytes: +4 x, +8 y (in its group), +20 width, +24 height, +196 hidden; a text sprite has its
 // text at +216 (a C string) and its colour at +200 / +204 / +208 (dimmed while the cursor is in the right panel).
 // In MY WWE's arrangement (group 10): 0-3 the other items' bars, 4-6 the open item's frame (top, middle, bottom),
 // 7 / 8 the two rows' bars, 9 / 10 the selected row's bar, 11-15 the items' texts, 16 / 17 the rows' texts.
 //
-// EDIT UNIVERSE is built from copies of those sprites. The game sets which arrangement is drawn every frame, so
-// ours go into the one on screen: each frame the group table's entry for it (count, sprites) is pointed at a
-// longer copy of our own - the game's sprites, then ours - and pointed back at the start of the next frame's
-// pass, with whatever the game wrote into the copy meanwhile carried over. The group table and the sprites are
-// one block of the layout's, so no entry is ever freed by itself.
-//  - closed: its bar and text under the game's menu;
+// A group is drawn through its "set" record (the record a set sprite points at with +192): +76 its sprite count,
+// +112 its sprites. The game writes the groups' own sprites every frame (which arrangement shows, a list's texts),
+// so ours are never put into them: each frame a set record is pointed at a longer copy of our own - the game's
+// sprites, changed where we want, then ours - and pointed back at the start of the next frame's pass, with whatever
+// the game wrote into the copy meanwhile carried over. The sprites and the set records are blocks of the layout's;
+// none is freed by itself.
+//
+//  - the left menu, closed: EDIT UNIVERSE's bar and text under the game's menu;
 //  - open (DOWN from TEAMS): in the copy MY WWE's rows and frame are hidden and its bar drawn closed; under it the
-//    open EDIT UNIVERSE: frame, title, five rows.
+//    open EDIT UNIVERSE: frame, title, five rows;
+//  - the right panel: with the cursor on TEAMS the game shows its team list, drawn by another layout (root + 136,
+//    "team management"): group 2 is its frame with the teams' pictures (sprites 3-7), group 3 the title over the list
+//    (sprite 1 the belts, 2 the name), group 11 the list - 0 its heading, 1-4 the scroll bar, 6-16 the eleven rows'
+//    backgrounds, 17-27 the selected row's bar, 28-38 the rows' numbers, 39-49 their texts. While the cursor is in
+//    EDIT UNIVERSE the copies of those show our page: the game's texts and pictures hidden, ours added.
 #include "universe_edit.h"
 
 #include "extra_universe.h"
@@ -29,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -46,26 +54,18 @@ const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
 
 rex::memory::Memory* g_memory = nullptr;
-rex::input::InputSystem* g_input = nullptr;
-std::atomic<bool> g_active{false};      // the cursor is in EDIT UNIVERSE
-std::atomic<bool> g_at_teams{false};    // the game's cursor is on TEAMS, in the left menu: DOWN is ours
-std::atomic<bool> g_wait_release{false};
+std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
+bool g_wait_release = false;
 int g_row = 0;
+// a page open (the cursor in the right panel): 0 EDIT SCHEDULE; -1 none
+int g_page = -1;
+int g_page_row = 0;
+std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
+std::vector<std::string> g_choices;
+bool g_page_changed = false;
 uint32_t g_layout = 0;
-uint32_t g_title_text = 0;
-std::array<uint32_t, kRows> g_row_text{};
 uint16_t g_pad_was = 0;
-std::chrono::steady_clock::time_point g_repeat_at{};
-
-constexpr uint32_t kExtra = 16;   // (our sprites after the game's)
-constexpr uint32_t kMost = 24;    // (the game's sprites in an arrangement, at most: 20)
-struct Swapped {  // the on-screen arrangement's table entry pointed at our copy
-  bool on = false;
-  uint32_t entry = 0, at = 0, count = 0;  // (the table entry; the game's sprites and their number)
-  std::vector<uint8_t> shown;              // (our copy as we left it: what differs later, the game wrote)
-};
-Swapped g_swap;
-uint32_t g_copy = 0;  // (guest memory for the copy: (kMost + kExtra) sprites)
+std::chrono::steady_clock::time_point g_repeat_at{}, g_step_at{};
 
 uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 void Wr32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
@@ -81,18 +81,79 @@ float RdF(const uint8_t* p) {
   return f;
 }
 
+// ---- a group drawn from a longer copy of our own
+struct Copy {
+  uint32_t room = 0;    // (sprites the buffer holds)
+  uint32_t buffer = 0;  // (guest memory)
+  bool on = false;
+  uint32_t set = 0, at = 0, count = 0;  // (the set record; the game's sprites and their number)
+  uint32_t used = 0;                    // (sprites in the copy now)
+  std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
+};
+enum { kMenu, kFrame, kHead, kList, kCopies };
+Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 14}};
+
+// The game's sprites back in the set record; what the game wrote into our copy goes into its own.
+void Release(uint8_t* base, Copy& c) {
+  if (!c.on) return;
+  const uint8_t* ours = base + c.buffer;
+  for (uint32_t i = 0; i < c.count * kRec; ++i)
+    if (ours[i] != c.shown[i]) base[c.at + i] = ours[i];
+  Wr32(base + c.set + 76, c.count);
+  Wr32(base + c.set + 112, c.at);
+  c.on = false;
+}
+// The copy started: the game's sprites of the set (to be changed, and added to with Add). False: not as expected.
+bool Begin(uint8_t* base, Copy& c, uint32_t set, uint32_t expect_count) {
+  if (!c.buffer) c.buffer = g_memory->SystemHeapAlloc(c.room * kRec);
+  const uint32_t count = set ? Rd32(base + set + 76) : 0, at = set ? Rd32(base + set + 112) : 0;
+  if (!c.buffer || !at || !count || count >= c.room || (expect_count && count != expect_count)) return false;
+  c.set = set, c.at = at, c.count = count, c.used = count;
+  std::memcpy(base + c.buffer, base + at, size_t(count) * kRec);
+  return true;
+}
+// One more sprite in the copy: a copy of `from`, shown, at height y. -> its address
+uint32_t Add(uint8_t* base, Copy& c, uint32_t from, float y) {
+  const uint32_t to = c.buffer + (c.used < c.room ? c.used++ : c.room - 1) * kRec;
+  std::memcpy(base + to, base + from, kRec);
+  WrF(base + to + 8, y);
+  Wr32(base + to + 196, 0);
+  return to;
+}
+uint32_t AddText(uint8_t* base, Copy& c, uint32_t from, float y, uint32_t string, float light) {
+  const uint32_t to = Add(base, c, from, y);
+  Wr32(base + to + 216, string);
+  WrF(base + to + 200, light), WrF(base + to + 204, light), WrF(base + to + 208, light);
+  return to;
+}
+void End(uint8_t* base, Copy& c) {
+  c.shown.assign(base + c.buffer, base + c.buffer + size_t(c.count) * kRec);
+  Wr32(base + c.set + 76, c.used);
+  Wr32(base + c.set + 112, c.buffer);
+  c.on = true;
+}
+
+// ---- texts in guest memory
 uint32_t Text(const char* s) {
   const uint32_t at = g_memory->SystemHeapAlloc(uint32_t(std::strlen(s) + 1));
   if (at) std::strcpy(g_memory->TranslateVirtual<char*>(at), s);
   return at;
 }
+uint32_t g_title_text = 0;
+std::array<uint32_t, kRows> g_row_text{};
+constexpr uint32_t kPoolText = 96;
+std::array<uint32_t, 13> g_pool{};  // (the page's title, heading and eleven rows)
+uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
+  if (!g_pool[size_t(i)]) g_pool[size_t(i)] = g_memory->SystemHeapAlloc(kPoolText);
+  if (!g_pool[size_t(i)]) return 0;
+  std::strncpy(reinterpret_cast<char*>(base + g_pool[size_t(i)]), text.c_str(), kPoolText - 1);
+  base[g_pool[size_t(i)] + kPoolText - 1] = 0;
+  return g_pool[size_t(i)];
+}
 
 }  // namespace
 
-void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem* input) {
-  g_memory = memory;
-  g_input = input;
-}
+void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem*) { g_memory = memory; }
 
 bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tick, as the game reads it)
 
@@ -110,138 +171,205 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
   // (the hub's layout: group 1 has the six "universemenu" sprites)
   const bool hub = flags && n1 == 6 && std::memcmp(base + flags + 80, "universemenu01", 14) == 0;
   if (!hub || layout != g_layout) {  // (gone, or another one: nothing of ours is in it)
-    g_swap = {};
+    for (Copy& c : g_copies) c.on = false;
+    g_page = -1;
     g_layout = hub ? layout : 0;
     if (hub) REXLOG_INFO("[svr2011] universe edit: the hub's menu found (layout {:08X})", layout);
     if (!hub) {
-      g_active = false, g_at_teams = false;
+      g_active = false;
       return;
     }
   }
-  // ---- the game's arrangement back in its table entry; what the game wrote into our copy goes into its own
-  if (g_swap.on) {
-    const uint8_t* ours = base + g_copy;
-    for (uint32_t i = 0; i < g_swap.count * kRec; ++i)
-      if (ours[i] != g_swap.shown[i]) base[g_swap.at + i] = ours[i];
-    Wr32(base + g_swap.entry + 76, g_swap.count);
-    Wr32(base + g_swap.entry + 112, g_swap.at);
-    g_swap.on = false;
-  }
+  for (Copy& c : g_copies) Release(base, c);
 
   int open = -1;  // the game's open item: 0 MATCHES ... 4 MY WWE
   for (int i = 0; i < 5; ++i)
     if (rd(flags + uint32_t(i) * kRec + 196) == 0) open = open < 0 ? i : 5;
-  if (open < 0 || open > 4) {  // (none, or two: between screens)
-    g_at_teams = false;
-    return;
-  }
+  if (open < 0 || open > 4) return;  // (none, or two: between screens)
   uint32_t nw = 0;
   const uint32_t wwe = group(10, &nw);
   if (!wwe || nw < 18) return;
   // the cursor on TEAMS with the left menu in charge: its selected bar shown, the menu's texts at full colour
   const bool at_teams = open == 4 && rd(wwe + 10 * kRec + 196) == 0 && RdF(base + wwe + 11 * kRec + 200) > 0.9f;
-  g_at_teams = at_teams && !g_active;
-  if (static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_EDIT_LOG") != nullptr; log) {
+  if (g_active && open != 4) g_active = false, g_page = -1;  // (the game moved on by itself)
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_EDIT_LOG") != nullptr;
+  if (log) {
     static int was = -1;
-    const int now_state = open * 100 + (at_teams ? 10 : 0) + (g_active ? 1 : 0);
-    if (now_state != was) REXLOG_INFO("[svr2011] universe edit: test - open item {}, on TEAMS {}, ours {} (rows' bars {} {}, text colour {:.2f})", open, at_teams, g_active.load(), rd(wwe + 9 * kRec + 196), rd(wwe + 10 * kRec + 196), RdF(base + wwe + 11 * kRec + 200));
-    was = now_state;
+    const int state = open * 1000 + (at_teams ? 100 : 0) + (g_active ? 10 : 0) + (g_page + 1);
+    if (state != was) REXLOG_INFO("[svr2011] universe edit: test - open item {}, on TEAMS {}, ours {}, page {}", open, at_teams, g_active.load(), g_page);
+    was = state;
   }
-  if (g_active && open != 4) g_active = false;  // (the game moved on by itself)
 
-  // ---- the controller
-  // (the controller as the game just read it: XINPUT_STATE, big-endian - buttons at +4, the left stick's y at +10)
-  uint16_t pad = 0;
+  // ---- the controller, as the game just read it (XINPUT_STATE, big-endian: buttons at +4, the left stick at +8)
   if (pad_state) {
-    pad = uint16_t(pad_state[4] << 8 | pad_state[5]);
-    const int16_t ly = int16_t(pad_state[10] << 8 | pad_state[11]);
+    uint16_t pad = uint16_t(pad_state[4] << 8 | pad_state[5]);
+    const int16_t lx = int16_t(pad_state[8] << 8 | pad_state[9]), ly = int16_t(pad_state[10] << 8 | pad_state[11]);
     if (ly > 16000) pad |= X_INPUT_GAMEPAD_DPAD_UP;
     if (ly < -16000) pad |= X_INPUT_GAMEPAD_DPAD_DOWN;
-  }
-  const uint16_t pressed = uint16_t(pad & ~g_pad_was);
-  const bool take = pad_state && (g_active || g_wait_release || (at_teams && (pad & X_INPUT_GAMEPAD_DPAD_DOWN)));
-  const auto now = std::chrono::steady_clock::now();
-  uint16_t act = pressed;
-  if (pad & (X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN)) {
-    if (pressed) g_repeat_at = now + std::chrono::milliseconds(400);
-    else if (now >= g_repeat_at) act |= pad & (X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN), g_repeat_at = now + std::chrono::milliseconds(120);
-  }
-  g_pad_was = pad;
-  if (g_wait_release && pad == 0) g_wait_release = false;
-  if (take) std::memset(pad_state + 4, 0, 12);  // (the game sees an idle controller: buttons, triggers, sticks)
-  if (!g_active) {
-    if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
-      g_active = true;
-      g_row = 0;
-      REXLOG_INFO("[svr2011] universe edit: opened");
+    if (lx > 16000) pad |= X_INPUT_GAMEPAD_DPAD_RIGHT;
+    if (lx < -16000) pad |= X_INPUT_GAMEPAD_DPAD_LEFT;
+    const bool take = g_active || g_wait_release || (at_teams && (pad & X_INPUT_GAMEPAD_DPAD_DOWN));
+    const auto now = std::chrono::steady_clock::now();
+    constexpr uint16_t kMove = X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN | X_INPUT_GAMEPAD_DPAD_LEFT | X_INPUT_GAMEPAD_DPAD_RIGHT;
+    uint16_t pressed = uint16_t(pad & ~g_pad_was);
+    // (a step at most every 150 ms: the pad is read more than once a frame, and not every reading has it)
+    if ((pressed & kMove) && now < g_step_at) pressed &= uint16_t(~kMove);
+    uint16_t act = pressed;
+    if (pad & kMove) {
+      if (pressed & kMove) g_repeat_at = now + std::chrono::milliseconds(450);
+      else if (now >= g_repeat_at) act |= pad & (X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN), g_repeat_at = now + std::chrono::milliseconds(130);
     }
-  } else {
-    if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_row = std::min(g_row + 1, kRows - 1);
-    if (act & X_INPUT_GAMEPAD_DPAD_UP) {
-      if (g_row == 0) g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
-      else --g_row;
+    if (act & kMove) g_step_at = now + std::chrono::milliseconds(150);
+    g_pad_was = pad;
+    if (g_wait_release && pad == 0) g_wait_release = false;
+    if (take) std::memset(pad_state + 4, 0, 12);  // (the game sees an idle controller: buttons, triggers, sticks)
+
+    if (!g_active) {
+      if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
+        g_active = true;
+        g_row = 0, g_page = -1;
+        REXLOG_INFO("[svr2011] universe edit: opened");
+      }
+    } else if (g_page < 0) {
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_row = std::min(g_row + 1, kRows - 1);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) {
+        if (g_row == 0) g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
+        else --g_row;
+      }
+      if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
+      if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
+        REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
+        if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
+          g_page = 0, g_page_row = 0, g_page_changed = false;
+          g_tokens = ExtraUniversePlanTokens();
+          g_choices = ExtraUniverseChoices();
+        }
+      }
+      if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else {
+      // EDIT SCHEDULE: up / down a day, left / right its show, B or A back (the plan written when it changed)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 6);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (step && !g_choices.empty()) {
+        std::string& t = g_tokens[size_t(g_page_row)];
+        int at = 0;
+        for (int i = 0; i < int(g_choices.size()); ++i)
+          if (g_choices[size_t(i)] == t) at = i;
+        // (a stock show is on one day a week: one that another day has is passed over - free that day first)
+        for (int tries = 0; tries < int(g_choices.size()); ++tries) {
+          at = (at + step + int(g_choices.size())) % int(g_choices.size());
+          const std::string& c = g_choices[size_t(at)];
+          bool taken = false;
+          if (c == "raw" || c == "smackdown" || c == "superstars")
+            for (int d = 0; d < 7; ++d) taken |= d != g_page_row && g_tokens[size_t(d)] == c;
+          if (!taken) break;
+        }
+        t = g_choices[size_t(at)];
+        g_page_changed = true;
+      }
+      if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
+        if (g_page_changed) ExtraUniverseSetPlan(base, g_tokens);
+        REXLOG_INFO("[svr2011] universe edit: EDIT SCHEDULE left ({})", g_page_changed ? "the plan written" : "no change");
+        g_page = -1;
+        g_wait_release = true;
+      }
     }
-    if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
-    if (pressed & X_INPUT_GAMEPAD_A) REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
-    if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
   }
 
-  // ---- our sprites, after the game's in a copy of the arrangement on screen
   if (!g_title_text) {
     g_title_text = Text(kTitle);
-    for (int i = 0; i < kRows; ++i) g_row_text[i] = Text(kRowText[i]);
-    g_copy = g_memory->SystemHeapAlloc((kMost + kExtra) * kRec);
+    for (int i = 0; i < kRows; ++i) g_row_text[size_t(i)] = Text(kRowText[i]);
   }
-  uint32_t count = 0;
-  // (the arrangement's own record - the "set" its group 1 sprite points at: +76 its sprite count, +112 its sprites)
-  const uint32_t entry = rd(flags + uint32_t(open) * kRec + 192), game = group(uint32_t(6 + open), &count);
-  if (!entry || rd(entry + 76) != count || rd(entry + 112) != game) return;
-  if (!g_copy || !game || count < 13 || count > kMost) return;
-  std::memcpy(base + g_copy, base + game, size_t(count) * kRec);
-  uint32_t at = g_copy + count * kRec;
-  const uint32_t end = at + kExtra * kRec;
-  auto next = [&] { const uint32_t r = at; if (at + kRec < end) at += kRec; return r; };
-  auto put = [&](uint32_t from, float y) {  // a copy of one of MY WWE's sprites, at another height
-    const uint32_t to = next();
-    std::memcpy(base + to, base + from, kRec);
-    WrF(base + to + 8, y);
-    Wr32(base + to + 196, 0);
-    return to;
-  };
-  auto text = [&](uint32_t from, float y, uint32_t string, bool lit) {
-    const uint32_t to = put(from, y);
-    Wr32(base + to + 216, string);
-    const float c = lit ? 1.0f : 0.47f;
-    WrF(base + to + 200, c), WrF(base + to + 204, c), WrF(base + to + 208, c);
-  };
-  if (!g_active) {
-    // closed: a bar and its text under the game's menu
-    const float y = (open == 1 || open == 3) ? 90.0f : 132.0f;  // (all closed: MY WWE ends at 88; one open: at 130)
-    put(wwe + 0 * kRec, y);  // (a closed item's bar)
-    text(wwe + 11 * kRec, y, g_title_text, RdF(base + wwe + 11 * kRec + 200) > 0.9f);
+
+  // ---- the left menu: our sprites after the game's, in a copy of the arrangement on screen
+  {
+    Copy& c = g_copies[kMenu];
+    uint32_t count = 0;
+    group(uint32_t(6 + open), &count);
+    if (!Begin(base, c, rd(flags + uint32_t(open) * kRec + 192), count)) return;
+    if (!g_active) {
+      // closed: a bar and its text under the game's menu
+      const float y = (open == 1 || open == 3) ? 90.0f : 132.0f;  // (all closed: MY WWE ends at 88; one open: at 130)
+      Add(base, c, wwe + 0 * kRec, y);  // (a closed item's bar)
+      AddText(base, c, wwe + 11 * kRec, y, g_title_text, RdF(base + wwe + 11 * kRec + 200));
+    } else {
+      // open (the arrangement is MY WWE's): its frame, rows and their texts hidden, its bar drawn closed
+      const float lit = g_page < 0 ? 1.0f : 0.47f;  // (the cursor in the panel: the menu dimmed, as the game's)
+      for (uint32_t i : {4u, 5u, 6u, 7u, 8u, 9u, 10u, 16u, 17u}) Wr32(base + c.buffer + i * kRec + 196, 1);
+      WrF(base + c.buffer + 15 * kRec + 8, 72.0f);  // (MY WWE's text: a closed item's height and colour)
+      std::memcpy(base + c.buffer + 15 * kRec + 40, base + c.buffer + 11 * kRec + 40, 16);  // (as MATCHES' text: red, green, blue, alpha)
+      for (uint32_t i = 11; i <= 15; ++i)
+        for (uint32_t o : {200u, 204u, 208u}) WrF(base + c.buffer + i * kRec + o, lit);
+      Add(base, c, wwe + 0 * kRec, 72.0f);
+      const float top = 90.0f;
+      Add(base, c, wwe + 4 * kRec, top);                               // the frame: top
+      const uint32_t middle = Add(base, c, wwe + 5 * kRec, top + 8);    // middle, stretched to five rows
+      WrF(base + middle + 24, 42.0f + 18.0f * float(kRows - 2));
+      Add(base, c, wwe + 6 * kRec, top + 50 + 18.0f * float(kRows - 2));  // bottom
+      AddText(base, c, wwe + 15 * kRec, top + 1, g_title_text, lit);
+      for (int i = 0; i < kRows; ++i) {
+        const float y = top + 17 + 18.0f * float(i);
+        Add(base, c, wwe + (i == g_row ? 9u : 7u) * kRec, y);  // (the selected row's bar, or a row's)
+        AddText(base, c, wwe + 16 * kRec, y, g_row_text[size_t(i)], lit);
+      }
+    }
+    End(base, c);
+  }
+  if (!g_active) return;
+
+  // ---- the right panel: our page in copies of the team list's groups
+  const uint32_t panel = rd(root + 136), pgroups = panel && rd(panel) == rd(layout) ? rd(panel + 12) : 0;
+  if (!pgroups) return;
+  const uint32_t base_set = rd(pgroups + 1 * 12 + 4);   // group 1: "team_management" -> group 2
+  const uint32_t frame = rd(pgroups + 2 * 12 + 4);      // group 2: its 8 "name_set01" -> group 3
+  const uint32_t list_set = rd(pgroups + 10 * 12 + 4);  // group 10: "teamlist_set" -> group 11
+  if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
+  static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
+  std::vector<std::string> rows;
+  std::string heading;
+  if (g_row == 0) {
+    const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
+    heading = g_page == 0 ? "LEFT / RIGHT: CHANGE THE DAY'S SHOW" : "THE WEEK";
+    for (int d = 0; d < 7; ++d) {
+      const std::string name = ExtraUniverseChoiceName(tokens[size_t(d)]);
+      rows.push_back(std::string(kDay[d]) + ":  " + (g_page == 0 && d == g_page_row ? "< " + name + " >" : name));
+    }
   } else {
-    // open (the arrangement is MY WWE's): its frame, rows and their texts hidden, its bar drawn closed
-    for (uint32_t i : {4u, 5u, 6u, 7u, 8u, 9u, 10u, 16u, 17u}) Wr32(base + g_copy + i * kRec + 196, 1);
-    WrF(base + g_copy + 15 * kRec + 8, 72.0f);  // (MY WWE's text: a closed item's height)
-    for (uint32_t o : {200u, 204u, 208u}) WrF(base + g_copy + 15 * kRec + o, 1.0f);  // (and a closed item's colour)
-    put(wwe + 0 * kRec, 72.0f);
-    const float top = 90.0f;
-    put(wwe + 4 * kRec, top);                               // the frame: top
-    const uint32_t middle = put(wwe + 5 * kRec, top + 8);    // middle, stretched to five rows
-    WrF(base + middle + 24, 42.0f + 18.0f * float(kRows - 2));
-    put(wwe + 6 * kRec, top + 50 + 18.0f * float(kRows - 2));  // bottom
-    text(wwe + 15 * kRec, top + 1, g_title_text, true);
-    for (int i = 0; i < kRows; ++i) {
-      const float y = top + 17 + 18.0f * float(i);
-      put(wwe + (i == g_row ? 9u : 7u) * kRec, y);  // (the selected row's bar, or a row's)
-      text(wwe + 16 * kRec, y, g_row_text[i], true);
+    rows.push_back("NOT AVAILABLE YET");
+  }
+  {  // the frame: the teams' pictures off
+    Copy& c = g_copies[kFrame];
+    if (Begin(base, c, rd(base_set + 192), 13)) {
+      for (uint32_t i = 3; i <= 7; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      End(base, c);
     }
   }
-  const uint32_t total = (at - g_copy) / kRec;
-  g_swap.on = true, g_swap.entry = entry, g_swap.at = game, g_swap.count = count;
-  g_swap.shown.assign(base + g_copy, base + g_copy + size_t(count) * kRec);
-  Wr32(base + entry + 76, total);
-  Wr32(base + entry + 112, g_copy);
+  {  // the title over the list: the belts and the team's name off, the page's name in its place
+    Copy& c = g_copies[kHead];
+    if (Begin(base, c, rd(frame + 8 * kRec + 192), 3)) {
+      Wr32(base + c.buffer + 1 * kRec + 196, 1);
+      Wr32(base + c.buffer + 2 * kRec + 196, 1);
+      AddText(base, c, c.at + 2 * kRec, RdF(base + c.at + 2 * kRec + 8), PoolText(base, 0, kRowText[g_row]), 1.0f);
+      End(base, c);
+    }
+  }
+  {  // the list: the game's heading, scroll bar, numbers and names off; our heading and rows
+    Copy& c = g_copies[kList];
+    if (Begin(base, c, rd(list_set + 192), 51)) {
+      Wr32(base + c.buffer + 0 * kRec + 196, 1);
+      for (uint32_t i = 1; i <= 4; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      for (uint32_t i = 0; i < 11; ++i) {
+        Wr32(base + c.buffer + (28 + i) * kRec + 196, 1);
+        Wr32(base + c.buffer + (39 + i) * kRec + 196, 1);
+        Wr32(base + c.buffer + (17 + i) * kRec + 196, g_page == 0 && int(i) == g_page_row ? 0 : 1);
+      }
+      AddText(base, c, c.at + 0 * kRec, RdF(base + c.at + 0 * kRec + 8), PoolText(base, 1, heading), 1.0f);
+      for (uint32_t i = 0; i < rows.size() && i < 11; ++i)
+        AddText(base, c, c.at + (39 + i) * kRec, RdF(base + c.at + (39 + i) * kRec + 8), PoolText(base, int(2 + i), rows[i]), 1.0f);
+      End(base, c);
+    }
+  }
 }
 
 }  // namespace svr2011
