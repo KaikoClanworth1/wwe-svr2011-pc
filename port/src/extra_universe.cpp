@@ -24,11 +24,14 @@
 
 #include <fmt/format.h>
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
+#include "native/texture_packs.h"
+#include "no_mods.h"
 
 REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
                     "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
@@ -52,6 +55,8 @@ struct Entry {
   std::string show;   // a custom show's name (type = its base show's)
   int arena = -1;     // a custom show's arena (-1: its base show's)
   uint32_t text = 0;  // the name as a game string (guest memory)
+  // its pictures: (the stock texture's content hash, the file) - shown in place of that texture on its day
+  std::vector<std::pair<uint64_t, fs::path>> textures;
 };
 struct Show {
   std::string name;
@@ -151,7 +156,87 @@ int BaseType(const std::string& name) {
   return n == "raw" ? 1 : n == "smackdown" ? 2 : n == "superstars" ? 4 : n == "none" ? 0 : -1;
 }
 
+// Show mods: Mods\\Shows\\<folder>\\manifest.txt with type=show, name=, base=raw | smackdown | superstars, and
+// optionally arena=<number>, day=<a weekday, for the launcher's plan page>. Off with a "disabled" file in the
+// folder or Start Without Mods. The plan names one by its folder or its name.
+struct ShowMod {
+  std::string folder, name;
+  int base = 0, arena = -1;
+  std::vector<std::pair<uint64_t, fs::path>> textures;  // textures\<anything>_<hash16>.png / .dds, as texture packs
+};
+// The textures' overrides set now (the show of the current day's).
+std::vector<uint64_t> g_look;
+const Entry* g_look_of = nullptr;
+
+bool HashOfStem(const std::string& stem, uint64_t* hash) {
+  if (stem.size() < 16) return false;
+  uint64_t h = 0;
+  for (size_t i = stem.size() - 16; i < stem.size(); ++i) {
+    const char c = char(std::tolower(static_cast<unsigned char>(stem[i])));
+    if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    h = h << 4 | uint64_t(c <= '9' ? c - '0' : c - 'a' + 10);
+  }
+  *hash = h;
+  return stem.size() == 16 || stem[stem.size() - 17] == '_';
+}
+std::vector<ShowMod> g_show_mods;
+
+void ReadShowMods() {
+  g_show_mods.clear();
+  if (NoMods()) return;  // (Start Without Mods: no_mods.h)
+  fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
+  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) dir = test;  // (test aid: another folder of show mods)
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec)) return;
+  std::vector<fs::path> folders;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec) &&
+        fs::exists(e.path() / "manifest.txt", ec))
+      folders.push_back(e.path());
+  std::sort(folders.begin(), folders.end());
+  std::string names;
+  for (const fs::path& f : folders) {
+    std::ifstream in(f / "manifest.txt", std::ios::binary);
+    ShowMod m;
+    m.folder = f.filename().string();
+    std::string line, type;
+    while (std::getline(in, line)) {
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      const std::string key = Lower(Trim(line.substr(0, eq))), value = Trim(line.substr(eq + 1));
+      if (key == "type") type = Lower(value);
+      else if (key == "name") m.name = value.substr(0, 47);
+      else if (key == "base") m.base = BaseType(value);
+      else if (key == "arena" && !value.empty()) m.arena = std::atoi(value.c_str());
+    }
+    if (type != "show") continue;
+    if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
+    if (m.name.empty() || m.name.find(',') != std::string::npos || m.base <= 0) {
+      REXLOG_WARN("[svr2011] extra universe: Mods/Shows/{}: not a show mod (type=show, name=<no comma>, base=raw | "
+                  "smackdown | superstars)", m.folder);
+      continue;
+    }
+    for (fs::recursive_directory_iterator it(f / "textures", ec), end; !ec && it != end; it.increment(ec)) {
+      if (!it->is_regular_file(ec)) continue;
+      const std::string ext = Lower(it->path().extension().string());
+      uint64_t h = 0;
+      if ((ext == ".png" || ext == ".dds") && HashOfStem(it->path().stem().string(), &h)) m.textures.emplace_back(h, it->path());
+    }
+    names += fmt::format("{}\"{}\" ({}{})", names.empty() ? "" : ", ", m.name, m.folder,
+                         m.textures.empty() ? "" : fmt::format(", {} pictures", m.textures.size()));
+    g_show_mods.push_back(std::move(m));
+  }
+  if (!g_show_mods.empty()) REXLOG_INFO("[svr2011] extra universe: {} show mod(s): {}", g_show_mods.size(), names);
+}
+const ShowMod* FindShowMod(const std::string& what) {
+  const std::string w = Lower(what);
+  for (const ShowMod& m : g_show_mods)
+    if (Lower(m.folder) == w || Lower(m.name) == w) return &m;
+  return nullptr;
+}
+
 void ReadPlan() {
+  ReadShowMods();
   g_plan = {};
   g_plan_ok = false;
   std::ifstream in(g_plan_file);
@@ -163,6 +248,7 @@ void ReadPlan() {
   std::string line, text;
   bool bad = false;
   while (std::getline(in, line)) {
+    if (line.size() >= 3 && uint8_t(line[0]) == 0xEF && uint8_t(line[1]) == 0xBB && uint8_t(line[2]) == 0xBF) line.erase(0, 3);  // (a UTF-8 mark at the file's start)
     line = Trim(line);
     const size_t eq = line.find('=');
     if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
@@ -179,9 +265,15 @@ void ReadPlan() {
       if (c == std::string::npos) break;
       at = c + 1;
     }
-    if (parts.size() == 1) {
+    if (parts.size() == 1 && BaseType(parts[0]) >= 0) {
       e.type = BaseType(parts[0]);
-      bad |= e.type < 0;
+    } else if (parts.size() == 1) {
+      if (const ShowMod* m = FindShowMod(parts[0])) {
+        e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures;
+      } else {  // (not installed, switched off, Start Without Mods: the day is free)
+        e.type = 0;
+        REXLOG_INFO("[svr2011] extra universe: plan - no show mod \"{}\" (Mods/Shows), {} is free", parts[0], kDays[d]);
+      }
     } else {
       e.show = parts[0].substr(0, 47);
       e.type = BaseType(parts[1]);
@@ -207,6 +299,12 @@ void ReadPlan() {
     return;
   }
   g_plan_ok = true;
+  g_look_of = nullptr;
+  for (const Entry& e : g_plan)  // (a show with pictures: textures get their content hash from the start)
+    if (!e.textures.empty()) {
+      native::texture_packs::KeepHashes();
+      break;
+    }
   for (Entry& e : g_plan)  // (the names as game strings)
     if (!e.show.empty() && g_memory) {
       e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
@@ -429,6 +527,38 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
+  // The current day's show's pictures: set as texture overrides while the calendar is on its day, cleared after.
+  if (On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (e && e->textures.empty()) e = nullptr;
+    if (e != g_look_of) {
+      for (uint64_t h : g_look) native::texture_packs::ClearOverride(h);
+      g_look.clear();
+      if (e)
+        for (const auto& t : e->textures) {
+          native::texture_packs::SetOverride(t.first, t.second);
+          g_look.push_back(t.first);
+        }
+      g_look_of = e;
+      REXLOG_INFO("[svr2011] extra universe: pictures - {}", e ? fmt::format("\"{}\", {}", e->show, g_look.size()) : "the game's own");
+    }
+  }
+  // Test aid SVR2011_TEST_EXTRA_NEW=<day>: once, when the calendar is on that day, the day counter goes back to 84
+  // as a new Universe leaves it - the next advance or save sees it (CheckNewUniverse).
+  static const char* new_at = std::getenv("SVR2011_TEST_EXTRA_NEW");
+  static bool new_done = false;
+  if (new_at && !new_done && On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (p && Rd32(p + kDay) == uint32_t(std::atoi(new_at))) {
+      new_done = true;
+      if (g_variant_on) p[g_variant_at] = g_variant_stock;
+      Wr32(p + kDay, 84);
+      REXLOG_INFO("[svr2011] extra universe: test - day {} set back to 84", new_at);
+    }
+  }
   static const char* dir = std::getenv("SVR2011_TEST_EXTRA_VIEW");
   if (!dir || !On()) return;
   static uint32_t seen_day = 0, done_day = 0;
@@ -531,7 +661,8 @@ REX_HOOK_RAW(sub_825A6810) {
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
     if (e) arena = e->arena;
   }
-  if (arena < 0) {
+  // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
+  if (arena < 0 || arena > 29) {
     __imp__sub_825A6810(ctx, base);
     return;
   }

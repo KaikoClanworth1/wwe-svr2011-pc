@@ -281,3 +281,66 @@ Seen in hidden test games:
 
 Not tested: a new Universe (the code clears the custom shows' cards when the day goes back; no scripted way to
 start one was found). Not done: numbers of points and rivalry values compared against a stock run.
+
+## 15. The show mod as built (step 3)
+
+`Mods\Shows\<folder>\manifest.txt` (a .svrmod is a zip of the folder, as other mods):
+
+| Field | Needed | Meaning |
+|---|---|---|
+| `type=show` | yes | the mod kind |
+| `name=<text>` | yes | the show's name as the game shows it; up to 47 characters, no comma |
+| `base=raw` / `smackdown` / `superstars` | yes | the stock show it borrows (match count, roster brand, titles) |
+| `arena=<number>` | no | the arena its matches load; without it the base show's |
+| `day=<weekday>` | no | a suggestion for the plan page; the game does not read it |
+| `short=`, `author=`, `version=` | no | as other mods |
+
+Reserved for step 4, not read yet: `logo.png`, `banner.png`, `loading.png` in the folder; `arena_mod=<arena mod's
+folder>`; later `roster=`, `titles=`, `announcers=`.
+
+Off with a `disabled` file in the folder (the launcher's switch) or Start Without Mods. A folder whose manifest is
+not a valid show is left out with a log line.
+
+The plan (`Saves\.universe\extra_plan.txt`) names a show mod by its folder or its name: `tue=nxt`. A show that is
+not installed or is switched off leaves its day free (a log line says so); the plan line stays, so the show is
+back on its day when the mod is. `tue=NXT,raw,17` (a show without a mod) still works and is for tests.
+
+For the Mod Maker: a show mod is this manifest plus, from step 4, three pictures. For the launcher: list
+`Mods\Shows` like the other kinds; the plan page writes the folder name. The test harness places `type=show` in
+`Mods\Shows` (`tools/dev/svrtest.ps1`).
+
+Step 4's pictures need one thing outside this file's reach: the hub logo and the loading picture are stock
+textures (`/LOAD/UN13`-`15`, the hub's four logo widgets), and a custom show must replace them only on its own
+day. Texture packs replace a texture by its content hash for the whole run. So step 4 needs a small addition to
+the texture packs: an override for a hash that can be set and cleared while the game runs (and drops the cached
+texture). That is the native renderer's code; to be agreed through Main.
+
+## 16. Step 3 and the first looks as built (22 November 2026, later)
+
+Changes to section 15:
+
+- `name=` may be left out: the folder's name is the show's name (as the launcher lists it).
+- `arena=` takes only the game's own arena numbers (0-29). Another number is ignored and the base show's
+  arena is used: 205 was tried and left the match on an unrelated arena (5). An arena mod has no number; a show
+  on an arena mod needs `arena_mod=<folder>` (step 4, through the arena mods' `RedirectArena`).
+- **Pictures:** `textures\<anything>_<hash16>.png` or `.dds` in the show's folder, named as in texture packs by
+  the content hash of the stock texture they replace. They are shown in place of that texture only while the
+  calendar is on the show's day. For a RAW-based show the hub's panel is `menuHD_PPV_rawHD2`
+  (`db0b5805ad14462c`, the logo, 256x128) and `menuHD_PPV_BG_raw` (`65717fca9222a304`, the panel's background,
+  512x128). The SmackDown and Superstars panels' hashes and the loading pictures (`/LOAD/UN13`-`15`, not in the
+  dump) are still to be listed; then `logo.png` / `loading.png` can be mapped by the base show so a mod maker
+  needs no hashes.
+
+The texture packs got a small run-time override for this (`native/texture_packs.h`: `KeepHashes`,
+`SetOverride`, `ClearOverride` and two counters). The texture cache uploads a texture again when its own
+override is set, changed or cleared. Nothing in it runs unless a show with pictures is in the plan.
+
+Seen in hidden test games:
+
+- The launcher's plan file (two `#` lines, shows by folder, by name with spaces, `thu=none`) with its three
+  test mods: two read, the disabled one left out; seven shows a week (days 84, 85, 86, 88, 89, 90, 91, 92, 93),
+  each custom show on its own script variant, the base shows' cards back after each.
+- NXT's two test pictures on the hub on Tuesday; RAW's own on Monday before and the Monday after; Superstars and
+  SmackDown untouched (`proof_look_nxt_pictures.png` in the kit).
+- A new Universe, by the test aid that sets the day back (`SVR2011_TEST_EXTRA_NEW`): "a new Universe, the custom
+  shows' cards cleared", and the week carries on. The game's own restart choice was not found for a script.

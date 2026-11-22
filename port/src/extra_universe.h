@@ -4,6 +4,7 @@
 //
 // The plan: Saves\.universe\extra_plan.txt, a line a day:
 //   mon=raw | smackdown | superstars | none | <show name>,<raw | smackdown | superstars>[,<arena number>]
+//   mon=<a show mod: its folder in Mods\\Shows, or its name>
 // (tue ... sun the same). A day left out keeps its stock show. The pay-per-view Sunday is always the pay-per-view's.
 // Each stock show at most once a week (a plan that breaks this is ignored, with a log line).
 //
