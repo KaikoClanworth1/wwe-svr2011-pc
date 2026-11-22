@@ -9,6 +9,7 @@
 //  - choosing an entry opens the port's page instead of the game's screen
 //    (graphics_page.h, achievements_page.h) or closes the game.
 
+#include "extra_universe.h"
 #include "frame_rate.h"
 #include "menu_hooks.h"
 #include "cae_steps.h"
@@ -384,6 +385,10 @@ REX_EXTERN(__imp__sub_82153EF8);
 REX_HOOK_RAW(sub_82153EF8) {
   if (!g_string_manager) g_string_manager = ctx.r3.u32;  // (for the log's menu names)
   if (const uint32_t s = svr2011::TitleModString(ctx, base)) {  // (title mods' names: title_mods.h)
+    ctx.r3.u64 = s;
+    return;
+  }
+  if (const uint32_t s = svr2011::ExtraUniverseString(base, ctx.r4.u32)) {  // (extra_universe.h: a custom show's name)
     ctx.r3.u64 = s;
     return;
   }

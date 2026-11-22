@@ -26,6 +26,7 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
 
@@ -36,17 +37,21 @@ REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
 REX_EXTERN(__imp__sub_825AFAC8);
 
 namespace svr2011 {
+thread_local bool t_in_name = false;  // (inside sub_82443410: the hub's show name)
 namespace {
 
 namespace fs = std::filesystem;
 
 constexpr uint32_t kSavePtr = 0x82E407B4, kUniverse = 0x364B4, kDay = 23696, kCard = 88;
 constexpr uint32_t kWeekCards = 4 * kCard;  // (a show's cards of one week: 4, Superstars uses 3)
-constexpr uint32_t kMagic = 0x58554E31;     // "XUN1"
+constexpr uint32_t kMagic = 0x58554E33;     // "XUN3"
+constexpr uint32_t kBlockSize = 0x5CA0;     // (the Universe block)
 
 struct Entry {
   int type = -1;      // -1: the game's own show for the day; 0 none; 1 RAW, 2 SmackDown, 4 Superstars
   std::string show;   // a custom show's name (type = its base show's)
+  int arena = -1;     // a custom show's arena (-1: its base show's)
+  uint32_t text = 0;  // the name as a game string (guest memory)
 };
 struct Show {
   std::string name;
@@ -62,7 +67,8 @@ struct Stash {  // the base show's cards while a custom show uses their slots
 };
 
 std::mutex g_mutex;
-fs::path g_plan_file, g_side_file;
+rex::memory::Memory* g_memory = nullptr;
+fs::path g_plan_file, g_side_file, g_side_backup;
 std::array<Entry, 7> g_plan;
 bool g_plan_ok = false;
 std::vector<Show> g_shows;
@@ -71,6 +77,12 @@ Stash g_stash;
 // A day the plan gives no show, while the save sits on it (the plan changed, or the option was just turned on):
 // it keeps the game's own show until the calendar leaves it.
 uint32_t g_hold_day = 0;
+uint32_t g_last_day = 0;  // (the day last seen: a smaller one is a new Universe)
+// A custom show is booked from another script variant than its base show (the same variant gives nearly the base
+// show's card again): the base type's variant byte holds the custom show's for its day.
+bool g_variant_on = false;
+uint32_t g_variant_at = 0;
+uint8_t g_variant_stock = 0, g_variant_custom = 0;
 bool g_swapped = false;
 uint32_t g_real_day = 0;
 std::array<uint8_t, kWeekCards> g_custom_now{};
@@ -160,14 +172,21 @@ void ReadPlan() {
       if (day == kDays[i]) d = i;
     if (d < 0) continue;
     Entry e;
-    const size_t comma = what.rfind(',');
-    if (comma == std::string::npos) {
-      e.type = BaseType(what);
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+      const size_t c = what.find(',', at);
+      parts.push_back(Trim(what.substr(at, c == std::string::npos ? c : c - at)));
+      if (c == std::string::npos) break;
+      at = c + 1;
+    }
+    if (parts.size() == 1) {
+      e.type = BaseType(parts[0]);
       bad |= e.type < 0;
     } else {
-      e.show = Trim(what.substr(0, comma)).substr(0, 47);
-      e.type = BaseType(what.substr(comma + 1));
-      bad |= e.type <= 0 || e.show.empty();
+      e.show = parts[0].substr(0, 47);
+      e.type = BaseType(parts[1]);
+      if (parts.size() > 2 && !parts[2].empty()) e.arena = std::atoi(parts[2].c_str());
+      bad |= e.type <= 0 || e.show.empty() || parts.size() > 3;
     }
     g_plan[d] = e;
   }
@@ -188,6 +207,11 @@ void ReadPlan() {
     return;
   }
   g_plan_ok = true;
+  for (Entry& e : g_plan)  // (the names as game strings)
+    if (!e.show.empty() && g_memory) {
+      e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
+      if (e.text) std::memcpy(g_memory->TranslateVirtual<char*>(e.text), e.show.c_str(), e.show.size() + 1);
+    }
   for (int d = 0; d < 7; ++d) {
     const Entry& e = g_plan[d];
     const int t = e.type < 0 ? StockType(uint32_t(d)) : e.type;
@@ -196,9 +220,45 @@ void ReadPlan() {
   REXLOG_INFO("[svr2011] extra universe: plan {} (show types: 1 RAW, 2 SmackDown, 4 Superstars)", text);
 }
 
+uint32_t VariantAt(int type) { return type == 1 ? 12 : type == 2 ? 13 : 14; }  // (UNIVERSE.md 3: P + 12 / 13 / 14)
+void PutVariant(uint8_t* p, const Entry& e, uint32_t day) {
+  g_variant_at = VariantAt(e.type);
+  g_variant_stock = p[g_variant_at];
+  g_variant_custom = uint8_t((g_variant_stock + 1 + day % 7) % 11);  // (11 variants a set; never the stock one)
+  p[g_variant_at] = g_variant_custom;
+  g_variant_on = true;
+}
+void TakeVariant(uint8_t* p) {
+  if (!g_variant_on) return;
+  if (p[g_variant_at] == g_variant_custom) p[g_variant_at] = g_variant_stock;
+  g_variant_on = false;
+}
+// The day went back: a new Universe. The custom shows' cards are the old one's.
+void CheckNewUniverse(uint32_t day) {
+  if (day < g_last_day) {
+    for (Show& s : g_shows) s.has = {}, s.cards = {};
+    g_stash = {};
+    g_variant_on = false;
+    REXLOG_INFO("[svr2011] extra universe: day {} after day {} - a new Universe, the custom shows' cards cleared", day,
+                g_last_day);
+  }
+  g_last_day = day;
+}
+
+// The Universe block as the save file gets it: ties the side file to the save it was written with. The game builds
+// the save before its "overwrite?" question - a NO leaves the old save file with a newer side file, which this
+// tells apart (the side file before it is kept as extra.bak).
+uint32_t BlockHash(const uint8_t* p) {
+  uint32_t h = 2166136261u;
+  for (uint32_t i = 0; i < kBlockSize; ++i) h = (h ^ p[i]) * 16777619u;
+  return h;
+}
+
 // ---- the side file: the custom shows' cards (with each game save)
-void WriteSide(uint32_t real_day, uint32_t file_day) {
-  std::vector<uint8_t> out(16);
+void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show, uint32_t hash) {
+  std::vector<uint8_t> out(20 + 48);
+  Wr32(&out[16], hash);
+  std::memcpy(&out[20], on_show.data(), std::min<size_t>(on_show.size(), 47));
   Wr32(&out[0], kMagic), Wr32(&out[4], real_day), Wr32(&out[8], file_day), Wr32(&out[12], uint32_t(g_shows.size()));
   for (const Show& s : g_shows) {
     std::array<uint8_t, 56> head{};
@@ -214,20 +274,24 @@ void WriteSide(uint32_t real_day, uint32_t file_day) {
   if (FILE* f = std::fopen(part.string().c_str(), "wb")) {
     const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
     std::fclose(f);
-    if (ok) fs::rename(part, g_side_file, ec);
+    if (!ok) return;
+    if (fs::exists(g_side_file, ec)) fs::rename(g_side_file, g_side_backup, ec);
+    fs::rename(part, g_side_file, ec);
   }
 }
-bool ReadSide(uint32_t* real_day, uint32_t* file_day) {
+bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std::string* on_show, uint32_t* hash) {
   g_shows.clear();
-  std::ifstream in(g_side_file, std::ios::binary);
+  std::ifstream in(file, std::ios::binary);
   std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (d.size() < 16 || Rd32(&d[0]) != kMagic) return false;
+  if (d.size() < 68 || Rd32(&d[0]) != kMagic) return false;
+  *hash = Rd32(&d[16]);
+  on_show->assign(reinterpret_cast<const char*>(&d[20]), strnlen(reinterpret_cast<const char*>(&d[20]), 47));
   *real_day = Rd32(&d[4]), *file_day = Rd32(&d[8]);
   const uint32_t n = Rd32(&d[12]);
   const size_t each = 56 + 4 * kWeekCards;
-  if (d.size() < 16 + n * each) return false;
+  if (d.size() < 68 + n * each) return false;
   for (uint32_t i = 0; i < n; ++i) {
-    const uint8_t* p = &d[16 + i * each];
+    const uint8_t* p = &d[68 + i * each];
     Show s;
     s.name.assign(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), 47));
     s.base = p[48];
@@ -240,9 +304,11 @@ bool ReadSide(uint32_t* real_day, uint32_t* file_day) {
 
 }  // namespace
 
-void InstallExtraUniverse(const fs::path& saves) {
+void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
+  g_memory = memory;
   g_plan_file = saves / ".universe" / "extra_plan.txt";
   g_side_file = saves / ".universe" / "extra.bin";
+  g_side_backup = saves / ".universe" / "extra.bak";
   if (!REXCVAR_GET(extra_universe)) return;
   std::lock_guard lock(g_mutex);
   ReadPlan();
@@ -257,24 +323,44 @@ int ExtraUniverseShowType(uint32_t day, int stock) {
 void ExtraUniverseLoaded(uint8_t* base) {
   if (!On()) return;
   std::lock_guard lock(g_mutex);
-  g_stash = {};
-  g_swapped = false;
-  g_hold_day = 0;
   uint8_t* p = Block(base);
   if (!p) return;
   const uint32_t day = Rd32(p + kDay);
+  // (this hook also runs without a new image, e.g. from the Save Data Manager: still on our custom show's day)
+  if (g_stash.valid && g_stash.day == day && CustomAt(day)) return;
+  g_stash = {};
+  g_swapped = false;
+  g_hold_day = 0;
   if (PlanType(day) == 0 && StockType(day) != 0) {
     g_hold_day = day;
     REXLOG_INFO("[svr2011] extra universe: the save is on day {}, a day the plan leaves free - its show stays until the next advance", day);
   }
-  uint32_t real_day = 0, file_day = 0;
-  if (!ReadSide(&real_day, &file_day)) return;
-  if (day != file_day) {  // (another save, or a save from before the last side file: the save is right)
-    REXLOG_INFO("[svr2011] extra universe: the save is on day {}, the shows' file on day {} - its day is dropped", day,
-                file_day);
+  g_last_day = day;
+  g_variant_on = false;
+  uint32_t real_day = 0, file_day = 0, hash = 0;
+  std::string on_show;
+  const uint32_t have = BlockHash(p);
+  bool found = false;
+  for (const fs::path& f : {g_side_file, g_side_backup}) {
+    if (ReadSide(f, &real_day, &file_day, &on_show, &hash) && file_day == day && hash == have) {
+      found = true;
+      if (f == g_side_backup) REXLOG_INFO("[svr2011] extra universe: the shows' file is not this save's - its backup is");
+      break;
+    }
+  }
+  if (!found) {  // (another save, or a save the game built and the player did not overwrite with)
+    if (!g_shows.empty() || fs::exists(g_side_file))
+      REXLOG_INFO("[svr2011] extra universe: the shows' file is not this save's (day {}) - its cards are left out", day);
+    g_shows.clear();
     return;
   }
   const Entry* e = real_day != file_day ? CustomAt(real_day) : nullptr;
+  if (real_day != file_day && (!e || e->show != on_show)) {
+    // (the plan changed while the save sat on a custom show: it carries on from the last stock show)
+    REXLOG_INFO("[svr2011] extra universe: the save was on \"{}\" (day {}), not in the plan there now - on day {}", on_show,
+                real_day, file_day);
+    return;
+  }
   if (!e) return;
   // the save has the stock view (ExtraUniverseForSave): back onto the custom show's day
   Show& s = ShowOf(*e);
@@ -285,6 +371,8 @@ void ExtraUniverseLoaded(uint8_t* base) {
   std::memcpy(g_stash.cards.data(), slots, size);
   if (s.has[week]) std::memcpy(slots, &s.cards[week * kWeekCards], size);
   Wr32(p + kDay, real_day);
+  g_last_day = real_day;
+  PutVariant(p, *e, real_day);
   REXLOG_INFO("[svr2011] extra universe: save loaded on \"{}\" (day {}, kept in the save as day {})", e->show, real_day,
               file_day);
 }
@@ -301,12 +389,14 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
     uint8_t* slots = Slots(p, g_stash.type, g_stash.week, &size);
     std::memcpy(slots, g_custom_now.data(), size);
     Wr32(p + kDay, g_real_day);
+    if (g_variant_on) p[g_variant_at] = g_variant_custom;
     return;
   }
   const uint32_t day = Rd32(p + kDay);
+  CheckNewUniverse(day);
   const Entry* e = CustomAt(day);
   if (!e || !g_stash.valid || g_stash.day != day) {
-    WriteSide(day, day);
+    WriteSide(day, day, "", BlockHash(p));
     return;
   }
   // the file gets the stock view: the base show's cards, and the day of the last stock show (a day the stock
@@ -323,7 +413,16 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
   Wr32(p + kDay, file_day);
   g_real_day = day;
   g_swapped = true;
-  WriteSide(day, file_day);
+  if (g_variant_on) p[g_variant_at] = g_variant_stock;
+  WriteSide(day, file_day, e->show, BlockHash(p));
+}
+
+uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
+  if (!t_in_name || id < 27100 || id > 27102 || !On()) return 0;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+  return e && id == (e->type == 1 ? 27100u : e->type == 2 ? 27101u : 27102u) ? e->text : 0;
 }
 
 // Test aid SVR2011_TEST_EXTRA_VIEW=<folder>: 25 s after the calendar arrives on a custom show's day, once a day, the
@@ -368,6 +467,8 @@ REX_HOOK_RAW(sub_825AFAC8) {
   }
   std::unique_lock lock(g_mutex);
   const uint32_t day = Rd32(p + kDay);
+  CheckNewUniverse(day);
+  TakeVariant(p);  // (the game's own variant for its advance: a pay-per-view day picks the next month's from it)
   uint32_t next = day + 1;
   while (PlanType(next) == 0 && next < day + 64) ++next;
   const Entry* from = CustomAt(day);
@@ -391,6 +492,8 @@ REX_HOOK_RAW(sub_825AFAC8) {
   lock.lock();
   p = Block(base);
   if (!p) return;
+  g_last_day = Rd32(p + kDay);
+  if (to && g_last_day == next) PutVariant(p, *to, next);
   if (same) {
     g_stash.day = next;
     REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" -> day {} \"{}\"", day, from->show, next, to->show);
@@ -405,4 +508,35 @@ REX_HOOK_RAW(sub_825AFAC8) {
   if (to)
     REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" - show type {}'s week {} cards kept aside", next, to->show,
                 to->type, coming.week);
+}
+
+// The hub's show name (UNIVERSE.md 4.6): strings 27100 RAW, 27101 SmackDown, 27102 Superstars by show type - a custom
+// show's name in place of its base show's (ExtraUniverseString, from the string lookup's hook).
+REX_EXTERN(__imp__sub_82443410);
+REX_HOOK_RAW(sub_82443410) {
+  svr2011::t_in_name = true;
+  __imp__sub_82443410(ctx, base);
+  svr2011::t_in_name = false;
+}
+
+// (-, the match set-up screen): the show's arena (UNIVERSE.md 4.7) - sub_82734BC8(screen, arena, 0 / 1 pay-per-view).
+REX_EXTERN(__imp__sub_825A6810);
+REX_EXTERN(__imp__sub_82734BC8);
+REX_HOOK_RAW(sub_825A6810) {
+  using namespace svr2011;
+  int arena = -1;
+  if (On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (e) arena = e->arena;
+  }
+  if (arena < 0) {
+    __imp__sub_825A6810(ctx, base);
+    return;
+  }
+  ctx.r3.u64 = ctx.r4.u64;
+  ctx.r4.u64 = uint64_t(arena);
+  ctx.r5.u64 = 0;
+  __imp__sub_82734BC8(ctx, base);
 }

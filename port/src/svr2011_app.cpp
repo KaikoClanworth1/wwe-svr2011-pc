@@ -1130,7 +1130,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::SetSuperstarModsSaves(g_saves);  // (a fetched mod's id as the save file has it)
   svr2011::InstallSuperstarMods(runtime()->memory(), runtime()->file_system());
   svr2011::InstallUniverseWelcome(g_saves, g_user_data);  // (the Universe welcome kept as seen once accepted)
-  svr2011::InstallExtraUniverse(g_saves);  // (Extra Universe Mode: the week plan - extra_universe.h)
+  svr2011::InstallExtraUniverse(runtime()->memory(), g_saves);  // (Extra Universe Mode: the week plan - extra_universe.h)
   svr2011::InstallUniverseMods(runtime()->memory(), g_saves);  // (the mods' WWE Universe side table: after the mods)
   svr2011::KeepWindowAlive();
   svr2011::InstallCrowdSigns(runtime()->memory());  // (after the superstar mods: their signs)

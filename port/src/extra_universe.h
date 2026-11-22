@@ -3,7 +3,7 @@
 // here reads or changes anything.
 //
 // The plan: Saves\.universe\extra_plan.txt, a line a day:
-//   mon=raw | smackdown | superstars | none | <show name>,<raw | smackdown | superstars>
+//   mon=raw | smackdown | superstars | none | <show name>,<raw | smackdown | superstars>[,<arena number>]
 // (tue ... sun the same). A day left out keeps its stock show. The pay-per-view Sunday is always the pay-per-view's.
 // Each stock show at most once a week (a plan that breaks this is ignored, with a log line).
 //
@@ -16,9 +16,16 @@
 #include <cstdint>
 #include <filesystem>
 
+namespace rex::memory {
+class Memory;
+}
+
 namespace svr2011 {
 
-void InstallExtraUniverse(const std::filesystem::path& saves);
+void InstallExtraUniverse(rex::memory::Memory* memory, const std::filesystem::path& saves);
+
+// The game's text for string id (menu_hooks.cpp's lookup): a custom show's name for the hub, else 0.
+uint32_t ExtraUniverseString(uint8_t* base, uint32_t id);
 
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);

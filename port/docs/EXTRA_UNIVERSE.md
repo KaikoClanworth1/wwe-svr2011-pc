@@ -252,3 +252,32 @@ Superstars; the pay-per-view Sunday stays fixed.
 **Files (steps 1 and 2 as built):** the plan is `Saves\.universe\extra_plan.txt`, a line a day
 (`tue=NXT,raw`, `mon=none`, `wed=raw`); the shows' cards are in `Saves\.universe\extra.bin`. The side file is
 written only when the game saves, so it cannot run ahead of the save.
+
+## 14. Built and seen so far (22 November 2026)
+
+Built on the branch, off by default (`extra_universe`): the week plan, the card swap, the save view, a custom
+show's own script variant, its arena and its name on the hub and the VS screen. Plan line:
+`tue=NXT,raw,17` (name, base show, arena number - the arena is optional).
+
+Seen in hidden test games:
+
+- A stock show on another day, a custom show on a free day, three custom shows a week: the base show's cards
+  are byte-identical before and after the custom show's day.
+- **Own card:** the base type's script variant byte holds another variant for the custom show's day
+  (stock + 1 + weekday, of 11) and the game's own value otherwise. NXT's card then has other match types and
+  people than Monday's RAW.
+- **Arena:** a match on NXT with arena 17 loaded arena 17 (its base, RAW, loads 1).
+- **Name:** "NXT" shows on the hub's ticker and on the VS screen. The loading screen and the hub's logo still
+  show RAW (step 4).
+- **Saves:** the game saves from the Save Data Manager (SAVE, YES, then "overwrite?" YES) and by itself after a
+  played match. Both gave a file with the base show's finished cards, the game's own variant and the last
+  stock show's day. Restarted with the option on: back on NXT, the show finished, RAW's cards back. Restarted
+  with the option off: a stock Universe on the finished RAW, advancing to Superstars.
+- **The game builds the save before it asks "overwrite?".** The side file therefore carries a check value of
+  the Universe block it was written with, and the one before it is kept as `extra.bak`; a side file that does
+  not match the save is left out.
+- **Plan changed while the save sat on NXT** (Tuesday freed, or another show put there): the game carries on
+  from the finished RAW.
+
+Not tested: a new Universe (the code clears the custom shows' cards when the day goes back; no scripted way to
+start one was found). Not done: numbers of points and rivalry values compared against a stock run.
