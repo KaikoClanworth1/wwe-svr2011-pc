@@ -132,7 +132,26 @@ def tex_kind(img):
     return hf.alpha_kind(img)
 
 
-def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', game=None):
+# show name -> 2011 arena tile of that show (its slot and its ring's pictures); shows 2011 lacks play on RAW's tile with
+# a neutral ring (Breaking Point's "WWE Entertainment" apron)
+SHOW_TILES = (('smackdown', 0), ('raw', 1), ('ecw', 2), ('tribute', 3), ('summerslam', 4), ('breaking point', 5),
+              ('hell in a cell', 6), ('survivor', 7), ('tlc', 8), ('royal rumble', 9), ('elimination chamber', 10),
+              ('wrestlemania', 11), ('backlash', 12), ('judgment day', 13), ('night of champions', 14), ('bash', 15),
+              ('extreme rules', 16), ('superstars', 17), ('bragging rights', 18))
+NEUTRAL_RING = 5
+
+
+def show_tile(show):
+    s = show.lower()
+    if 'heat' in s or 'velocity' in s:   # (WWF New York (Heat), Sunday Night Heat: neither brand's apron)
+        return None
+    for key, tile in SHOW_TILES:
+        if re.search(r'\b%s\b' % re.escape(key), s):
+            return tile
+    return None
+
+
+def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', game=None, ring_host=None):
     notes = []
     st = read_stage(disc, stage_name)
     hostp = ap.find_host(game_dir, host)
@@ -294,6 +313,19 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
         us = used_by_host.get(n.lower())
         if us is None or any(i not in DRESSING for i in us):   # (unused: looked up by name, aud_lightmap)
             keep_tex.append((n, d))
+    # the ring's own pictures (apron, mat, posts, turnbuckles) from the 2011 arena of the same show - its apron says the
+    # show (RAW's said RAW in a WrestleMania); the ring models and the rest stay the host's
+    if ring_host is not None and ring_host != host:
+        rh, rg, _ = svrfmt.epac_read(open(ap.find_host(game_dir, ring_host), 'rb').read())
+        rtex = dict(ap.textures(unp(dict(svrfmt.pach_read(rg[0][1][0][1]))[0x190])))
+        ring_names = {t.lower() for i, m in keep_host.items() for t in m.textures}
+        swapped = 0
+        for k, (n, d) in enumerate(keep_tex):
+            if n.lower() in ring_names and n in rtex and n.startswith('rin_'):
+                keep_tex[k] = (n, rtex[n])
+                swapped += 1
+        if swapped:
+            notes.append("ring pictures (apron, mat, posts) from 2011's %s (%d)" % (ap.BASE_NAMES[ring_host], swapped))
     host_names = {n.lower() for n, _ in host_tex}
     rename = {}
     need = []
@@ -545,14 +577,46 @@ def list_items(disc, game):
     return items
 
 
+# The arena pictures a disc has (22 Nov: only PS2 2008's - MENU.PAC GMFG / HOFM, texture bank 7001, TIM2 128 x 128 in a
+# white frame; the other discs' menus hold no picture per arena): game -> (pac, group, entry, bank id, {stage: name})
+PICTURES = {
+    'ps2_svr08': ('PAC/MENU/MENU.PAC', 'GMFG', 'HOFM', 7001,
+                  {'0002': 'arena_ecw', '0004': 'arena_summer', '0009': 'arena_rumble', '0011': 'arena_WM23',
+                   '0014': 'arena_ven'}),
+}
+
+
+def disc_picture(disc, game, key):
+    """the disc's own picture of this arena (PIL RGBA, inside its frame) or None"""
+    spec = PICTURES.get(game)
+    if not spec or key not in spec[4] or not disc.exists(spec[0]):
+        return None
+    import ps2_char
+    from PIL import Image
+    path, grp, entry, bank, names = spec
+    ents = {(g, n): (o, s) for g, n, o, s in hpac.dpac(disc.read(path, 0, 0x4000))}
+    o, s = ents[(grp, entry)]
+    x = unp(dict(hpac.pac(unp(disc.read(path, o, s))))[bank])
+    for k in range(struct.unpack_from('<I', x, 0)[0]):
+        r = x[16 + 32 * k:48 + 32 * k]
+        if r[:16].split(b'\0')[0].decode('latin-1') == names[key]:
+            size, off = struct.unpack_from('<II', r, 20)
+            im = Image.fromarray(ps2_char.tim2(x[off:off + size]), 'RGBA')
+            m = max(1, im.width * 5 // 128)   # (inside its white frame)
+            return im.crop((m, m, im.width - m, im.height - m))
+    return None
+
+
 def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', progress=None):
     """-> arena_port report: a mod folder <out>/<id> + <id>.svrmod"""
     prog = progress or (lambda p, t: None)
     if not pac11:
         raise ValueError('PS2 arenas need --pac11 <SvR 2011 game folder> (host arena, ring, crowd)')
     show, in11 = NAMES.get(game, {}).get(key, ('Stage %s' % key, None))
+    tile = in11 if in11 is not None else show_tile(show)
     if base is None:
-        base = in11 if in11 is not None else 1
+        base = tile if tile is not None else 1
+    ring_host = tile if tile is not None else NEUTRAL_RING
     label = LABEL.get(game, game)
     name = name or '%s (%s)' % (show, label)
     mod_id = game + '_' + ''.join(c if c.isalnum() else '_' for c in show.lower()).strip('_')
@@ -562,15 +626,28 @@ def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', pro
     old_out = sys.stdout
     sys.stdout = sys.stderr   # (stdout is arena_port's JSON: the HCTP readers print notes, e.g. a texture not in the bank)
     try:
-        notes = build(disc, key, pac11, os.path.join(mod, 'arena.pac'), host=1, crowd=crowd, game=game)
+        notes = build(disc, key, pac11, os.path.join(mod, 'arena.pac'), host=1, crowd=crowd, game=game,
+                      ring_host=ring_host)
     finally:
         sys.stdout = old_out
     prog(85, 'pictures')
-    banner = ap.host_banner(pac11, base)
-    if banner is not None:
+    photo = None
+    try:
+        photo = disc_picture(disc, game, key)
+    except Exception as e:  # noqa: BLE001 - the base banner instead
+        notes.append('arena picture not read (%s)' % e)
+    if photo is not None:   # (the disc's own arena picture: banner and loading picture)
         with open(os.path.join(mod, 'banner.dds'), 'wb') as f:
-            f.write(ap.dds_dxt5(ap.fit(banner, 256, 128)))
-        notes.append("banner: 2011's %s banner (PS2 arena pictures not read yet)" % ap.BASE_NAMES[base])
+            f.write(ap.dds_dxt5(ap.fit(photo, 256, 128)))
+        with open(os.path.join(mod, 'load.dds'), 'wb') as f:
+            f.write(ap.dds_dxt5(ap.fit(photo, 1024, 512)))
+        notes.append("banner and loading picture: the disc's own arena picture")
+    else:
+        banner = ap.host_banner(pac11, base)
+        if banner is not None:
+            with open(os.path.join(mod, 'banner.dds'), 'wb') as f:
+                f.write(ap.dds_dxt5(ap.fit(banner, 256, 128)))
+            notes.append("banner: 2011's %s banner (the disc has no picture of this arena)" % ap.BASE_NAMES[base])
     host_len = os.path.getsize(ap.find_host(pac11, 1))
     with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
         f.write('type=arena\nid=%s\nname=%s\nauthor=%s stage %s, ported by port tools\nversion=1.0\nbase=%s\n'
