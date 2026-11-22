@@ -1459,12 +1459,15 @@ REX_HOOK_RAW(sub_82474C68) {
 
 // SELECT ARENA's pick goes into the match set-up through sub_82734BC8(setup, arena, force): it returns without storing
 // it when the rule's RUL +36 is 4 (one fixed arena) - a Rumble's pick was dropped and 22 played. For a Rumble in PLAY
-// (outside the set-up itself) the record reads +36 1 (a normal match's: its allowed list) for the call.
+// the record reads +36 1 (a normal match's: its allowed list) for that call only - the VS screen's SELECT ARENA
+// commit in sub_82479928 (lr 82479A10). (Its MATCH CREATOR branch, lr 82479B5C, puts back an arena kept at screen
+// +776 - stale for a Rumble: it played in 1 with no pick. Left refused, as before, so no pick = arena 22.)
 REX_EXTERN(__imp__sub_82734BC8);
 REX_HOOK_RAW(sub_82734BC8) {
+  constexpr uint32_t kSelectArenaCommit = 0x82479A10;
   const uint32_t setup = ctx.r3.u32, arena = ctx.r4.u32;
   uint32_t rec = 0;
-  if (setup && !g_in_match_setup && !RumbleArenaOld()) {
+  if (setup && uint32_t(ctx.lr) == kSelectArenaCommit && !g_in_match_setup && !RumbleArenaOld()) {
     const uint32_t entry = setup + Rd32(base + setup + 13520) * 1352;
     const uint32_t rule = Rd32(base + entry), row = svr2011::MainMenuRow();
     if (rule >= 0x14 && rule <= 0x18 && row != 1 && row != 2 && !Rd32(base + kStoryContext)) {
@@ -1476,7 +1479,7 @@ REX_HOOK_RAW(sub_82734BC8) {
   __imp__sub_82734BC8(ctx, base);
   if (rec) {
     Wr32(base + rec + 36, 4);
-    REXLOG_INFO("match types: the Royal Rumble's arena set to {} (SELECT ARENA's cursor; the set-up has {})", arena,
+    REXLOG_INFO("match types: the Royal Rumble's arena picked in SELECT ARENA: {} (the set-up has {})", arena,
                 Rd32(base + setup + Rd32(base + setup + 13520) * 1352 + 84));
   }
 }
