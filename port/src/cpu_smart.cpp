@@ -397,10 +397,13 @@ std::string SmartTuningLine() {
                      t.kickouts, t.weapons, t.ringout, t.reads, g_level.load());
 }
 std::string SmartTuningJson() {
-  const SmartTuning t = LocalSmartTuning();
+  // (the page's values, and "in_use": what the match's CPUs play with - AUTO resolved by the difficulty, online the
+  // host's - which a replay sets as they are: tools/replay_match.ps1)
+  const SmartTuning t = LocalSmartTuning(), u = EffectiveSmartTuning(g_level.load());
   return fmt::format("{{\"aggression\": {}, \"moves\": {}, \"finishers\": {}, \"pins\": {}, \"kickouts\": {}, \"weapons\": {}, "
-                     "\"ringout\": {}, \"reads\": {}, \"difficulty\": {}}}", t.aggression, t.moves, t.finishers, t.pins,
-                     t.kickouts, t.weapons, t.ringout, t.reads, g_level.load());
+                     "\"ringout\": {}, \"reads\": {}, \"difficulty\": {}, \"in_use\": [{}, {}, {}, {}, {}, {}, {}, {}]}}",
+                     t.aggression, t.moves, t.finishers, t.pins, t.kickouts, t.weapons, t.ringout, t.reads, g_level.load(),
+                     u.aggression, u.moves, u.finishers, u.pins, u.kickouts, u.weapons, u.ringout, u.reads);
 }
 
 uint32_t SmartReversalCharge(uint8_t* base, uint32_t self, int kind, uint32_t charge) {
