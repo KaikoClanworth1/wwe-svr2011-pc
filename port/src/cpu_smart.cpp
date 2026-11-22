@@ -52,6 +52,8 @@ namespace {
 constexpr uint32_t kProperty = 0x1000F007;  // the host's SmartTuning (Pack)
 constexpr uint32_t kGame = 0x82E3DE00, kDifficulty = 10342;
 constexpr uint32_t kMatchFrames = 0x82E3CD0C;
+constexpr double kEarlyKickFrames = 15 * 60;                       // the kick-out lever's early match: lever x 15 s
+constexpr int kGraceFrames = 60 * 60, kGraceLeverFrames = 90;      // no special moves for 60 s - the lever x 1.5 s
 constexpr const char* kCvars[kSmartLevers] = {"cpu_ai_aggression", "cpu_ai_moves",   "cpu_ai_finishers", "cpu_ai_pins",
                                               "cpu_ai_kickouts",   "cpu_ai_weapons", "cpu_ai_ringout",   "cpu_ai_reads"};
 
@@ -513,6 +515,33 @@ REX_HOOK_RAW(sub_82814F20) {
   if (!Ptr(table)) return;
   const uint32_t row = table + ((damage * 3 + pins) * 3) * 4 + level;
   const int late = base[row + 4], down = base[row + 8];
-  const int keep = int(std::lround(down * (1.0 - 0.06 * t_kick)));
+  // (and the early match: "stays down" grows from 0 to that over the lever x 15 s from the bell - no 20-second
+  // matches off a meter the game hands out full at the start; the match's own frame count, the same in every game)
+  const double early = std::min(1.0, double(R32(base, kMatchFrames)) / (t_kick * kEarlyKickFrames));
+  const int keep = int(std::lround(down * (1.0 - 0.06 * t_kick) * early));
   ctx.r3.u64 = uint64_t(outcome == 2 ? keep : late + (down - keep));
+}
+
+// "Has he a signature / finisher for this situation" (the AI's conditions ask: r3 the AI, r4 the situation, r5 / r6
+// the kinds 15 / 16 and 17 / 18; 1 yes). With the FINISHERS lever the CPU leaves its special moves alone in the
+// match's first 45-60 s (the keener, the shorter): a meter the game hands out full at the bell is not spent on a
+// finisher seven seconds in. Lever 0: the game's own answer.
+REX_EXTERN(__imp__sub_827FF630);
+REX_HOOK_RAW(sub_827FF630) {
+  using namespace svr2011;
+  const uint32_t ai = ctx.r3.u32;
+  __imp__sub_827FF630(ctx, base);
+  if (!ctx.r3.u32 || !Ptr(ai)) return;
+  const int fin = For(PersonOfCharacter(base, R32(base, ai))).finishers;
+  if (fin <= 0) return;
+  const uint32_t frames = R32(base, kMatchFrames);
+  if (frames >= uint32_t(kGraceFrames - fin * kGraceLeverFrames)) return;
+  if (Log()) {
+    static uint32_t last = ~0u;
+    if (frames / 300 != last) {
+      last = frames / 300;
+      REXLOG_INFO("[svr2011] smart: special move held back at frame {} (finishers {})", frames, fin);
+    }
+  }
+  ctx.r3.u64 = 0;
 }

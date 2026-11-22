@@ -11,9 +11,10 @@ namespace svr2011 {
 //  aggression - the attack machines' go-chances up, taunts and emotes down;
 //  moves      - the attack machines' picks evened out: the rare branches (strong grapples, combos, pull-back and
 //               corner attacks) come more often;
-//  finishers  - the finisher set-up machines run on every difficulty, and the CPU's momentum builds faster;
+//  finishers  - the finisher set-up machines run on every difficulty, the CPU's momentum builds faster, and it
+//               leaves its special moves alone in a match's first 45-60 s;
 //  pins       - a pin after an attack on a hurt opponent more often;
-//  kickouts   - the CPU stays down for the 3 count less often;
+//  kickouts   - the CPU stays down for the 3 count less often, and hardly at all early in a match (lever x 15 s);
 //  weapons    - fetching a weapon / a ladder / a table more often;
 //  ringout    - with the opponent outside the ring, going after him instead of waiting for the count;
 //  reads      - a kind of attack the opponent repeats is reversed more.
@@ -24,8 +25,8 @@ struct SmartTuning {
 inline constexpr int kSmartLevers = 8;
 // AUTO, by difficulty (EASY, NORMAL, HARD, LEGEND): smarter on each, tougher on the higher ones.
 inline constexpr SmartTuning kSmartAuto[4] = {
-    {3, 5, 4, 3, 0, 3, 5, 2},
-    {5, 6, 6, 5, 2, 4, 7, 4},
+    {3, 5, 4, 3, 2, 3, 5, 2},
+    {5, 6, 6, 5, 4, 4, 7, 4},
     {7, 8, 8, 7, 5, 6, 8, 7},
     {9, 9, 10, 9, 8, 8, 9, 10},
 };
