@@ -3619,9 +3619,10 @@ static void online_mods_fold_apply(void)
 /* Settings -> Universe -> Edit week: the week plan page (week_tab.c) with the plan of this folder's saves. */
 static void week_open(void)
 {
-    WCHAR saves[MAX_PATH], plan[MAX_PATH];
+    WCHAR saves[MAX_PATH], plan[MAX_PATH], shows[MAX_PATH];
     const int ok = saves_dir(saves) && join(plan, saves, L".universe\\extra_plan.txt");
-    week_show(ok ? plan : NULL, IsDlgButtonChecked(s_wnd, ID_EXTRA_UNIVERSE) == BST_CHECKED);
+    const int mods = s_game_dir[0] && join(shows, s_game_dir, L"Mods\\Shows");
+    week_show(ok ? plan : NULL, mods ? shows : NULL, IsDlgButtonChecked(s_wnd, ID_EXTRA_UNIVERSE) == BST_CHECKED);
 }
 static void week_back(void) { show_tab(TAB_SETTINGS); }
 
@@ -4713,8 +4714,8 @@ static void build_ui(void)
             ID_LANGUAGE);
     for (i = 0; i < N_LANGUAGES; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
-    add(TAB_SETTINGS, L"Static", L"Menus and text (commentary stays English). "
-                                 L"Also in game: GRAPHICS.",
+    /* (two lines at any scale: at 200% the longer text took three and its end hid under the camera list) */
+    add(TAB_SETTINGS, L"Static", L"Menus and text; commentary stays English.",
         SS_LEFT, X0 + 362, 460, 186, 32, 0);
     add(TAB_SETTINGS, L"Button", L"Everything unlocked (DLC stays)",
         BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 496, 226, 22, ID_UNLOCK_ALL);
