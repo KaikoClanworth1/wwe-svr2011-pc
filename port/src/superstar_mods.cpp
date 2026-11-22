@@ -39,6 +39,7 @@
 #include "stock_looks.h"
 #include "story_mods.h"
 #include "extra_universe.h"
+#include "universe_edit.h"
 #include "universe_log.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"

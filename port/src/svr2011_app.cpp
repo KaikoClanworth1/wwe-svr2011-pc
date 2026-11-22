@@ -117,6 +117,7 @@
 #include "mod_transfer.h"
 #include "p2p.h"
 #include "extra_universe.h"
+#include "universe_edit.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "util.h"
@@ -1147,6 +1148,7 @@ void Svr2011App::OnPostLoadXexImage() {
         static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallJukeboxPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallBackgroundsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    svr2011::InstallUniverseEdit(runtime()->memory(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));  // (EDIT UNIVERSE in the hub)
     svr2011::InstallStockLooksPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()),
                                    runtime()->memory());  // (CREATE MODES -> SUPERSTAR LOOKS: stock_looks_page.h)
     svr2011::InstallWeaponsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));

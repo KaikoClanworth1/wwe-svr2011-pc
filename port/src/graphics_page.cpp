@@ -11,6 +11,7 @@
 #include "frame_rate.h"
 #include "free_cam.h"
 #include "graphics_page.h"
+#include "universe_edit.h"
 #include "platform.h"
 #include "cpu_difficulty.h"
 #include "crowd_off.h"
@@ -1985,7 +1986,7 @@ void InstallGraphicsPage(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window,
 bool GuestPagesHoldInput() {
   return g_open.load() || g_wait_release.load() || AchievementsPageHoldsInput() || JukeboxPageHoldsInput() ||
          BackgroundsPageHoldsInput() || WeaponsPageHoldsInput() || TouchControlsHoldInput() || OnlineOverlayHoldsInput() ||
-         MysteryOpponentHoldsInput() || ReportPageHoldsInput() || StockLooksPageHoldsInput();
+         MysteryOpponentHoldsInput() || ReportPageHoldsInput() || StockLooksPageHoldsInput() || UniverseEditHoldsInput();
 }
 
 void SetGraphicsPageFonts(ImFont* menu, ImFont* title) {

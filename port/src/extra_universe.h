@@ -28,6 +28,9 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const std::filesystem::pa
 // The game's text for string id (menu_hooks.cpp's lookup): a custom show's name for the hub, else 0.
 uint32_t ExtraUniverseString(uint8_t* base, uint32_t id);
 
+// The option extra_universe (on or off, whatever the plan).
+bool ExtraUniverseOption();
+
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);
 

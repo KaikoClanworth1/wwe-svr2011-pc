@@ -467,6 +467,8 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   ReadPlan();
 }
 
+bool ExtraUniverseOption() { return REXCVAR_GET(extra_universe); }
+
 int ExtraUniverseShowType(uint32_t day, int stock) {
   if (!On() || stock == 5) return -1;
   if (day == g_hold_day && g_hold_day) return -1;
@@ -582,6 +584,31 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
+  // Test aid SVR2011_TEST_EXTRA_LAYOUT_DUMP=<folder>: every 4 s while the hub's layout is up, all its sprite groups
+  // (layout_<n>.bin: per group u32 number, u32 count, then count x 256 bytes) - up to 16 files, to read its menus.
+  if (static const char* ldir = std::getenv("SVR2011_TEST_EXTRA_LAYOUT_DUMP"); ldir) {
+    static int n = 0;
+    static auto next = std::chrono::steady_clock::now();
+    const uint32_t root = Rd32(base + 0x82EDE628), layout = root ? Rd32(base + root + 128) : 0;
+    const uint32_t groups = layout ? Rd32(base + layout + 12) : 0;
+    if (groups && n < 16 && std::chrono::steady_clock::now() >= next) {
+      next = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+      if (FILE* f = std::fopen(fmt::format("{}/layout_{}.bin", ldir, n).c_str(), "wb")) {
+        for (uint32_t g = 0; g < 160; ++g) {
+          const uint32_t count = Rd32(base + groups + g * 12), recs = Rd32(base + groups + g * 12 + 4);
+          if (!recs || !count || count > 512 || recs < 0x10000) continue;
+          uint8_t head[8];
+          Wr32(head, g), Wr32(head + 4, count);
+          std::fwrite(head, 1, 8, f);
+          std::fwrite(base + recs, 1, size_t(count) * 256, f);
+        }
+        std::fclose(f);
+        REXLOG_INFO("[svr2011] extra universe: test - layout dump {} (layout {:08X}, +0 {:08X} +4 {:08X} +8 {:08X})", n, layout,
+                    Rd32(base + layout), Rd32(base + layout + 4), Rd32(base + layout + 8));
+        ++n;
+      }
+    }
+  }
   // The current day's show's pictures: set as texture overrides while the calendar is on its day, cleared after.
   if (On()) {
     std::lock_guard lock(g_mutex);
