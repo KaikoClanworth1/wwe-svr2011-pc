@@ -510,7 +510,7 @@ NAMES = {
     # 0001 WWF New York (Heat), 0002 WrestleMania X-Seven (mania01 / 02 banners), 0020 SmackDown! (WWF logo, fist, arena
     # backdrop); 0003-0010 / 0019 are backstage areas, 0014 / 0015 copies. BG.PAC group BG is the ring (dropped as every
     # ring is), MAT 24 per-show mat / apron sets (not used: 2011's ring is kept)
-    'ps2_jbi': {'0000': ('New SmackDown!', 0), '0001': ('WWF New York (Heat)', 1), '0002': ('WrestleMania X-Seven', None),
+    'ps2_jbi': {'0000': ('New SmackDown!', 0), '0001': ('WWF New York (Heat)', None), '0002': ('WrestleMania X-Seven', None),
                 '0020': ('SmackDown!', 0)},
     'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
     'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
