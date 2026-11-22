@@ -10,9 +10,10 @@
  * day=<weekday> - a suggestion this page uses when there is no plan yet); a "disabled" file in the folder turns it
  * off. Each Show list: the fixed items, "New custom show...", then the installed show mods.
  *
- * Arena: "Base show's arena" (no number written), then arena numbers 0-29 - the ones the game passes on for a show -
- * 0-19 by name (the Mod Maker's g_arenas), 20-29 as "Arena <n>". Another number read from a plan or a manifest shows
- * as "Arena <n> (not used - base show's arena)" and is saved without it. Later: arena mods through arena_mod=<folder>. */
+ * Arena: "Base show's arena" (no number written), then the arenas known by name, 0-18 (the Universe chat: the game's
+ * own show tables; 19-28 unknown, 29 the practice ring, 20 likely a Chamber-only set - not offered). The game passes
+ * 0-29 on, so 19-29 read from a plan or a manifest stay ("Arena <n>"); a number above 29 shows as
+ * "Arena <n> (not used - base show's arena)" and is saved without it. Later: arena mods through arena_mod=<folder>. */
 #include "week_tab.h"
 
 #include <stdio.h>
@@ -25,8 +26,8 @@ enum { R_DAY, R_SHOW, R_NAME, R_BASE, R_ARENA };       /* a row's controls */
 enum { S_STOCK, S_NONE, S_RAW, S_SMACKDOWN, S_SUPERSTARS, S_CUSTOM, S_MODS };  /* the Show list (mods from S_MODS) */
 #define NAME_MAX 47   /* (the game keeps 47 bytes of a name) */
 #define MODS_MAX 64
-#define N_ARENAS 30   /* (the arena numbers the game passes on for a show: 0-29) */
-#define N_NAMED 20    /* (the ones with a name here) */
+#define N_ARENAS 19   /* (the list: 0-18, the arenas known by name - the Universe chat, UNIVERSE.md 4.7) */
+#define N_PASSED 30   /* (the numbers the game passes on for a show: 0-29; others give the base show's arena) */
 #define A_EXTRA (N_ARENAS + 1)   /* (the Arena list's "Arena <n>" item, when there is one) */
 
 static const WCHAR *const k_days[7] = { L"Monday", L"Tuesday", L"Wednesday", L"Thursday", L"Friday", L"Saturday",
@@ -38,11 +39,10 @@ static const int k_stock[7] = { 1, 0, 0, 4, 2, 0, 0 };
 static const char *const k_base_keys[3] = { "raw", "smackdown", "superstars" };
 static const WCHAR *const k_base_names[3] = { L"RAW", L"SmackDown", L"Superstars" };
 /* The stock arenas by number (bgNN.pac; names as the Mod Maker's g_arenas). */
-static const WCHAR *const k_arenas[N_NAMED] = {
+static const WCHAR *const k_arenas[N_ARENAS] = {
     L"SmackDown", L"RAW", L"ECW", L"Tribute to the Troops", L"SummerSlam", L"Breaking Point", L"Hell in a Cell",
     L"Survivor Series", L"TLC", L"Royal Rumble", L"Elimination Chamber", L"WrestleMania XXVI", L"Backlash",
-    L"Judgment Day", L"Night of Champions", L"The Bash", L"Extreme Rules", L"Superstars", L"Bragging Rights",
-    L"Undertaker" };
+    L"Judgment Day", L"Night of Champions", L"The Bash", L"Extreme Rules", L"Superstars", L"Bragging Rights" };
 
 typedef struct {
     WCHAR folder[64], name[NAME_MAX + 1];
@@ -65,7 +65,8 @@ static const ShowMod *mod_of_sel(int sel) { return sel >= S_MODS && sel < S_MODS
 
 static void status(const WCHAR *text) { SetWindowTextW(s_c[W_STATUS], text); }
 
-/* The Arena list: -1 the base show's, 0-19 a stock arena, more: "Arena <n>". */
+/* The Arena list: -1 the base show's, 0-18 by name; 19-29 from a plan or manifest: "Arena <n>" (kept - the game
+   takes it); more: "Arena <n> (not used ...)" (saved without it). */
 static void arena_set(int d, int n)
 {
     HWND c = row(d, R_ARENA);
@@ -73,7 +74,7 @@ static void arena_set(int d, int n)
         SendMessageW(c, CB_DELETESTRING, A_EXTRA, 0);
     if (n >= N_ARENAS) {   /* (the game takes arena numbers 0-29 only: an arena mod has none) */
         WCHAR t[64];
-        swprintf_s(t, 64, L"Arena %d (not used - base show's arena)", n);
+        swprintf_s(t, 64, n < N_PASSED ? L"Arena %d" : L"Arena %d (not used - base show's arena)", n);
         SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
         s_arena_extra[d] = n;
     }
@@ -82,9 +83,13 @@ static void arena_set(int d, int n)
 static int arena_get(int d)
 {
     const int a = (int)SendMessageW(row(d, R_ARENA), CB_GETCURSEL, 0, 0);
-    return a > 0 && a <= N_ARENAS ? a - 1 : -1;   /* (an "Arena <n>" outside the stock ones: saved without it) */
+    return a > 0 && a <= N_ARENAS ? a - 1                                     /* (by name) */
+         : a == A_EXTRA && s_arena_extra[d] < N_PASSED ? s_arena_extra[d] : -1;  /* (above 29: saved without it) */
 }
-static int arena_unused(int d) { return (int)SendMessageW(row(d, R_ARENA), CB_GETCURSEL, 0, 0) == A_EXTRA; }
+static int arena_unused(int d)
+{
+    return (int)SendMessageW(row(d, R_ARENA), CB_GETCURSEL, 0, 0) == A_EXTRA && s_arena_extra[d] >= N_PASSED;
+}
 
 /* A row's Name / Based on / Arena: typed for a new custom show, the manifest's (greyed) for a show mod. */
 static void row_enable(int d)
@@ -321,11 +326,8 @@ void week_build(HWND wnd, mods_add_fn add, int tab, int id_base, int x0, void (*
             SendMessageW(s_c[i + R_BASE], CB_ADDSTRING, 0, (LPARAM)k_base_names[k]);
         C(i + R_ARENA, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 454, y, 150, 300);
         SendMessageW(s_c[i + R_ARENA], CB_ADDSTRING, 0, (LPARAM)L"Base show's arena");
-        for (k = 0; k < N_ARENAS; k++) {
-            WCHAR t[32];
-            swprintf_s(t, 32, L"Arena %d", k);
-            SendMessageW(s_c[i + R_ARENA], CB_ADDSTRING, 0, (LPARAM)(k < N_NAMED ? k_arenas[k] : t));
-        }
+        for (k = 0; k < N_ARENAS; k++)
+            SendMessageW(s_c[i + R_ARENA], CB_ADDSTRING, 0, (LPARAM)k_arenas[k]);
         row_set(d, S_STOCK, NULL, 0, -1);
     }
     add(tab, L"Button", L"Rules", BS_GROUPBOX, x, 294, 620, 136, 0);
