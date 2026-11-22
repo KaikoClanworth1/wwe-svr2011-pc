@@ -467,7 +467,7 @@ NAMES = {
                   '10': ('No Way Out', None), '11': ('WrestleMania 21', None), '12': ('Backlash', None),
                   '13': ('Judgment Day', 13), '14': ('Vengeance', None), '15': ('The Great American Bash', 15),
                   '16': ("New Year's Revolution", None), '17': ('ECW One Night Stand', 2), '18': ('Taboo Tuesday', None),
-                  '19': ('Stage 19', None), '20': ('Elimination Chamber', 10), '21': ('Stage 21', None)},
+                  '19': ('Stage 19', None), '20': ("New Year's Revolution (Elimination Chamber)", 10), '21': ('Stage 21', None)},
     'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
     'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
     'ps2_svr09': {'%04d' % n: v for n, v in ap.SVR2009.items()},
