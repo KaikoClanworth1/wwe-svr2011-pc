@@ -26,7 +26,10 @@
 //                               ("script input: where: group G row R", or
 //                               "where: no menu"): the menu explorer
 //   title                       START until the main menu is up (skips the
-//                               intro movies and the title screen)
+//                               intro movies and the title screen); then
+//                               START / LEFT / A in turn: the practice ring,
+//                               YES on a first start's "create a new save
+//                               game?", OK on the notices after it
 //   menu <LABEL>                in the open menu, move to the entry named
 //                               LABEL (as the log's "menu select" lines and
 //                               "menu group" list name them) and choose it
