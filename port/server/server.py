@@ -2971,15 +2971,43 @@ class Service:
                 "orphans": sorted(orphans, key=lambda f: -f["size"]),
                 "orphan_bytes": sum(f["size"] for f in orphans), "missing": missing, "hidden_mods": hidden}
 
+    # The audit runs as a job (its own thread): POST starts one (unless one runs), GET answers at once with
+    # {"state": "none" | "running" | "done" | "failed", ...} - the last result, or how long the running one has
+    # gone. The dashboard asks again every few seconds, so no proxy timeout can cut it off (a cold node listing
+    # 6,000+ files went past nginx's 60 s under /svr-admin/: "Audit failed: 504").
+    def _audit_job(self, job):
+        try:
+            res = self.blob_audit()
+        except Exception as e:  # (the node down: say so)
+            job.update(state="failed", error="The storage didn't answer: %s" % e, ended=time.time())
+            gs.log("admin: blob audit failed - %s" % e)
+            return
+        job.update(result=res, ended=time.time())
+        job["state"] = "done"  # (last: a GET that sees "done" finds the result there)
+        gs.log("admin: blob audit - %d files, %d orphans (%.1f MB), %d missing (%.1f s)" % (
+            res["files"], len(res["orphans"]), res["orphan_bytes"] / 1e6, len(res["missing"]),
+            job["ended"] - job["started"]))
+
+    def _audit_state(self):
+        job = getattr(self, "_audit", None)
+        if not job:
+            return {"ok": True, "state": "none"}
+        out = {"ok": True, "state": job["state"], "started": job["started"],
+               "seconds": round((job.get("ended") or time.time()) - job["started"], 1)}
+        if job["state"] == "done":
+            out.update(job["result"])
+        elif job["state"] == "failed":
+            out["error"] = job["error"]
+        return out
+
     @admin_only
     async def admin_blob_audit(self, request):
-        try:
-            res = await asyncio.get_running_loop().run_in_executor(None, self.blob_audit)
-        except Exception as e:  # (the node down: say so)
-            return web.json_response({"ok": False, "error": "The storage didn't answer: %s" % e}, status=502)
-        gs.log("admin: blob audit - %d files, %d orphans (%.1f MB), %d missing" % (
-            res["files"], len(res["orphans"]), res["orphan_bytes"] / 1e6, len(res["missing"])))
-        return web.json_response(dict(ok=True, **res))
+        if request.method == "POST":
+            job = getattr(self, "_audit", None)
+            if not job or job["state"] != "running":
+                self._audit = job = {"state": "running", "started": time.time()}
+                threading.Thread(target=self._audit_job, args=(job,), name="blob-audit", daemon=True).start()
+        return web.json_response(self._audit_state())
 
     @admin_only
     async def admin_blob_delete(self, request):
@@ -3920,6 +3948,7 @@ class Service:
             app.router.add_post(p + "/api/admin/upload/{id}/{action}", self.admin_upload_action)
             app.router.add_get(p + "/api/admin/mods", self.admin_mods)
             app.router.add_get(p + "/api/admin/blobs/audit", self.admin_blob_audit)
+            app.router.add_post(p + "/api/admin/blobs/audit", self.admin_blob_audit)
             app.router.add_post(p + "/api/admin/blobs/{sha}/delete", self.admin_blob_delete)
             app.router.add_get(p + "/api/admin/mod/{id}/image.jpg", self.admin_mod_image)
             app.router.add_post(p + "/api/admin/mod/{id}/{action}", self.admin_mod_action)
