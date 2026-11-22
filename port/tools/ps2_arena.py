@@ -148,6 +148,7 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
     if bid is None:
         raise ValueError('stage %s has no texture bank' % stage_name)
     tb_ps2 = hf.TexBank((n, img) for n, img in yobj.texbank(st[bid]).items() if img is not None)
+    bank_all = set(tb_ps2)
     kinds = {n: tex_kind(img) for n, img in tb_ps2.items()}
     # (JBI / SYM / HCTP: blended by the texture's alpha, as SYM RAW was proven in game - their material flags tell
     # opaque from blended only within one model; SvR 2004 on: by the material's blend bit)
@@ -204,6 +205,13 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
             notes.append('light beam %d left out' % i)
             continue
         M = yobj.read(st[i])
+        # (submeshes on a texture the stage doesn't hold, other than the titantron's movie: JBI takes its ring mat and
+        # apron - n_mat00, epron - from BG.PAC's per-show MAT sets; 2011's ring stays, so they would be grey copies)
+        for m in M.meshes:
+            m['subs'] = [s for s in m['subs'] if s['tex'] < len(M.textures) and (
+                M.textures[s['tex']] in bank_all or 'tit' in M.textures[s['tex']].lower()
+                or 'mov' in M.textures[s['tex']].lower())]
+        M.meshes = [m for m in M.meshes if m['subs']]
         if not M.meshes:
             continue
         add = 'a' in fl
@@ -466,6 +474,12 @@ NAMES = {
                   '13': ('Judgment Day', 13), '14': ('Vengeance', None), '15': ('The Great American Bash', 15),
                   '16': ("New Year's Revolution", None), '17': ('ECW One Night Stand', 2), '18': ('Taboo Tuesday', None),
                   '19': ('Stage 19', None), '20': ("New Year's Revolution (Elimination Chamber)", 10), '21': ('Stage 21', None)},
+    # JBI (22 Nov, by each stage's own textures): its arenas are ordinary STG stages - 0000 the blue set (New SmackDown!),
+    # 0001 WWF New York (Heat), 0002 WrestleMania X-Seven (mania01 / 02 banners), 0020 SmackDown! (WWF logo, fist, arena
+    # backdrop); 0003-0010 / 0019 are backstage areas, 0014 / 0015 copies. BG.PAC group BG is the ring (dropped as every
+    # ring is), MAT 24 per-show mat / apron sets (not used: 2011's ring is kept)
+    'ps2_jbi': {'0000': ('New SmackDown!', 0), '0001': ('WWF New York (Heat)', 1), '0002': ('WrestleMania X-Seven', None),
+                '0020': ('SmackDown!', 0)},
     'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
     'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
     'ps2_svr09': {**{'%04d' % n: v for n, v in ap.SVR2009.items()},
@@ -506,10 +520,6 @@ def is_arena(ents):
 
 
 def list_items(disc, game):
-    if game == 'ps2_jbi':
-        # (JBI's STG stages are backstage areas; its arenas are BG.PAC group BG (7 arena shells) dressed per show by group
-        # MAT (24 texture sets) - not assembled yet: nothing listed)
-        return []
     p, st = stages(disc)
     names = NAMES.get(game, {})
     items = []
