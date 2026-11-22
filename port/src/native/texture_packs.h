@@ -64,9 +64,13 @@ void Dump(uint64_t hash, uint32_t width, uint32_t height, std::vector<uint8_t> r
 // replaces the texture with this content hash until cleared - before any pack; the texture cache uploads the
 // texture again when its override is set, changed or cleared (textures.cpp). Nothing here does anything until
 // KeepHashes or SetOverride is called.
-//   KeepHashes: content hashes are computed from now on (as with a pack enabled), so textures shown before an
-//   override is set can still be found by it.
-void KeepHashes();
+//   KeepHashes(max_pixels): from now on textures of up to max_pixels (width x height) get their content hash even
+//   with no pack enabled, so one shown before an override is set can still be found by it. Small pictures only
+//   (a logo, a panel): hashing every texture is a pack's cost, not paid for this (phones). The largest value asked
+//   for stays.
+//   HashFor: whether a texture of that size gets its hash - a pack or the dumps are on, or KeepHashes covers it.
+void KeepHashes(uint32_t max_pixels);
+bool HashFor(uint32_t width, uint32_t height);
 void SetOverride(uint64_t hash, const std::filesystem::path& file);
 void ClearOverride(uint64_t hash);
 // A counter that goes up with every SetOverride / ClearOverride that changed something, and one per hash (0: never

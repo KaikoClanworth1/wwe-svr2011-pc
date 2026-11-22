@@ -1010,8 +1010,10 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   // once the file is read). (SVR2011_TEXTURE_HASH_LOG: each new texture's hash)
   static const bool hash_log = std::getenv("SVR2011_TEXTURE_HASH_LOG") != nullptr;
   const bool mat_shape = width == 256 && height == 1024 && format == TF::k_DXT4_5 && REXCVAR_GET(native_mat_fix);
+  e.content = 0;  // (set again below when this upload is hashed: it always describes what the entry holds)
   if ((!reuse || e.changes <= kPackChanges) && dimension == 0 && array_size == 1 && !is_3d && !is_cube &&
-      !pad_candidate && base_page && (hash_log || texture_packs::Active() || mat_shape)) {
+      (!pad_candidate || texture_packs::OverrideGeneration()) && base_page &&
+      (hash_log || texture_packs::HashFor(width, height) || mat_shape)) {  // (a pad pictures' size: hashed once run-time overrides are in use)
     const char* tag = PackFormat(format);
     if (tag || hash_log) {
       thread_local std::vector<uint8_t> blocks;
@@ -1030,7 +1032,7 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
       }
       if (tag && h && e.changes <= kPackChanges) {
         e.ready = nullptr;
-        e.pending = texture_packs::Active() && texture_packs::Find(h, &e.ready) != texture_packs::Lookup::kNone ? h : 0;
+        e.pending = texture_packs::HashFor(width, height) && texture_packs::Find(h, &e.ready) != texture_packs::Lookup::kNone ? h : 0;
         // (a stock ring mat, no pack of its own for it: the evened-out one)
         if (mat_shape && StockMat(h) && !e.pending) {
           e.ready = EvenMat(DumpPixels(blocks, format, width, height, fetch.swizzle), width, height);
@@ -1509,7 +1511,11 @@ uint32_t Texture(const Context& ctx, const uint32_t fetch_dwords[6], uint32_t di
       e.resource = nullptr;
       g_resident_bytes -= std::min(g_resident_bytes, e.bytes);
       e.bytes = 0;
-      e.srv = UINT32_MAX;
+      if (e.skip) g_reduced -= std::min<uint32_t>(g_reduced, 1);  // (Upload counts it again - as EvictUnused)
+      e.skip = 0;
+      // (its own slot is kept, as eviction keeps it: slots are never freed. A replaced one sits in Replace's slot,
+      // which the upload must not reuse while frames in flight read it)
+      if (e.replaced) e.srv = UINT32_MAX;
       e.replaced = false;
       e.pending = 0;
       e.ready = nullptr;
@@ -1567,7 +1573,7 @@ uint32_t Sampler(const Context& ctx, const uint32_t fetch[6]) {
   std::memcpy(&tf, fetch, sizeof(tf));
   uint32_t skip = SkipLevels(tf);
   // (a pack's texture keeps its own levels)
-  if (skip && texture_packs::Active()) {
+  if (skip && (texture_packs::Active() || texture_packs::OverrideGeneration())) {  // (or a run-time override's)
     auto t = g_textures.find(TextureKey(fetch, 0));
     if (t != g_textures.end() && t->second.replaced) skip = 0;
   }

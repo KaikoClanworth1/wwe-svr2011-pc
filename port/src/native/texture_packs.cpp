@@ -83,6 +83,7 @@ std::deque<uint64_t> g_load_queue;
 std::unordered_map<uint64_t, fs::path> g_overrides;
 std::unordered_map<uint64_t, uint32_t> g_override_stamps;
 std::atomic<uint32_t> g_override_generation{0};
+std::atomic<uint32_t> g_keep_pixels{0};  // (KeepHashes: textures up to this size are hashed without a pack)
 bool g_loader_started = false;  // (g_mutex)
 // dumps
 std::unordered_set<uint64_t> g_dumped;
@@ -745,9 +746,15 @@ Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
   return Lookup::kPending;
 }
 
-void KeepHashes() {
+void KeepHashes(uint32_t max_pixels) {
   Start();
-  g_active = true;
+  uint32_t have = g_keep_pixels.load(std::memory_order_relaxed);
+  while (have < max_pixels && !g_keep_pixels.compare_exchange_weak(have, max_pixels)) {
+  }
+}
+
+bool HashFor(uint32_t width, uint32_t height) {
+  return Active() || uint64_t(width) * height <= g_keep_pixels.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -766,7 +773,6 @@ void SetOverride(uint64_t hash, const fs::path& file) {
   if (auto it = g_overrides.find(hash); it != g_overrides.end() && it->second == file) return;
   g_overrides[hash] = file;
   OverrideChanged(hash);
-  g_active = true;
   if (!g_loader_started) std::thread(LoaderThread).detach();
   g_loader_started = true;
 }
