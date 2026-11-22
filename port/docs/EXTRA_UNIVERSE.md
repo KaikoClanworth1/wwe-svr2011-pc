@@ -344,3 +344,44 @@ Seen in hidden test games:
   SmackDown untouched (`proof_look_nxt_pictures.png` in the kit).
 - A new Universe, by the test aid that sets the day back (`SVR2011_TEST_EXTRA_NEW`): "a new Universe, the custom
   shows' cards cleared", and the week carries on. The game's own restart choice was not found for a script.
+
+## 17. The SCHEDULE page, logo / banner by base show, arena mods (22 November 2026)
+
+**Show mod, added files and field** (on top of sections 15-16):
+
+- `logo.png`, `banner.png`: the hub panel's logo (256x128) and background (512x128). Mapped to the base show's
+  stock textures, so no hashes are needed. PNG works on every device; `.dds` only where the GPU has DXT.
+- `calendar.png`: the show's square tile on the SCHEDULE page's calendar (128x128; without it `logo.png` is used,
+  stretched).
+- `arena_mod=<arena mod's folder>`: the show's matches play in that arena mod, put on the show's arena tile
+  (`arena=`, else the base show's arena) through the arena mods' `UseArenaMod` and taken off when the show's day is
+  left. The arena mod brings its own VS look, loading screen, title card and screens. Not installed: the base
+  show's arena, with a log line.
+
+**The SCHEDULE page.** The calendar is a month of 7 x 4 day squares, but the game has sprites only for RAW,
+Superstars, SmackDown and the pay-per-view: each week is a group of 16 sprites of 256 bytes in the hub's layout,
+4 a cell (dim tile, bright tile, today's mark, cursor). A sprite: +4 x (33 Monday, 44 a day), +8 y, +20 / +24
+size, +40 colour, +52 alpha, +64 the layout's texture id, +196 hidden, +220 a picture object when its texture is
+set by name (the pay-per-view tile: `sub_823CBCB8(out, bank, name)` then `sub_827023A0(object, handle)`).
+`sub_824A12A0` fills the page (opened, a month turned, the cursor moved); `sub_824A1050` one cell.
+
+After the game's fill the port now:
+
+- moves a stock show's cell to its planned day, or hides it when the plan has taken the show out;
+- gives each custom show a cell: a sprite the fill left hidden (or the unused pay-per-view sprites of weeks 1-3),
+  made a copy of the pay-per-view's bright tile at the show's day, with a picture object of its own;
+- shows the show's `calendar.png` through a stand-in texture: menuHD's `cale_*` set, which the game has but never
+  draws (it uses `calender_*`). Each custom show gets one stand-in; its picture replaces it by a run-time texture
+  override. Eight stand-ins, so eight different custom tiles. A show without a picture shows its base show's tile;
+- dims a custom cell whose day has gone by, as the game does;
+- puts every changed sprite back before the game's next fill.
+
+Seen: a plan of NXT on Tuesday, ECW on Wednesday and HAVOC on Saturday shows the three tiles in their columns in
+all four weeks beside RAW, Superstars, SmackDown and the pay-per-view (`port/out/proof/schedule_custom.png`). A
+played NXT match with `arena_mod=raw_is_war_wwe13` loaded the arena mod with its VS screen and loading screen
+(`nxt_day.png`).
+
+Not done on this page: the cursor still moves over the game's own cells only (a custom cell cannot be picked to
+"simulate up to here"); "today" is still marked on the base show's cell on a custom show's day; a moved stock
+show keeps the game's own day for its dim / bright state; pictures for pad-picture-sized textures are hashed only
+once a run-time override exists.

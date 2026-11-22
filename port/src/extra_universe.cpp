@@ -29,6 +29,7 @@
 #include <rex/logging.h>
 #include <rex/memory.h>
 
+#include "arena_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
 #include "no_mods.h"
@@ -54,9 +55,12 @@ struct Entry {
   int type = -1;      // -1: the game's own show for the day; 0 none; 1 RAW, 2 SmackDown, 4 Superstars
   std::string show;   // a custom show's name (type = its base show's)
   int arena = -1;     // a custom show's arena (-1: its base show's)
+  std::string arena_mod;  // an arena mod's folder (Mods/Arenas): its matches play there, on the arena's tile
   uint32_t text = 0;  // the name as a game string (guest memory)
   // its pictures: (the stock texture's content hash, the file) - shown in place of that texture on its day
   std::vector<std::pair<uint64_t, fs::path>> textures;
+  fs::path calendar;  // its tile on the SCHEDULE page's calendar ("" none: its base show's tile)
+  int carrier = -1;   // the stand-in texture that shows it (kCarriers)
 };
 struct Show {
   std::string name;
@@ -162,8 +166,38 @@ int BaseType(const std::string& name) {
 struct ShowMod {
   std::string folder, name;
   int base = 0, arena = -1;
+  std::string arena_mod;
   std::vector<std::pair<uint64_t, fs::path>> textures;  // textures\<anything>_<hash16>.png / .dds, as texture packs
+  fs::path calendar;  // calendar.png (square), else logo.png: its tile on the SCHEDULE page
 };
+// The calendar tiles of custom shows are drawn with stand-in textures: menuHD's "cale_*" set, which the game has
+// but never shows (it draws "calender_*"). Each custom show in the plan gets one, and its picture replaces that
+// texture by content hash (a run-time override, on for the whole run: the stand-in is seen nowhere else).
+struct Carrier {
+  const char* name;
+  uint64_t hash;
+};
+const Carrier kCarriers[] = {
+    {"cale_dummy", 0x80ef4d49ffebaa65ull}, {"cale_ex", 0xf790d62fce8b2f48ull},   {"cale_Noc", 0x6da8a149bd32ee64ull},
+    {"cale_TLC", 0x5e4335e5bb5d5f5full},   {"cale_WM", 0xb9b58a1d098570b2ull},   {"cale_back", 0xf52db77a6560ac35ull},
+    {"cale_bash", 0x31d3b27f1c5f0c77ull},  {"cale_brag", 0x39f55bcfd80bca16ull},
+};
+// logo.png / banner.png (or .dds) in a show's folder: the hub panel's logo and background of its base show - the
+// stock textures by content hash (menuHD and menuSD: PPV_rawHD2, PPV_BG_raw; PPV_sdHD2, PPV_BG_SD; PPV_super,
+// PPV_super2, PPV_BG_super), so a mod maker needs no hashes.
+struct BasePictures {
+  int base;
+  std::vector<uint64_t> logo, banner;
+};
+const BasePictures kBasePictures[] = {
+    {1, {0xdb0b5805ad14462cull, 0xa39c8b69628d3f0dull}, {0x65717fca9222a304ull, 0x2911bf3ba4778498ull}},
+    {2, {0xfddcf97fa06aec48ull, 0x1389bd3af81af6ecull}, {0x6dfd3a7989466052ull, 0x923fe2d9fd46f136ull}},
+    {4,
+     {0x33a16d3dd553ea74ull, 0x554b9c6312751332ull, 0x85aeab608f6cc4d5ull, 0x4deac233b4bc8ad8ull, 0xa4b8bcbba70f16daull,
+      0xc95e0d1dadf541cbull},
+     {0x3aaf8f7f209e8e48ull}},
+};
+bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
 // The textures' overrides set now (the show of the current day's).
 std::vector<uint64_t> g_look;
 const Entry* g_look_of = nullptr;
@@ -208,6 +242,7 @@ void ReadShowMods() {
       else if (key == "name") m.name = value.substr(0, 47);
       else if (key == "base") m.base = BaseType(value);
       else if (key == "arena" && !value.empty()) m.arena = std::atoi(value.c_str());
+      else if (key == "arena_mod") m.arena_mod = value;
     }
     if (type != "show") continue;
     if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
@@ -222,6 +257,17 @@ void ReadShowMods() {
       uint64_t h = 0;
       if ((ext == ".png" || ext == ".dds") && HashOfStem(it->path().stem().string(), &h)) m.textures.emplace_back(h, it->path());
     }
+    for (const BasePictures& b : kBasePictures) {
+      if (b.base != m.base) continue;
+      for (const char* ext : {".png", ".dds"}) {
+        if (const fs::path logo = f / (std::string("logo") + ext); fs::exists(logo, ec))
+          for (uint64_t h : b.logo) m.textures.emplace_back(h, logo);
+        if (const fs::path banner = f / (std::string("banner") + ext); fs::exists(banner, ec))
+          for (uint64_t h : b.banner) m.textures.emplace_back(h, banner);
+      }
+    }
+    for (const char* file : {"calendar.png", "calendar.dds", "logo.png", "logo.dds"})
+      if (m.calendar.empty() && fs::exists(f / file, ec)) m.calendar = f / file;
     names += fmt::format("{}\"{}\" ({}{})", names.empty() ? "" : ", ", m.name, m.folder,
                          m.textures.empty() ? "" : fmt::format(", {} pictures", m.textures.size()));
     g_show_mods.push_back(std::move(m));
@@ -269,7 +315,7 @@ void ReadPlan() {
       e.type = BaseType(parts[0]);
     } else if (parts.size() == 1) {
       if (const ShowMod* m = FindShowMod(parts[0])) {
-        e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures;
+        e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures, e.arena_mod = m->arena_mod, e.calendar = m->calendar;
       } else {  // (not installed, switched off, Start Without Mods: the day is free)
         e.type = 0;
         REXLOG_INFO("[svr2011] extra universe: plan - no show mod \"{}\" (Mods/Shows), {} is free", parts[0], kDays[d]);
@@ -302,9 +348,18 @@ void ReadPlan() {
   g_look_of = nullptr;
   for (const Entry& e : g_plan)  // (a show with pictures: textures get their content hash from the start)
     if (!e.textures.empty()) {
-      native::texture_packs::KeepHashes();
+      native::texture_packs::KeepHashes(512 * 512);  // (the hub's logos and panels are 256x128 and 512x128)
       break;
     }
+  {  // the calendar tiles: a stand-in texture per custom show with a picture
+    int next = 0;
+    for (Entry& e : g_plan) {
+      if (e.show.empty() || e.calendar.empty() || next >= int(std::size(kCarriers))) continue;
+      e.carrier = next++;
+      native::texture_packs::KeepHashes(512 * 512);
+      native::texture_packs::SetOverride(kCarriers[e.carrier].hash, e.calendar);
+    }
+  }
   for (Entry& e : g_plan)  // (the names as game strings)
     if (!e.show.empty() && g_memory) {
       e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
@@ -532,6 +587,10 @@ void ExtraUniverseTestTick(uint8_t* base) {
     std::lock_guard lock(g_mutex);
     uint8_t* p = Block(base);
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (g_arena_mod_on && (!e || e->arena_mod.empty())) {  // (the show's day is left: its arena mod off the tile)
+      UseArenaMod("", -1);
+      g_arena_mod_on = false;
+    }
     if (e && e->textures.empty()) e = nullptr;
     if (e != g_look_of) {
       for (uint64_t h : g_look) native::texture_packs::ClearOverride(h);
@@ -655,14 +714,28 @@ REX_EXTERN(__imp__sub_82734BC8);
 REX_HOOK_RAW(sub_825A6810) {
   using namespace svr2011;
   int arena = -1;
+  std::string arena_mod, show;
   if (On()) {
     std::lock_guard lock(g_mutex);
     uint8_t* p = Block(base);
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
-    if (e) arena = e->arena;
+    if (e) arena = e->arena, arena_mod = e->arena_mod, show = e->show;
+    // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
+    if (arena > 29) arena = -1;
+    if (e && !arena_mod.empty()) {
+      // an arena mod plays on a tile: the show's arena number, else its base show's arena
+      const int tile = arena >= 0 ? arena : e->type == 1 ? 1 : e->type == 2 ? 0 : 17;
+      if (UseArenaMod(arena_mod, tile)) {
+        g_arena_mod_on = true;
+        arena = tile;
+      } else {
+        static std::string logged;
+        if (logged != arena_mod) REXLOG_WARN("[svr2011] extra universe: \"{}\" - arena mod {} is not installed (Mods/Arenas)", show, arena_mod);
+        logged = arena_mod;
+      }
+    }
   }
-  // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
-  if (arena < 0 || arena > 29) {
+  if (arena < 0) {
     __imp__sub_825A6810(ctx, base);
     return;
   }
@@ -670,4 +743,149 @@ REX_HOOK_RAW(sub_825A6810) {
   ctx.r4.u64 = uint64_t(arena);
   ctx.r5.u64 = 0;
   __imp__sub_82734BC8(ctx, base);
+}
+
+// The hub's SCHEDULE page fills its calendar (sub_824A12A0: on opening it, a month turned, the cursor moved). Each
+// week is a group of 16 sprites (256 bytes each) in the hub's layout: RAW's, Superstars', SmackDown's and the
+// pay-per-view's cell, 4 sprites a cell (dim tile, bright tile, today's mark, the cursor). A sprite: +4 x (33 Monday,
+// 44 a day), +8 y, +40 red green blue, +52 alpha, +196 hidden, +220 its picture object when its texture is set by
+// name ("dummy" sprites: the pay-per-view's tile). So after the game's fill:
+//  - a stock show the plan moved gets its cell's x; one the plan took out is hidden;
+//  - a custom show gets a sprite the fill left hidden (or the unused pay-per-view sprites of weeks 1-3) as its cell:
+//    a copy of the pay-per-view's bright tile at its day, with a picture object of its own set to the show's
+//    stand-in texture (kCarriers) or, without a picture, its base show's tile.
+// Everything changed is put back before the game's next fill. The cursor still moves over the game's cells only.
+// Test aid SVR2011_TEST_EXTRA_SCHED_DUMP=<folder>: the groups' sprites as files.
+REX_EXTERN(__imp__sub_824A12A0);
+REX_EXTERN(__imp__sub_823CBCB8);
+REX_EXTERN(__imp__sub_827023A0);
+namespace svr2011 {
+namespace {
+struct SavedSprite {
+  uint32_t at;
+  std::array<uint8_t, 256> bytes;
+};
+uint32_t g_sched_layout = 0;                // (the layout the saved sprites and picture objects belong to)
+std::vector<SavedSprite> g_sched_saved;
+std::array<uint32_t, 7> g_sched_objects{};  // a picture object per day of the week's custom show
+void Keep(uint8_t* base, uint32_t at) {
+  for (const SavedSprite& s : g_sched_saved)
+    if (s.at == at) return;
+  SavedSprite s;
+  s.at = at;
+  std::memcpy(s.bytes.data(), base + at, 256);
+  g_sched_saved.push_back(s);
+}
+void WrF(uint8_t* p, float v) {
+  uint32_t u;
+  std::memcpy(&u, &v, 4);
+  Wr32(p, u);
+}
+}  // namespace
+}  // namespace svr2011
+REX_HOOK_RAW(sub_824A12A0) {
+  using namespace svr2011;
+  auto rd = [&](uint32_t a) { return Rd32(base + a); };
+  const uint32_t screen = ctx.r3.u32;
+  {
+    const uint32_t root = rd(0x82EDE628), layout = root ? rd(root + 128) : 0;
+    if (layout == g_sched_layout)  // (the game's sprites as they were, for its own fill)
+      for (const SavedSprite& s : g_sched_saved) std::memcpy(base + s.at, s.bytes.data(), 256);
+    g_sched_saved.clear();
+  }
+  __imp__sub_824A12A0(ctx, base);
+  const uint32_t root = rd(0x82EDE628), layout = root ? rd(root + 128) : 0, groups = layout ? rd(layout + 12) : 0;
+  if (!groups) return;
+  static const char* dir = std::getenv("SVR2011_TEST_EXTRA_SCHED_DUMP");
+  if (dir) {
+    static int n = 0;
+    if (n < 3) {
+      for (uint32_t g = 53; g <= 57; ++g)
+        if (const uint32_t records = rd(groups + g * 12 + 4))
+          if (FILE* f = std::fopen(fmt::format("{}/sched{}_group_{}.bin", dir, n, g).c_str(), "wb")) {
+            std::fwrite(base + records, 1, 16 * 256, f);
+            std::fclose(f);
+          }
+      ++n;
+    }
+  }
+  if (!On()) return;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p) return;
+  if (layout != g_sched_layout) g_sched_layout = layout, g_sched_objects = {};
+  const uint32_t today = Rd32(p + kDay), shown = (rd(screen + 288) * 12 + rd(screen + 284)) * 28;
+  const uint32_t tile = rd(groups + 57 * 12 + 4) + 13 * 256;  // (the pay-per-view's bright tile: the custom cells' model)
+  const uint32_t model = rd(tile + 220), bank = rd(root + 228);
+  auto picture = [&](int dow, const Entry& e) -> uint32_t {  // the show's picture object (made once a layout)
+    if (g_sched_objects[dow] || !model || !g_memory) return g_sched_objects[dow];
+    const uint32_t obj = g_memory->SystemHeapAlloc(320);
+    if (!obj) return 0;
+    std::memcpy(base + obj, base + model, 320);
+    const char* name = e.carrier >= 0 ? kCarriers[e.carrier].name : e.type == 1 ? "calender_RAW" : e.type == 2 ? "calender_SD" : "calender_super";
+    const uint64_t r1 = ctx.r1.u64;
+    const uint32_t out = uint32_t(r1) - 512, text = uint32_t(r1) - 480;
+    std::memset(base + out, 0, 32);
+    std::strcpy(reinterpret_cast<char*>(base + text), name);
+    ctx.r1.u64 = r1 - 1024;
+    ctx.r3.u64 = out, ctx.r4.u64 = bank, ctx.r5.u64 = text;
+    __imp__sub_823CBCB8(ctx, base);
+    const uint64_t handle = uint64_t(rd(out)) << 32 | rd(out + 4);
+    ctx.r3.u64 = obj, ctx.r4.u64 = handle;
+    __imp__sub_827023A0(ctx, base);
+    ctx.r1.u64 = r1;
+    static int logged = 0;
+    if (logged++ < 8) REXLOG_INFO("[svr2011] extra universe: schedule - \"{}\" shown with {} ({})", e.show, name, handle ? "found" : "not found");
+    return g_sched_objects[dow] = obj;
+  };
+  for (uint32_t week = 0; week < 4; ++week) {
+    const uint32_t recs = rd(groups + (54 + week) * 12 + 4);
+    if (!recs || rd(groups + (54 + week) * 12) < 16) continue;
+    // the stock shows' cells, by the plan
+    struct StockCell {
+      int type;
+      uint32_t first, day;
+    };
+    static const StockCell kCells[] = {{1, 0, 0}, {4, 4, 3}, {2, 8, 4}};
+    for (const auto& c : kCells) {
+      int day = -1;
+      for (uint32_t d = 0; d < 7; ++d) {
+        const Entry& e = g_plan[d];
+        if (e.type < 0 ? StockType(d) == c.type : e.show.empty() && e.type == c.type) day = int(d);
+      }
+      if (day == int(c.day)) continue;
+      for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t at = recs + (c.first + i) * 256;
+        Keep(base, at);
+        if (day < 0) Wr32(base + at + 196, 1);
+        else WrF(base + at + 4, 33.0f + 44.0f * float(day));
+      }
+    }
+    // the custom shows' cells: sprites the fill left unused
+    std::vector<uint32_t> spare;
+    for (uint32_t i = 0; i < 16; ++i) {
+      const uint32_t at = recs + i * 256;
+      const bool empty_ppv = i >= 12 && rd(at + 52) == 0;  // (weeks without the pay-per-view: its sprites, alpha 0)
+      if (rd(at + 196) == 1 || empty_ppv) spare.push_back(at);
+    }
+    for (uint32_t d = 0; d < 7; ++d) {
+      const Entry& e = g_plan[d];
+      if (e.show.empty() || e.type <= 0) continue;
+      if (StockType(shown + week * 7 + d) == 5) continue;  // (the pay-per-view's Sunday)
+      const uint32_t obj = picture(int(d), e);
+      if (spare.empty() || !obj) break;
+      const uint32_t at = spare.back();
+      spare.pop_back();
+      Keep(base, at);
+      const float y = [&] { float f; uint32_t u = rd(recs + 8); std::memcpy(&f, &u, 4); return f; }();
+      std::memcpy(base + at, base + tile, 256);
+      WrF(base + at + 4, 33.0f + 44.0f * float(d));
+      WrF(base + at + 8, y);
+      const float light = shown + week * 7 + d < today ? 0.2157f : 1.0f;  // (a day gone by: dim, as the game's)
+      WrF(base + at + 40, light), WrF(base + at + 44, light), WrF(base + at + 48, light);
+      WrF(base + at + 52, 1.0f);
+      Wr32(base + at + 196, 0);
+      Wr32(base + at + 220, obj);
+    }
+  }
 }
