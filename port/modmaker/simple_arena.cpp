@@ -37,8 +37,9 @@ const simple::Step kSteps[kSaCount] = {
 };
 
 // The games with arenas the converters take (arena_port.py `games`: SvR 2007 - 2010 and Legends of WrestleMania ready,
-// WWE '12 - 2K17 native).
-const char* const kArenaGames[] = {"svr2007", "svr2008", "svr2009", "svr2010", "low", "wwe12", "wwe13", "wwe2k14", "wwe2k15", "wwe2k16", "wwe2k17"};
+// WWE '12 - 2K17 native; the PS2 discs through tools/ps2_arena.py - JBI not yet, its arenas aren't assembled).
+const char* const kArenaGames[] = {"svr2007", "svr2008", "svr2009", "svr2010", "low", "wwe12", "wwe13", "wwe2k14", "wwe2k15", "wwe2k16", "wwe2k17",
+                                   "ps2_sym", "ps2_hctp", "ps2_svr04", "ps2_svr06", "ps2_svr07", "ps2_svr08", "ps2_svr09", "ps2_svr10", "ps2_svr11"};
 bool NativeGame(const std::string& key) { return key.rfind("wwe", 0) == 0; }
 
 int g_start_mode = -1;      // 0 an arena in the game, 1 from my other games, 2 an empty hall
@@ -261,7 +262,7 @@ void StartFromDisc() {
   }
   if (!n && choosing) ImGui::TextColored(kWarn, "None of your games with arenas is in My game discs yet.");
   if (missing && choosing) {
-    ImGui::TextDisabled("%d more game%s with arenas can be added (SvR 2007 - 2010, Legends of WrestleMania, WWE '12 - 2K17).", missing, missing == 1 ? "" : "s");
+    ImGui::TextDisabled("%d more game%s with arenas can be added (SvR 2007 - 2010, Legends of WrestleMania, WWE '12 - 2K17, the PS2 SmackDowns).", missing, missing == 1 ? "" : "s");
     ImGui::SameLine();
     if (ImGui::SmallButton("My game discs...")) GoTo(PageId::kDiscs);
   }
