@@ -38,6 +38,7 @@
 #include "superstar_threads.h"
 #include "stock_looks.h"
 #include "story_mods.h"
+#include "extra_universe.h"
 #include "universe_log.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
@@ -4305,6 +4306,7 @@ REX_HOOK_RAW(sub_8257A218) {
   svr2011::BigRosterTestCard(base);
   g_moves_checked = false;  // (the save's profiles - its kept edits - get CheckModProfiles' move check too)
   svr2011::UniverseModsLoaded(base);  // (the mods' Universe side table for this save)
+  svr2011::ExtraUniverseLoaded(base);  // (Extra Universe Mode: back onto a custom show's day)
   svr2011::NewTitlesLoaded(base);  // (new titles' holders and cards: title_new.h)
   svr2011::NewTitlesTestCheck(ctx, base);
   ctx.r3.u64 = r3;
@@ -4479,6 +4481,7 @@ void CheckModProfiles(uint8_t* base) {
   MarksTick(base);  // (and which mod each slot's saved profile is: mod_profiles.txt)
   svr2011::StoryModsTick();  // (Story Designer's stories that name a mod: story_mods.cpp)
   UniverseTeamsTick(base);  // (Universe's teams and stables made / changed / dissolved: logged)
+  ExtraUniverseTestTick(base);  // (test aid SVR2011_TEST_EXTRA_VIEW)
   UniverseLogTick(base);  // (test aid SVR2011_TEST_UNIVERSE_LOG: what Universe changes in the save image)
   svr2011::NewTitlesTick(base);  // (the title list's pages: title_new.cpp)
   UniverseWelcomeTick(base);  // (the Universe welcome accepted: kept as seen in the save file at once)

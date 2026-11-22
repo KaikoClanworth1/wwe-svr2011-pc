@@ -2,6 +2,8 @@
 // per day of the week. Layout as docs/UNIVERSE.md: P = save + 0x364B4.
 #include "universe_log.h"
 
+#include "extra_universe.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -274,6 +276,8 @@ void UniverseLogTick(uint8_t* base) {
 REX_HOOK_RAW(sub_825B7788) {
   const uint32_t day = ctx.r3.u32;
   __imp__sub_825B7788(ctx, base);
+  const int plan = svr2011::ExtraUniverseShowType(day, int(ctx.r3.u32));  // (extra_universe.h: the week plan)
+  if (plan >= 0) ctx.r3.u64 = uint64_t(plan);
   const int type = svr2011::TestDays()[day % 7];
   if (type >= 0) ctx.r3.u64 = uint64_t(type);
 }

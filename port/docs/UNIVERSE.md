@@ -295,9 +295,30 @@ Universe code) and the month (`sub_825AC498`, 21 call sites) and switches on the
 Show type 3 exists in every switch but has no card table, no script set and no weekday. Tuesday, Wednesday and
 Saturday never have a show. These are the free places a custom show could use.
 
-Arena by show [seen, section 10.2]: RAW 1, Superstars 17, SmackDown 0, the month-3 pay-per-view 12. The
-function that picks it is not found yet. Show type 3 is not usable as it is: forced on a day, the booking
+Arena by show: section 4.7. Show type 3 is not usable as it is: forced on a day, the booking
 poll crashes (section 10.4).
+
+### 4.7 Arena of a show, and the schedule grid
+
+`sub_825A6810(-, screen)` picks the arena on the match set-up screen (callers `sub_8245B948`, `sub_825B3A40`) and
+calls `sub_82734BC8(screen, arena, flag)`: [code; RAW, Superstars, SmackDown and month 3 seen]
+
+| Show type | Arena | flag |
+| --- | --- | --- |
+| 1 RAW | 1 | 0 |
+| 2 SmackDown | 0 | 0 |
+| 3 (unused) | 2 | 0 |
+| 4 Superstars | 17 | 0 |
+| 5 pay-per-view, months 0-11 | 9, 10, 11, 12, 16, 15, 14, 4, 6, 18, 7, 8 | 1 |
+
+`sub_825AAB10` answers whether the loaded arena is the show's own (the same table; month 1 reads 20 there, not
+10). `sub_825A8C10` reads the live arena for show types 1, 2 and 4 (use not read).
+
+The hub's schedule page works from a fixed table at `0x8201F510`: 13 cells of 32 bytes - week, show type, four
+neighbour cell pointers (the cursor's moves), a widget row (54-57) and a column (0, 4, 8; 12 for the
+pay-per-view). Order per week: RAW, Superstars, SmackDown; the 13th cell is the pay-per-view. `sub_8249FFE0`
+sets the hub's current cell (+2036): the pay-per-view cell on type 5, else the cell of this week whose show type
+is today's; no match leaves it 0. [code]
 
 ## 5. Titles and rankings
 
@@ -390,7 +411,7 @@ opens the mods list on the select grid.
 
 1. The added-matches blocks: who writes them, and whether the hub plays one (the "more matches" request).
 2. The booking scripts: the people selector codes in `MTDT`, `WCID`, `BLTS`, the `UNVS` scenes, and the job that turns a script into cards (`sub_825B3738`, `sub_825C6BD8`, `sub_825C7848`).
-2a. The function that picks a show's arena (values in section 10.2), each month's pay-per-view arena, announcers and ring look.
+2a. Ring look per show; what `sub_825A8C10` does with the live arena. (Announcers: the same pair in every show seen.)
 3. Pair bytes: the rule rows (amount, cap) the relationship pass uses, and the levels where two people count as allies or enemies.
 4. Cutscene and run-in triggers, the match restart event, and the event list kinds.
 5. Card bytes +7-+14 and person slot bytes +3-+11.

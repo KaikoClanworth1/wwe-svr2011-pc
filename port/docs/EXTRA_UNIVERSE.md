@@ -222,3 +222,33 @@ Steps 1 and 2 give a working custom show with stock looks; everything after is p
 2. Is "based on RAW / SmackDown / Superstars" acceptable as how a custom show gets its match style and
    default roster?
 3. Should the pay-per-view Sunday stay fixed, or should the plan be able to move it too?
+
+## 13. Decisions and step 0 results
+
+**The user's answers (22 November 2026):** one show per day; custom shows are based on RAW, SmackDown or
+Superstars; the pay-per-view Sunday stays fixed.
+
+**Step 0, read in the code (`UNIVERSE.md` 4.7):**
+
+- **Arena picker: found.** `sub_825A6810` switches on the show type and calls `sub_82734BC8(screen, arena, 0)`;
+  for a pay-per-view the arena comes from the month (`..., 1)`). Type 3 would get arena 2. A custom show's
+  arena is one hook here.
+- **Announcers:** the same two (Cole, Lawler) on RAW, Superstars, SmackDown and the pay-per-view. The stock
+  game has no per-show announcers to override; another pair for a custom show is a new feature of its own
+  (models and commentary), not a lookup to redirect. It moves to the last step.
+- **Schedule page: a fixed grid.** A table at `0x8201F510` holds 13 cells of 32 bytes: four weeks of RAW,
+  Superstars, SmackDown, and one pay-per-view cell, each with its week, show type, the four neighbour links for
+  the cursor, a widget row and a column. The hub finds "today's cell" by matching the show type within the
+  week (`sub_8249FFE0`). A custom show appears there as its base show's cell. Showing more shows than three a
+  week on that page needs our own drawing; it joins step 4.
+- **A day with no show.** The advance (`sub_825AFAC8`) raises the day until `sub_825B7788` answers a show. Nothing
+  found moves the day at load; the hub on a no-show day gets no "today's cell". So a save must never be
+  written on a custom show's day. Design change to section 4: at write time the save gets the base show's
+  cards **and the day of the last stock show**; the side file keeps the real day. With the option off the
+  game loads on that stock show, finished, and advances from there - a state the stock game makes itself.
+- **Hub banner and the hub's left menu:** not read yet. The banner's show logo is likely part of the show
+  name text (`sub_82443410`). The menu row is needed only in step 5.
+
+**Files (steps 1 and 2 as built):** the plan is `Saves\.universe\extra_plan.txt`, a line a day
+(`tue=NXT,raw`, `mon=none`, `wed=raw`); the shows' cards are in `Saves\.universe\extra.bin`. The side file is
+written only when the game saves, so it cannot run ahead of the save.

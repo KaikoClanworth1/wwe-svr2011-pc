@@ -1,0 +1,36 @@
+// Extra Universe Mode (docs/EXTRA_UNIVERSE.md), steps 1 and 2: a week plan for WWE Universe - stock shows on other
+// days, and custom shows that borrow a stock show's type. Off unless the option extra_universe is on; off, nothing
+// here reads or changes anything.
+//
+// The plan: Saves\.universe\extra_plan.txt, a line a day:
+//   mon=raw | smackdown | superstars | none | <show name>,<raw | smackdown | superstars>
+// (tue ... sun the same). A day left out keeps its stock show. The pay-per-view Sunday is always the pay-per-view's.
+// Each stock show at most once a week (a plan that breaks this is ignored, with a log line).
+//
+// A custom show's cards: the game books them into its base show's slots for the week; the base show's own cards
+// wait in memory meanwhile and come back when the calendar leaves the day. Saves\.universe\extra.bin (written
+// with each game save) keeps the custom shows' cards. The save file itself always gets the base show's cards and
+// the day of the last stock show, so it loads as a stock Universe with the option off.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+
+namespace svr2011 {
+
+void InstallExtraUniverse(const std::filesystem::path& saves);
+
+// For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
+int ExtraUniverseShowType(uint32_t day, int stock);
+
+// A save loaded (superstar_mods.cpp's sub_8257A218 hook).
+void ExtraUniverseLoaded(uint8_t* base);
+
+// Around the save writer (superstar_threads.cpp's sub_827235D8 hook): before, the stock view into the image and the
+// side file written; after, the custom show back.
+void ExtraUniverseForSave(uint8_t* base, bool before);
+
+// Test aid SVR2011_TEST_EXTRA_VIEW (extra_universe.cpp); from the mods' frame tick.
+void ExtraUniverseTestTick(uint8_t* base);
+
+}  // namespace svr2011
