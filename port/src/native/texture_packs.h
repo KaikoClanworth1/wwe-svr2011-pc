@@ -26,6 +26,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -58,6 +59,20 @@ Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out);
 // a short tag for unnamed files (dxt1, dxt5, rgba...).
 bool WantDump(uint64_t hash);  // not dumped yet (call before converting)
 void Dump(uint64_t hash, uint32_t width, uint32_t height, std::vector<uint8_t> rgba, const char* format);
+
+// Run-time overrides (Extra Universe Mode: a custom show's logo and loading picture on its day only). A file
+// replaces the texture with this content hash until cleared - before any pack; the texture cache uploads the
+// texture again when its override is set, changed or cleared (textures.cpp). Nothing here does anything until
+// KeepHashes or SetOverride is called.
+//   KeepHashes: content hashes are computed from now on (as with a pack enabled), so textures shown before an
+//   override is set can still be found by it.
+void KeepHashes();
+void SetOverride(uint64_t hash, const std::filesystem::path& file);
+void ClearOverride(uint64_t hash);
+// A counter that goes up with every SetOverride / ClearOverride that changed something, and one per hash (0: never
+// overridden) - the texture cache's cheap check.
+uint32_t OverrideGeneration();
+uint32_t OverrideStamp(uint64_t hash);
 
 // PNG (8-bit RGBA, deflate) - the dumps' writer.
 std::vector<uint8_t> EncodePng(const uint8_t* rgba, uint32_t width, uint32_t height);

@@ -192,6 +192,10 @@ struct Entry {
   std::shared_ptr<const texture_packs::Replacement> ready;
   bool replaced = false;
   bool written = false;  // a resolve was written back over its data (GuestWritten): checked at its next use
+  // Run-time overrides (texture_packs::SetOverride): its content hash, and the override counters it was uploaded
+  // under - when the hash's own counter moves, it is uploaded again.
+  uint64_t content = 0;
+  uint32_t override_gen = 0, override_stamp = 0;
 };
 
 rex::memory::Memory* g_memory = nullptr;
@@ -1019,6 +1023,11 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
       }
       if (tag && h && texture_packs::WantDump(h))
         texture_packs::Dump(h, width, height, DumpPixels(blocks, format, width, height, fetch.swizzle), tag);
+      if (tag && h) {
+        e.content = h;
+        e.override_gen = texture_packs::OverrideGeneration();
+        e.override_stamp = texture_packs::OverrideStamp(h);
+      }
       if (tag && h && e.changes <= kPackChanges) {
         e.ready = nullptr;
         e.pending = texture_packs::Active() && texture_packs::Find(h, &e.ready) != texture_packs::Lookup::kNone ? h : 0;
@@ -1487,6 +1496,25 @@ uint32_t Texture(const Context& ctx, const uint32_t fetch_dwords[6], uint32_t di
       }
     } else if (e.dynamic) {
       e.interval = uint32_t(std::min<uint64_t>(uint64_t(e.interval) * 2, kRecheckFrames));
+    }
+  }
+  // A run-time override set, changed or cleared for this texture: uploaded again - the upload finds the override,
+  // or the game's own texture once it is cleared.
+  if (e.content && e.override_gen != texture_packs::OverrideGeneration()) {
+    e.override_gen = texture_packs::OverrideGeneration();
+    if (const uint32_t stamp = texture_packs::OverrideStamp(e.content); stamp != e.override_stamp) {
+      e.override_stamp = stamp;
+      if (e.view) ctx.retire(std::move(e.view));
+      if (e.resource && !IsPadPicture(e.resource)) ctx.retire(std::move(e.resource));
+      e.resource = nullptr;
+      g_resident_bytes -= std::min(g_resident_bytes, e.bytes);
+      e.bytes = 0;
+      e.srv = UINT32_MAX;
+      e.replaced = false;
+      e.pending = 0;
+      e.ready = nullptr;
+      ++g_generation;
+      Upload(ctx, fetch, dimension, e);
     }
   }
   // A pack's texture, once read.
