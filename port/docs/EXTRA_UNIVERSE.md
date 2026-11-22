@@ -1,0 +1,224 @@
+# Extra Universe Mode - design
+
+A design for review. Nothing here is built. The facts about the stock game come from `UNIVERSE.md`
+(sections named below); each is marked there as read in the code or seen in a running game.
+
+The goal, in the user's words: any day of the week can hold any custom show; a custom show has its own logo,
+arena, announcers and banners; shows can be shared as .svrmod files; the week is edited inside the game's
+Universe menus; it must feel like part of the game; rivalries and belts must work on custom shows; and
+everything must show correctly.
+
+## 1. How the stock game works, and where a custom show can plug in
+
+| Stock fact | Where | What it means for us |
+|---|---|---|
+| The only clock is a day counter. The weekday decides the show: Monday RAW (type 1), Thursday Superstars (type 4), Friday SmackDown (type 2), the last Sunday of a 28-day month a pay-per-view (type 5). | `UNIVERSE.md` 4.1, 4.2: `sub_825B7788` | One function decides where the calendar stops. Hooking it moves or adds shows. Seen: Tuesday answered as RAW or Superstars runs as a normal show. |
+| Tuesday, Wednesday, Saturday and most Sundays have no show. | 4.2 | Free days. |
+| Cards live in the save per show type and week: 4 weeks x 4 (RAW, SmackDown), 4 x 3 (Superstars), 6 (pay-per-view). | 3.3, 4.4 | There are no card slots for a fifth show. |
+| A show's cards are built when its day arrives, whatever is in the slots. | 10.4 | A second RAW in one week overwrites Monday's results. Custom shows need their own card storage. |
+| Show type 3 is in the switches but has no card table. Forced on a day, the booking poll crashes. | 10.4: `sub_825B3738` | Type 3 is not a free show type. |
+| There is no "show" record. Each screen asks for the show type and the month and picks its own name, logo and loading picture. | 4.6 | A custom show's look is a set of small overrides, one per screen. |
+| Each show type loads its own arena (RAW 1, Superstars 17, SmackDown 0). | 10.2 | The arena can be overridden per show. The function that picks it is not found yet. |
+| Points, rivalries, contenders and the pay-per-view card are driven by match results, not by the show. | 10.1, 10.3 | Matches on a custom show feed the same rankings, rivalries and title pictures. |
+| The save file is written only when the game saves, not on an advance. | 10.1 | We can control what a save holds at the moment it is written. |
+
+## 2. The main design choice: a custom show borrows a stock show type
+
+Two ways to add a show were considered.
+
+**A. New show type ids.** Every custom show gets its own type number. Every function that switches on the
+type (12 call sites outside the Universe code, more inside, plus the booking job and its script sets) has no
+case for it. Type 3 shows what happens: a crash in the first one reached. Each of those places would need a
+hook and a test.
+
+**B. A base type and a card swap (recommended).** Each custom show names a stock show it is based on: RAW,
+SmackDown or Superstars. On its day the game is told the base type, so booking, simulation, match end,
+rankings and rivalries all run as stock code. The port does two things around it:
+
+1. **Card swap.** When the calendar arrives on a custom show's day, the port moves the base show's cards for
+   that week out to a side file and empties the slots; the game then books the custom show into them. When
+   the calendar leaves the day, the custom show's cards move to the side file and the base show's cards come
+   back. Monday's RAW results are intact again.
+2. **Identity overrides.** While a custom show is the current show, the port answers the name, logo, loading
+   picture, arena and announcers for it (section 5).
+
+Choice B needs a handful of hooks instead of dozens, and the parts the user cares most about (rivalries and
+belts working) are stock code from the first step.
+
+This answers the question "is type 3 enough, or does each show need its own type id": neither. Type 3 stays
+unused; a custom show is "base type + the port's own show id".
+
+## 3. The week plan
+
+A week plan is seven entries, Monday to Sunday. Each entry is a stock show, a custom show, or nothing.
+
+- **Free days:** a custom show can sit on any day with no show.
+- **Moving a stock show:** RAW on Tuesday is just a plan entry. No card swap is needed, as long as each stock
+  show appears at most once a week.
+- **Replacing a stock show:** the stock show's entry is removed and a custom show takes the day.
+- **A stock show twice a week:** not allowed as a stock show (it would overwrite itself). The user makes it a
+  custom show based on that stock show instead; the editor can offer this in one step.
+- **Two shows on one day:** proposed as not allowed. The day counter is the game's only clock and every
+  screen assumes one show per day. With seven days and three stock shows there is room for four custom shows
+  a week without it.
+- **Pay-per-view:** stays on the last Sunday of the month and wins that day. A custom show on Sunday runs on
+  the other three Sundays.
+- **Limits:** any number of shows installed; one per day in the plan.
+
+The plan is the same every week (NXT every Tuesday). Different plans per week of the month are possible later
+with the same storage.
+
+## 4. Storage and what "off" means
+
+**Side file:** `Saves\.universe\extra.bin`, next to the Universe mods' side table. It holds the week plan, and
+for each custom show in use its cards (four weeks, like a stock show) and the base show's cards while they are
+swapped out. It belongs to the save it sits beside.
+
+**The save file always holds stock data.** When the game writes the save while a custom show is the current
+show, the port puts the base show's cards back into the image for the write and swaps again afterwards. The
+only non-stock thing a save can then hold is a day counter on a day that has no stock show.
+
+**The launcher option:** "Extra Universe Mode", off by default.
+
+- Off: no hook does anything, the side file is not read or written, and the plan is ignored. Stock Universe
+  runs exactly as now.
+- Turning it off in the middle of a Universe: the save has stock cards (above). If the day counter is on a
+  custom show's day, the stock game finds no show there and moves to the next stock show. This is how the
+  stock "next show" search reads in the code; it must be confirmed in a test before the option ships.
+- Turning it on again: the side file is still there and the plan resumes.
+- A show mod that is missing or switched off: its day counts as free; its cards stay in the side file.
+- New Universe (the day counter back at 84): the side file's cards are cleared, the plan is kept.
+
+## 5. A custom show's look
+
+Each row is one override, active only when the option is on and a custom show is the current show.
+
+| What the player sees | Stock source | Override | Known? |
+|---|---|---|---|
+| Show name (hub, loading, news) | `sub_82443410`, strings 27100-27102 | the show's name | function known |
+| Hub logo | `sub_82496F20`, four fixed logo widgets | the base show's widget with the show's logo picture | function known; picture swap to be tried |
+| "TONIGHT" banner on the hub | part of the hub | the show's banner picture | not located |
+| Loading picture | `sub_82595F38`, `/LOAD/UN13-15` | the show's loading picture | function known |
+| Arena | per show type (1, 17, 0) | a stock arena number or an installed arena mod | values seen; the picker is not found |
+| Announcers | Cole and Lawler in every stock show seen | the show's pair | not located |
+| Ring look, titantron, crowd signs | come with the arena | an arena mod brings its own | follows the arena |
+| VS screen and match intro | not checked | the show's logo if they show one | to check |
+| Schedule and calendar page | hub SCHEDULE menu | the week plan's shows on their days | not read yet |
+| Rankings and news | driven by results | nothing to do | stock |
+
+The pictures use the port's existing texture replacement (as title mods' pictures and texture packs do), so
+no game file is changed.
+
+**Logo from the Paint Tool:** a show can name a Paint Tool logo of the save instead of a picture file. The
+port already reads Paint Tool logos for created superstars. This is a later step.
+
+## 6. Rivalries, titles, rosters
+
+- **Results:** a match on a custom show is a stock match of the base type. Points, rivalry and ally values,
+  news events and cutscene triggers follow as on the base show. Seen for forced days: the relationship pass
+  and the points changes run the same.
+- **Contenders and the pay-per-view:** "#1 contender's" matches on a custom show fill the same eight
+  contender rows, so the month's pay-per-view picks them up.
+- **Titles:** by default the base show's titles (RAW: 0, 12, 5, 11; SmackDown: 1, 12, 4, 7). A show's own title
+  list is an override of that table while the show is current. New-title mods can be listed once they are out
+  of their test gate.
+- **Roster:** by default the base show's brand. A show can ask for both brands or a list of superstars. The
+  list needs the booking scripts' people selectors, which are not fully read yet (`UNIVERSE.md` open list 2);
+  until then a show's roster is "the base brand" or "both".
+- **Match count:** the base show's (4 or 3). More matches per show waits for the "added matches" blocks
+  (open list 1).
+
+## 7. The show mod (.svrmod)
+
+A new mod kind, `type=show`, in `Mods\Shows\<folder>\`. A .svrmod is a zip of the folder, as for other mods.
+
+`manifest.txt`:
+
+- `type=show`
+- `name=<the show's name>` (NXT), `short=`, `author=`, `version=` as other mods
+- `base=raw | smackdown | superstars`
+- `day=<monday..sunday>` (a suggestion; the week plan decides)
+- `arena=<stock arena number>` or `arena_mod=<arena mod's folder name>`
+- `announcers=<pair>` (once located)
+- `roster=base | both` (later: `superstars=<names>`)
+- `titles=<title keys>` (optional, later)
+
+Pictures in the folder: `logo.png`, `banner.png`, `loading.png` (any size; scaled like texture pack pictures).
+
+A show whose arena mod is not installed uses the base show's arena, and the launcher says so.
+
+No game or DLC content goes into a show mod: it is a manifest and the maker's own pictures.
+
+## 8. The week editor inside the game
+
+The target: a row in the Universe hub's left menu, under SCHEDULE, named EDIT WEEK. It opens a page in the
+hub's own style: seven day rows, LEFT / RIGHT cycles through "no show", the stock shows and the installed
+custom shows, A confirms, B goes back with the stock "save changes?" prompt.
+
+Whether a row can be added to the hub's left menu is not known yet (it is a different menu from the main
+menu, where the port already adds rows). If it cannot, the page opens from MY WWE > OPTIONS, where the port
+already has its own pages drawn with the game's fonts.
+
+Rules the editor enforces: one show per day, each stock show at most once, a change applies from the next
+day the calendar reaches (the current show finishes first).
+
+Until the in-game editor exists, the launcher edits the plan (step 2 below), so the feature can be tested
+end to end early.
+
+## 9. Online, Android, Switch
+
+- **Online:** Universe is offline only. A show mod changes nothing in a match that both players must agree
+  on, so it stays out of the online mod checks. An arena mod named by a show follows the arena mods' own
+  online rules.
+- **Android:** the same game code. The option goes into the app's settings; show mods install through the
+  app's mod import. The editor must work by touch (the menus already do). Pictures count against texture
+  memory on small phones.
+- **Switch:** the same game code and option. Show mods on the SD card as other mods.
+- **Problem reports:** the report should say whether the option is on and name the week plan.
+
+## 10. Risks
+
+1. **The save and the side file drift apart** (a crash between a swap and a save, a save copied without its
+   side file). Guard: the side file records the day and week it was written for; on a mismatch the port
+   keeps the save's cards and drops its own.
+2. **Turning the option off mid-Universe.** Covered by "the save always holds stock data", but the stock
+   game's behaviour on a day with no show needs its test.
+3. **A screen that shows the base show's name or logo** because its override was missed. Each screen is
+   checked with a screenshot in step 4.
+4. **The arena picker and the announcers are not found.** If the picker cannot be hooked cleanly, the arena
+   is set the way the test-match aid already sets it.
+5. **The hub menu cannot take a new row.** Fallback in section 8.
+6. **Save writes on other threads** while a swap is in progress. The swap happens inside the save writer's
+   own hook, on its thread.
+7. **Per-mod saves and the save cleaner** must learn about the side file.
+
+## 11. Steps, each testable alone
+
+0. **Reading, no build:** find the arena picker, the announcer source, the hub banner and the schedule page;
+   read the stock load path on a day with no show; check whether the hub menu takes a row.
+   *Test:* one logging run in a test folder.
+1. **The option and the hook.** `sub_825B7788` answers from a week plan; plan limited to moving stock shows.
+   *Test:* RAW on Tuesday for a simulated month; option off gives the stock calendar on the same save.
+2. **The side file, the card swap, the save-time swap, and a plan page in the launcher.** A custom show is a
+   name and a base only.
+   *Test:* a show on Tuesday based on RAW for a month: Monday's RAW cards intact, the Tuesday cards kept,
+   points and rivalries move, the pay-per-view takes its contenders; save, restart, same state; option off
+   loads and plays on.
+3. **The show mod kind.** `Mods\Shows`, the loader, the launcher's mod list. (Mod Maker chat: a "Show" page
+   and the Paint Tool logo; Discovery: the new kind.)
+   *Test:* install, switch off, remove a show mod with a Universe in progress.
+4. **The look.** Name, hub logo, banner, loading picture, arena, then announcers.
+   *Test:* screenshots of every Universe screen on a custom show's day.
+5. **The in-game week editor.**
+   *Test:* scripted input through the page; the plan after a restart.
+6. **Rosters and titles of a show, Paint Tool logos, more matches per show.**
+7. **Android and Switch checks, problem report fields.**
+
+Steps 1 and 2 give a working custom show with stock looks; everything after is presentation and tools.
+
+## 12. Questions for the user
+
+1. One show per day - is that acceptable, or is a double-header day wanted?
+2. Is "based on RAW / SmackDown / Superstars" acceptable as how a custom show gets its match style and
+   default roster?
+3. Should the pay-per-view Sunday stay fixed, or should the plan be able to move it too?
