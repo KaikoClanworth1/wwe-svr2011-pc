@@ -109,7 +109,9 @@ TRON_TEX = 'titantron_movie'
 
 def blended_subs(M, old):
     """{(mesh, sub)} drawn blended, from the material flags (u32 at +0x24, as ps2_char.py): JBI / SYM / HCTP 0x07 opaque,
-    0x05 blended only in a model that has 0x07 (else 0x05 is its opaque); SvR 2004 on: bit 0x10 (0x115 / 0x117)"""
+    0x05 blended only in a model that has 0x07 (else 0x05 is its opaque); SvR 2004 on: bit 0x10 (0x115 / 0x117) or
+    bit 0x02 (stage glows and logos are 0x07: tekari, pika, sd_logo_wwe; the ring mats 0x05 with alpha ~124 are opaque -
+    with only bit 0x10 the mats' 0x07 highlight overlay tekari2 was drawn solid and whited out SvR 2004's floor)"""
     def f(s):
         return struct.unpack_from('<I', s['mat'], 0x24)[0] if len(s.get('mat') or b'') >= 0x28 else 0
     out = set()
@@ -117,7 +119,7 @@ def blended_subs(M, old):
     for mi, m in enumerate(M.meshes):
         for si, s in enumerate(m['subs']):
             v = f(s)
-            if (old and has07 and not v & 0x02) or (not old and v & 0x10):
+            if (old and has07 and not v & 0x02) or (not old and v & 0x12):
                 out.add((mi, si))
     return out
 
@@ -162,9 +164,11 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
                 for si, s in enumerate(m['subs']):
                     t = M.textures[s['tex']] if s['tex'] < len(M.textures) else None
                     (use_blend if (mi, si) in bl else use_solid).add(t)
+    demoted = set()
     for t in list(kinds):
         if not old and kinds[t] == 'blend' and t not in use_blend:
             kinds[t] = 'opaque'
+            demoted.add(t)
 
     def see_through(t):
         return kinds.get(t) in ('cut', 'blend')
@@ -302,8 +306,16 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
     if tron_meshes:
         notes.append("titantron screen: 2011's tron video (%d model textures)" % tron_meshes)
     inv = {v: k for k, v in rename.items()}
-    add_tex = [(t, hf.dds(tb_ps2[inv.get(t, t)], kinds.get(inv.get(t, t)) or hf.alpha_kind(tb_ps2[inv.get(t, t)])))
-               for t in need]
+    def encode(src):
+        img = tb_ps2[src]
+        kind = kinds.get(src) or hf.alpha_kind(img)
+        if src in demoted:
+            # (alpha filled: an opaque texture's leftover alpha still reached the draw - SvR 2004's ring mats, alpha ~124
+            # on a 'k' model, came out flat white)
+            img = img.copy()
+            img[..., 3] = 255
+        return hf.dds(img, kind)
+    add_tex = [(t, encode(inv.get(t, t))) for t in need]
     notes.append('%d PS2 models (%d blended parts), %d PS2 textures; host %s keeps %d models, %d textures'
                  % (len(models), len(alpha_parts), len(add_tex), os.path.basename(hostp), len(keep_host), len(keep_tex)))
 
