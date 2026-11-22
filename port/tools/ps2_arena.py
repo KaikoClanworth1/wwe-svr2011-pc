@@ -442,7 +442,7 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
 # status 'ready': one arena of the game seen in a 2011 match; 'research': listed, convert not proven
 GAMES = [
     {'id': 'ps2_jbi', 'name': 'WWF SmackDown! Just Bring It', 'platform': 'ps2',
-     'disc_hints': ['SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22'], 'status': 'research'},
+     'disc_hints': ['SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22'], 'status': 'ready'},
     {'id': 'ps2_sym', 'name': 'WWE SmackDown! Shut Your Mouth', 'platform': 'ps2',
      'disc_hints': ['SLES_512.83', 'SLUS_204.83', 'SLUS_205.12'], 'status': 'ready'},
     {'id': 'ps2_hctp', 'name': 'WWE SmackDown! Here Comes the Pain', 'platform': 'ps2',
@@ -552,8 +552,6 @@ def is_arena(ents):
 
 
 def list_items(disc, game):
-    if game == 'ps2_jbi' and os.environ.get('PS2_ARENA_JBI') != '1':
-        return []   # (not offered until one of its arenas is seen in a 2011 match; PS2_ARENA_JBI=1 lists them)
     p, st = stages(disc)
     names = NAMES.get(game, {})
     items = []
@@ -615,7 +613,9 @@ def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', pro
     show, in11 = NAMES.get(game, {}).get(key, ('Stage %s' % key, None))
     tile = in11 if in11 is not None else show_tile(show)
     if base is None:
-        base = tile if tile is not None else 1
+        # (SmackDown's slot 0: a PS2 arena there hung the game before its main menu, 2 of 2 test runs on 22 Nov -
+        # SmackDown shows play on RAW's slot with SmackDown's ring pictures)
+        base = tile if tile not in (None, 0) else 1
     ring_host = tile if tile is not None else NEUTRAL_RING
     label = LABEL.get(game, game)
     name = name or '%s (%s)' % (show, label)
