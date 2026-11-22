@@ -433,30 +433,28 @@ def _seq(names, start=0):
 
 # The disc's own venue names (ELF string tables, in the games' own spelling), by stage number:
 # - SYM (SLES_512.83, table at file 0x2991C0): name n = stage n for the 18 arenas (0002 HeAT shares RAW's set)
-# - SvR 2004 (SLES_527.81, 0x24E400): the same for 0000-0017; 0020-0023 unnamed
-# - HCTP (SLES_520.36): the select pages are stage lists (0x36963C): ARENAS 0, 1, 4, 5, 8, 9 (SmackDown! A / B,
-#   RAW A / B, Velocity, HEAT - C / D are the same stages), PPV ARENAS 15, 16, 17, 18, 19, 24, 21, 10, 11, 12, 13, 14,
-#   22, 23 in the order of the PPV names
-# - PS2 SvR 2007-2010: the same arena numbers as their Xbox 360 twins (arena_port's tables); PS2 2011 = 2011's own
+# - SvR 2004 and HCTP: their ELF name lists are NOT in stage order (checked 22 Nov by each stage's own texture
+#   prefixes - sd_ raw_ vc_ ss_ un nm su(rv) arm rr nwo wm bl jd ven bb vg reb ins): the tables below follow the textures.
+#   (SvR 2004 0016 / 0017, HCTP 0025 / 0026: copies and chamber sets, not listed)
+# - PS2 SvR 2007, 2008, 2010: the same arena numbers as their Xbox 360 twins (arena_port's tables; textures agree);
+#   PS2 2009: the 360 table but 16-18 by textures (snme, ons, cs); PS2 2011 = 2011's own, 15 The Bash (bas_)
 NAMES = {
     'ps2_sym': {**_seq(['SmackDown', 'Raw', 'HeAT', 'Royal Rumble', 'No Way Out', 'WrestleMania X8', 'Backlash',
                         'Judgment Day', 'King of the Ring', 'Vengeance A', 'Vengeance B', 'SummerSlam', 'Unforgiven',
                         'No Mercy', 'Survivor Series', 'Armageddon', 'Rebellion', 'Insurrextion']),
                 '0000': ('SmackDown', 0), '0001': ('Raw', 1), '0003': ('Royal Rumble', 9), '0011': ('SummerSlam', 4),
                 '0014': ('Survivor Series', 7), '0007': ('Judgment Day', 13)},
-    'ps2_svr04': {**_seq(['SmackDown!', 'SmackDown! B', 'RAW', 'RAW B', 'Velocity', 'HEAT', 'SummerSlam', 'Unforgiven',
-                          'No Mercy', 'Survivor Series', 'Armageddon', 'Royal Rumble', 'No Way Out', 'WrestleMania XX',
-                          'Backlash', 'Judgment Day', 'Vengeance', 'Bad Blood']),
-                  '0000': ('SmackDown!', 0), '0002': ('RAW', 1), '0006': ('SummerSlam', 4), '0009': ('Survivor Series', 7),
-                  '0011': ('Royal Rumble', 9), '0015': ('Judgment Day', 13)},
+    'ps2_svr04': {'0000': ('SmackDown!', 0), '0001': ('RAW', 1), '0002': ('Velocity', None), '0003': ('RAW B', 1),
+                  '0004': ('SummerSlam', 4), '0005': ('Unforgiven', None), '0006': ('No Mercy', None),
+                  '0007': ('Survivor Series', 7), '0008': ('Armageddon', None), '0009': ('Royal Rumble', 9),
+                  '0010': ('No Way Out', None), '0011': ('WrestleMania XX', None), '0012': ('Backlash', None),
+                  '0013': ('Judgment Day', 13), '0014': ('Vengeance', None), '0015': ('Bad Blood', None)},
     'ps2_hctp': {'0000': ('SmackDown! A', 0), '0001': ('SmackDown! B', 0), '0004': ('RAW A', 1), '0005': ('RAW B', 1),
-                 '0008': ('Velocity', None), '0009': ('HEAT', None),
-                 **{'%04d' % s: (n, b) for s, (n, b) in zip(
-                     (15, 16, 17, 18, 19, 24, 21, 10, 11, 12, 13, 14, 22, 23),
-                     (('SummerSlam', 4), ('Unforgiven', None), ('No Mercy', None), ('Survivor Series', 7),
-                      ('Armageddon', None), ('No Way Out', None), ('WrestleMania XIX', None), ('Backlash', None),
-                      ('Judgment Day', 13), ('Vengeance', None), ('Rebellion', None), ('Insurrextion', None),
-                      ('Bad Blood', None), ('Royal Rumble', 9)))}},
+                 '0008': ('Velocity', None), '0009': ('HEAT', None), '0010': ('SummerSlam', 4), '0011': ('Unforgiven', None),
+                 '0012': ('No Mercy', None), '0013': ('Survivor Series', 7), '0014': ('Armageddon', None),
+                 '0015': ('Royal Rumble', 9), '0016': ('No Way Out', None), '0017': ('WrestleMania XIX', None),
+                 '0018': ('Backlash', None), '0019': ('Judgment Day', 13), '0021': ('Vengeance', None),
+                 '0022': ('Rebellion', None), '0023': ('Insurrextion', None), '0024': ('Bad Blood', None)},
     # SvR 2006: no stage map on the disc (MISC.PAC has the show names only); each stage's own textures name its show
     # (sd_ raw_ vc_ sum_ un_ nm_ sur_ arm_ roy_ nwo_ wm_ bl_ JUDG ven_ GAB_ nyr_ ecw_ tbt_ chemb). 22-25 and 30-51 are
     # copies, 55 on backstage rooms and interview sets. 03 (raw_41: RAW's second set), 19 (stp_) and 21 (sand / haka):
@@ -470,13 +468,15 @@ NAMES = {
                   '19': ('Stage 19', None), '20': ("New Year's Revolution (Elimination Chamber)", 10), '21': ('Stage 21', None)},
     'ps2_svr07': {'%04d' % n: v for n, v in ap.SVR2007.items()},
     'ps2_svr08': {'%04d' % n: v for n, v in ap.SVR2008.items()},
-    'ps2_svr09': {'%04d' % n: v for n, v in ap.SVR2009.items()},
+    'ps2_svr09': {**{'%04d' % n: v for n, v in ap.SVR2009.items()},
+                  '0016': ("Saturday Night's Main Event", None), '0017': ('One Night Stand', None),
+                  '0018': ('Cyber Sunday', None)},
     'ps2_svr10': {'%04d' % n: (show, b) for n, (_, show, b) in ap.SVR2010.items()},
     'ps2_svr11': {'%04d' % n: v for n, v in {
         0: ('SmackDown', 0), 1: ('RAW', 1), 2: ('ECW', 2), 3: ('Tribute to the Troops', 3), 4: ('SummerSlam', 4),
         5: ('Breaking Point', 5), 6: ('Hell in a Cell', 6), 7: ('Survivor Series', 7), 8: ('TLC', 8),
         9: ('Royal Rumble', 9), 10: ('Elimination Chamber', 10), 11: ('WrestleMania XXVI', 11),
-        13: ('Judgment Day', 13), 14: ('Night of Champions', 14), 16: ('Extreme Rules', 16),
+        13: ('Judgment Day', 13), 14: ('Night of Champions', 14), 15: ('The Bash', 15), 16: ('Extreme Rules', 16),
         18: ('Bragging Rights', 18)}.items()},
 }
 
