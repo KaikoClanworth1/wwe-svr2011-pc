@@ -144,7 +144,10 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
     tmpl = hctp2jboy.template({i: s8.unpack(b) for i, b in e78})
 
     # textures
-    tb_ps2 = hf.TexBank((n, img) for n, img in yobj.texbank(st[200]).items() if img is not None)
+    bid = bank_id(st)
+    if bid is None:
+        raise ValueError('stage %s has no texture bank' % stage_name)
+    tb_ps2 = hf.TexBank((n, img) for n, img in yobj.texbank(st[bid]).items() if img is not None)
     kinds = {n: tex_kind(img) for n, img in tb_ps2.items()}
     # (JBI / SYM / HCTP: blended by the texture's alpha, as SYM RAW was proven in game - their material flags tell
     # opaque from blended only within one model; SvR 2004 on: by the material's blend bit)
@@ -289,7 +292,7 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
     # the PS2 titantron's movie texture (2006 raw_tit2, 2009-2011 titan_mov) is not in the stage - the PS2 streamed it:
     # those meshes get 2011's titantron_movie, which the game plays its tron video on (a texture bound by name at run
     # time: 2011's own screens 803 / 806 / 808 name it and no arena file holds it)
-    bank_names = set(yobj.texbank(st[200]))
+    bank_names = set(yobj.texbank(st[bid]))
     tron_meshes = 0
     for m in models.values():
         for k, t in enumerate(m.textures):
@@ -485,14 +488,28 @@ NOT_ARENAS = {
 }
 
 
+def bank_id(ents):
+    """the texture bank's entry: 200 (SYM on), 0 (JBI: u32 count, 0x100, 0, 0x10, 32-byte 'txc' records) or None"""
+    if 200 in ents and ents[200][:4] not in (b'TIM2', b'YOBJ'):
+        return 200
+    b = ents.get(0, b'')
+    if len(b) >= 48 and b[4:8] == b'\0\x01\0\0' and b[32:35] == b'txc':
+        return 0
+    return None
+
+
 def is_arena(ents):
-    """a stage with models, a texture bank, collision and flags (not a cutscene set or a gimmick pack)"""
-    return (200 in ents and 999 in ents and 50001 in ents
-            and sum(1 for i, b in ents.items() if i < 900 and b[:4] in (b'YOBJ', b'BPE ')) >= 20
-            and ents[200][:4] != b'TIM2' and ents[999][:4] == b'HMD ')
+    """a stage with models, a texture bank and collision (not a cutscene set or a gimmick pack); flags (50001) are
+    optional - JBI has none"""
+    return (bank_id(ents) is not None and 999 in ents and ents[999][:4] == b'HMD '
+            and sum(1 for i, b in ents.items() if 0 < i < 900 and b[:4] in (b'YOBJ', b'BPE ')) >= 20)
 
 
 def list_items(disc, game):
+    if game == 'ps2_jbi':
+        # (JBI's STG stages are backstage areas; its arenas are BG.PAC group BG (7 arena shells) dressed per show by group
+        # MAT (24 texture sets) - not assembled yet: nothing listed)
+        return []
     p, st = stages(disc)
     names = NAMES.get(game, {})
     items = []
@@ -508,7 +525,7 @@ def list_items(disc, game):
             continue
         if not ents:
             continue
-        e = {i: (unp(b) if b[:4] == b'BPE ' and i in (200, 999, 50001) else b) for i, b in ents}
+        e = {i: (unp(b) if b[:4] == b'BPE ' and i in (0, 200, 999, 50001) else b) for i, b in ents}
         if not is_arena(e):
             continue
         show, in11 = names.get(n, ('Stage %s' % n, None))
