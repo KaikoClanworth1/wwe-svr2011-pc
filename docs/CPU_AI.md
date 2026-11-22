@@ -232,7 +232,7 @@ build's first step is a better test player (section 8).
 (a switch's cases), `xex_image.py` (the game image), `pach.py` / `sm.py` / `namer.py` (com.pac's containers, state
 machines, a logged state's names), `run.ps1` / `analyze.py` (a logged match, its counts).
 
-## 10. What is built (branch cpu-ai, 17 Nov)
+## 10. What is built (branch cpu-ai, 17-22 Nov)
 
 The user's answer to the plan: go, and **smarter at every difficulty** - not only a preset; the harder difficulties
 also tougher; the CPU tab's rows stay so each lever can be tuned.
@@ -244,16 +244,16 @@ difficulty), `0` the game's own, `1`-`10` stronger; svr2011.toml `cpu_ai_*`:
 |---|---|---|
 | `cpu_ai_aggression` | attack machines' go-chances up (50 % -> 95 % at 10), taunt / emote picks down | the machine's chances rewritten for the run (`sub_828526E0`), put back after |
 | `cpu_ai_moves` | the attack picks evened out: rare branches (strong grapples, combos, pull-back, corner) up | the same |
-| `cpu_ai_finishers` | the finisher set-up machines (`DFxx`: 0 / 0 / 25 / 50 % by difficulty) raised on all four; a CPU's momentum gain x (1 + 0.06 x lever) | the same; `sub_821F4D90`'s hook (stats `+148`) |
+| `cpu_ai_finishers` | the finisher set-up machines (`DFxx`: 0 / 0 / 25 / 50 % by difficulty) raised on all four; a CPU's momentum gain x (1 + 0.06 x lever); no signature / finisher in a match's first 60 s - 1.5 s x lever (the early match, below) | the same; `sub_821F4D90`'s hook (stats `+148`); `sub_827FF630` answers no |
 | `cpu_ai_pins` | the pin check after an attack on a hurt opponent (5 %) up to 80 % at 10 | the machine's chances |
-| `cpu_ai_kickouts` | "stays down" x (1 - 0.06 x lever), the rest to the late kick-out | `sub_82814F20` inside `sub_82821398` |
+| `cpu_ai_kickouts` | "stays down" x (1 - 0.06 x lever), the rest to the late kick-out; in the match's first lever x 15 s it grows from 0 to that | `sub_82814F20` inside `sub_82821398` |
 | `cpu_ai_weapons` | fetch a weapon / ladder / table (5-15 %) up to 50 % | the machine's chances |
 | `cpu_ai_ringout` | with the opponent outside: go after him (10 % in `WalkRO2`) up to 85 % | the machine's chances |
 | `cpu_ai_reads` | a kind of attack used 3+ times in the opponent's last 8: the CPU's reversal charge for it x (1 + 0.05 x lever per repeat past two), at most x 3; finishers always + 3 % x lever | the six charge getters (`cpu_difficulty.cpp`) |
 
 AUTO (`kSmartAuto`), by difficulty - aggression, moves, finishers, pins, kick-outs, weapons, ring-out, reads:
-EASY 3 5 4 3 0 3 5 2; NORMAL 5 6 6 5 2 4 7 4; HARD 7 8 8 7 5 6 8 7; LEGEND 9 9 10 9 8 8 9 10. First values, to be
-tuned from the tables below.
+EASY 3 5 4 3 2 3 5 2; NORMAL 5 6 6 5 4 4 7 4; HARD 7 8 8 7 5 6 8 7; LEGEND 9 9 10 9 8 8 9 10. (Kick-outs were 0 and 2
+on EASY and NORMAL at first: more finishers against a low kick-out made those matches shorter - raised on 22 Nov.)
 
 **Which machines.** 92 of AIE/S999's machines by the name id of their entry state: 72 attack machines, 7 finisher
 set-ups, 3 ring-out, 10 weapon. Everything else (ladder / cage / cell / Rumble / tag logic, the referee, managers,
@@ -273,40 +273,73 @@ kick out early, kick out late; the tap comes 25-50 / 50-75 / 75-100 frames into 
 
 **The CPU tab** (OPTIONS -> GRAPHICS -> CPU): nine new rows under the six old ones - CPU AI (AUTO / SMART AI /
 ORIGINAL / CUSTOM) and AI: AGGRESSION, MOVE VARIETY, FINISHERS, PINS, KICK-OUTS, WEAPONS, FOLLOWS YOU OUT, READS
-YOUR MOVES (AUTO, OFF, 1-10). Compiled; not yet seen in the game.
+YOUR MOVES (AUTO, OFF, 1-10), then INFINITE FINISHERS and the title belt row. Proven with scripted page keys (the
+preset's cycle, single levers, the saved values); the page's look is a by-hand check - a hidden test's shots are
+the game's picture without the page.
 
 **Online.** The host's eight levers in session property `0x1000F007` (4 bits each, 0xF AUTO; AUTO online = NORMAL's,
 as the game uses NORMAL there), set at the game's start. A host without the property: the game's own AI. Two
 versions cannot share a match: a session is refused unless both games' port version is the same text (`p2p.cpp`
-`Mismatch`) - developer builds all say "dev", so that guard is for releases. Loopback lockstep run with a CPU: not
-done yet.
+`Mismatch`) - developer builds all say "dev", so that guard is for releases. Loopback lockstep with a CPU slot
+(Cena v Orton v a CPU Triple H, rule 0D; 21-22 Nov): the same states in both games at every clock checked, with the
+levers on AUTO, with all levers 0, and again with the early-match rules - both games logged the same machine
+changes and the same held-back special moves.
 
 **Test aids.** `SVR2011_TEST_SMART_PERSONS=<person>,..` (only those wrestlers get the levers: new against old in one
 match), `SVR2011_TEST_SMART_LOG=1`, `cpu=all` now gives person 0 an AI (slot `+4` = 1: the people record's `+12`),
 `ports=` takes 9 (as he is), `svrtest lan --slot <n> --ports 9,9,-1`.
 
-### Stock numbers, CPU against CPU (JOHN CENA v RANDY ORTON, per CPU)
+**The early match (22 Nov).** The game sometimes starts a match with one wrestler's momentum meter full and the
+other's empty (about 1 match in 5 here, stock too; the full meter drains again within half a minute). A stock CPU
+on EASY / NORMAL never uses it; with the FINISHERS lever it hit its finisher 7 seconds in and won in 20 seconds. So:
+a pinned CPU's "stays down" chance grows from 0 over the kick-out lever x 15 s (EASY 30 s, NORMAL 60 s, HARD 75 s,
+LEGEND 2 min), and the CPU's "have I a signature / finisher" answer (`sub_827FF630`, asked by its conditions) is no
+for the first 60 s - 1.5 s x the FINISHERS lever. Both read the match's frame count (`0x82E3CD0C`); every lever at 0
+leaves the game's own behaviour.
 
-Old build, a match stopped at 5 minutes (3 matches a difficulty):
+### Before and after, CPU against CPU (JOHN CENA v RANDY ORTON, per CPU; 21-22 Nov)
 
-| | min / match | decisions / min | attacks / min | finishers / 10 min | signatures | pins / 10 min | kick-outs / pins | ended in time |
-|---|---|---|---|---|---|---|---|---|
-| EASY | 3.1 | 24.4 | 6.1 | 1.64 | 0 | 1.64 | 1 / 3 | 2 of 3 |
-| NORMAL | 3.7 | 23.8 | 6.0 | 1.37 | 0 | 1.82 | 1 / 4 | 3 of 3 |
-| HARD | 4.2 | 33.0 | 7.3 | 0.00 | 0 | 1.20 | 2 / 3 | 1 of 3 |
-| LEGEND | 5.0 | 28.0 | 6.7 | 0.34 | 0 | 1.34 | 4 / 4 | 0 of 3 |
+One build (cpu-ai with main b4a72484), each match to its end or the test's 9 minutes; 35 matches, none with a
+fault. "Special moves" = the finisher / signature button's actions (64-66; the set-up machines press the same one
+for either, so the two are not told apart - the game's separate signature machines never ran in any match).
 
-New build with every lever 0, stopped at 9 minutes (3 matches a difficulty, LEGEND 2):
+Stock (every lever 0), 3 matches a difficulty:
 
-| | min / match | decisions / min | attacks / min | finishers / 10 min | signatures | pins / 10 min | kick-outs / pins | ended in time |
-|---|---|---|---|---|---|---|---|---|
-| EASY | 5.4 | 23.5 | 6.7 | 0.00 | 0 | 1.23 | 3 / 4 | 1 of 3 |
-| NORMAL | 4.3 | 24.4 | 6.8 | 1.17 | 0 | 1.56 | 1 / 4 | 3 of 3 |
-| HARD | 5.9 | 26.1 | 6.9 | 0.56 | 0 | 1.97 | 4 / 7 | 3 of 3 |
-| LEGEND | 3.1 | 29.6 | 6.9 | 0.00 | 0 | 4.08 | 3 / 5 | 2 of 2 |
+| | min / match | decisions / min | attacks / min | special moves / 10 min | pins / 10 min | kick-outs / pins |
+|---|---|---|---|---|---|---|
+| EASY | 4.8 | 24.4 | 6.6 | 0.0 | 1.7 | 2 / 5 |
+| NORMAL | 5.4 | 24.4 | 5.9 | 0.6 | 1.5 | 2 / 5 |
+| HARD | 3.2 | 27.9 | 6.7 | 0.5 | 3.2 | 3 / 6 |
+| LEGEND | 3.6 | 23.6 | 6.8 | 2.8 | 3.3 | 4 / 7 |
 
-Small samples. The same shape in both: about 7 attacks a minute, a finisher every 10-20 CPU-minutes, no signature
-action at all, matches over in 3-6 minutes at the first or second pin.
+The first defaults (AUTO before the early-match rules; kick-outs EASY 0, NORMAL 2), 3 matches a difficulty:
 
-**Not measured yet** (stopped on 17 Nov when the user asked every chat to stop its processes): the same table with
-the levers on AUTO, and new against old in one match (who wins). One match with AUTO ran to its end without a fault.
+| | min / match | decisions / min | attacks / min | special moves / 10 min | pins / 10 min | kick-outs / pins |
+|---|---|---|---|---|---|---|
+| EASY | 4.1 | 19.4 | 5.1 | 2.0 | 2.4 | 3 / 6 |
+| NORMAL | 2.9 | 24.0 | 5.9 | 2.9 | 2.9 | 2 / 5 |
+| HARD | 6.2 | 27.1 | 6.3 | 2.2 | 2.2 | 6 / 8 |
+| LEGEND | 7.3 | 27.7 | 5.9 | 1.8 | 1.4 | 3 / 6 |
+
+The defaults as they are now (kick-outs EASY 2, NORMAL 4; the early-match rules), EASY and NORMAL 2 matches, HARD 1:
+
+| | min / match | decisions / min | attacks / min | special moves / 10 min | pins / 10 min | kick-outs / pins |
+|---|---|---|---|---|---|---|
+| EASY | 5.3 | 22.9 | 5.5 | 1.4 | 1.9 | 2 / 4 |
+| NORMAL | 4.2 | 25.8 | 5.9 | 1.8 | 1.8 | 1 / 3 |
+| HARD | 2.8 | 32.4 | 2.9 | 0.0 | 1.8 | 0 / 1 |
+
+New against old in one match (the first defaults, one wrestler with the levers, the other stock): NORMAL - the new
+CPU won both (once as each wrestler); HARD - one match unfinished at 9 minutes, one lost by the new CPU.
+
+**What the numbers say, and do not.** Small samples: a row is 1-3 matches, and one match's length swings from 2 to
+9 minutes. What holds across the rows: special moves come at every difficulty (stock EASY / NORMAL: almost never -
+their set-up machines' go-chance is 0); HARD and LEGEND matches last about twice as long with more kick-outs. What
+does not show: more decisions or attacks a minute - the AGGRESSION and MOVE VARIETY levers change which machine
+steps pass, but the count of actions a minute stayed where it was. LEGEND's special moves did not rise (2.8 -> 1.8).
+The last HARD row is one match. Not measured at all: a human against the new CPU, weapons, ring-out and the
+READS lever's effect on a player (it fired in every match - a repeated kind's reversal charge x 1.1 up to the x 3 cap).
+
+**Open.** HARD and LEGEND on the final build want more matches. The game's signature machines (`S01Front`...) never
+start - worth a look at their strategy conditions. Match replays do not carry the eight levers' values yet (they
+are in the match box and match.json).
