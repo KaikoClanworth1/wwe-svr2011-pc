@@ -202,8 +202,8 @@ def conv_cache(a, outdir):
 
 
 def cache_dir(pac11, fallback):
-    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Port page's "Clear it" empties
-    it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
+    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Mod Maker's Port page counts it in
+    its work folder: above 3 GB the entries used longest ago go after a conversion, and "Clear it" empties it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
     and is replaced on update)"""
     cands = [os.path.join(os.path.dirname(os.path.abspath(pac11)), 'Mods', '.convert', 'cache')]
     if os.environ.get('LOCALAPPDATA'):
