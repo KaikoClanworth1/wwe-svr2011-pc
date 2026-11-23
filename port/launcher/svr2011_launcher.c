@@ -4616,8 +4616,8 @@ static HWND scheck(int page, int row, const WCHAR *text, int id)
                SP_CTL_W, 24, id);
 }
 
-/* The help of the launcher's own rows (the game's words: graphics_page.cpp help_for); settings_page.c has its
-   rows'. */
+/* The help of the launcher's own rows (the game's words: graphics_page.cpp help_for - its GAME tab has Everything
+   unlocked, Faster loading screens, Mute, Controller API and Audio output); settings_page.c has its rows'. */
 typedef struct { int page, row; const WCHAR *label, *help; } SetHelp;
 static const SetHelp k_set_help[] = {
     { SP_DISPLAY, 0, L"Display mode",
@@ -4664,12 +4664,13 @@ static const SetHelp k_set_help[] = {
       L"The camera in ring matches: Normal, Far, Close, High, Low or Ramp (the Royal Rumble's view). In a match "
       L"Back + R3 (F4) changes it." },
     { SP_GAMEPLAY, 4, L"Everything unlocked",
-      L"Every superstar, arena, title and match type is unlocked from the start. DLC stays as it is." },
+      L"On: every locked superstar, arena and item open from the start (DLC stays). Off: unlock them by playing. "
+      L"Next start." },
     { SP_GAMEPLAY, 5, L"Fast start",
       L"At launch: no logo movies (straight to the Start Screen) and / or no practice ring (straight to the main "
       L"menu). The Play page's two boxes are the same settings." },
     { SP_GAMEPLAY, 6, L"Faster loading screens",
-      L"The Start Screen's loading screens run faster (their animations speed up)." },
+      L"The game runs faster while a loading screen is up (its animation plays faster)." },
     { SP_GAMEPLAY, 8, L"Extra Universe Mode",
       L"Custom shows and your own weekly schedule in WWE Universe. Edit week: which show plays on each day. Off: "
       L"the stock Universe." },
@@ -4677,10 +4678,10 @@ static const SetHelp k_set_help[] = {
       L"On: a finisher doesn't use the momentum meter up - with it full, keep doing finishers (players and CPUs). "
       L"Offline matches only." },
     { SP_CONTROLS, 0, L"Controller API",
-      L"XInput: Xbox controllers. SDL: other gamepads (PlayStation, Switch and more). From the next start." },
+      L"XInput: Xbox controllers (and PlayStation ones). SDL: other gamepads. Next start." },
     { SP_CONTROLS, 1, L"Controller vibration", L"Controller rumble on or off." },
-    { SP_SYSTEM, 0, L"Audio output", L"How the game plays its sound. XAudio2 is recommended; SDL if there is none." },
-    { SP_SYSTEM, 1, L"Mute", L"The game plays no sound at all." },
+    { SP_SYSTEM, 0, L"Audio output", L"XAudio2 is recommended; SDL if the sound stutters or is missing. Next start." },
+    { SP_SYSTEM, 1, L"Mute", L"No sound at all: music, commentary and effects." },
     { SP_SYSTEM, 2, L"CPU priority", L"Helps on busy or weak PCs: the game gets the CPU before other programs." },
     { SP_SYSTEM, 3, L"Check for updates", L"The launcher looks for a new version of the port each time it starts." },
     { SP_SYSTEM, 4, L"Close on start", L"The launcher closes when the game starts (the Play page's box)." },
