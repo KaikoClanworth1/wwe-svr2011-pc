@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Command
 # us only: tools\dev is never packaged.
 #
 #   scene_test.ps1 -Tag t1 -Arg "--arena_crowd=off" `
-#                  -Commands "wait 60;shot E:\x\on.ppm;gpu 120 on;set native_shadows false;wait 45;shot E:\x\off.ppm;gpu 120 off"
+#                  -Commands "wait 60;shot E:\x\on.png;gpu 120 on;set native_shadows false;wait 45;shot E:\x\off.png;gpu 120 off"
 #
 # A normal match through svrtest (hidden, muted, scripted input, private data), held -HoldAt seconds after it starts
 # (the free camera: F6, then F7 hides the UI and F8 holds the world); then <Commands> (';' between lines) go to the
