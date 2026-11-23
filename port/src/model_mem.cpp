@@ -602,6 +602,17 @@ void LogFallbackHolders(const uint8_t* base) {
 // at each file of 1 MB or more the loader asks a buffer for, before and after, every cache entry of 1 MB or more with
 // its state, buffer (F: a fallback block) and a hash of its bytes - who holds the banks, whether two copies of one
 // file are the same bytes, whether a copy changes after its read (the game patching it in place).
+// (test aid SVR2011_TEST_CACHE_FULL_NAME=<text>: a file whose name has it never fits the cache's heap and goes to the
+// fallback memory at once, as a file bigger than the heap does - report 74b75f's MOT/RR00-02, grown past 20 MB by 88
+// move packs, without the packs: =MOT/RR)
+bool CacheFullByName() {
+  static const std::string want = [] {
+    const char* e = std::getenv("SVR2011_TEST_CACHE_FULL_NAME");
+    return e ? std::string(e) : std::string();
+  }();
+  return !want.empty() && t_alloc.active && t_alloc.name.find(want) != std::string::npos;
+}
+
 bool CacheTraceOn() {
   static const bool on = std::getenv("SVR2011_TEST_CACHE_TRACE") != nullptr;
   return on;
@@ -724,6 +735,7 @@ REX_HOOK_RAW(sub_826BA928) {
   if (loader) t_alloc = CacheAlloc{true, false, false, false, ctx.r4.u32, 0, std::chrono::steady_clock::now()};
   const uint32_t size = ctx.r4.u32;
   const std::string name = loader ? RequestName(base) : std::string();
+  if (loader) t_alloc.name = name;  // (the file it is for - SVR2011_TEST_CACHE_FULL_NAME reads it)
   const bool trace = loader && size >= (1u << 20) && CacheTraceOn();
   if (trace) TraceCache(base, "before", name, size);
   __imp__sub_826BA928(ctx, base);
@@ -754,7 +766,7 @@ REX_HOOK_RAW(sub_826B9FB8) {
   // MB, waited 3 s at every match)
   const uint32_t heap = Rd32(base, cache + 76), table = Rd32(base, 0x82EC5F48);
   const bool too_big = heap < 54 && table && r.size > Rd32(base, table + heap * 36 + 4) - Rd32(base, table + heap * 36);
-  const bool at_once = too_big || (svr2011::ExtraRuleMotionsPending() && RequestName(base) == svr2011::kExtraRuleMotionsRead);
+  const bool at_once = too_big || CacheFullByName() || (svr2011::ExtraRuleMotionsPending() && RequestName(base) == svr2011::kExtraRuleMotionsRead);
   if (s < 3.0 && !at_once) return;
   r.stuck = true;
   r.name = RequestName(base);
@@ -771,7 +783,7 @@ bool LoaderCacheForcedFull(uint32_t size) {
     const char* e = std::getenv("SVR2011_TEST_CACHE_FULL");
     return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
   }();
-  return full && size >= full;
+  return (full && size >= full) || CacheFullByName();
 }
 
 uint32_t LoaderCacheFallback(uint32_t size) {
