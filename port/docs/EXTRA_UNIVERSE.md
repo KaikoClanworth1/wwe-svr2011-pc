@@ -487,21 +487,24 @@ Order of work: 2 (the switch, no rows: contenders shared with the base brand - t
 (`sub_825ADE20`) run on the current table, so a belt of a show that is not current must not be touched by
 them - to be watched in the first test.
 
-## 21. EDIT CUTSCENES: first look (23 November 2026, nothing built)
+## 21. EDIT CUTSCENES: what the runs showed (23 November 2026, nothing built)
 
-Two played RAW matches from a new Universe (shots every 3 s, `SVR2011_TEST_UNIVERSE_LOG`):
+**Card +7 is not a cutscene byte.** It is the booking script's title code (`UNIVERSE.md` 6.1) kept on the card:
+RAW's first week had 1, 2, 19, 4 (mid-card, tag team, world, world) with titles 5, 12, 0, 0, and the
+pay-per-view's six cards 9, 15, 12, 10, 14, 11 with titles 5, 12, 4, 11, 1, 0 - exactly `sub_825C7150`'s table.
+Forcing +7 to 0 on RAW's cards (test aid `SVR2011_TEST_UNIVERSE_CARD7`) changed nothing that could be told
+apart from chance. +8 went 0 -> 1 on one card when it was opened; +9 / +10 (`03 1C` on the code-19 card) are
+not read yet.
 
-- The card bytes +7 ... +10 differ by card in the same show: `01 00 00 00`, `02 00 00 00`, `13 00 03 1C`,
-  `04 00 00 00` for RAW's four (the rest of +7 ... +15 is `7C 00 00 00 7C` on all). +7 looks like a kind of event
-  for the card, +9 / +10 its values. [guess]
-- +8 went from 0 to 1 when the card with +7 = `13` was opened to be played (not on the others). [seen once]
-- The card with +7 = `01` (a one on one match, DEFAULT vs Chris Jericho) started with a third person in the
-  match's list: David Hart Smith, on the player's side (`match: ... (person 2, team 0)`). The card with
-  +7 = `13` had the two wrestlers only and was shown as a Submission match. So +7 = 1 may be "a partner comes
-  along / runs in". [seen once, meaning a guess]
-- No scene before either match was caught - but the route presses A until the match starts, which would skip
-  one. The next run must not press anything after PLAY.
+**No Universe cutscene has been caught yet.** Four played RAW matches from a new Universe, two of them with no
+input after PLAY (shots every 3 s): the entrances, then the match - no scene before the bell. What looked like an
+attack before the match in the sheets was the match's own first seconds (the broadcast marks are up; the port's
+"match: rule" line comes some seconds after the bell). One earlier run listed a third person on the player's
+side in a one on one match (David Hart Smith); the same card played again without him - so a run-in is drawn by
+chance per play, not stored on the card. The log asks for `Sound\SeasonVO\<number>.ogg` files around the
+entrances (not on the disc: refused) - the story voice lines' loader, a place to start from.
 
-Next: find who reads card +7 (the match set-up `sub_825A6810`'s callers and the hub's card page), list the
-values over a month of booked cards with what each played, then decide whether "cutscenes off for a show" is
-"+7 forced to 0 for that show's cards" or a gate on the scene player.
+So "cutscenes off per show" cannot be a card byte. Next: read the run-in (`UNIVERSE.md` 6.3, the person on team
+0) and the scene player from the match set-up side - who decides before a Universe match that a scene or a
+run-in happens - and gate it there by the show of the day. A new Universe has few rivalries, so the test save
+for it should be one some months in (the kit's real-save copy).
