@@ -541,3 +541,22 @@ The first stage of the approved order (title matches on weekly shows, "#1 conten
 - The game's own cards in that run: kinds 1, 2, 9 and 10 seen. RAW's main event was title 0, flags 00, **kind 10**: a contender match without the label, and its winner went into the WWE title's row. So the game books contender matches silently too.
 - `UniverseCard::kind` holds +5; the writer writes it; the test log prints it (`kind`); the test aid takes `<flags>/<kind>`. The log already printed the rows when they change (`contender rows`), in the block of changes - 22.1's run had no such line because nothing changed.
 - Open: what kinds 1, 2 and 9 mean (1 and 2 look like the script's plain singles and tag lines); whether a row filled by our card gets its pay-per-view title match like the game's own (a month run).
+
+## 23. Stage (b): title matches and "#1 contender's" matches on weekly shows (23 November 2026)
+
+The user's items 3 and 4. EDIT SHOWS lists the game's three shows (RAW, SMACKDOWN, SUPERSTARS) above the custom ones, and every show's page has two more rows:
+
+| Row | Choices |
+| --- | --- |
+| TITLE MATCHES | PPV ONLY (the game's own) / MONTHLY / EVERY 2 WEEKS / EVERY WEEK |
+| #1 CONTENDERS | GAME'S OWN / SHOWN / NONE |
+
+- **Stored** in `Saves\.universe\extra_matches.txt`, a line a show: `<raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>`. A custom show's line is there too, not in its mod's manifest: it is the player's choice, not part of the mod. A show left out is as the game makes it.
+- **Applied** by `ExtraUniverseMatchesTick`, once the game has booked the day (every card of today's show booked, none played): booked cards are changed in place. It needs the option, not a week plan. At the stock choices nothing is written.
+- **#1 CONTENDERS.** SHOWN: the game's own contender matches (kind 10, section 22.2) get the label (flags 02). NONE: label and kind taken off, so the match makes no contender.
+- **TITLE MATCHES.** Due every week, in the month's first and third week (every 2 weeks), or in its second week (monthly; the pay-per-view is the fourth week's Sunday). Among the day's matches the candidates are those already about a title that has a champion, in a form that fits (two people for a singles title, two against two for a tag team title); which one is taken changes week by week. The champion goes on side 0 against the month's number one contender for that title (the contender rows, the game's seven titles), else against the person the game booked on the other side. The card gets flags 01; a contender kind is taken off. A day that already has a title match is left alone (so a reload does not make a second one).
+- **Seen** (hidden runs, new saves, the day simulated, Direct3D 12):
+  - the pages by scripted pad: RAW set to EVERY WEEK / SHOWN and a custom show to MONTHLY, the file written (`port/out/proof/show_matches/`);
+  - RAW with `weekly,shown`: match 1 became a United States title match, the champion against the booked challenger (flags 01), simulated, the champion kept the title; the main event got the "#1 contender's" label and its winner went into the WWE title's row;
+  - a custom show (NXT on Monday, base RAW) with `weekly,none`: the same title match; the main event lost its contender kind and no contender was made.
+- **Not seen:** a title match against the month's number one contender (needs a later week with a row filled); the turn of the weeks (monthly, every 2 weeks) and the belts' turn over a month; a tag team title match; SmackDown and Superstars; any of it played, not simulated; the pay-per-view after a month of weekly title matches; with EDIT CHAMPIONSHIPS' belts changed (the contender rows are read by the game's own seven titles only).

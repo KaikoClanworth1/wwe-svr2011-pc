@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -765,14 +766,68 @@ fs::path ShowsDir() {
   if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) return test;
   return rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
 }
+
+// ---- the shows' matches (EDIT SHOWS): Saves\.universe\extra_matches.txt, a line a show -
+// <raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>
+struct MatchSet {
+  int titles = 0, contenders = 0;
+};
+std::map<std::string, MatchSet> g_matches;
+bool g_matches_read = false;
+const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
+const char* const kContenderWord[3] = {"game", "shown", "none"};
+fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
+void ReadMatches() {
+  g_matches_read = true;
+  g_matches.clear();
+  std::ifstream in(MatchesFile());
+  std::string line;
+  while (std::getline(in, line)) {
+    line = Trim(line);
+    const size_t eq = line.find('='), comma = line.find(',', eq == std::string::npos ? 0 : eq);
+    if (line.empty() || line[0] == '#' || eq == std::string::npos || comma == std::string::npos) continue;
+    const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1))), b = Lower(Trim(line.substr(comma + 1)));
+    MatchSet m;
+    for (int i = 0; i < 4; ++i)
+      if (a == kTitleWord[i]) m.titles = i;
+    for (int i = 0; i < 3; ++i)
+      if (b == kContenderWord[i]) m.contenders = i;
+    g_matches[Trim(line.substr(0, eq))] = m;
+  }
+}
+MatchSet MatchesOf(const std::string& key) {
+  if (!g_matches_read) ReadMatches();
+  const auto it = g_matches.find(key);
+  return it == g_matches.end() ? MatchSet{} : it->second;
+}
+void WriteMatches() {
+  std::error_code ec;
+  fs::create_directories(MatchesFile().parent_path(), ec);
+  std::ofstream out(MatchesFile(), std::ios::binary | std::ios::trunc);
+  out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
+         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>. A show left out is as the game makes it.\n";
+  for (const auto& [key, m] : g_matches)
+    if (m.titles || m.contenders) out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3] << "\n";
+}
 }  // namespace
 
 std::vector<ExtraShow> ExtraUniverseShows() {
   std::lock_guard lock(g_mutex);
   std::vector<ExtraShow> out;
+  static const char* const kStock[3][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}};
+  static const int kStockBase[3] = {1, 2, 4};
+  for (int i = 0; i < 3; ++i) {
+    ExtraShow s;
+    s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
+    const MatchSet m = MatchesOf(s.stock);
+    s.title_matches = m.titles, s.contenders = m.contenders;
+    out.push_back(s);
+  }
   for (const ShowMod& m : g_show_mods) {
     ExtraShow s;
     s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
+    const MatchSet ms = MatchesOf("show:" + s.folder);
+    s.title_matches = ms.titles, s.contenders = ms.contenders;
     out.push_back(s);
   }
   return out;
@@ -803,6 +858,16 @@ std::string ExtraUniverseArenaModName(const std::string& folder) {
 
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   std::lock_guard lock(g_mutex);
+  {  // the show's matches: our own file, for the game's shows too
+    const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
+    const MatchSet was = MatchesOf(key);
+    if (was.titles != show.title_matches || was.contenders != show.contenders) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2)};
+      WriteMatches();
+      REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
+                  kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
+    }
+  }
   if (show.folder.empty() || show.folder.find_first_of("/\\.") != std::string::npos) return;
   const fs::path file = ShowsDir() / show.folder / "manifest.txt";
   // the manifest's other lines stay as they are
@@ -897,6 +962,7 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
+  ExtraUniverseMatchesTick(base);
   // Test aid SVR2011_TEST_UNIVERSE_CARD7=<value>: RAW's booked, unplayed cards (every week) get that byte at +7 -
   // to see what the byte does to a played match (EXTRA_UNIVERSE.md 21). Works without the option.
   if (static const char* c7 = std::getenv("SVR2011_TEST_UNIVERSE_CARD7"); c7) {
@@ -1482,5 +1548,125 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
   if ((table != 1 && table != 2 && table != 4) || week > 3 || index >= (table == 4 ? 3u : 4u)) return nullptr;
   uint32_t size = 0;
   return Slots(p, table, week, &size) + index * kCard;
+}
+}  // namespace svr2011
+
+// ---- the shows' matches applied: once the game has booked today's cards, the booked, unplayed ones are changed
+// by the show's settings (EXTRA_UNIVERSE.md 23). Nothing is rewritten at the stock settings or with the option off.
+namespace svr2011 {
+namespace {
+// The contender row(s) of a title (UNIVERSE.md 10.3; the game's own seven titles).
+int ContenderRow(int title) {
+  switch (title) {
+    case 0: return 0;
+    case 1: return 1;
+    case 4: return 2;
+    case 5: return 3;
+    case 7: return 4;
+    case 11: return 5;
+    case 12: return 6;
+    default: return -1;
+  }
+}
+}  // namespace
+
+void ExtraUniverseMatchesTick(uint8_t* base) {
+  if (!REXCVAR_GET(extra_universe)) return;  // (the option alone: a week plan is not needed for this)
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!p || !save) return;
+  const uint32_t day = Rd32(p + kDay);
+  const int type = g_plan_ok ? PlanType(day) : StockType(day);
+  if (type != 1 && type != 2 && type != 4) return;
+  const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
+  const std::string key = custom ? "show:" + custom->token :  // (a show mod: its folder, as EDIT SHOWS keys it)
+                           type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
+  const MatchSet set = MatchesOf(key);
+  if (!set.titles && !set.contenders) return;
+  uint32_t size = 0;
+  uint8_t* cards = Slots(p, type, Week(day), &size);
+  const uint32_t count = size / kCard;
+  // (only when the booking is in: every card booked, none played yet - so each day is done once, at its start)
+  for (uint32_t i = 0; i < count; ++i)
+    if (cards[i * kCard + 3] != 1) return;
+  auto id_at = [](const uint8_t* q) { return int(q[0] << 8 | q[1]); };
+  auto holder = [&](int title, int n) { return id_at(base + save + 0x7CD70 + uint32_t(title) * 4 + uint32_t(n) * 2); };
+  auto big = [](int rule) { return (rule >= 20 && rule <= 24) || rule == 86; };
+  // #1 contender matches: the label on the game's own (shown), or none of them
+  if (set.contenders)
+    for (uint32_t i = 0; i < count; ++i) {
+      uint8_t* c = cards + i * kCard;
+      if (big(c[0]) || (c[4] & 1)) continue;
+      if (set.contenders == 1 && c[5] == 10 && !(c[4] & 2)) {
+        c[4] |= 2;
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a #1 contender's match for title {}: shown as one", key, day, i + 1, c[1]);
+      } else if (set.contenders == 2 && (c[5] == 10 || (c[4] & 2))) {
+        c[4] &= uint8_t(~2), c[5] = 0;
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - no longer a #1 contender's match (title {})", key, day, i + 1, c[1]);
+      }
+    }
+  // a title match: this week's turn (monthly: the month's second week; every 2 weeks: its first and third)
+  const uint32_t week = Week(day);
+  const bool due = set.titles == 3 || (set.titles == 2 && (week == 0 || week == 2)) || (set.titles == 1 && week == 1);
+  if (!due) return;
+  std::vector<uint32_t> fit;  // the cards about a title that has a champion, in a form we can fill
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* c = cards + i * kCard;
+    if (c[4] & 1) return;  // (a title match already: the game's own, or ours from before a reload)
+    const int title = c[1];
+    if (big(c[0]) || title > 13 || holder(title, 0) == 0x200) continue;
+    const bool tag = holder(title, 1) != 0x200;
+    int people = 0, side0 = 0;
+    for (uint32_t s = 0; s < 6; ++s)
+      if (id_at(c + 16 + s * 12) != 0x200) ++people, side0 += c[16 + s * 12 + 3] == 0;
+    if (tag ? people == 4 && side0 == 2 : people == 2 && side0 == 1) fit.push_back(i);
+  }
+  if (fit.empty()) {
+    static uint32_t told = ~0u;
+    if (told != day) {
+      told = day;
+      REXLOG_INFO("[svr2011] extra universe: {} day {} - a title match is due, but no match of the show fits one", key, day);
+    }
+    return;
+  }
+  const uint32_t pick = fit[(day / 7) % fit.size()];  // (a different belt week by week)
+  uint8_t* c = cards + pick * kCard;
+  const int title = c[1];
+  const bool tag = holder(title, 1) != 0x200;
+  const int row = ContenderRow(title);
+  // the champion(s) on side 0; against the month's number one contender(s), else the people the game booked
+  std::vector<int> champions = {holder(title, 0)}, others;
+  if (tag) champions.push_back(holder(title, 1));
+  auto is_champion = [&](int id) { return std::find(champions.begin(), champions.end(), id) != champions.end(); };
+  if (row >= 0) {
+    const int a = id_at(p + 20776 + uint32_t(row) * 4), b = tag ? id_at(p + 20776 + uint32_t(row + 1) * 4) : 0x200;
+    if (a != 0x200 && !is_champion(a) && (!tag || (b != 0x200 && b != a && !is_champion(b)))) {
+      others.push_back(a);
+      if (tag) others.push_back(b);
+    }
+  }
+  const bool contender = !others.empty();
+  if (!contender) {
+    // (the booked people who are not the champions: side 1's first, then side 0's)
+    for (int side = 1; side >= 0 && others.size() < champions.size(); --side)
+      for (uint32_t s = 0; s < 6 && others.size() < champions.size(); ++s) {
+        const uint8_t* q = c + 16 + s * 12;
+        const int id = id_at(q);
+        if (id != 0x200 && q[3] == side && !is_champion(id) && std::find(others.begin(), others.end(), id) == others.end()) others.push_back(id);
+      }
+  }
+  if (others.size() != champions.size()) return;
+  uint32_t c0 = 0, c1 = 0;
+  for (uint32_t s = 0; s < 6; ++s) {
+    uint8_t* q = c + 16 + s * 12;
+    if (id_at(q) == 0x200) continue;
+    const int id = q[3] == 0 ? champions[std::min<size_t>(c0++, champions.size() - 1)] : others[std::min<size_t>(c1++, others.size() - 1)];
+    q[0] = uint8_t(id >> 8), q[1] = uint8_t(id);
+  }
+  c[4] = uint8_t((c[4] & ~2) | 1);
+  if (c[5] == 10) c[5] = 0;  // (not a contender's match any more)
+  REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a title match for title {}: champion {} against {} {}", key, day, pick + 1, title,
+              champions[0], contender ? "the number one contender" : "the booked challenger", others[0]);
 }
 }  // namespace svr2011

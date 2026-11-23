@@ -54,6 +54,11 @@ bool ExtraUniverseReset(uint8_t* base);
 struct ExtraShow {
   std::string folder, name, arena_mod;
   int base = 1, arena = -1;
+  // One of the game's own three shows ("raw", "smackdown", "superstars"; then no folder): only its matches can be set.
+  std::string stock;
+  // The show's matches (Saves\.universe\extra_matches.txt; 0 = the game's own, nothing rewritten):
+  int title_matches = 0;  // 0 pay-per-view only, 1 monthly, 2 every 2 weeks, 3 every week
+  int contenders = 0;     // 0 the game's own, 1 shown (the "#1 CONTENDER'S MATCH" label on them), 2 none
 };
 std::vector<ExtraShow> ExtraUniverseShows();
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
@@ -100,6 +105,9 @@ bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in);
 // A show's card in the save: table 1 RAW, 2 SmackDown, 4 Superstars (week 0-3, index 0-3 / 0-2), 3 the
 // pay-per-view (index 0-5). Null: no save, or no such card.
 uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index);
+
+// Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
+void ExtraUniverseMatchesTick(uint8_t* base);
 
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's

@@ -300,12 +300,20 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_wait_release = true;
       }
     } else if (g_page == 10) {
-      // EDIT SHOWS, a show: up / down BASE SHOW or ARENA, left / right its choice, B or A back to the list (the
-      // show mod's manifest written when it changed)
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 1);
+      // EDIT SHOWS, a show: up / down its rows (BASE SHOW and ARENA: a custom show's only; TITLE MATCHES,
+      // #1 CONTENDER MATCHES), left / right the choice, B or A back to the list (written when it changed)
+      const int first_field = g_show.stock.empty() ? 0 : 2, fields = 4 - first_field;
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-      if (step && g_page_row == 0) {
+      const int field = first_field + g_page_row;
+      if (step && field == 2) {
+        g_show.title_matches = (g_show.title_matches + step + 4) % 4;
+        g_page_changed = true;
+      } else if (step && field == 3) {
+        g_show.contenders = (g_show.contenders + step + 3) % 3;
+        g_page_changed = true;
+      } else if (step && field == 0) {
         static const int kBase[3] = {1, 2, 4};
         int at = g_show.base == 2 ? 1 : g_show.base == 4 ? 2 : 0;
         g_show.base = kBase[(at + step + 3) % 3];
@@ -321,7 +329,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }
       if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
         if (g_page_changed) ExtraUniverseSetShow(base, g_show);
-        REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({})", g_show.folder, g_page_changed ? "written" : "no change");
+        REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({})", g_show.stock.empty() ? g_show.folder : g_show.stock, g_page_changed ? "written" : "no change");
         g_shows = ExtraUniverseShows();
         g_page = 1;
         g_wait_release = true;
@@ -456,10 +464,17 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     for (int d = 0; d < 7; ++d) rows.push_back({kDay[d], ExtraUniverseChoiceName(tokens[size_t(d)])});
     help = {"ONE SHOW A DAY. PAY-PER-VIEW SUNDAYS STAY.", "TODAY'S SHOW CHANGES AFTER THE NEXT EVENT."};
   } else if (g_row == 1 && g_page == 10) {
+    static const char* const kTitles[4] = {"PPV ONLY", "MONTHLY", "EVERY 2 WEEKS", "EVERY WEEK"};
+    static const char* const kContenders[3] = {"GAME'S OWN", "SHOWN", "NONE"};
     rows.push_back({"SHOW", upper(g_show.name)});
-    rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
-    rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(arena_mod_name(g_show.arena_mod))});
-    help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."};
+    if (g_show.stock.empty()) {
+      rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
+      rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(arena_mod_name(g_show.arena_mod))});
+    }
+    rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
+    rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
+    if (g_show.stock.empty()) help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."};
+    else help = {"TITLE MATCHES: HOW OFTEN THE SHOW HAS ONE.", "THE CHAMPION FACES THE #1 CONTENDER."};
     bar_row = 1 + g_page_row;
   } else if (g_row == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
@@ -468,11 +483,11 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const int first = g_page == 1 ? std::clamp(g_list_row - (kListRows - 1), 0, std::max(0, count - kListRows)) : 0;
     for (int i = first; i < count && i < first + kListRows; ++i) {
       const int b = shows[size_t(i)].base;
-      rows.push_back({upper(shows[size_t(i)].name), b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW"});
+      rows.push_back({upper(shows[size_t(i)].name), !shows[size_t(i)].stock.empty() ? "" : b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW"});
     }
     if (g_page == 1) bar_row = g_list_row < count ? g_list_row - first : int(rows.size());
     rows.push_back({"NEW SHOW", ""});
-    help = {"YOUR SHOWS AND THE SHOW EACH ONE IS BASED ON."};
+    help = {"THE GAME'S SHOWS, THEN YOURS AND THEIR BASE SHOW."};
   } else if (g_row == 2) {
     static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
