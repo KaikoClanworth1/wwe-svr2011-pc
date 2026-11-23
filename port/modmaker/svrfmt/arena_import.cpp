@@ -214,7 +214,9 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
           const uint32_t ix = tri[t * 3 + c];
           Corner k{};
           ufbx_vec3 p = ufbx_transform_position(&node->geometry_to_world, ufbx_get_vertex_vec3(&mesh->vertex_position, ix));
-          ufbx_vec3 nn = {0, 1, 0};
+          // (no normals in the file: facing up in the game. The mapping below turns y over, and the game's up is
+          // +y - its ring top - so this is 0,-1,0 here; 0,+1,0 came in facing down and drew black, report cb130b)
+          ufbx_vec3 nn = {0, -1, 0};
           if (mesh->vertex_normal.exists) {
             nn = ufbx_transform_direction(&nm, ufbx_get_vertex_vec3(&mesh->vertex_normal, ix));
             const double l = std::sqrt(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z);
