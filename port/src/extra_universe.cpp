@@ -910,6 +910,52 @@ void ExtraUniverseTestTick(uint8_t* base) {
       }
     }
   }
+  // Test aid SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>,<id>/<side>,... (several
+  // with ';'; an id "h<title>" is that title's holder): the card, once the game has booked it, is replaced by ours
+  // (ExtraUniverseWriteCard) - to see the game play a card the port wrote. Works without the option.
+  if (static const char* own = std::getenv("SVR2011_TEST_UNIVERSE_OWNCARD"); own) {
+    static std::vector<bool> done;
+    std::string all = own;
+    size_t n = 0;
+    for (size_t at = 0; at < all.size(); ++n) {
+      const size_t end = std::min(all.find(';', at), all.size());
+      const std::string one = all.substr(at, end - at);
+      at = end + 1;
+      if (done.size() <= n) done.resize(n + 1, false);
+      if (done[n]) continue;
+      int table = 0, week = 0, index = 0, used = 0;
+      if (std::sscanf(one.c_str(), "%d:%d:%d=%n", &table, &week, &index, &used) < 3 || !used) continue;
+      uint8_t* card = ExtraUniverseCardAt(base, table, uint32_t(week), uint32_t(index));
+      if (!card || card[3] != 1) continue;  // (not booked yet)
+      UniverseCard c;
+      std::vector<std::string> parts;
+      for (size_t a = size_t(used); a <= one.size();) {
+        const size_t e = std::min(one.find(',', a), one.size());
+        parts.push_back(one.substr(a, e - a));
+        a = e + 1;
+      }
+      if (parts.size() < 4) continue;
+      c.rule = int(std::strtol(parts[0].c_str(), nullptr, 0)), c.title = int(std::strtol(parts[1].c_str(), nullptr, 0));
+      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));
+      const uint32_t save = Rd32(base + kSavePtr);
+      for (size_t i = 3; i < parts.size(); ++i) {
+        UniverseCard::Person person;
+        const std::string& t = parts[i];
+        if (t[0] == 'h') {
+          const uint8_t* h = base + save + 0x7CD70 + uint32_t(std::atoi(t.c_str() + 1)) * 4;
+          person.id = h[0] << 8 | h[1];
+        } else {
+          person.id = int(std::strtol(t.c_str(), nullptr, 0));
+        }
+        if (const size_t slash = t.find('/'); slash != std::string::npos) person.side = std::atoi(t.c_str() + slash + 1);
+        c.people.push_back(person);
+      }
+      done[n] = true;
+      const bool ok = ExtraUniverseWriteCard(card, c);
+      REXLOG_INFO("[svr2011] universe log: test - own card {} at table {} week {} #{}: rule {} title {} flags {:02X}, {} people (first {})",
+                  ok ? "written" : "REFUSED", table, week, index, c.rule, c.title, c.flags, c.people.size(), c.people.empty() ? -1 : c.people[0].id);
+    }
+  }
   if (g_default_block.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
     std::lock_guard lock(g_mutex);
     const uint8_t* p = Block(base);
@@ -1389,5 +1435,51 @@ uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model
   ctx = was;
   REXLOG_INFO("[svr2011] extra universe: picture \"{}\" {}", name, handle ? "found" : "not found");
   return obj;
+}
+}  // namespace svr2011
+
+// ---- match cards (UNIVERSE.md 3.3). A card: +0 rule (119 empty), +1 the title it is about, +2 people, +3 state,
+// +4 flags, +6 -1 (not an added match), +7 the script's title code, +11 and +15 124 on every card the game books;
+// then 6 people of 12 bytes: +0 id (0x200 none), +3 side, +4 -1, +5 the finishing place once played.
+namespace svr2011 {
+namespace {
+bool BigRule(int rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // (the 30-id form)
+}  // namespace
+
+bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out) {
+  if (!card || card[0] == 119 || BigRule(card[0])) return false;
+  UniverseCard c;
+  c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.code = card[7];
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint8_t* q = card + 16 + i * 12;
+    const int id = q[0] << 8 | q[1];
+    if (id == 0x200) continue;
+    c.people.push_back({id, int(int8_t(q[3])), q[5]});
+  }
+  *out = std::move(c);
+  return true;
+}
+
+bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in) {
+  if (!card || card[3] == 2 || in.people.empty() || in.people.size() > 6 || BigRule(in.rule) || in.rule < 0 || in.rule >= 119) return false;
+  std::memset(card, 0, kCard);
+  card[0] = uint8_t(in.rule), card[1] = uint8_t(in.title), card[2] = uint8_t(in.people.size()), card[3] = 1;
+  card[4] = uint8_t(in.flags), card[6] = 0xFF, card[11] = 124, card[15] = 124;
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint8_t* q = card + 16 + i * 12;
+    const int id = i < in.people.size() ? in.people[i].id : 0x200;
+    q[0] = uint8_t(id >> 8), q[1] = uint8_t(id), q[4] = 0xFF;
+    if (i < in.people.size()) q[3] = uint8_t(in.people[i].side);
+  }
+  return true;
+}
+
+uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index) {
+  uint8_t* p = Block(base);
+  if (!p) return nullptr;
+  if (table == 3) return index < 6 ? p + 18814 + index * kCard : nullptr;
+  if ((table != 1 && table != 2 && table != 4) || week > 3 || index >= (table == 4 ? 3u : 4u)) return nullptr;
+  uint32_t size = 0;
+  return Slots(p, table, week, &size) + index * kCard;
 }
 }  // namespace svr2011

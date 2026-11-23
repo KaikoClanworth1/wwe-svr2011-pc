@@ -516,3 +516,13 @@ So "cutscenes off per show" cannot be a card byte. Next: read the run-in (`UNIVE
 0) and the scene player from the match set-up side - who decides before a Universe match that a scene or a
 run-in happens - and gate it there by the show of the day. A new Universe has few rivalries, so the test save
 for it should be one some months in (the kit's real-save copy).
+
+## 22. The user's list, stage (a): cards the port writes (23 November 2026)
+
+The first stage of the approved order (title matches on weekly shows, "#1 contender's" matches, pick the winner, ... all need it): the port can read a match card and write one of its own into a show's slot.
+
+- `ExtraUniverseReadCard`, `ExtraUniverseWriteCard`, `ExtraUniverseCardAt` (extra_universe.h). A written card is "booked, not played": rule, the title, the people with their sides, flags (01 a title match, 02 a "#1 contender's" match), +6 -1, +11 and +15 124 as on every card the game books, the script's title code (+7) 0. A finished card is never written over; the 30-man form is refused.
+- What every booked card showed in the logs: +1 holds a title on matches that are not title matches too (flags 00) - the belt the script's line is about; only the flags make it a title match.
+- Test aid `SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>,<id>/<side>,...` (several with `;`, id `h<title>` = that title's holder): replaces the card once the game has booked it.
+- Seen (one hidden run, a new save, Monday's RAW simulated, option off): two of RAW's four cards replaced by ours. The title match (WWE title, flags 01, the champion against another superstar) was simulated like the game's own: finishing places written, the champion lost, **the title's holder changed to the winner** and the news list got its title-change entry. The "#1 contender's" card (flags 02, United States title) was simulated and finished too. The calendar went on to Thursday.
+- Not seen: what a won "#1 contender's" card of ours leaves behind (the contender rows are not in the test log yet); a card of ours played, not simulated (entrances, the title on the VS screen, the belt after the match); a tag team or multi-person card; a card of ours on SmackDown, Superstars or the pay-per-view; with the option on and a custom show.

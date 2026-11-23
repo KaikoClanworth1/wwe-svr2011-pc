@@ -79,6 +79,27 @@ bool ExtraUniverseTitleHeld(uint8_t* base, int title);
 // belts are the game's own.
 int ExtraUniverseBeltClass(uint32_t title);
 
+// ---- match cards (UNIVERSE.md 3.3): read one, and write one of our own into a show's slot.
+struct UniverseCard {
+  int rule = 0;      // the match rule
+  int title = 255;   // the title the match is about (255 none)
+  int flags = 0;     // 01 a title match, 02 a "#1 contender's" match for `title`
+  int state = 0;     // 0 empty, 1 booked, 2 finished (read only)
+  int code = 0;      // the booking script's title code (+7; read only, ours are written with 0)
+  struct Person {
+    int id = 0x200, side = 0, place = 0;  // (place: the finishing place once played, read only)
+  };
+  std::vector<Person> people;  // up to 6
+};
+// False: an empty card, or one of the 30-man form.
+bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out);
+// Our card in the slot, booked and not played. False (nothing written): the slot's match is finished, or the card
+// cannot be written in this form (no people, more than 6, a 30-man rule).
+bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in);
+// A show's card in the save: table 1 RAW, 2 SmackDown, 4 Superstars (week 0-3, index 0-3 / 0-2), 3 the
+// pay-per-view (index 0-5). Null: no save, or no such card.
+uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index);
+
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
 // PPCContext, left as it was. 0: none.
