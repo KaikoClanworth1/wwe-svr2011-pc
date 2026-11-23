@@ -3912,23 +3912,29 @@ void CaePopupSpriteDump(uint8_t* base) {
       std::snprintf(hop, sizeof hop, "+%X>", off);
       const std::string here = path + hop;
       if (is_set(p)) {
-        ++sets;
-        const uint32_t n = Rd32(base + p + 76), arr = Rd32(base + p + 112);
-        char line[160];
-        std::snprintf(line, sizeof line, "\nset %08X (%s) count %u array %08X\n", p, here.c_str(), n, arr);
-        out += line;
-        for (uint32_t i = 0; i < n; ++i) {
-          const uint32_t s = arr + i * 256, t = Rd32(base + s + 216);
-          std::snprintf(line, sizeof line,
-                        "  %2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f scale %.2f/%.2f rgba %.2f %.2f %.2f %.2f "
-                        "hidden %u child %08X",
-                        i, str(s + 96, 16).c_str(), str(s + 80, 12).c_str(), f32(s + 4), f32(s + 8), f32(s + 20),
-                        f32(s + 24), f32(s + 12), f32(s + 16), f32(s + 40), f32(s + 44), f32(s + 48), f32(s + 52),
-                        Rd32(base + s + 196), Rd32(base + s + 192));
+        // (the set and, through each sprite's child set (+192), the whole tree under it)
+        std::function<void(uint32_t, const std::string&, int)> dump = [&](uint32_t set, const std::string& at, int level) {
+          if (level > 10 || !is_set(set)) return;
+          ++sets;
+          const uint32_t n = Rd32(base + set + 76), arr = Rd32(base + set + 112);
+          char line[200];
+          std::snprintf(line, sizeof line, "\n%*sset %08X (%s) count %u array %08X\n", level * 2, "", set, at.c_str(), n, arr);
           out += line;
-          if (t && ok(t, 4)) out += " text \"" + str(t, 48) + "\"";
-          out += "\n";
-        }
+          for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t sp = arr + i * 256, t = Rd32(base + sp + 216), child = Rd32(base + sp + 192);
+            std::snprintf(line, sizeof line,
+                          "%*s%2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f sc %.2f/%.2f rgba %.2f %.2f %.2f %.2f "
+                          "hid %u",
+                          level * 2 + 2, "", i, str(sp + 96, 16).c_str(), str(sp + 80, 12).c_str(), f32(sp + 4), f32(sp + 8),
+                          f32(sp + 20), f32(sp + 24), f32(sp + 12), f32(sp + 16), f32(sp + 40), f32(sp + 44), f32(sp + 48),
+                          f32(sp + 52), Rd32(base + sp + 196));
+            out += line;
+            if (t && ok(t, 4)) out += " text \"" + str(t, 48) + "\"";
+            out += "\n";
+            if (child && child != set && ok(child, 128)) dump(child, at + "[" + std::to_string(i) + "]", level + 1);
+          }
+        };
+        dump(p, here, 0);
       }
       if (depth < 3) todo.push_back({p, here});
     }
