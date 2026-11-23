@@ -486,3 +486,22 @@ Order of work: 2 (the switch, no rows: contenders shared with the base brand - t
 4 (b). Risks: the hand-over after a match (`sub_825B2710`) and the "title has no holder" pass
 (`sub_825ADE20`) run on the current table, so a belt of a show that is not current must not be touched by
 them - to be watched in the first test.
+
+## 21. EDIT CUTSCENES: first look (23 November 2026, nothing built)
+
+Two played RAW matches from a new Universe (shots every 3 s, `SVR2011_TEST_UNIVERSE_LOG`):
+
+- The card bytes +7 ... +10 differ by card in the same show: `01 00 00 00`, `02 00 00 00`, `13 00 03 1C`,
+  `04 00 00 00` for RAW's four (the rest of +7 ... +15 is `7C 00 00 00 7C` on all). +7 looks like a kind of event
+  for the card, +9 / +10 its values. [guess]
+- +8 went from 0 to 1 when the card with +7 = `13` was opened to be played (not on the others). [seen once]
+- The card with +7 = `01` (a one on one match, DEFAULT vs Chris Jericho) started with a third person in the
+  match's list: David Hart Smith, on the player's side (`match: ... (person 2, team 0)`). The card with
+  +7 = `13` had the two wrestlers only and was shown as a Submission match. So +7 = 1 may be "a partner comes
+  along / runs in". [seen once, meaning a guess]
+- No scene before either match was caught - but the route presses A until the match starts, which would skip
+  one. The next run must not press anything after PLAY.
+
+Next: find who reads card +7 (the match set-up `sub_825A6810`'s callers and the hub's card page), list the
+values over a month of booked cards with what each played, then decide whether "cutscenes off for a show" is
+"+7 forced to 0 for that show's cards" or a gate on the scene player.
