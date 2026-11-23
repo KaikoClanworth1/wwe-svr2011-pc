@@ -27,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -383,6 +384,23 @@ std::string GameString(PPCContext& ctx, uint8_t* base, uint32_t id) { return Lab
 REX_EXTERN(__imp__sub_82153EF8);
 REX_HOOK_RAW(sub_82153EF8) {
   if (!g_string_manager) g_string_manager = ctx.r3.u32;  // (for the log's menu names)
+  // (test aid SVR2011_TEST_STRING_LOG=<lo>-<hi> (hex): each string id asked from a caller in that range, once per id and
+  // caller, with its text - which ids a screen draws; per-attire entrances: the EASY / ADVANCED popup's)
+  static const auto range = [] {
+    unsigned lo = 0, hi = 0;
+    if (const char* e = std::getenv("SVR2011_TEST_STRING_LOG")) std::sscanf(e, "%x-%x", &lo, &hi);
+    return std::make_pair(uint32_t(lo), uint32_t(hi));
+  }();
+  static thread_local bool in_log = false;
+  if (range.second && !in_log && uint32_t(ctx.lr) >= range.first && uint32_t(ctx.lr) < range.second) {
+    static std::set<uint64_t> seen;
+    if (seen.insert(uint64_t(ctx.r4.u32) << 32 | uint32_t(ctx.lr)).second) {
+      in_log = true;
+      const std::string t = LabelText(ctx, base, ctx.r4.u32);
+      in_log = false;
+      REXLOG_INFO("[svr2011] string log: id {} from {:08X}: \"{}\"", ctx.r4.u32, uint32_t(ctx.lr), t);
+    }
+  }
   if (const uint32_t s = svr2011::TitleModString(ctx, base)) {  // (title mods' names: title_mods.h)
     ctx.r3.u64 = s;
     return;

@@ -3763,6 +3763,20 @@ REX_HOOK_RAW(sub_82755FB8) {
                   key / 10 % 10 + 1, key % 10, BlockText(s));
   }
 }
+// The entrance music the game starts: sub_8277C2A0(scene, idx) returns slot idx's music number for the entrance scene
+// (sub_82757408 -> sub_82756468: S+12, -1 = none) as it starts it - logged per slot, so a muted test shows the music
+// a block gave (254 = USER PLAYLIST: music.cpp's "user music: playing <file>" names the song).
+REX_EXTERN(__imp__sub_8277C2A0);
+REX_HOOK_RAW(sub_8277C2A0) {
+  const int32_t idx = ctx.r4.s32;
+  __imp__sub_8277C2A0(ctx, base);
+  static int32_t last_idx = -2;
+  static uint32_t last_music = ~0u;
+  if (idx != last_idx || ctx.r3.u32 != last_music)
+    REXLOG_INFO("[svr2011] entrance music: slot {} starts music {}", idx, ctx.r3.u32 & 0xFFFF);
+  last_idx = idx, last_music = ctx.r3.u32;
+}
+
 REX_EXTERN(__imp__sub_828714E8);
 REX_HOOK_RAW(sub_828714E8) {
   const uint32_t cae = ctx.r3.u32, out = ctx.r4.u32;
