@@ -3706,6 +3706,11 @@ void TestAttireEntrance(uint8_t* base, uint32_t mgr) {
     const uint32_t key = Rd32(base + at);
     if (key / 100 != id || key % 10 != 2) continue;
     Wr32(base + at, id * 100 + (attire - 1) * 10 + 2);
+    if (!entrance) {  // (<entrance> 0: only the attire - its block, if any, from the file as a player's)
+      REXLOG_INFO("[svr2011] attire entrances: test - superstar {} slot {} wears attire {}", id, idx, attire);
+      done = true;
+      return;
+    }
     std::vector<uint8_t> b(base + mgr + 36 + idx * 280, base + mgr + 36 + idx * 280 + kAttireBlock);
     auto put = [&](size_t o, unsigned v) { b[o] = uint8_t(v >> 8), b[o + 1] = uint8_t(v); };
     for (size_t o : {16u, 18u, 20u}) put(o, entrance);  // (the entrance, with or without a title)
