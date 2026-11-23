@@ -211,6 +211,8 @@ struct Mod {
   std::map<uint16_t, uint16_t> renumbered;
   int entrance = -1;            // entrance number (manifest entrance=; profile +0x1C0 +0x14..+0x18)
   int attire_entrance[4] = {-1, -1, -1, -1};  // per attire (manifest attire<N>_entrance=; EntranceForAttire)
+  int attire_music[4] = {-1, -1, -1, -1};     // per attire: a theme of the game's own (attire<N>_music=1-253)
+  int attire_titantron[4] = {-1, -1, -1, -1}; // per attire: a titantron of the game's own (attire<N>_titantron=)
   int victory = -1;  // its victory scene when it wins a singles match (manifest victory=; VictoryOfWinner)
   fs::path victory_song;  // its music when it wins (manifest victory_song= / victory_gain=: media_mods.h SetVictoryTrack)
   float victory_gain = 0.0f;
@@ -661,6 +663,8 @@ uint32_t Fingerprint(const Mod& m, bool old = false) {
   for (const auto& [off, id] : m.moves) add_int(int64_t(off) << 16 | id);
   add_int(m.entrance);
   for (int e : m.attire_entrance) add_int(e);
+  for (int e : m.attire_music) add_int(e);
+  for (int e : m.attire_titantron) add_int(e);
   add(m.cae.data(), m.cae.size());
   if (old) {
     add(m.song.data(), m.song.size());
@@ -1165,6 +1169,20 @@ void LoadMods() {
         }
         if (l.rfind("attire", 0) == 0 && l.size() > 17 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 10, "_entrance="))
           m.attire_entrance[l[6] - '1'] = std::clamp(std::atoi(l.c_str() + 17), 0, 65535);
+        if (l.rfind("attire", 0) == 0 && l.size() > 14 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 7, "_music=")) {
+          const int v = std::atoi(l.c_str() + 14);  // (1-253: the game's own themes)
+          if (v >= 1 && v <= 253) m.attire_music[l[6] - '1'] = v;
+        }
+        if (l.rfind("attire", 0) == 0 && l.size() > 18 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 11, "_titantron=")) {
+          const int v = std::atoi(l.c_str() + 18);  // (movies/titantron/<v>.bik, as titantron=)
+          char name[16];
+          std::snprintf(name, sizeof name, "%03d.bik", v);
+          std::error_code te;
+          if (v > 0 && v < 1000 && fs::exists(rex::filesystem::GetExecutableFolder() / "movies" / "titantron" / name, te))
+            m.attire_titantron[l[6] - '1'] = v;
+          else
+            REXLOG_WARN("[svr2011] superstar mods: {}: {} - the game has no such titantron: the attire's usual plays", f.string(), l);
+        }
         if (l.rfind("abilities=", 0) == 0) {
           for (const char* q = l.c_str() + 10; *q && m.abilities.size() < 8;) {
             if (const int a = std::atoi(q); a > 0 && a < 256) m.abilities.push_back(uint8_t(a));
@@ -3731,6 +3749,25 @@ void TestAttireEntrance(uint8_t* base, uint32_t mgr) {
 // back to the game, so the save keeps attire 1's entrance.
 std::map<uint32_t, std::vector<uint8_t>> g_attire_profile_blocks;
 
+// A mod's music and titantron per attire (manifest attire<N>_music= / attire<N>_titantron=: the game's own themes and
+// movies, so both games of an online match have them): the slot's block gets those numbers. Before the player's own
+// blocks (AttireEntrances), which replace a block whole.
+void ModAttireMedia(uint8_t* base, uint32_t mgr) {
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey), a = key / 10 % 10;
+    const Mod* m = key % 10 == 2 && a < 4 ? ModOf(key / 100) : nullptr;
+    if (!m || (m->attire_music[a] <= 0 && m->attire_titantron[a] <= 0)) continue;
+    uint8_t* s = base + mgr + 36 + idx * 280;
+    if (m->attire_music[a] > 0) s[12] = uint8_t(m->attire_music[a] >> 8), s[13] = uint8_t(m->attire_music[a]);
+    if (m->attire_titantron[a] > 0) s[14] = uint8_t(m->attire_titantron[a] >> 8), s[15] = uint8_t(m->attire_titantron[a]);
+    static std::set<std::pair<uint32_t, uint32_t>> told;
+    if (told.insert({key / 100, a}).second)
+      REXLOG_INFO("[svr2011] superstar mods: {} attire {}: music {} titantron {}", m->name, a + 1, m->attire_music[a],
+                  m->attire_titantron[a]);
+  }
+}
+
 // Each slot that wears an attire with a player's own block gets it (after the game's copy).
 void AttireEntrances(uint8_t* base, uint32_t mgr) {
   g_attire_player_mgr = mgr;
@@ -3832,6 +3869,7 @@ REX_HOOK_RAW(sub_82755FB8) {
       svr2011::CaeAttireEnd();
     }
   }
+  ModAttireMedia(base, mgr);
   AttireEntrances(base, mgr);
   if (!AttireLogOn()) return;
   const uint32_t table = Rd32(base + kSlotTable);
