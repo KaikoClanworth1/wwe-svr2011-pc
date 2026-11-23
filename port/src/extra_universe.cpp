@@ -873,6 +873,19 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
+  // Test aid SVR2011_TEST_UNIVERSE_CARD7=<value>: RAW's booked, unplayed cards (every week) get that byte at +7 -
+  // to see what the byte does to a played match (EXTRA_UNIVERSE.md 21). Works without the option.
+  if (static const char* c7 = std::getenv("SVR2011_TEST_UNIVERSE_CARD7"); c7) {
+    if (uint8_t* p = Block(base)) {
+      const uint8_t value = uint8_t(std::strtoul(c7, nullptr, 0));
+      for (uint32_t i = 0; i < 16; ++i) {
+        uint8_t* card = p + 16350 + i * kCard;
+        if (card[3] != 1 || card[7] == value) continue;
+        REXLOG_INFO("[svr2011] universe log: test - RAW card {} +7 {:02X} -> {:02X}", i, card[7], value);
+        card[7] = value;
+      }
+    }
+  }
   if (g_default_block.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
     std::lock_guard lock(g_mutex);
     const uint8_t* p = Block(base);

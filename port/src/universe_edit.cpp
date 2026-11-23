@@ -101,7 +101,7 @@ struct Copy {
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
 enum { kMenu, kFrame, kHead, kList, kCopies };
-Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 14}};
+Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 26}};
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
 void Release(uint8_t* base, Copy& c) {
@@ -152,7 +152,7 @@ uint32_t Text(const char* s) {
 uint32_t g_title_text = 0;
 std::array<uint32_t, kRows> g_row_text{};
 constexpr uint32_t kPoolText = 96;
-std::array<uint32_t, 13> g_pool{};  // (the page's title, heading and eleven rows)
+std::array<uint32_t, 25> g_pool{};  // (the page's title; eleven labels, eleven values, two help lines)
 uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
   if (!g_pool[size_t(i)]) g_pool[size_t(i)] = g_memory->SystemHeapAlloc(kPoolText);
   if (!g_pool[size_t(i)]) return 0;
@@ -402,11 +402,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       // open (the arrangement is MY WWE's): its frame, rows and their texts hidden, its bar drawn closed
       const float lit = g_page < 0 ? 1.0f : 0.47f;  // (the cursor in the panel: the menu dimmed, as the game's)
       for (uint32_t i : {4u, 5u, 6u, 7u, 8u, 9u, 10u, 16u, 17u}) Wr32(base + c.buffer + i * kRec + 196, 1);
-      WrF(base + c.buffer + 15 * kRec + 8, 72.0f);  // (MY WWE's text: a closed item's height and colour)
-      std::memcpy(base + c.buffer + 15 * kRec + 40, base + c.buffer + 11 * kRec + 40, 16);  // (as MATCHES' text: red, green, blue, alpha)
-      for (uint32_t i = 11; i <= 15; ++i)
+      Wr32(base + c.buffer + 15 * kRec + 196, 1);  // (MY WWE's text: drawn again below, over its closed bar)
+      for (uint32_t i = 11; i <= 14; ++i)
         for (uint32_t o : {200u, 204u, 208u}) WrF(base + c.buffer + i * kRec + o, lit);
       Add(base, c, wwe + 0 * kRec, 72.0f);
+      {  // (a closed item's height and colour, as MATCHES' text)
+        const uint32_t t = AddText(base, c, wwe + 15 * kRec, 72.0f, rd(wwe + 15 * kRec + 216), lit);
+        std::memcpy(base + t + 40, base + wwe + 11 * kRec + 40, 16);
+      }
       const float top = 90.0f;
       Add(base, c, wwe + 4 * kRec, top);                               // the frame: top
       const uint32_t middle = Add(base, c, wwe + 5 * kRec, top + 8);    // middle, stretched to five rows
@@ -431,68 +434,53 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
   const uint32_t list_set = rd(pgroups + 10 * 12 + 4);  // group 10: "teamlist_set" -> group 11
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
-  std::vector<std::string> rows;
-  std::string heading;
+  // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
+  // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
+  struct Row {
+    std::string label, value;
+  };
+  std::vector<Row> rows;
+  std::vector<std::string> help;
   int bar_row = g_page == 0 || g_page == 2 ? g_page_row : -1;  // (the selected row's bar)
+  auto upper = [](std::string t) {
+    for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return t;
+  };
   if (g_row == 0) {
     const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
-    heading = g_page == 0 ? "LEFT / RIGHT: CHANGE THE DAY'S SHOW" : "THE WEEK";
-    for (int d = 0; d < 7; ++d) {
-      const std::string name = ExtraUniverseChoiceName(tokens[size_t(d)]);
-      rows.push_back(std::string(kDay[d]) + ":  " + (g_page == 0 && d == g_page_row ? "< " + name + " >" : name));
-    }
+    for (int d = 0; d < 7; ++d) rows.push_back({kDay[d], ExtraUniverseChoiceName(tokens[size_t(d)])});
+    help = {"ONE SHOW A DAY. PAY-PER-VIEW SUNDAYS STAY.", "TODAY'S SHOW CHANGES AFTER THE NEXT EVENT."};
   } else if (g_row == 1 && g_page == 10) {
-    auto pick = [&](int row, const std::string& name) { return g_page_row == row ? "< " + name + " >" : name; };
-    std::string name = g_show.name;
-    for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
-    heading = "LEFT / RIGHT: CHANGE";
-    rows.push_back("SHOW:  " + name);
-    rows.push_back("BASE SHOW:  " + pick(0, g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"));
-    std::string arena = ExtraUniverseArenaName(g_show.arena);
-    if (!g_show.arena_mod.empty()) {
-      arena = "MOD - " + g_show.arena_mod;
-      for (char& ch : arena) ch = char(std::toupper(static_cast<unsigned char>(ch)));
-    }
-    rows.push_back("ARENA:  " + pick(1, arena));
-    rows.push_back("");
-    rows.push_back("THE BASE SHOW GIVES THE MATCH CARD, THE ROSTER");
-    rows.push_back("AND THE CHAMPIONSHIPS.");
-    rows.push_back("NAME, LOGO AND BANNER: IN THE SHOW MOD (LAUNCHER).");
+    rows.push_back({"SHOW", upper(g_show.name)});
+    rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
+    rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(g_show.arena_mod)});
+    help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO AND BANNER: IN THE LAUNCHER."};
     bar_row = 1 + g_page_row;
   } else if (g_row == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
     const int count = int(shows.size());
-    heading = g_page == 1 ? "A: EDIT THE SHOW" : "YOUR SHOWS";
     // (a window of the list that keeps the cursor's row on the screen)
     const int first = g_page == 1 ? std::clamp(g_list_row - (kListRows - 1), 0, std::max(0, count - kListRows)) : 0;
     for (int i = first; i < count && i < first + kListRows; ++i) {
-      std::string name = shows[size_t(i)].name;
-      for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
       const int b = shows[size_t(i)].base;
-      rows.push_back(name + "   (" + (b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW") + ")");
+      rows.push_back({upper(shows[size_t(i)].name), b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW"});
     }
-    if (g_page == 1) {
-      if (g_list_row < count) bar_row = g_list_row - first;
-      else bar_row = int(rows.size());
-    }
-    rows.push_back(count ? "NEW SHOW" : "NEW SHOW   (NO SHOWS YET)");
+    if (g_page == 1) bar_row = g_list_row < count ? g_list_row - first : int(rows.size());
+    rows.push_back({"NEW SHOW", ""});
+    help = {"YOUR SHOWS AND THE SHOW EACH ONE IS BASED ON."};
   } else if (g_row == 2) {
-    static const char* const kSlot[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
+    static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
-    heading = g_page == 2 ? "LEFT / RIGHT: CHANGE THE CHAMPIONSHIP" : "THE BRANDS' CHAMPIONSHIPS";
-    for (int i = 0; i < 8; ++i) {
-      const std::string name = ExtraUniverseTitleName(belts[size_t(i)]);
-      rows.push_back(std::string(i < 4 ? "RAW  " : "SMACKDOWN  ") + kSlot[i % 4] + ":  " + (g_page == 2 && i == g_page_row ? "< " + name + " >" : name));
-    }
-    rows.push_back("");
-    rows.push_back("A CUSTOM SHOW DEFENDS ITS BASE SHOW'S CHAMPIONSHIPS.");
+    for (int i = 0; i < 8; ++i) rows.push_back({kSlot[i], ExtraUniverseTitleName(belts[size_t(i)])});
+    help = {"A CUSTOM SHOW DEFENDS ITS BASE SHOW'S TITLES."};
   } else if (g_row == 4) {
-    heading = g_page == 4 ? "ARE YOU SURE?" : "";
-    rows = {"THE CALENDAR GOES BACK TO THE FIRST WEEK.", "RANKINGS, ALLIES, ENEMIES AND MATCH CARDS START AGAIN.", "THE CHAMPIONS AND YOUR WEEK PLAN STAY.", "YOU GO BACK TO THE MAIN MENU.", ""};
-    rows.push_back(g_page == 4 ? "A: RESET UNIVERSE        B: CANCEL" : "PRESS A TO RESET");
+    rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
+    if (g_page == 4) rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});
+    help = {"RANKINGS, ALLIES, ENEMIES, MATCHES START AGAIN.", "CHAMPIONS AND YOUR WEEK PLAN STAY."};
   } else {
-    rows.push_back("NOT AVAILABLE YET");
+    rows.push_back({"NOT AVAILABLE YET", ""});
   }
+  const bool picking = g_page == 0 || g_page == 2 || g_page == 10;  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {
@@ -509,19 +497,42 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       End(base, c);
     }
   }
-  {  // the list: the game's heading, scroll bar, numbers and names off; our heading and rows
+  {  // the list: the game's heading, scroll bar, numbers and names off; our rows; no stripes under them
     Copy& c = g_copies[kList];
     if (Begin(base, c, rd(list_set + 192), 51)) {
+      static const float value_x = [] {  // (test aid: the value column's distance from the label's)
+        const char* e = std::getenv("SVR2011_TEST_EDIT_VALUE_X");
+        return e ? float(std::atof(e)) : 115.0f;
+      }();
+      // (a text sprite: +12 / +16 its scale, +20 the width its text is squeezed into. One scale for the rows, a
+      // smaller one for the help; widths that hold the longest words unsqueezed.)
+      auto shape = [&](uint32_t at, float scale, float width) {
+        WrF(base + at + 12, scale), WrF(base + at + 16, scale), WrF(base + at + 20, width);
+      };
       Wr32(base + c.buffer + 0 * kRec + 196, 1);
       for (uint32_t i = 1; i <= 4; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      const uint32_t used = uint32_t(std::min<size_t>(rows.size(), 11 - help.size()));
       for (uint32_t i = 0; i < 11; ++i) {
         Wr32(base + c.buffer + (28 + i) * kRec + 196, 1);
         Wr32(base + c.buffer + (39 + i) * kRec + 196, 1);
         Wr32(base + c.buffer + (17 + i) * kRec + 196, int(i) == bar_row ? 0 : 1);
+        if (i >= used) Wr32(base + c.buffer + (6 + i) * kRec + 196, 1);  // (no stripe without a row)
       }
-      AddText(base, c, c.at + 0 * kRec, RdF(base + c.at + 0 * kRec + 8), PoolText(base, 1, heading), 1.0f);
-      for (uint32_t i = 0; i < rows.size() && i < 11; ++i)
-        AddText(base, c, c.at + (39 + i) * kRec, RdF(base + c.at + (39 + i) * kRec + 8), PoolText(base, int(2 + i), rows[i]), 1.0f);
+      for (uint32_t i = 0; i < used; ++i) {
+        const uint32_t from = c.at + (39 + i) * kRec;
+        const float y = RdF(base + from + 8);
+        shape(AddText(base, c, from, y, PoolText(base, int(1 + i), rows[i].label), 1.0f), 0.7f, rows[i].value.empty() ? 265.0f : 110.0f);
+        if (rows[i].value.empty()) continue;
+        const bool here = picking && int(i) == bar_row;
+        const uint32_t v = AddText(base, c, from, y, PoolText(base, int(12 + i), here ? "< " + rows[i].value + " >" : rows[i].value), 1.0f);
+        WrF(base + v + 4, RdF(base + from + 4) + value_x);
+        shape(v, 0.7f, 150.0f);
+      }
+      // the help: the panel's last lines, dim, as the game's description texts
+      for (uint32_t i = 0; i < help.size() && i < 2; ++i) {
+        const uint32_t from = c.at + (39 + 11 - uint32_t(help.size()) + i) * kRec;
+        shape(AddText(base, c, from, RdF(base + from + 8), PoolText(base, int(23 + i), help[i]), 0.6f), 0.6f, 265.0f);
+      }
       End(base, c);
     }
   }
