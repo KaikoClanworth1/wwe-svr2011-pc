@@ -995,6 +995,18 @@ void CheckBackgrounds(const fs::path& dir, std::vector<Problem>& p) {
   if (!n) p.push_back(Error("There are no pictures in it: the launcher won't install it.").With("Turn it off", TurnOff(dir)));
 }
 
+// A Universe show (docs/EXTRA_UNIVERSE.md 15-17): a base show, and its pictures at their sizes.
+void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
+  const Manifest m = ReadManifest(dir);
+  const std::string base = Lower(Trim(m.Get("base")));
+  if (base != "raw" && base != "smackdown" && base != "superstars")
+    p.push_back(Error("It has no base show (base=raw, smackdown or superstars): the game leaves it out.").With(kOpen, OpenIt(dir)));
+  if (Trim(m.Get("name")).find(',') != std::string::npos)
+    p.push_back(Warning("Its name has a comma: the Universe plan can't name it. Remove the comma.").With(kOpen, OpenIt(dir)));
+  if (const std::string mod = Trim(m.Get("arena_mod")); !mod.empty() && !Exists(dir.parent_path().parent_path() / "Arenas" / fs::u8path(mod)))
+    p.push_back(Warning("Its arena mod \"" + mod + "\" isn't installed: the show plays in its base show's arena."));
+}
+
 void CheckMatchType(const fs::path& dir, std::vector<Problem>& p) {
   static const char* const kIds[] = {"falls_count_anywhere", "championship_scramble", "royal_rumble_15_25", "lumberjack", "free_roaming_backstage",
                                      "backstage_more_people", "weapons_everywhere", "slobber_knocker", "three_stages_of_hell", "elimination",
@@ -1051,6 +1063,7 @@ std::string KindOfType(const std::string& type) {
   if (t == "matchtype") return "MatchTypes";
   if (t == "title") return "Titles";
   if (t == "cawpart") return "CawParts";
+  if (t == "show") return "Shows";
   return "";
 }
 
@@ -1068,6 +1081,7 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "Backgrounds") CheckBackgrounds(dir, p);
   else if (kind == "MatchTypes") CheckMatchType(dir, p);
   else if (kind == "Titles") CheckTitle(dir, p);
+  else if (kind == "Shows") CheckShow(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {
       std::error_code ec;
