@@ -3763,7 +3763,53 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
                   attire, BlockText(it->second.data()));
   }
 }
+// CREATE AN ENTRANCE's save of attire 2-4 (EASY CREATION's SAVE doesn't go through sub_828714E8): the superstar's
+// profile entrance block (profile +0x1C0, 284 bytes; +4 the 280 the live copies hold) as it was when the editor
+// opened on the attire, watched once a pad read (AttireSaveWatch); when the game's save writes the edit into it, the
+// edit goes to attires.bin as the attire's own and the profile gets its block back - attire 1's entrance as it was.
+struct AttireWatch {
+  uint32_t id = 0, attire = 0;
+  std::vector<uint8_t> before;  // (284)
+} g_attire_watch;
+uint8_t* g_attire_watch_base = nullptr;
+std::mutex g_attire_watch_mu;
+
+uint8_t* ProfileEntrance(uint8_t* base, uint32_t id) {
+  const uint32_t i = svr2011::RosterIndex(base, id);
+  return i < 512 ? base + svr2011::RosterEntry(kProfiles, kProfileSize, i) + kEntrance : nullptr;
+}
+
+void WatchAttireSave(uint8_t* base, uint32_t id, uint32_t attire) {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  if (g_attire_watch.id == id && g_attire_watch.attire == attire) return;
+  uint8_t* e = ProfileEntrance(base, id);
+  if (!e) return;
+  g_attire_watch = {id, attire, std::vector<uint8_t>(e, e + 284)};
+  g_attire_watch_base = base;
+  REXLOG_INFO("[svr2011] cae attire: watching superstar {}'s entrance for the save of attire {}", id, attire);
+}
 }  // namespace
+namespace svr2011 {
+void AttireSaveWatch() {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  if (!g_attire_watch.id || !g_attire_watch_base) return;
+  if (!CaeAttireChosen(g_attire_watch.id) || CaeAttireChosen(g_attire_watch.id) == 1) {  // (the choice ended)
+    g_attire_watch = {};
+    return;
+  }
+  uint8_t* e = ProfileEntrance(g_attire_watch_base, g_attire_watch.id);
+  if (!e || !std::memcmp(e, g_attire_watch.before.data(), 284)) return;
+  // (the save wrote the edit: it is the attire's own; the profile keeps attire 1's)
+  LoadAttireBlocks();
+  g_attire_blocks.blocks[{AttireWho(g_attire_watch.id), g_attire_watch.attire}].assign(e + 4, e + 4 + kAttireBlock);
+  const std::string edit = BlockText(e + 4);
+  const bool kept = SaveAttireBlocks();
+  std::memcpy(e, g_attire_watch.before.data(), 284);
+  REXLOG_INFO("[svr2011] attire entrances: CREATE AN ENTRANCE saved superstar {} attire {} as its own entrance ({}){} - "
+              "attire 1's stays ({})", g_attire_watch.id, g_attire_watch.attire, edit, kept ? "" : " - NOT written",
+              BlockText(e + 4));
+}
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_82755FB8);
 REX_HOOK_RAW(sub_82755FB8) {
   const uint32_t mgr = ctx.r3.u32;
@@ -3775,9 +3821,12 @@ REX_HOOK_RAW(sub_82755FB8) {
     const uint32_t at0 = table + kSlotsAt + kSlotKey, key0 = Rd32(base + at0);
     const bool alone = Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey) % 10 != 2;
     if (key0 % 10 == 2 && alone) {
-      if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1 && key0 / 10 % 10 != a - 1) {
-        Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
-        REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
+      if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1) {
+        if (key0 / 10 % 10 != a - 1) {
+          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
+          REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
+        }
+        WatchAttireSave(base, key0 / 100, a);
       }
     } else if (!alone) {
       svr2011::CaeAttireEnd();
