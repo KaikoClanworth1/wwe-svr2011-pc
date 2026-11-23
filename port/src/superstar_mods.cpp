@@ -3862,6 +3862,83 @@ bool CaePopupRecent(uint32_t* screen, double secs) {
   if (screen) *screen = s;
   return age < secs;
 }
+
+// Test aid SVR2011_TEST_CAE_SPRITES=<file>: the popup's sprites, to draw the ATTIRE row with the game's own (the
+// Universe EDIT pages' way: a layout's groups are "set records" - +76 sprite count, +112 the array of 256-byte sprites,
+// a sprite's name at +96, texture +80, x +4, y +8, text scale +12/+16, width +20, height +24, rgba +40..+52, child set
+// +192, hidden +196, text +216). Once, a second after the popup is up: every set record reachable from its screen
+// object (three pointer steps, committed memory only) with each sprite, written to the file.
+void CaePopupSpriteDump(uint8_t* base) {
+  static const char* file = std::getenv("SVR2011_TEST_CAE_SPRITES");
+  static bool done = false;
+  uint32_t screen = 0;
+  if (!file || done || !CaePopupRecent(&screen, 30.0) || CaePopupRecent(nullptr, 1.0)) return;
+  done = true;
+  auto ok = [&](uint32_t a, uint32_t n) { return a >= 0x40000000u && !(a & 3) && Committed(a) && Committed(a + n - 1); };
+  auto f32 = [&](uint32_t a) {
+    const uint32_t u = Rd32(base + a);
+    float v;
+    std::memcpy(&v, &u, 4);
+    return v;
+  };
+  auto str = [&](uint32_t a, size_t max) {
+    std::string s;
+    for (size_t i = 0; i < max && ok(uint32_t(a + i) & ~3u, 4); ++i) {
+      const char c = char(base[a + i]);
+      if (!c) break;
+      s += (c >= 0x20 && c < 0x7F) ? c : '?';
+    }
+    return s;
+  };
+  auto is_set = [&](uint32_t p) {
+    if (!ok(p, 128)) return false;
+    const uint32_t n = Rd32(base + p + 76), arr = Rd32(base + p + 112);
+    if (n < 1 || n > 200 || !ok(arr, n * 256)) return false;
+    const std::string name = str(arr + 96, 16);
+    return name.size() >= 3;
+  };
+  std::string out = "popup screen " + std::to_string(screen) + "\n";
+  std::set<uint32_t> seen{screen};
+  std::vector<std::pair<uint32_t, std::string>> todo{{screen, "screen"}};
+  size_t sets = 0;
+  for (size_t k = 0; k < todo.size() && k < 600; ++k) {
+    const auto [obj, path] = todo[k];
+    const int depth = int(std::count(path.begin(), path.end(), '>'));
+    for (uint32_t off = 0; off < 0x800 && ok(obj + off, 4); off += 4) {
+      const uint32_t p = Rd32(base + obj + off);
+      if (!ok(p, 4) || seen.count(p)) continue;
+      seen.insert(p);
+      char hop[24];
+      std::snprintf(hop, sizeof hop, "+%X>", off);
+      const std::string here = path + hop;
+      if (is_set(p)) {
+        ++sets;
+        const uint32_t n = Rd32(base + p + 76), arr = Rd32(base + p + 112);
+        char line[160];
+        std::snprintf(line, sizeof line, "\nset %08X (%s) count %u array %08X\n", p, here.c_str(), n, arr);
+        out += line;
+        for (uint32_t i = 0; i < n; ++i) {
+          const uint32_t s = arr + i * 256, t = Rd32(base + s + 216);
+          std::snprintf(line, sizeof line,
+                        "  %2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f scale %.2f/%.2f rgba %.2f %.2f %.2f %.2f "
+                        "hidden %u child %08X",
+                        i, str(s + 96, 16).c_str(), str(s + 80, 12).c_str(), f32(s + 4), f32(s + 8), f32(s + 20),
+                        f32(s + 24), f32(s + 12), f32(s + 16), f32(s + 40), f32(s + 44), f32(s + 48), f32(s + 52),
+                        Rd32(base + s + 196), Rd32(base + s + 192));
+          out += line;
+          if (t && ok(t, 4)) out += " text \"" + str(t, 48) + "\"";
+          out += "\n";
+        }
+      }
+      if (depth < 3) todo.push_back({p, here});
+    }
+  }
+  if (FILE* f = std::fopen(file, "wb")) {
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+  }
+  REXLOG_INFO("[svr2011] cae attire: popup sprite dump - {} set record(s), {} objects looked at -> {}", sets, seen.size(), file);
+}
 }  // namespace svr2011
 REX_EXTERN(__imp__sub_8245E6B8);
 REX_HOOK_RAW(sub_8245E6B8) {

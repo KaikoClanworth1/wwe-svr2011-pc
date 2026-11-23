@@ -92,6 +92,8 @@ bool CaePopupRecent(uint32_t* screen, double secs);
 // Once a pad read (frame_rate.cpp): CREATE AN ENTRANCE's save of attire 2-4 caught in the profile and moved to
 // attires.bin (per-attire entrances), the profile keeping attire 1's entrance.
 void AttireSaveWatch();
+// Test aid SVR2011_TEST_CAE_SPRITES=<file>: the EASY / ADVANCED popup's sprite groups written once (frame_rate.cpp).
+void CaePopupSpriteDump(uint8_t* base);
 // Another pac in Mods/SuperstarOverlay to mount with the mods' (media mods);
 // before InstallSuperstarMods.
 void AddOverlayMount(const std::string& file);
