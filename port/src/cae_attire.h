@@ -18,7 +18,7 @@ class ImGuiDrawer;
 
 namespace svr2011 {
 
-void InstallCaeAttireOverlay(rex::ui::ImGuiDrawer* drawer, rex::input::InputSystem* input);
+void InstallCaeAttireOverlay(rex::ui::ImGuiDrawer* drawer);
 void SetCaeAttireFont(ImFont* font);
 
 // The popup is up for superstar `id` with these attires (bit 0 = attire 1): the row shows ATTIRE 1.
@@ -27,7 +27,8 @@ void CaeAttirePopup(uint32_t id, uint32_t attire_mask);
 // none (or another superstar). Ends with CaeAttireEnd (the editor left, a match).
 uint32_t CaeAttireChosen(uint32_t id);
 void CaeAttireEnd();
-// Once a frame, on the game's thread (frame_rate.cpp): the row's LEFT / RIGHT / A / B while the popup is up.
-void CaeAttireFrame();
+// Player 1's pad as the game read it (frame_rate.cpp's XamInputGetState hook - the scripted pad shows there, not
+// in InputSystem::HeldState): the row's LEFT / RIGHT / A / B while the popup is up. Nothing is taken from the game.
+void CaeAttirePad(const uint8_t* state);
 
 }  // namespace svr2011

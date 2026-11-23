@@ -1166,7 +1166,7 @@ void Svr2011App::OnPostLoadXexImage() {
     svr2011::InstallOnlineRulesOverlay(imgui_drawer());  // (online_rules.h)
     svr2011::InstallThreeStagesOverlay(imgui_drawer());
     svr2011::InstallMysteryOpponentOverlay(imgui_drawer());  // (the hidden opponent's "?")
-    svr2011::InstallCaeAttireOverlay(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    svr2011::InstallCaeAttireOverlay(imgui_drawer());  // (cae_attire.h: CREATE AN ENTRANCE's attire row)
     // The ONLINE overlay: friends, invites (online_overlay.h).
     svr2011::InstallOnlineOverlay(imgui_drawer(), window(),
                                   static_cast<rex::input::InputSystem*>(runtime()->input_system()),

@@ -641,7 +641,6 @@ REX_HOOK_RAW(sub_8239A6B0) {
 REX_EXTERN(__imp__sub_8269D768);
 REX_HOOK_RAW(sub_8269D768) {
   svr2011::PerfHintThread();  // (android_perf.h: the world update's thread in the phone's hint session)
-  svr2011::CaeAttireFrame();   // (cae_attire.h: CREATE AN ENTRANCE's attire row - its input)
   if (!g_kernel) g_kernel = REX_KERNEL_STATE();  // (for the stuck-update thread dump)
   // Test aid: SVR2011_TEST_GUEST_FAULT=<seconds> - that long after the first world update, one write to guest
   // address 0 (unmapped: a fault no handler takes) - proves guest_faults.cpp: one log line with the place, then a
@@ -1102,6 +1101,7 @@ REX_HOOK_RAW(sub_82905058) {
   }
   if (out && ctx.r3.u32 == 0) svr2011::PadIconsInput(user, base + out);  // (who pressed last: pad_icons.h)
   if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeStepsPad(base + out);  // (CREATE AN ENTRANCE: cae_steps.h)
+  if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeAttirePad(base + out);  // (its attire row: cae_attire.h)
   if (out && ctx.r3.u32 == 0) svr2011::PadMapApply(base, user, base + out);  // (the player's layout, in play: pad_map.h)
   if (out) {  // (a replay: the recording's pad this frame - match_record.h)
     uint32_t result = ctx.r3.u32;
