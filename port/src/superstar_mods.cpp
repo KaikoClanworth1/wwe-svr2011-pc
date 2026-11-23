@@ -3777,6 +3777,36 @@ REX_HOOK_RAW(sub_82755FB8) {
 // The entrance music the game starts: sub_8277C2A0(scene, idx) returns slot idx's music number for the entrance scene
 // (sub_82757408 -> sub_82756468: S+12, -1 = none) as it starts it - logged per slot, so a muted test shows the music
 // a block gave (254 = USER PLAYLIST: music.cpp's "user music: playing <file>" names the song).
+// CREATE AN ENTRANCE's EASY / ADVANCED popup: sub_8245E6B8(screen) sets it up (screen +72..+84 its rows' state, +100
+// its cursor) - when, for which screen (the per-attire research: its labels and how it closes).
+namespace {
+std::atomic<uint32_t> g_cae_popup_screen{0};
+std::atomic<int64_t> g_cae_popup_at{0};
+}  // namespace
+namespace svr2011 {
+bool CaePopupRecent(uint32_t* screen, double secs) {
+  const uint32_t s = g_cae_popup_screen.load();
+  if (!s) return false;
+  const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const double age = double(now - g_cae_popup_at.load()) * std::chrono::steady_clock::period::num /
+                     std::chrono::steady_clock::period::den;
+  if (screen) *screen = s;
+  return age < secs;
+}
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_8245E6B8);
+REX_HOOK_RAW(sub_8245E6B8) {
+  const uint32_t screen = ctx.r3.u32;
+  __imp__sub_8245E6B8(ctx, base);
+  if (!screen) return;
+  g_cae_popup_screen = screen;
+  g_cae_popup_at = std::chrono::steady_clock::now().time_since_epoch().count();
+  if (AttireLogOn())
+    REXLOG_INFO("[svr2011] attire entrances: cae popup on screen {:08X} - +72 {} +76 {} +80 {} +84 {} +100 {}", screen,
+                Rd32(base + screen + 72), Rd32(base + screen + 76), Rd32(base + screen + 80), Rd32(base + screen + 84),
+                Rd32(base + screen + 100));
+}
+
 REX_EXTERN(__imp__sub_8277C2A0);
 REX_HOOK_RAW(sub_8277C2A0) {
   const int32_t idx = ctx.r4.s32;

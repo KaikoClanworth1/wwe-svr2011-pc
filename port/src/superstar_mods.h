@@ -85,6 +85,10 @@ std::filesystem::path SuperstarModsSavesDir();
 // The game's text for string id (menu_hooks.cpp's lookup): a mod's attire
 // names, else 0.
 uint32_t SuperstarModString(uint32_t id);
+
+// CREATE AN ENTRANCE's EASY / ADVANCED popup (sub_8245E6B8 built it for `screen` less than `secs` ago): the per-attire
+// entrance research's string log (menu_hooks.cpp, SVR2011_TEST_STRING_LOG=popup) asks while it is up.
+bool CaePopupRecent(uint32_t* screen, double secs);
 // Another pac in Mods/SuperstarOverlay to mount with the mods' (media mods);
 // before InstallSuperstarMods.
 void AddOverlayMount(const std::string& file);
