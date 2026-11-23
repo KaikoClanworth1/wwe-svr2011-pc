@@ -402,8 +402,12 @@ hook (`frame_rate.cpp`, `sub_82905058`) before the game's cached reading; the ga
   another day has is passed over), B or A writes `extra_plan.txt`. Today's show stays until the next advance.
 - **RESET UNIVERSE** (seen): asks first. Puts the Universe block back as the game makes it at start (day 84),
   clears the custom shows' cards, keeps the champions and the week plan, then leaves the hub.
-- **EDIT CHAMPIONSHIPS** (built, not seen in a game yet): section 19.
-- **EDIT SHOWS**, **EDIT CUTSCENES**: "NOT AVAILABLE YET".
+- **EDIT CHAMPIONSHIPS** (seen, `port/out/proof/edit_championships.png`): section 19.
+- **EDIT SHOWS** (seen, `edit_shows_list.png`, `edit_shows_show.png`): the show mods listed; A opens one - BASE SHOW
+  and ARENA with LEFT / RIGHT (the base show's own arena, the game's 0-18, the arena mod the show came with), B
+  writes `base=` / `arena=` / `arena_mod=` into its `manifest.txt`. NEW SHOW makes `Mods\Shows\my_show_<n>`
+  ("MY SHOW n", RAW's base). Name, logo and banner stay with the launcher: the hub has no text entry.
+- **EDIT CUTSCENES**: "NOT AVAILABLE YET".
 
 Open: keyboard, a real pad and Android touch are untested (only the scripted pad); MY WWE's label is too dark
 while EDIT UNIVERSE is open.
@@ -414,7 +418,7 @@ The game keeps one table of belts by brand (`0x82032268`, `UNIVERSE.md` 5.1): RA
 by class - world, tag team, mid-card, women's. Stock: RAW WWE, Unified Tag, United States, Divas; SmackDown World
 Heavyweight, Unified Tag, Intercontinental, Women's.
 
-The page lists the eight rows. LEFT / RIGHT goes through the game's 14 titles and NONE: a tag team title only in
+The page lists the eight rows. LEFT / RIGHT goes through the game's 14 titles: a tag team title only in
 a tag team row, a singles title in the others, one title in one place (the tag team title alone may be both
 brands'). B or A writes `Saves\.universe\extra_titles.txt` (`raw=WWE,UNIFIED_TAG,US,DIVAS`, `smackdown=...`).
 The page says that a custom show defends its base show's championships.
@@ -425,16 +429,26 @@ While the table is not the game's own (and `extra_universe` is on):
   answer from our table (contenders, rankings, the pay-per-view, the booking's brand title codes);
 - `sub_825B74D0(title)` gives the class our table has the title in, and 4 "none" for a title in no brand;
 - `sub_828BDA98(title)` ("one of Universe's titles?") says yes for the titles in our table only;
-- the booking's plain tag team code (`sub_825C7150`, codes 15 and 25, a fixed 12) gives the job's show's tag
-  team title.
+- the booking's title code (`sub_825C7150`): the weekly job holds its show's four titles itself (+12 world, +8
+  tag team, +16 mid-card, +4 women's) as the game's own numbers, whatever the table says, and codes 15 / 25 are a
+  fixed 12 - the hook gives the title our table has in that place (the brand from the title; for the tag team
+  title from the job's other titles).
 
 The titles' numbers: 0 WWE, 1 World Heavyweight, 2 WWE Tag, 3 World Tag, 4 Intercontinental, 5 United States,
 6 Cruiserweight, 7 Women's, 8 Hardcore, 9 ECW, 10 WCW, 11 Divas, 12 Unified Tag, 13 Million Dollar.
 
-Not known until seen in a game: NONE (255) in a slot; a title from outside the stock seven as a brand's belt (the
-rankings page's pictures, the announcer's lines); what the eight contender rows at `P + 20776` hold after a
-change in the middle of a month (they were filled for the old titles). The names on the page are fixed English
-words, not a title mod's name.
+Seen (23 November 2026, simulated shows from a new Universe, RAW = WWE, WWE Tag, Hardcore, Divas; SmackDown =
+World Heavyweight, Unified Tag, Intercontinental, Cruiserweight): the page; the file; RAW's cards booked with
+titles 8 and 2 where the stock run books 5 and 12; no error through four shows.
+
+**No "none".** A slot without a title (255) crashed the booking job when its script asked for that class's title
+(RAW's tag team slot empty: guest read at lr `825CA568`, first hub entry). The page and the file take titles only.
+
+Not seen yet: a title match on a moved-in belt played or simulated to a new champion (the vacant Hardcore and WWE
+Tag titles kept no holder through three shows); the rankings page's pictures and the announcer's lines for a
+title from outside the stock seven; the pay-per-view with other belts; what the eight contender rows at
+`P + 20776` hold after a change in the middle of a month (they were filled for the old titles). The names on the
+page are fixed English words, not a title mod's name.
 
 ## 20. Design: a custom show with its own belts (not built)
 
@@ -442,7 +456,7 @@ Today a custom show is its base show for everything about titles: it defends the
 contender's" matches fill the base brand's contender rows, and the month's pay-per-view takes them from there.
 "NXT has an NXT Championship that RAW does not defend" needs four things.
 
-1. **Which belts.** A show mod line `titles=<world>,<tag team>,<mid-card>,<women's>` (keys or NONE; a new-title
+1. **Which belts.** A show mod line `titles=<world>,<tag team>,<mid-card>,<women's>` (keys; a new-title
    mod's folder once those leave their test gate), also editable on the EDIT CHAMPIONSHIPS page as a third,
    fourth ... block of four rows under SmackDown's. A belt may be in one show's list only (the base brand's table
    counts), so a title never has two sets of contenders.

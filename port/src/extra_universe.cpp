@@ -1,4 +1,4 @@
-// Extra Universe Mode, steps 1 and 2 (extra_universe.h; the design is docs/EXTRA_UNIVERSE.md, the map
+﻿// Extra Universe Mode, steps 1 and 2 (extra_universe.h; the design is docs/EXTRA_UNIVERSE.md, the map
 // docs/UNIVERSE.md).
 //
 // The game's calendar is one day counter; sub_825B7788 (day -> show type) alone decides where it stops, and a
@@ -130,8 +130,9 @@ std::array<std::atomic<int>, 8> g_belts = {0, 12, 5, 11, 1, 12, 4, 7};
 std::atomic<bool> g_belts_own{false};  // (not the game's own: the hooks answer)
 fs::path g_belts_file;
 
+// (No "none": a slot without a title crashes the booking job when its script asks for that class's title - seen
+// with RAW's tag team slot empty, guest read at lr 825CA568.)
 bool BeltFits(int title, int slot) {
-  if (title == kNoTitle) return true;
   if (title < 0 || title > 13) return false;
   return kTitleWords[title].tag == (slot % 4 == 1);
 }
@@ -506,7 +507,7 @@ bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std:
 }  // namespace
 
 namespace {
-// extra_titles.txt: raw=<world>,<tag team>,<mid-card>,<women's> and smackdown= the same, by the titles' keys or NONE.
+// extra_titles.txt: raw=<world>,<tag team>,<mid-card>,<women's> and smackdown= the same, by the titles' keys.
 void ReadBelts() {
   std::array<int, 8> t = kStockBelts;
   std::ifstream in(g_belts_file);
@@ -526,7 +527,6 @@ void ReadBelts() {
       std::string word = Lower(Trim(what.substr(0, c)));
       what = c == std::string::npos ? std::string() : what.substr(c + 1);
       int title = -1;
-      if (word == "none") title = kNoTitle;
       for (int k = 0; k < 14; ++k)
         if (word == Lower(kTitleWords[k].key)) title = k;
       if (title < 0) bad = true;
@@ -1257,9 +1257,26 @@ int ExtraUniverseBeltClass(uint32_t title) {
 }
 }  // namespace svr2011
 
+namespace svr2011 {
+// Test aid (SVR2011_TEST_UNIVERSE_LOG): each (reader, brand, class, caller) once.
+void BeltLog(int reader, uint32_t brand, uint32_t slot, uint32_t lr, int own) {
+  static const bool on = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (!on) return;
+  static std::mutex m;
+  static std::vector<uint64_t> seen;
+  const uint64_t key = uint64_t(lr) << 32 | uint64_t(reader) << 16 | (brand & 0xFF) << 8 | (slot & 0xFF);
+  std::lock_guard lock(m);
+  if (std::find(seen.begin(), seen.end(), key) != seen.end() || seen.size() > 400) return;
+  seen.push_back(key);
+  REXLOG_INFO("[svr2011] extra universe: test - belt reader {} (brand {}, class {}) from {:08X}: {}", reader, brand, slot, lr,
+              own < 0 ? std::string("the game's") : std::to_string(own));
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_825B7560);
 REX_HOOK_RAW(sub_825B7560) {
   const int own = svr2011::ExtraUniverseBelt(ctx.r3.s32 - 1, ctx.r4.u32);
+  svr2011::BeltLog(1, ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr), own);
   if (own >= 0) ctx.r3.u64 = uint64_t(own);
   else __imp__sub_825B7560(ctx, base);
 }
@@ -1267,26 +1284,50 @@ REX_HOOK_RAW(sub_825B7560) {
 REX_EXTERN(__imp__sub_825B8500);
 REX_HOOK_RAW(sub_825B8500) {
   const int own = ctx.r3.u32 <= 1 ? svr2011::ExtraUniverseBelt(int(ctx.r3.u32), ctx.r4.u32) : -1;
+  svr2011::BeltLog(2, ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr), own);
   if (own >= 0) ctx.r3.u64 = uint64_t(own);
   else __imp__sub_825B8500(ctx, base);
 }
 
-// The booking's title code (UNIVERSE.md 6.1): (job, code 1-27) -> a title. Its brand codes go through sub_825B7560
-// (above); codes 15 and 25 are the tag team title as a plain 12 - with EDIT CHAMPIONSHIPS' own belts, the tag team
-// title of the job's show (one of the job's four titles at +4 ... +16), else RAW's, else SmackDown's.
+// The booking's title code (UNIVERSE.md 6.1): (job, code 1-27) -> a title. Its fixed brand codes go through
+// sub_825B7560 (above). The others read the job's own four titles (+12 world: codes 4, 8, 19; +8 tag team: 2, 6, 17;
+// +16 mid-card: 1, 5, 16; +4 women's: 3, 7, 18, 21, 23), which the job holds as the game's own numbers whatever the
+// table says [seen: 5 / 12 / 11 booked with other belts set]; codes 15 and 25 are the tag team title as a plain 12.
+// With EDIT CHAMPIONSHIPS' own belts the game's title becomes the one our table has in its place - the brand by the
+// title itself, for the tag team title (both brands' in the game) by the job's other titles
+// (SmackDown's: 1, 4 or 7 among them).
+namespace svr2011 {
+int ExtraUniverseBookedBelt(uint32_t code, uint32_t title, uint32_t job_world) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe)) return -1;
+  int cls = -1;
+  for (uint32_t c : {4u, 8u, 19u}) if (code == c) cls = 0;
+  for (uint32_t c : {2u, 6u, 17u, 15u, 25u}) if (code == c) cls = 1;
+  for (uint32_t c : {1u, 5u, 16u}) if (code == c) cls = 2;
+  for (uint32_t c : {3u, 7u, 18u, 21u, 23u}) if (code == c) cls = 3;
+  if (cls < 0) return -1;
+  int brand = -1;
+  if (cls == 1) {
+    if (title != 12) return -1;
+    brand = int(job_world);  // (here: the job's brand, 0 RAW / 1 SmackDown, from its four titles)
+  } else {
+    for (int b = 0; b < 2; ++b)
+      if (uint32_t(kStockBelts[size_t(b * 4 + cls)]) == title) brand = b;
+  }
+  return brand < 0 ? -1 : g_belts[size_t(brand * 4 + cls)].load();
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_825C7150);
 REX_HOOK_RAW(sub_825C7150) {
-  const uint32_t job = ctx.r3.u32, code = ctx.r4.u32;
+  const uint32_t job = ctx.r3.u32, code = ctx.r4.u32, lr = uint32_t(ctx.lr);
   __imp__sub_825C7150(ctx, base);
-  if ((code != 15 && code != 25) || ctx.r3.u32 != 12) return;
-  const int raw = svr2011::ExtraUniverseBelt(0, 1), smackdown = svr2011::ExtraUniverseBelt(1, 1);
-  if (raw < 0) return;  // (the game's own belts)
-  int title = raw != 255 ? raw : smackdown;
+  uint32_t world = 0;
   for (uint32_t at = 4; job && at <= 16; at += 4) {
-    const uint8_t* p = base + job + at;
-    const uint32_t held = uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3];
-    if (int(held) == smackdown && smackdown != 255) title = smackdown;
-    if (int(held) == raw && raw != 255) title = raw;
+    const uint8_t* w = base + job + at;
+    const uint32_t held = uint32_t(w[0]) << 24 | w[1] << 16 | w[2] << 8 | w[3];
+    if (held == 1 || held == 4 || held == 7) world = 1;
   }
-  ctx.r3.u64 = uint64_t(title);
+  const int own = svr2011::ExtraUniverseBookedBelt(code, ctx.r3.u32, world);
+  svr2011::BeltLog(3, code, ctx.r3.u32, lr, own);
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
 }

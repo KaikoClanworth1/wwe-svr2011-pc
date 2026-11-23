@@ -332,18 +332,17 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
       if (step) {
-        // the titles in a round: 0-13, then none. One that does not fit the row, or that another row has, is passed
-        // over (the tag team title alone may be both brands').
-        int at = g_belts[size_t(g_page_row)] == 255 ? 14 : g_belts[size_t(g_page_row)];
-        for (int tries = 0; tries < 15; ++tries) {
-          at = (at + step + 15) % 15;
-          const int title = at == 14 ? 255 : at;
-          bool ok = ExtraUniverseTitleFits(title, g_page_row);
-          for (int k = 0; k < 8 && title != 255; ++k)
-            if (k != g_page_row && g_belts[size_t(k)] == title && !(k % 4 == 1 && g_page_row % 4 == 1)) ok = false;
+        // the titles in a round, 0-13. One that does not fit the row, or that another row has, is passed over (the
+        // tag team title alone may be both brands').
+        int at = std::clamp(g_belts[size_t(g_page_row)], 0, 13);
+        for (int tries = 0; tries < 14; ++tries) {
+          at = (at + step + 14) % 14;
+          bool ok = ExtraUniverseTitleFits(at, g_page_row);
+          for (int k = 0; k < 8; ++k)
+            if (k != g_page_row && g_belts[size_t(k)] == at && !(k % 4 == 1 && g_page_row % 4 == 1)) ok = false;
           if (ok) break;
         }
-        g_belts[size_t(g_page_row)] = at == 14 ? 255 : at;
+        g_belts[size_t(g_page_row)] = at;
         g_page_changed = true;
       }
       if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
