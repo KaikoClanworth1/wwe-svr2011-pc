@@ -107,7 +107,7 @@ std::string CardName(uint32_t off) {  // (a card's offset from P)
 bool BigRule(uint32_t rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // (sub_828B3E88: the 30-id form)
 
 std::string CardText(const uint8_t* c) {
-  std::string s = fmt::format("rule {} title {} people {} state {} flags {:02X} after {} +7 {}", c[0], c[1], c[2], c[3], c[4],
+  std::string s = fmt::format("rule {} title {} people {} state {} flags {:02X} kind {} after {} +7 {}", c[0], c[1], c[2], c[3], c[4], c[5],
                               int(int8_t(c[6])), Hex(c + 7, 9));
   if (c[0] == 119) return s;
   if (BigRule(c[0])) {
@@ -260,9 +260,6 @@ void UniverseLogTick(uint8_t* base) {
     REXLOG_INFO("[svr2011] universe log: event {}: kind {} ids {} {} {} {} {} +11 {:02X}", i, e[10], Rd16(e), Rd16(e + 2), Rd16(e + 4),
                 Rd16(e + 6), Rd16(e + 8), e[11]);
   }
-  // (the 32 bytes before the event list: the "#1 contender" rows, 8 x u16 by brand and class, and what follows them)
-  if (std::memcmp(p + kEvents - 32, old + kEvents - 32, 32))
-    REXLOG_INFO("[svr2011] universe log: contender rows {} (were {})", Hex(p + kEvents - 32, 32), Hex(old + kEvents - 32, 32));
   if (!titles_same) {
     for (uint32_t i = 0; i < 14; ++i)
       if (std::memcmp(titles + i * 4, g_seen.titles.data() + i * 4, 4))

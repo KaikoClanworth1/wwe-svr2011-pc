@@ -84,6 +84,7 @@ struct UniverseCard {
   int rule = 0;      // the match rule
   int title = 255;   // the title the match is about (255 none)
   int flags = 0;     // 01 a title match, 02 a "#1 contender's" match for `title`
+  int kind = 0;      // +5: 10 = the winner becomes `title`'s number one contender (the after-match pass reads it)
   int state = 0;     // 0 empty, 1 booked, 2 finished (read only)
   int code = 0;      // the booking script's title code (+7; read only, ours are written with 0)
   struct Person {

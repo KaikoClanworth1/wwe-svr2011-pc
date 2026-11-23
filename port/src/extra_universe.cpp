@@ -910,7 +910,7 @@ void ExtraUniverseTestTick(uint8_t* base) {
       }
     }
   }
-  // Test aid SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>,<id>/<side>,... (several
+  // Test aid SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>[/<kind>],<id>/<side>,... (several
   // with ';'; an id "h<title>" is that title's holder): the card, once the game has booked it, is replaced by ours
   // (ExtraUniverseWriteCard) - to see the game play a card the port wrote. Works without the option.
   if (static const char* own = std::getenv("SVR2011_TEST_UNIVERSE_OWNCARD"); own) {
@@ -936,7 +936,8 @@ void ExtraUniverseTestTick(uint8_t* base) {
       }
       if (parts.size() < 4) continue;
       c.rule = int(std::strtol(parts[0].c_str(), nullptr, 0)), c.title = int(std::strtol(parts[1].c_str(), nullptr, 0));
-      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));
+      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>])
+      if (const size_t slash = parts[2].find('/'); slash != std::string::npos) c.kind = std::atoi(parts[2].c_str() + slash + 1);
       const uint32_t save = Rd32(base + kSavePtr);
       for (size_t i = 3; i < parts.size(); ++i) {
         UniverseCard::Person person;
@@ -1449,7 +1450,7 @@ bool BigRule(int rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // 
 bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out) {
   if (!card || card[0] == 119 || BigRule(card[0])) return false;
   UniverseCard c;
-  c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.code = card[7];
+  c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.kind = card[5], c.code = card[7];
   for (uint32_t i = 0; i < 6; ++i) {
     const uint8_t* q = card + 16 + i * 12;
     const int id = q[0] << 8 | q[1];
@@ -1464,7 +1465,7 @@ bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in) {
   if (!card || card[3] == 2 || in.people.empty() || in.people.size() > 6 || BigRule(in.rule) || in.rule < 0 || in.rule >= 119) return false;
   std::memset(card, 0, kCard);
   card[0] = uint8_t(in.rule), card[1] = uint8_t(in.title), card[2] = uint8_t(in.people.size()), card[3] = 1;
-  card[4] = uint8_t(in.flags), card[6] = 0xFF, card[11] = 124, card[15] = 124;
+  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = 0xFF, card[11] = 124, card[15] = 124;
   for (uint32_t i = 0; i < 6; ++i) {
     uint8_t* q = card + 16 + i * 12;
     const int id = i < in.people.size() ? in.people[i].id : 0x200;

@@ -533,3 +533,11 @@ The first stage of the approved order (title matches on weekly shows, "#1 conten
 - **Correction to 22:** the news entry of kind 1 holds the card's two people in the card's order for every title match, retained or lost; it is not a "title changed" entry. Three runs: lost by the champion (holder changed), retained simulated, retained played - the entry had the same shape each time.
 - **The contender rows did not move.** The test log now prints the 32 bytes before the event list when they change (`contender rows`). A "#1 contender's" card of ours (flags 02, United States title) was simulated and won, and those bytes stayed as they were. Open: whether a stock flags-02 card moves them (not in this run), and which function writes them - the next thing to read before item 4 is built.
 - Not seen: a title of ours lost in a played match (the belt changing hands on the screen); the lose test aid did not decide this match (the count out came first).
+
+### 22.2 What makes a number one contender: the card's kind (+5)
+
+- From the code: the after-match pass (`sub_825B4E38`) takes today's card, and when its byte **+5 is 10** it writes each winner (a person whose finishing place is the winning one) into the contender row of the card's title (`sub_825AD368(this, title, id, n)`; the rows: UNIVERSE.md 10.3). Flags 02 is not read there: it is the "#1 CONTENDER'S MATCH" label.
+- Confirmed in one hidden simulated run (new save, RAW): our card with flags 02 and kind 10 for the United States title - the winner went into that title's row. In 22.1 the same card with kind 0 left the rows alone.
+- The game's own cards in that run: kinds 1, 2, 9 and 10 seen. RAW's main event was title 0, flags 00, **kind 10**: a contender match without the label, and its winner went into the WWE title's row. So the game books contender matches silently too.
+- `UniverseCard::kind` holds +5; the writer writes it; the test log prints it (`kind`); the test aid takes `<flags>/<kind>`. The log already printed the rows when they change (`contender rows`), in the block of changes - 22.1's run had no such line because nothing changed.
+- Open: what kinds 1, 2 and 9 mean (1 and 2 look like the script's plain singles and tag lines); whether a row filled by our card gets its pay-per-view title match like the game's own (a month run).
