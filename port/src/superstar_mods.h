@@ -94,6 +94,9 @@ bool CaePopupRecent(uint32_t* screen, double secs);
 void AttireSaveWatch();
 // Test aid SVR2011_TEST_CAE_SPRITES=<file>: the EASY / ADVANCED popup's sprite groups written once (frame_rate.cpp).
 void CaePopupSpriteDump(uint8_t* base);
+// Once a pad read (frame_rate.cpp): while CREATE AN ENTRANCE's popup is up, it is drawn as the game's 3-row popup
+// with the ATTIRE row (cae_attire.h); the game's own sprites back when it closes.
+void CaeAttireSprites(uint8_t* base);
 // Another pac in Mods/SuperstarOverlay to mount with the mods' (media mods);
 // before InstallSuperstarMods.
 void AddOverlayMount(const std::string& file);

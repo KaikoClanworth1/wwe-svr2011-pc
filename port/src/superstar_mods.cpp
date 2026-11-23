@@ -4055,6 +4055,114 @@ void CaePopupSpriteDump(uint8_t* base) {
               layouts.size(), sets, seen.size(), file);
 }
 }  // namespace svr2011
+// ---- The ATTIRE row in the game's own sprites (per-attire entrances)
+//
+// The select screen's layout (screen +0x114; groups: layout +12, entries {count, sprite array}) holds the EASY /
+// ADVANCED popup as group 26 (7 sprites: frame "wideuse12_CAE" h 52, bars "wideuse02_01/02" and highlights
+// "wideuse13_01/02" at y -10 / +10, texts "font000_01/02") and the game's own 3-row popup as group 27 (10 sprites:
+// frame h 70, rows at y -19 / 0 / +19). A container's set record (+76 count, +112 array) draws group 26. While the
+// popup is up that set draws a copy of ours: the game's 7 sprites in their places (the game sets them by index) on
+// group 27's geometry, then its third bar, highlight (hidden: never the cursor's) and text, "< ATTIRE n >". The game's
+// array is put back the moment the popup closes, with what the game wrote into the copy meanwhile (the Universe EDIT
+// pages' method: docs/EXTRA_UNIVERSE.md 18).
+namespace {
+constexpr uint32_t kRec = 256;
+struct AttireRowCopy {
+  uint32_t buffer = 0, text = 0;  // (guest memory: 10 sprites; the row's text)
+  uint32_t set = 0, at = 0, count = 0;
+  bool on = false;
+  std::vector<uint8_t> shown;  // (the game's 7 as we left them)
+  uint32_t told = 0;
+} g_attire_row;
+
+void AttireRowRelease(uint8_t* base) {
+  AttireRowCopy& c = g_attire_row;
+  if (!c.on) return;
+  const uint8_t* ours = base + c.buffer;
+  for (uint32_t i = 0; i < c.count * kRec; ++i)
+    if (ours[i] != c.shown[i]) base[c.at + i] = ours[i];
+  Wr32(base + c.set + 76, c.count);
+  Wr32(base + c.set + 112, c.at);
+  c.on = false;
+}
+
+std::string SpriteName(uint8_t* base, uint32_t sprite) {
+  std::string s;
+  for (uint32_t i = 0; i < 16 && base[sprite + 96 + i]; ++i) s += char(base[sprite + 96 + i]);
+  return s;
+}
+
+// The popup's group 26 / 27 and the set record drawing 26 (0: not this screen's layout as expected).
+bool AttireRowFind(uint8_t* base, uint32_t screen, uint32_t& set, uint32_t& g26, uint32_t& g27) {
+  auto ok = [&](uint32_t a, uint32_t n) { return a >= 0x40000000u && !(a & 3) && Committed(a) && Committed(a + n - 1); };
+  const uint32_t layout = ok(screen + 0x114, 4) ? Rd32(base + screen + 0x114) : 0;
+  const uint32_t t = layout && ok(layout + 12, 4) ? Rd32(base + layout + 12) : 0;
+  if (!t || !ok(t, 160 * 12)) return false;
+  g26 = Rd32(base + t + 26 * 12 + 4), g27 = Rd32(base + t + 27 * 12 + 4);
+  if (Rd32(base + t + 26 * 12) != 7 || Rd32(base + t + 27 * 12) != 10 || !ok(g26, 7 * kRec) || !ok(g27, 10 * kRec) ||
+      SpriteName(base, g26) != "wideuse12_CAE" || SpriteName(base, g27) != "wideuse12_CAE")
+    return false;
+  for (uint32_t g = 0; g < 160; ++g) {  // (the container whose set record draws group 26)
+    const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+    if (n < 1 || n > 512 || !ok(arr, n * kRec)) continue;
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t s = Rd32(base + arr + i * kRec + 192);
+      if (s && ok(s, 128) && Rd32(base + s + 112) == g26 && Rd32(base + s + 76) == 7) {
+        set = s;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+}  // namespace
+namespace svr2011 {
+void CaeAttireSprites(uint8_t* base) {
+  AttireRowCopy& c = g_attire_row;
+  uint32_t attire = 1, mask = 1, screen = 0;
+  const bool up = CaeAttireRow(&attire, &mask) && CaePopupRecent(&screen, 300.0) && screen;
+  if (!up) {
+    AttireRowRelease(base);
+    return;
+  }
+  if (!c.on) {
+    uint32_t set = 0, g26 = 0, g27 = 0;
+    if (!AttireRowFind(base, screen, set, g26, g27)) {
+      if (c.told++ < 3) REXLOG_WARN("[svr2011] cae attire: the popup's layout isn't as expected - no ATTIRE row");
+      return;
+    }
+    if (!c.buffer) c.buffer = g_memory->SystemHeapAlloc(10 * kRec, 0x10);
+    if (!c.text) c.text = g_memory->SystemHeapAlloc(32, 0x10);
+    if (!c.buffer || !c.text) return;
+    c.set = set, c.at = g26, c.count = 7;
+    uint8_t* b = base + c.buffer;
+    std::memcpy(b, base + g26, 7 * kRec);
+    // (the game's 7 on the 3-row geometry: frame size, rows 1 and 2 at group 27's places)
+    auto place = [&](uint32_t mine, uint32_t theirs) {
+      std::memcpy(b + mine * kRec + 4, base + g27 + theirs * kRec + 4, 8);  // (x, y)
+    };
+    std::memcpy(b + 20, base + g27 + 20, 8);  // (the frame's width and height)
+    place(1, 1), place(2, 2), place(3, 4), place(4, 5), place(5, 7), place(6, 8);
+    // (the third row: the 3-row popup's own bar, highlight and text)
+    std::memcpy(b + 7 * kRec, base + g27 + 3 * kRec, kRec);
+    std::memcpy(b + 8 * kRec, base + g27 + 6 * kRec, kRec);
+    std::memcpy(b + 9 * kRec, base + g27 + 9 * kRec, kRec);
+    Wr32(b + 8 * kRec + 196, 1);  // (the highlight: never the cursor's row)
+    Wr32(b + 9 * kRec + 196, 0);
+    Wr32(b + 9 * kRec + 216, c.text);
+    c.shown.assign(b, b + 7 * kRec);
+    Wr32(base + set + 76, 10);
+    Wr32(base + set + 112, c.buffer);
+    c.on = true;
+    REXLOG_INFO("[svr2011] cae attire: the popup drawn as the game's 3-row one with the ATTIRE row (set {:08X})", set);
+  }
+  // (the text: arrows when he has another attire)
+  char text[32];
+  if (mask & ~(1u << (attire - 1))) std::snprintf(text, sizeof text, "<  ATTIRE %u  >", attire);
+  else std::snprintf(text, sizeof text, "ATTIRE %u", attire);
+  std::memcpy(base + c.text, text, std::strlen(text) + 1);
+}
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_8245E6B8);
 REX_HOOK_RAW(sub_8245E6B8) {
   const uint32_t screen = ctx.r3.u32;

@@ -1104,6 +1104,7 @@ REX_HOOK_RAW(sub_82905058) {
   if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeAttirePad(base + out);  // (its attire row: cae_attire.h)
   if (user == 0) svr2011::AttireSaveWatch();  // (its save of attire 2-4: superstar_mods.h)
   if (user == 0) svr2011::CaePopupSpriteDump(base);  // (test aid: its popup's sprites)
+  if (user == 0) svr2011::CaeAttireSprites(base);  // (its ATTIRE row: the game's own sprites)
   if (out && ctx.r3.u32 == 0) svr2011::PadMapApply(base, user, base + out);  // (the player's layout, in play: pad_map.h)
   if (out) {  // (a replay: the recording's pad this frame - match_record.h)
     uint32_t result = ctx.r3.u32;
