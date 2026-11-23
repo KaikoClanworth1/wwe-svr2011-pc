@@ -6448,7 +6448,7 @@ REX_HOOK_RAW(sub_823941F8) {
 }
 namespace svr2011 {
 bool LoaderCacheForcedFull(uint32_t size);   // (model_mem.cpp)
-uint32_t LoaderCacheFallback(uint32_t size);  // (model_mem.cpp)
+uint32_t LoaderCacheFallback(uint8_t* base, uint32_t size);  // (model_mem.cpp)
 }  // namespace svr2011
 // (with SVR2011_TEST_MOVE_LOG: allocations that fail, and what sub_8258EB90
 // - a data file read into memory - asked for)
@@ -6462,7 +6462,7 @@ REX_HOOK_RAW(sub_8269BBA0) {
       ctx.r3.u64 = 0;
     else
       __imp__sub_8269BBA0(ctx, base);
-    if (!ctx.r3.u32) ctx.r3.u64 = svr2011::LoaderCacheFallback(size);
+    if (!ctx.r3.u32) ctx.r3.u64 = svr2011::LoaderCacheFallback(base, size);
     return;
   }
   __imp__sub_8269BBA0(ctx, base);
