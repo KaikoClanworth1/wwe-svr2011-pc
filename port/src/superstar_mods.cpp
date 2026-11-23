@@ -3721,6 +3721,10 @@ void TestAttireEntrance(uint8_t* base, uint32_t mgr) {
   }
 }
 
+// id -> his own block as the game last copied it (before ours): what CREATE AN ENTRANCE's save of attire 2-4 gives
+// back to the game, so the save keeps attire 1's entrance.
+std::map<uint32_t, std::vector<uint8_t>> g_attire_profile_blocks;
+
 // Each slot that wears an attire with a player's own block gets it (after the game's copy).
 void AttireEntrances(uint8_t* base, uint32_t mgr) {
   g_attire_player_mgr = mgr;
@@ -3728,8 +3732,15 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
   if (svr2011::Lockstep() || svr2011::P2POnlineMode()) return;
   TestAttireEntrance(base, mgr);
   LoadAttireBlocks();
-  if (g_attire_blocks.blocks.empty()) return;
   const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {  // (each superstar's own block, as the game copied it: the save's)
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
+    if (key % 10 == 2) {
+      const uint8_t* s = base + mgr + 36 + idx * 280;
+      g_attire_profile_blocks[key / 100].assign(s, s + kAttireBlock);
+    }
+  }
+  if (g_attire_blocks.blocks.empty()) return;
   for (uint32_t idx = 0; table && idx < 16; ++idx) {
     const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
     if (key % 10 != 2) continue;  // (an empty slot: 51200, kind 0)
@@ -3777,15 +3788,44 @@ REX_HOOK_RAW(sub_8277C2A0) {
   last_idx = idx, last_music = ctx.r3.u32;
 }
 
+// CREATE AN ENTRANCE's SAVE: sub_828714E8(cae, out) builds the edited block into out (cae+4860, its finish step in
+// sub_828721A0 - only on SAVE), which the game then writes to the superstar's profile. For attire 2-4 (CAE's slot 0
+// wears it) the edited block is the attire's own: kept in attires.bin, and out gets the superstar's own block back
+// (as the game copied it at the editor's load), so the save keeps attire 1's entrance as it was.
 REX_EXTERN(__imp__sub_828714E8);
 REX_HOOK_RAW(sub_828714E8) {
   const uint32_t cae = ctx.r3.u32, out = ctx.r4.u32;
   __imp__sub_828714E8(ctx, base);
-  if (!AttireLogOn() || !out) return;
+  if (!out) return;
   const uint32_t table = Rd32(base + kSlotTable);
   const uint32_t key = table ? Rd32(base + table + kSlotsAt + kSlotKey) : 0;
-  REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
-              key / 100, key / 10 % 10 + 1, BlockText(base + out));
+  if (AttireLogOn())
+    REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
+                key / 100, key / 10 % 10 + 1, BlockText(base + out));
+  const uint32_t id = key / 100, attire = key / 10 % 10 + 1;
+  if (key % 10 != 2 || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
+  const Mod* m = ModOf(id);
+  if (m && m->temp) return;
+  LoadAttireBlocks();
+  std::vector<uint8_t> own(base + out, base + out + kAttireBlock);
+  const std::string block_text = BlockText(own.data());
+  g_attire_blocks.blocks[{AttireWho(id), attire}] = std::move(own);
+  const bool kept = SaveAttireBlocks();
+  // (the superstar's own block back for the game's save: as copied at the editor's load, else his live one)
+  const auto it = g_attire_profile_blocks.find(id);
+  if (it != g_attire_profile_blocks.end()) {
+    std::memcpy(base + out, it->second.data(), kAttireBlock);
+  } else if (const uint32_t who = Rd32(base + cae + 4284)) {
+    const auto saved = ctx;
+    ctx.r3.u64 = who;
+    sub_828B6938(ctx, base);
+    const uint32_t ch = ctx.r3.u32;
+    ctx = saved;
+    if (ch) std::memmove(base + out, base + ch + 452, kAttireBlock);
+  }
+  REXLOG_INFO("[svr2011] attire entrances: CREATE AN ENTRANCE saved {} attire {} as its own entrance ({}){} - attire 1's "
+              "stays ({})", m ? m->name : std::to_string(id), attire, block_text, kept ? "" : " - NOT written",
+              BlockText(base + out));
 }
 
 REX_EXTERN(__imp__sub_82756538);
