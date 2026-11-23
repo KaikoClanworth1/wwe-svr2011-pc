@@ -3607,6 +3607,46 @@ REX_HOOK_RAW(sub_82753570) {
                 base[out + 195]);
 }
 
+// ---- Research aids for per-attire entrances (docs/ENTRANCE_ATTIRES.md), test aid SVR2011_TEST_ATTIRE_LOG:
+// sub_82755FB8(mgr) copies each match slot's 280-byte block (the character object +452) into mgr+36+idx*280 at a match
+// / CAE preview load - logged per slot with the slot's costume key (is the attire set by then?); sub_828714E8(cae,
+// out) builds CREATE AN ENTRANCE's edited block into out (its finish step, sub_828721A0) - logged with the character.
+namespace {
+bool AttireLogOn() {
+  static const bool on = std::getenv("SVR2011_TEST_ATTIRE_LOG") != nullptr;
+  return on;
+}
+std::string BlockText(const uint8_t* b) {
+  return "music " + std::to_string(Rd16(b + 12)) + " movie " + std::to_string(Rd16(b + 14)) + " entrance " +
+         std::to_string(Rd16(b + 16)) + " champion " + std::to_string(Rd16(b + 18)) + " multi " +
+         std::to_string(Rd16(b + 20)) + " created " + std::to_string(b[195]);
+}
+}  // namespace
+REX_EXTERN(__imp__sub_82755FB8);
+REX_HOOK_RAW(sub_82755FB8) {
+  const uint32_t mgr = ctx.r3.u32;
+  __imp__sub_82755FB8(ctx, base);
+  if (!AttireLogOn() || !mgr) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; idx < 16; ++idx) {
+    const uint32_t key = table ? Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey) : 0;
+    const uint8_t* s = base + mgr + 36 + idx * 280;
+    if (key || Rd16(s + 16))
+      REXLOG_INFO("[svr2011] attire entrances: slot {} key {} (id {} attire {} kind {}): {}", idx, key, key / 100,
+                  key / 10 % 10 + 1, key % 10, BlockText(s));
+  }
+}
+REX_EXTERN(__imp__sub_828714E8);
+REX_HOOK_RAW(sub_828714E8) {
+  const uint32_t cae = ctx.r3.u32, out = ctx.r4.u32;
+  __imp__sub_828714E8(ctx, base);
+  if (!AttireLogOn() || !out) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  const uint32_t key = table ? Rd32(base + table + kSlotsAt + kSlotKey) : 0;
+  REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
+              key / 100, key / 10 % 10 + 1, BlockText(base + out));
+}
+
 REX_EXTERN(__imp__sub_82756538);
 REX_HOOK_RAW(sub_82756538) {
   const uint32_t mgr = ctx.r3.u32, idx = ctx.r4.u32, part = ctx.r5.u32;
