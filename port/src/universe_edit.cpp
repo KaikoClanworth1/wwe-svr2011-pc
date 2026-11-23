@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -60,6 +61,12 @@ int g_row = 0;
 // a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 2 EDIT CHAMPIONSHIPS, 4 RESET UNIVERSE (the
 // question); -1 none
 std::array<int, 8> g_belts{};  // (EDIT CHAMPIONSHIPS: the brands' belts being edited)
+// EDIT SHOWS: page 1 the list of shows (its last row NEW SHOW), page 10 one show's rows (BASE SHOW, ARENA)
+std::vector<ExtraShow> g_shows;
+ExtraShow g_show;                     // (the one being edited)
+std::vector<std::string> g_show_arena_mods;  // (the arena mods it can go back to: the one it came with)
+int g_list_row = 0;
+constexpr int kListRows = 9;          // (shows on the screen at a time; then NEW SHOW)
 int g_page = -1;
 int g_page_row = 0;
 std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
@@ -247,6 +254,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
         REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
         if (g_row == 4) g_page = 4;  // RESET UNIVERSE: asks first
+        if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
         if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles();
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
           g_page = 0, g_page_row = 0, g_page_changed = false;
@@ -265,6 +273,57 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
         g_wait_release = !done;
       } else if (pressed & X_INPUT_GAMEPAD_B) {
         g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 1) {
+      // EDIT SHOWS, the list: up / down a show, A its rows (NEW SHOW: makes one and opens it), B back
+      const int count = int(g_shows.size());
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_list_row = std::min(g_list_row + 1, count);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_list_row = std::max(g_list_row - 1, 0);
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        if (g_list_row == count) {
+          const std::string made = ExtraUniverseNewShow(base);
+          g_shows = ExtraUniverseShows();
+          for (int i = 0; i < int(g_shows.size()); ++i)
+            if (!made.empty() && g_shows[size_t(i)].folder == made) g_list_row = i;
+          REXLOG_INFO("[svr2011] universe edit: NEW SHOW {}", made.empty() ? "not possible" : made);
+        }
+        if (g_list_row < int(g_shows.size())) {
+          g_show = g_shows[size_t(g_list_row)];
+          g_show_arena_mods.clear();
+          if (!g_show.arena_mod.empty()) g_show_arena_mods.push_back(g_show.arena_mod);
+          g_page = 10, g_page_row = 0, g_page_changed = false;
+        }
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 10) {
+      // EDIT SHOWS, a show: up / down BASE SHOW or ARENA, left / right its choice, B or A back to the list (the
+      // show mod's manifest written when it changed)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 1);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (step && g_page_row == 0) {
+        static const int kBase[3] = {1, 2, 4};
+        int at = g_show.base == 2 ? 1 : g_show.base == 4 ? 2 : 0;
+        g_show.base = kBase[(at + step + 3) % 3];
+        g_page_changed = true;
+      } else if (step) {
+        // the arenas in a round: the base show's own, the game's 0-18, then the arena mod the show came with
+        const int mods = int(g_show_arena_mods.size()), count = 20 + mods;
+        int at = !g_show.arena_mod.empty() ? 20 : g_show.arena < 0 || g_show.arena > 18 ? 0 : 1 + g_show.arena;
+        at = (at + step + count) % count;
+        g_show.arena_mod = at >= 20 ? g_show_arena_mods[size_t(at - 20)] : std::string();
+        g_show.arena = at >= 20 || at == 0 ? -1 : at - 1;
+        g_page_changed = true;
+      }
+      if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
+        if (g_page_changed) ExtraUniverseSetShow(base, g_show);
+        REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({})", g_show.folder, g_page_changed ? "written" : "no change");
+        g_shows = ExtraUniverseShows();
+        g_page = 1;
         g_wait_release = true;
       }
     } else if (g_page == 2) {
@@ -375,6 +434,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   std::vector<std::string> rows;
   std::string heading;
+  int bar_row = g_page == 0 || g_page == 2 ? g_page_row : -1;  // (the selected row's bar)
   if (g_row == 0) {
     const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
     heading = g_page == 0 ? "LEFT / RIGHT: CHANGE THE DAY'S SHOW" : "THE WEEK";
@@ -382,6 +442,41 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       const std::string name = ExtraUniverseChoiceName(tokens[size_t(d)]);
       rows.push_back(std::string(kDay[d]) + ":  " + (g_page == 0 && d == g_page_row ? "< " + name + " >" : name));
     }
+  } else if (g_row == 1 && g_page == 10) {
+    auto pick = [&](int row, const std::string& name) { return g_page_row == row ? "< " + name + " >" : name; };
+    std::string name = g_show.name;
+    for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    heading = "LEFT / RIGHT: CHANGE";
+    rows.push_back("SHOW:  " + name);
+    rows.push_back("BASE SHOW:  " + pick(0, g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"));
+    std::string arena = ExtraUniverseArenaName(g_show.arena);
+    if (!g_show.arena_mod.empty()) {
+      arena = "MOD - " + g_show.arena_mod;
+      for (char& ch : arena) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    rows.push_back("ARENA:  " + pick(1, arena));
+    rows.push_back("");
+    rows.push_back("THE BASE SHOW GIVES THE MATCH CARD, THE ROSTER");
+    rows.push_back("AND THE CHAMPIONSHIPS.");
+    rows.push_back("NAME, LOGO AND BANNER: IN THE SHOW MOD (LAUNCHER).");
+    bar_row = 1 + g_page_row;
+  } else if (g_row == 1) {
+    const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
+    const int count = int(shows.size());
+    heading = g_page == 1 ? "A: EDIT THE SHOW" : "YOUR SHOWS";
+    // (a window of the list that keeps the cursor's row on the screen)
+    const int first = g_page == 1 ? std::clamp(g_list_row - (kListRows - 1), 0, std::max(0, count - kListRows)) : 0;
+    for (int i = first; i < count && i < first + kListRows; ++i) {
+      std::string name = shows[size_t(i)].name;
+      for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+      const int b = shows[size_t(i)].base;
+      rows.push_back(name + "   (" + (b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW") + ")");
+    }
+    if (g_page == 1) {
+      if (g_list_row < count) bar_row = g_list_row - first;
+      else bar_row = int(rows.size());
+    }
+    rows.push_back(count ? "NEW SHOW" : "NEW SHOW   (NO SHOWS YET)");
   } else if (g_row == 2) {
     static const char* const kSlot[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
@@ -423,7 +518,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       for (uint32_t i = 0; i < 11; ++i) {
         Wr32(base + c.buffer + (28 + i) * kRec + 196, 1);
         Wr32(base + c.buffer + (39 + i) * kRec + 196, 1);
-        Wr32(base + c.buffer + (17 + i) * kRec + 196, (g_page == 0 || g_page == 2) && int(i) == g_page_row ? 0 : 1);
+        Wr32(base + c.buffer + (17 + i) * kRec + 196, int(i) == bar_row ? 0 : 1);
       }
       AddText(base, c, c.at + 0 * kRec, RdF(base + c.at + 0 * kRec + 8), PoolText(base, 1, heading), 1.0f);
       for (uint32_t i = 0; i < rows.size() && i < 11; ++i)

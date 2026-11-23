@@ -47,6 +47,19 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
 // stay. False: not possible now. The hub must be left and entered again after it (it books the first show then).
 bool ExtraUniverseReset(uint8_t* base);
 
+// EDIT SHOWS: the show mods (Mods\Shows), in folder order. base: 1 RAW, 2 SmackDown, 4 Superstars; arena: the game's
+// arena number (0-18), -1 the base show's own; arena_mod: an arena mod's folder, used before the number.
+//   SetShow: writes base= / arena= / arena_mod= into the mod's manifest.txt and takes the plan again (today's show
+//   stays until the next advance). NewShow: a new show mod "MY SHOW <n>" on RAW's base; its folder, or "".
+struct ExtraShow {
+  std::string folder, name, arena_mod;
+  int base = 1, arena = -1;
+};
+std::vector<ExtraShow> ExtraUniverseShows();
+void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
+std::string ExtraUniverseNewShow(uint8_t* base);
+const char* ExtraUniverseArenaName(int arena);
+
 // EDIT CHAMPIONSHIPS: the belts a brand's shows defend - RAW's four, then SmackDown's four (world, tag team,
 // mid-card, women's); a title's number (0-13), 255 none. A custom show defends its base show's belts.
 // Saves\.universe\extra_titles.txt keeps them (raw=WWE,UNIFIED_TAG,US,DIVAS / smackdown=...).

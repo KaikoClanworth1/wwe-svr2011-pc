@@ -265,7 +265,7 @@ void ReadShowMods() {
   g_show_mods.clear();
   if (NoMods()) return;  // (Start Without Mods: no_mods.h)
   fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
-  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) dir = test;  // (test aid: another folder of show mods)
+  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) dir = test;  // (test aid: another folder of show mods; ShowsDir too)
   std::error_code ec;
   if (!fs::is_directory(dir, ec)) return;
   std::vector<fs::path> folders;
@@ -732,20 +732,10 @@ std::string ExtraUniverseChoiceName(const std::string& token) {
   return name;
 }
 
-void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens) {
-  std::lock_guard lock(g_mutex);
-  static const char* kDays[7] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
-  std::string text = "# Extra Universe Mode - the week plan (EDIT UNIVERSE -> EDIT SCHEDULE in the game, or the launcher).\n"
-                     "# A day left out keeps its stock show.\n";
-  for (uint32_t d = 0; d < 7; ++d)
-    if (tokens[d] != StockToken(d)) text += std::string(kDays[d]) + "=" + tokens[d] + "\n";
-  std::error_code ec;
-  fs::create_directories(g_plan_file.parent_path(), ec);
-  {
-    std::ofstream out(g_plan_file, std::ios::binary | std::ios::trunc);
-    out << text;
-  }
-  // today's show stays as it is until the calendar leaves it: its entry is taken at the next advance
+namespace {
+// The plan read again after the editor changed something. Today's show stays as it is until the calendar leaves it:
+// its entry is taken at the next advance.
+void RereadPlan(uint8_t* base) {
   uint8_t* p = Block(base);
   const uint32_t today = p ? Rd32(p + kDay) : 0;
   const bool had = g_plan_ok;
@@ -761,6 +751,96 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
       g_plan_reload_at_advance = true;
     }
   }
+}
+
+fs::path ShowsDir() {
+  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) return test;
+  return rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
+}
+}  // namespace
+
+std::vector<ExtraShow> ExtraUniverseShows() {
+  std::lock_guard lock(g_mutex);
+  std::vector<ExtraShow> out;
+  for (const ShowMod& m : g_show_mods) {
+    ExtraShow s;
+    s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
+    out.push_back(s);
+  }
+  return out;
+}
+
+const char* ExtraUniverseArenaName(int arena) {
+  static const char* const kArena[19] = {"SMACKDOWN", "RAW", "ECW", "TRIBUTE TO THE TROOPS", "SUMMERSLAM", "BREAKING POINT", "HELL IN A CELL",
+                                         "SURVIVOR SERIES", "TLC", "ROYAL RUMBLE", "ELIMINATION CHAMBER", "WRESTLEMANIA XXVI", "BACKLASH",
+                                         "JUDGMENT DAY", "NIGHT OF CHAMPIONS", "THE BASH", "EXTREME RULES", "SUPERSTARS", "BRAGGING RIGHTS"};
+  return arena >= 0 && arena < 19 ? kArena[arena] : "THE BASE SHOW'S";
+}
+
+void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
+  std::lock_guard lock(g_mutex);
+  if (show.folder.empty() || show.folder.find_first_of("/\\.") != std::string::npos) return;
+  const fs::path file = ShowsDir() / show.folder / "manifest.txt";
+  // the manifest's other lines stay as they are
+  std::vector<std::string> lines;
+  {
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      const size_t eq = line.find('=');
+      const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
+      if (key != "base" && key != "arena" && key != "arena_mod") lines.push_back(line);
+    }
+  }
+  if (lines.empty()) return;  // (no manifest: not ours to make)
+  lines.push_back(std::string("base=") + (show.base == 2 ? "smackdown" : show.base == 4 ? "superstars" : "raw"));
+  if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
+  if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
+  {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    for (const std::string& l : lines) out << l << "\n";
+  }
+  RereadPlan(base);
+  REXLOG_INFO("[svr2011] extra universe: show mod {} written by the editor (base {}, arena {}, arena mod '{}')", show.folder, show.base,
+              show.arena, show.arena_mod);
+}
+
+std::string ExtraUniverseNewShow(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  if (NoMods()) return {};
+  std::error_code ec;
+  for (int n = 1; n < 100; ++n) {
+    const std::string folder = "my_show_" + std::to_string(n);
+    const fs::path dir = ShowsDir() / folder;
+    if (fs::exists(dir, ec)) continue;
+    fs::create_directories(dir, ec);
+    if (ec) return {};
+    {
+      std::ofstream out(dir / "manifest.txt", std::ios::binary | std::ios::trunc);
+      out << "type=show\nname=MY SHOW " << n << "\nbase=raw\n";
+    }
+    RereadPlan(base);
+    REXLOG_INFO("[svr2011] extra universe: show mod {} made by the editor", folder);
+    return folder;
+  }
+  return {};
+}
+
+void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens) {
+  std::lock_guard lock(g_mutex);
+  static const char* kDays[7] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+  std::string text = "# Extra Universe Mode - the week plan (EDIT UNIVERSE -> EDIT SCHEDULE in the game, or the launcher).\n"
+                     "# A day left out keeps its stock show.\n";
+  for (uint32_t d = 0; d < 7; ++d)
+    if (tokens[d] != StockToken(d)) text += std::string(kDays[d]) + "=" + tokens[d] + "\n";
+  std::error_code ec;
+  fs::create_directories(g_plan_file.parent_path(), ec);
+  {
+    std::ofstream out(g_plan_file, std::ios::binary | std::ios::trunc);
+    out << text;
+  }
+  RereadPlan(base);
   REXLOG_INFO("[svr2011] extra universe: the plan written by the editor ({})", g_plan_file.string());
 }
 
