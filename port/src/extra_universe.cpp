@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -107,6 +108,45 @@ void Wr32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >>
 
 bool On() {
   return g_plan_ok && REXCVAR_GET(extra_universe);
+}
+
+// ---- the brands' belts (EDIT CHAMPIONSHIPS). The game's table (0x82032268, UNIVERSE.md 5.1): RAW's four, then
+// SmackDown's four, by class - 0 world, 1 tag team, 2 mid-card, 3 women's.
+constexpr int kNoTitle = 255;
+constexpr std::array<int, 8> kStockBelts = {0, 12, 5, 11, 1, 12, 4, 7};
+struct TitleWord {
+  const char* key;
+  const char* name;
+  bool tag;
+};
+constexpr TitleWord kTitleWords[14] = {
+    {"WWE", "WWE", false},                  {"WHC", "WORLD HEAVYWEIGHT", false},   {"WWE_TAG", "WWE TAG TEAM", true},
+    {"WORLD_TAG", "WORLD TAG TEAM", true},  {"IC", "INTERCONTINENTAL", false},     {"US", "UNITED STATES", false},
+    {"CRUISER", "CRUISERWEIGHT", false},    {"WOMENS", "WOMEN'S", false},          {"HARDCORE", "HARDCORE", false},
+    {"ECW", "ECW", false},                  {"WCW", "WCW", false},                 {"DIVAS", "DIVAS", false},
+    {"UNIFIED_TAG", "UNIFIED TAG TEAM", true}, {"MILLION", "MILLION DOLLAR", false},
+};
+std::array<std::atomic<int>, 8> g_belts = {0, 12, 5, 11, 1, 12, 4, 7};
+std::atomic<bool> g_belts_own{false};  // (not the game's own: the hooks answer)
+fs::path g_belts_file;
+
+bool BeltFits(int title, int slot) {
+  if (title == kNoTitle) return true;
+  if (title < 0 || title > 13) return false;
+  return kTitleWords[title].tag == (slot % 4 == 1);
+}
+// One title in one place; the tag team title alone may be both brands'.
+bool BeltsValid(const std::array<int, 8>& t) {
+  for (int i = 0; i < 8; ++i) {
+    if (!BeltFits(t[size_t(i)], i)) return false;
+    for (int k = 0; k < i; ++k)
+      if (t[size_t(i)] != kNoTitle && t[size_t(i)] == t[size_t(k)] && !(i % 4 == 1 && k % 4 == 1)) return false;
+  }
+  return true;
+}
+void TakeBelts(const std::array<int, 8>& t) {
+  for (size_t i = 0; i < 8; ++i) g_belts[i] = t[i];
+  g_belts_own = t != kStockBelts;
 }
 
 uint8_t* Block(uint8_t* base) {
@@ -465,14 +505,87 @@ bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std:
 
 }  // namespace
 
+namespace {
+// extra_titles.txt: raw=<world>,<tag team>,<mid-card>,<women's> and smackdown= the same, by the titles' keys or NONE.
+void ReadBelts() {
+  std::array<int, 8> t = kStockBelts;
+  std::ifstream in(g_belts_file);
+  std::string line;
+  bool any = false, bad = false;
+  while (std::getline(in, line)) {
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) line.erase(0, 3);
+    line = Trim(line);
+    const size_t eq = line.find('=');
+    if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+    const std::string brand = Lower(Trim(line.substr(0, eq)));
+    const int b = brand == "raw" ? 0 : brand == "smackdown" ? 1 : -1;
+    if (b < 0) continue;
+    std::string what = line.substr(eq + 1);
+    for (int s = 0; s < 4; ++s) {
+      const size_t c = what.find(',');
+      std::string word = Lower(Trim(what.substr(0, c)));
+      what = c == std::string::npos ? std::string() : what.substr(c + 1);
+      int title = -1;
+      if (word == "none") title = kNoTitle;
+      for (int k = 0; k < 14; ++k)
+        if (word == Lower(kTitleWords[k].key)) title = k;
+      if (title < 0) bad = true;
+      else t[size_t(b * 4 + s)] = title;
+    }
+    any = true;
+  }
+  if (any && (bad || !BeltsValid(t))) {
+    REXLOG_WARN("[svr2011] extra universe: {} is not usable (a word that is no title, a title twice, or a title in the wrong slot) - the game's own belts",
+                g_belts_file.string());
+    t = kStockBelts;
+  }
+  TakeBelts(t);
+  if (g_belts_own)
+    REXLOG_INFO("[svr2011] extra universe: the brands' belts - RAW {} {} {} {}, SmackDown {} {} {} {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
+}
+}  // namespace
+
 void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   g_memory = memory;
   g_plan_file = saves / ".universe" / "extra_plan.txt";
   g_side_file = saves / ".universe" / "extra.bin";
   g_side_backup = saves / ".universe" / "extra.bak";
+  g_belts_file = saves / ".universe" / "extra_titles.txt";
   if (!REXCVAR_GET(extra_universe)) return;
   std::lock_guard lock(g_mutex);
   ReadPlan();
+  ReadBelts();
+}
+
+std::array<int, 8> ExtraUniverseTitles() {
+  std::array<int, 8> out;
+  for (size_t i = 0; i < 8; ++i) out[i] = g_belts[i];
+  return out;
+}
+
+const char* ExtraUniverseTitleName(int title) { return title >= 0 && title <= 13 ? kTitleWords[title].name : "NONE"; }
+
+bool ExtraUniverseTitleFits(int title, int slot) { return BeltFits(title, slot); }
+
+void ExtraUniverseSetTitles(const std::array<int, 8>& titles) {
+  std::lock_guard lock(g_mutex);
+  if (!BeltsValid(titles)) return;
+  TakeBelts(titles);
+  std::string text = "# Extra Universe Mode - the belts a brand's shows defend (EDIT UNIVERSE -> EDIT CHAMPIONSHIPS in the game):\n"
+                     "# world, tag team, mid-card, women's. A custom show defends its base show's belts.\n";
+  for (int b = 0; b < 2; ++b) {
+    text += b ? "smackdown=" : "raw=";
+    for (int s = 0; s < 4; ++s) {
+      const int t = titles[size_t(b * 4 + s)];
+      text += std::string(s ? "," : "") + (t == kNoTitle ? "NONE" : kTitleWords[t].key);
+    }
+    text += "\n";
+  }
+  std::error_code ec;
+  fs::create_directories(g_belts_file.parent_path(), ec);
+  std::ofstream out(g_belts_file, std::ios::binary | std::ios::trunc);
+  out << text;
+  REXLOG_INFO("[svr2011] extra universe: the brands' belts written by the editor ({})", g_belts_file.string());
 }
 
 bool ExtraUniverseOption() { return REXCVAR_GET(extra_universe); }
@@ -1045,4 +1158,55 @@ REX_HOOK_RAW(sub_824A12A0) {
       Wr32(base + at + 220, obj);
     }
   }
+}
+
+// The brands' belts (UNIVERSE.md 5.1): the two readers of the game's table - sub_825B7560(brand 1 RAW / 2 SmackDown,
+// class) and sub_825B8500(brand 0 / 1, class) - answer from EDIT CHAMPIONSHIPS' table; title_new.cpp's hooks of sub_825B74D0
+// (a title's class) and sub_828BDA98 (one of Universe's titles?) ask BeltClass: the class the table has the title in,
+// 4 "none" for a title in no brand, as the game's own unused titles.
+namespace svr2011 {
+int ExtraUniverseBelt(int brand, uint32_t slot) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe) || brand < 0 || brand > 1 || slot > 3) return -1;
+  return g_belts[size_t(brand) * 4 + slot];
+}
+int ExtraUniverseBeltClass(uint32_t title) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe) || title > 13) return -1;
+  for (size_t i = 0; i < 8; ++i)
+    if (g_belts[i] == int(title)) return int(i % 4);
+  return 4;
+}
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825B7560);
+REX_HOOK_RAW(sub_825B7560) {
+  const int own = svr2011::ExtraUniverseBelt(ctx.r3.s32 - 1, ctx.r4.u32);
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
+  else __imp__sub_825B7560(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_825B8500);
+REX_HOOK_RAW(sub_825B8500) {
+  const int own = ctx.r3.u32 <= 1 ? svr2011::ExtraUniverseBelt(int(ctx.r3.u32), ctx.r4.u32) : -1;
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
+  else __imp__sub_825B8500(ctx, base);
+}
+
+// The booking's title code (UNIVERSE.md 6.1): (job, code 1-27) -> a title. Its brand codes go through sub_825B7560
+// (above); codes 15 and 25 are the tag team title as a plain 12 - with EDIT CHAMPIONSHIPS' own belts, the tag team
+// title of the job's show (one of the job's four titles at +4 ... +16), else RAW's, else SmackDown's.
+REX_EXTERN(__imp__sub_825C7150);
+REX_HOOK_RAW(sub_825C7150) {
+  const uint32_t job = ctx.r3.u32, code = ctx.r4.u32;
+  __imp__sub_825C7150(ctx, base);
+  if ((code != 15 && code != 25) || ctx.r3.u32 != 12) return;
+  const int raw = svr2011::ExtraUniverseBelt(0, 1), smackdown = svr2011::ExtraUniverseBelt(1, 1);
+  if (raw < 0) return;  // (the game's own belts)
+  int title = raw != 255 ? raw : smackdown;
+  for (uint32_t at = 4; job && at <= 16; at += 4) {
+    const uint8_t* p = base + job + at;
+    const uint32_t held = uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3];
+    if (int(held) == smackdown && smackdown != 255) title = smackdown;
+    if (int(held) == raw && raw != 255) title = raw;
+  }
+  ctx.r3.u64 = uint64_t(title);
 }

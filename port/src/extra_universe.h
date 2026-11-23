@@ -47,6 +47,19 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
 // stay. False: not possible now. The hub must be left and entered again after it (it books the first show then).
 bool ExtraUniverseReset(uint8_t* base);
 
+// EDIT CHAMPIONSHIPS: the belts a brand's shows defend - RAW's four, then SmackDown's four (world, tag team,
+// mid-card, women's); a title's number (0-13), 255 none. A custom show defends its base show's belts.
+// Saves\.universe\extra_titles.txt keeps them (raw=WWE,UNIFIED_TAG,US,DIVAS / smackdown=...).
+//   TitleName: for the screen. TitleFits: a tag team title for the tag team slot, a singles title for the others.
+std::array<int, 8> ExtraUniverseTitles();
+void ExtraUniverseSetTitles(const std::array<int, 8>& titles);
+const char* ExtraUniverseTitleName(int title);
+bool ExtraUniverseTitleFits(int title, int slot);
+
+// For title_new.cpp's hooks: the class (0-3) EDIT CHAMPIONSHIPS' table has the title in, 4 in no brand; -1 while the
+// belts are the game's own.
+int ExtraUniverseBeltClass(uint32_t title);
+
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);
 

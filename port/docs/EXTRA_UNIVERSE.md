@@ -385,3 +385,90 @@ Not done on this page: the cursor still moves over the game's own cells only (a 
 "simulate up to here"); "today" is still marked on the base show's cell on a custom show's day; a moved stock
 show keeps the game's own day for its dim / bright state; pictures for pad-picture-sized textures are hashed only
 once a run-time override exists.
+
+## 18. EDIT UNIVERSE in the hub (23 November 2026)
+
+The Universe hub's left menu has a sixth item, EDIT UNIVERSE, under MY WWE (`src/universe_edit.cpp`). The cursor
+steps into it with DOWN from TEAMS and back with UP or B. Its five rows: EDIT SCHEDULE, EDIT SHOWS, EDIT
+CHAMPIONSHIPS, EDIT CUTSCENES, RESET UNIVERSE. The right panel is the team list's layout with our own words.
+
+How it is drawn: the hub's layouts are sprite tables (root `*0x82EDE628`: hub +128, team list +136). A group of
+sprites is drawn through its "set" record (the sprite's +192: +76 count, +112 sprites). Each frame the port
+points that record at a longer copy of the game's sprites with its own rows added, and puts it back when the
+cursor leaves. The game's own sprites are never changed, so nothing is left behind. Input is taken in the pad
+hook (`frame_rate.cpp`, `sub_82905058`) before the game's cached reading; the game sees an idle pad meanwhile.
+
+- **EDIT SCHEDULE** (seen): the week, a row a day. UP / DOWN a day, LEFT / RIGHT its show (a stock show that
+  another day has is passed over), B or A writes `extra_plan.txt`. Today's show stays until the next advance.
+- **RESET UNIVERSE** (seen): asks first. Puts the Universe block back as the game makes it at start (day 84),
+  clears the custom shows' cards, keeps the champions and the week plan, then leaves the hub.
+- **EDIT CHAMPIONSHIPS** (built, not seen in a game yet): section 19.
+- **EDIT SHOWS**, **EDIT CUTSCENES**: "NOT AVAILABLE YET".
+
+Open: keyboard, a real pad and Android touch are untested (only the scripted pad); MY WWE's label is too dark
+while EDIT UNIVERSE is open.
+
+## 19. EDIT CHAMPIONSHIPS: the brands' belts
+
+The game keeps one table of belts by brand (`0x82032268`, `UNIVERSE.md` 5.1): RAW's four, then SmackDown's four,
+by class - world, tag team, mid-card, women's. Stock: RAW WWE, Unified Tag, United States, Divas; SmackDown World
+Heavyweight, Unified Tag, Intercontinental, Women's.
+
+The page lists the eight rows. LEFT / RIGHT goes through the game's 14 titles and NONE: a tag team title only in
+a tag team row, a singles title in the others, one title in one place (the tag team title alone may be both
+brands'). B or A writes `Saves\.universe\extra_titles.txt` (`raw=WWE,UNIFIED_TAG,US,DIVAS`, `smackdown=...`).
+The page says that a custom show defends its base show's championships.
+
+While the table is not the game's own (and `extra_universe` is on):
+
+- `sub_825B7560(brand 1 / 2, class)` and `sub_825B8500(brand 0 / 1, class)`, the table's only two readers,
+  answer from our table (contenders, rankings, the pay-per-view, the booking's brand title codes);
+- `sub_825B74D0(title)` gives the class our table has the title in, and 4 "none" for a title in no brand;
+- `sub_828BDA98(title)` ("one of Universe's titles?") says yes for the titles in our table only;
+- the booking's plain tag team code (`sub_825C7150`, codes 15 and 25, a fixed 12) gives the job's show's tag
+  team title.
+
+The titles' numbers: 0 WWE, 1 World Heavyweight, 2 WWE Tag, 3 World Tag, 4 Intercontinental, 5 United States,
+6 Cruiserweight, 7 Women's, 8 Hardcore, 9 ECW, 10 WCW, 11 Divas, 12 Unified Tag, 13 Million Dollar.
+
+Not known until seen in a game: NONE (255) in a slot; a title from outside the stock seven as a brand's belt (the
+rankings page's pictures, the announcer's lines); what the eight contender rows at `P + 20776` hold after a
+change in the middle of a month (they were filled for the old titles). The names on the page are fixed English
+words, not a title mod's name.
+
+## 20. Design: a custom show with its own belts (not built)
+
+Today a custom show is its base show for everything about titles: it defends the base brand's four belts, its "#1
+contender's" matches fill the base brand's contender rows, and the month's pay-per-view takes them from there.
+"NXT has an NXT Championship that RAW does not defend" needs four things.
+
+1. **Which belts.** A show mod line `titles=<world>,<tag team>,<mid-card>,<women's>` (keys or NONE; a new-title
+   mod's folder once those leave their test gate), also editable on the EDIT CHAMPIONSHIPS page as a third,
+   fourth ... block of four rows under SmackDown's. A belt may be in one show's list only (the base brand's table
+   counts), so a title never has two sets of contenders.
+2. **Defended on the show.** While a custom show with own belts is the current show, the two table readers answer
+   with the show's four instead of the base brand's - the same switch the card swap already makes for the show's
+   cards (on arrival and when the calendar leaves the day). The booking job then books title matches on those
+   belts with no other change. `sub_825B74D0` / `sub_828BDA98` count every listed show's belts, whatever show is
+   current, so rankings and title screens always know them.
+3. **Contenders (side rows).** The contender table at `P + 20776` has one row per brand belt. A custom show's
+   belts get rows of their own beside the save (in `extra.bin`, as the show's cards are), swapped into the base
+   brand's rows with the cards. So the base brand's contenders for its own belts wait untouched while the custom
+   show is on, and come back when the calendar leaves the day. The rankings (`sub_825B0888`) are computed from the
+   superstars' points by class, not stored per title, so they need no rows - but they list the base brand's
+   people; a show's own roster is a later step.
+4. **The pay-per-view.** The month's pay-per-view books one match per brand belt from the contender rows. A
+   custom show's belts have no place on that card. Two ways, to be chosen after reading how the pay-per-view job
+   fills its six cards: (a) the pay-per-view takes over a card for each custom belt that has a contender (fewer
+   plain matches); (b) the custom show's last day of the month is its own "big show": the title match is booked
+   there with the #1 contender, and the pay-per-view is left alone. (b) needs no change to the pay-per-view job
+   and is the first to try.
+
+Save and "off": nothing new in the save file. Holders are in the game's own holder table (14 titles, all of
+them storable today), the side rows are in `extra.bin`. With the option off the belts are plain titles outside
+Universe again, with the holders they had.
+
+Order of work: 2 (the switch, no rows: contenders shared with the base brand - testable at once), then 3, then
+4 (b). Risks: the hand-over after a match (`sub_825B2710`) and the "title has no holder" pass
+(`sub_825ADE20`) run on the current table, so a belt of a show that is not current must not be touched by
+them - to be watched in the first test.

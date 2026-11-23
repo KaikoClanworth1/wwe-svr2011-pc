@@ -57,7 +57,9 @@ rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
 bool g_wait_release = false;
 int g_row = 0;
-// a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 4 RESET UNIVERSE (the question); -1 none
+// a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 2 EDIT CHAMPIONSHIPS, 4 RESET UNIVERSE (the
+// question); -1 none
+std::array<int, 8> g_belts{};  // (EDIT CHAMPIONSHIPS: the brands' belts being edited)
 int g_page = -1;
 int g_page_row = 0;
 std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
@@ -245,6 +247,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
         REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
         if (g_row == 4) g_page = 4;  // RESET UNIVERSE: asks first
+        if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles();
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
           g_page = 0, g_page_row = 0, g_page_changed = false;
           g_tokens = ExtraUniversePlanTokens();
@@ -261,6 +264,32 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
         if (done) g_active = false, g_leave_frames = 20;
         g_wait_release = !done;
       } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 2) {
+      // EDIT CHAMPIONSHIPS: up / down a belt's row, left / right its title, B or A back (written when it changed)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 7);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (step) {
+        // the titles in a round: 0-13, then none. One that does not fit the row, or that another row has, is passed
+        // over (the tag team title alone may be both brands').
+        int at = g_belts[size_t(g_page_row)] == 255 ? 14 : g_belts[size_t(g_page_row)];
+        for (int tries = 0; tries < 15; ++tries) {
+          at = (at + step + 15) % 15;
+          const int title = at == 14 ? 255 : at;
+          bool ok = ExtraUniverseTitleFits(title, g_page_row);
+          for (int k = 0; k < 8 && title != 255; ++k)
+            if (k != g_page_row && g_belts[size_t(k)] == title && !(k % 4 == 1 && g_page_row % 4 == 1)) ok = false;
+          if (ok) break;
+        }
+        g_belts[size_t(g_page_row)] = at == 14 ? 255 : at;
+        g_page_changed = true;
+      }
+      if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
+        if (g_page_changed) ExtraUniverseSetTitles(g_belts);
+        REXLOG_INFO("[svr2011] universe edit: EDIT CHAMPIONSHIPS left ({})", g_page_changed ? "the belts written" : "no change");
         g_page = -1;
         g_wait_release = true;
       }
@@ -353,6 +382,16 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       const std::string name = ExtraUniverseChoiceName(tokens[size_t(d)]);
       rows.push_back(std::string(kDay[d]) + ":  " + (g_page == 0 && d == g_page_row ? "< " + name + " >" : name));
     }
+  } else if (g_row == 2) {
+    static const char* const kSlot[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
+    const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
+    heading = g_page == 2 ? "LEFT / RIGHT: CHANGE THE CHAMPIONSHIP" : "THE BRANDS' CHAMPIONSHIPS";
+    for (int i = 0; i < 8; ++i) {
+      const std::string name = ExtraUniverseTitleName(belts[size_t(i)]);
+      rows.push_back(std::string(i < 4 ? "RAW  " : "SMACKDOWN  ") + kSlot[i % 4] + ":  " + (g_page == 2 && i == g_page_row ? "< " + name + " >" : name));
+    }
+    rows.push_back("");
+    rows.push_back("A CUSTOM SHOW DEFENDS ITS BASE SHOW'S CHAMPIONSHIPS.");
   } else if (g_row == 4) {
     heading = g_page == 4 ? "ARE YOU SURE?" : "";
     rows = {"THE CALENDAR GOES BACK TO THE FIRST WEEK.", "RANKINGS, ALLIES, ENEMIES AND MATCH CARDS START AGAIN.", "THE CHAMPIONS AND YOUR WEEK PLAN STAY.", "YOU GO BACK TO THE MAIN MENU.", ""};
@@ -384,7 +423,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       for (uint32_t i = 0; i < 11; ++i) {
         Wr32(base + c.buffer + (28 + i) * kRec + 196, 1);
         Wr32(base + c.buffer + (39 + i) * kRec + 196, 1);
-        Wr32(base + c.buffer + (17 + i) * kRec + 196, g_page == 0 && int(i) == g_page_row ? 0 : 1);
+        Wr32(base + c.buffer + (17 + i) * kRec + 196, (g_page == 0 || g_page == 2) && int(i) == g_page_row ? 0 : 1);
       }
       AddText(base, c, c.at + 0 * kRec, RdF(base + c.at + 0 * kRec + 8), PoolText(base, 1, heading), 1.0f);
       for (uint32_t i = 0; i < rows.size() && i < 11; ++i)
