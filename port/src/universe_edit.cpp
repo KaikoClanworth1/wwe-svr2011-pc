@@ -167,7 +167,7 @@ void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem*) 
 
 bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tick, as the game reads it)
 
-void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
+void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   using namespace rex::input;
   if (!ExtraUniverseOption() || !g_memory) return;
   auto rd = [&](uint32_t a) { return Rd32(base + a); };
@@ -486,10 +486,41 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
   const bool picking = g_page == 0 || g_page == 2 || g_page == 10;  // (left / right changes the cursor's value)
-  {  // the frame: the teams' pictures off
+  {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {
       for (uint32_t i = 3; i <= 7; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      // The top picture: the banner of the show under the cursor (EDIT SHOWS) or RAW's, in place of the teams'
+      // crowd strip. The hub's group 12, sprite 1 "dummy_BG" is the model: a sprite drawn from a picture object;
+      // ours are copies of its object set to the banners by name (made once a layout).
+      uint32_t nb = 0;
+      const uint32_t hub12 = group(12, &nb), banner = hub12 && nb > 1 ? hub12 + kRec : 0;
+      uint8_t* strip = base + c.buffer + 2 * kRec;
+      const bool fits = banner && std::memcmp(base + banner + 96, "dummy_BG", 9) == 0 && rd(banner + 220) &&
+                        std::memcmp(strip + 96, "stable_BG", 9) == 0;
+      int show_base = 1;
+      if (g_page == 10) show_base = g_show.base;
+      else if (g_page == 1 && g_list_row < int(g_shows.size())) show_base = g_shows[size_t(g_list_row)].base;
+      const int which = show_base == 2 ? 1 : show_base == 4 ? 2 : 0;
+      static const char* const kBanner[3] = {"PPV_BG_raw", "PPV_BG_SD", "PPV_BG_super"};
+      static uint32_t made_for = 0;
+      static std::array<uint32_t, 3> objects{};
+      if (made_for != layout) made_for = layout, objects = {};
+      if (fits && !objects[size_t(which)])
+        objects[size_t(which)] = ExtraUniversePicture(guest_context, base, rd(banner + 220), rd(root + 228), kBanner[which]);
+      if (fits && objects[size_t(which)]) {
+        uint8_t place[8], size[8], colour[16];
+        std::memcpy(place, strip + 4, 8), std::memcpy(size, strip + 20, 8), std::memcpy(colour, strip + 40, 16);
+        std::memcpy(strip, base + banner, kRec);
+        std::memcpy(strip + 4, place, 8), std::memcpy(strip + 20, size, 8), std::memcpy(strip + 40, colour, 16);
+        Wr32(strip + 196, 0);
+        Wr32(strip + 220, objects[size_t(which)]);
+      }
+      static bool told = false;
+      if (log && !told) {
+        told = true;
+        REXLOG_INFO("[svr2011] universe edit: test - top picture {} (hub group 12: {} sprites, object {:08X})", fits ? "ours" : "left", nb, banner ? rd(banner + 220) : 0);
+      }
       End(base, c);
     }
   }

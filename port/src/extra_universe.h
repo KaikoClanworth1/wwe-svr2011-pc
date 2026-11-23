@@ -79,6 +79,11 @@ bool ExtraUniverseTitleHeld(uint8_t* base, int title);
 // belts are the game's own.
 int ExtraUniverseBeltClass(uint32_t title);
 
+// For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
+// `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
+// PPCContext, left as it was. 0: none.
+uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name);
+
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);
 

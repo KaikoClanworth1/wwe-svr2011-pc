@@ -19,7 +19,8 @@ void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem* i
 
 // As the game reads player 1's controller (frame_rate.cpp's hook; pad_state: the XINPUT_STATE it got, or null):
 // the menu's sprites, and the buttons taken from the game while the cursor is in EDIT UNIVERSE.
-void UniverseEditTick(uint8_t* base, uint8_t* pad_state);
+// guest_context: the hook's PPCContext (for the top picture, made by the game's own functions).
+void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context);
 
 // The game sees an idle controller: the cursor is in EDIT UNIVERSE, or about to step into it.
 bool UniverseEditHoldsInput();

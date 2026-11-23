@@ -1368,3 +1368,26 @@ REX_HOOK_RAW(sub_825C7150) {
   svr2011::BeltLog(3, code, ctx.r3.u32, lr, own);
   if (own >= 0) ctx.r3.u64 = uint64_t(own);
 }
+
+namespace svr2011 {
+uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name) {
+  if (!guest_context || !model || !bank || !g_memory || std::strlen(name) > 30) return 0;
+  const uint32_t obj = g_memory->SystemHeapAlloc(320);
+  if (!obj) return 0;
+  std::memcpy(base + obj, base + model, 320);
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  const uint32_t r1 = ctx.r1.u32, out = r1 - 512, text = r1 - 480;
+  std::memset(base + out, 0, 32);
+  std::strcpy(reinterpret_cast<char*>(base + text), name);
+  ctx.r1.u64 = r1 - 1024;
+  ctx.r3.u64 = out, ctx.r4.u64 = bank, ctx.r5.u64 = text;
+  __imp__sub_823CBCB8(ctx, base);
+  const uint64_t handle = uint64_t(Rd32(base + out)) << 32 | Rd32(base + out + 4);
+  ctx.r3.u64 = obj, ctx.r4.u64 = handle;
+  __imp__sub_827023A0(ctx, base);
+  ctx = was;
+  REXLOG_INFO("[svr2011] extra universe: picture \"{}\" {}", name, handle ? "found" : "not found");
+  return obj;
+}
+}  // namespace svr2011

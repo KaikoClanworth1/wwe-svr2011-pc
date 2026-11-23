@@ -412,6 +412,8 @@ hook (`frame_rate.cpp`, `sub_82905058`) before the game's cached reading; the ga
 Open: keyboard, a real pad and Android touch are untested (only the scripted pad); MY WWE's label is too dark
 while EDIT UNIVERSE is open.
 
+**The top picture** (the panel's strip over the page's name): the base show's hub banner in place of the teams' crowd strip - the show under the cursor on EDIT SHOWS, RAW's on the other pages. The hub's own banner sprite ("dummy_BG", drawn from a picture object) is the model; our objects are copies of its object set to the menu textures `PPV_BG_raw` / `PPV_BG_SD` / `PPV_BG_super` by name, made once a layout with the game's two functions the SCHEDULE page's tiles use, called from the pad hook with the hook's context saved and put back. Seen in a hidden run (Direct3D 12): RAW's banner on EDIT SCHEDULE, SmackDown's on a SmackDown-based show. Not seen: Superstars'. A custom show's own banner file is not shown here (its base show's is); the hub's own banner object could not be reused, as the game sets it to the open item's picture.
+
 ## 19. EDIT CHAMPIONSHIPS: the brands' belts
 
 The game keeps one table of belts by brand (`0x82032268`, `UNIVERSE.md` 5.1): RAW's four, then SmackDown's four,

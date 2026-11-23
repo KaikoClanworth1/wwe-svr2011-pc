@@ -1107,7 +1107,7 @@ REX_HOOK_RAW(sub_82905058) {
     if (svr2011::MatchReplayPad(user, result, base + out)) ctx.r3.u64 = result;
   }
   // (EDIT UNIVERSE in the Universe hub - universe_edit.h: before the reading is kept, so a button it takes is gone)
-  if (user == 0 && out) svr2011::UniverseEditTick(base, ctx.r3.u32 == 0 ? base + out : nullptr);
+  if (user == 0 && out) svr2011::UniverseEditTick(base, ctx.r3.u32 == 0 ? base + out : nullptr, &ctx);
   if (r && out) {
     r->valid = true;
     r->result = ctx.r3.u32;
