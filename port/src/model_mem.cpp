@@ -636,6 +636,33 @@ void TraceCache(const uint8_t* base, const std::string& when, const std::string&
 }
 }  // namespace
 
+namespace {
+// Before the 60 s out-of-memory end (report 74b75f: a Royal Rumble's MOT/RR00-02 held for every wrestler in, the 4th
+// wrestler's found no room): every fallback block with the file it was given for, the cache entry holding it and its
+// state (11 idle - the cache's own loop frees those - else in use), and the first motion bank list that points into
+// it - so one player's log says what keeps the fallback memory.
+void LogFallbackHoldersAtAbort(uint8_t* base) {
+  const uint32_t cache = Rd32(base, kLoaderCache);
+  const std::vector<CacheEntry> entries = cache ? CacheEntries(base, cache) : std::vector<CacheEntry>{};
+  uint32_t n = 0, lists = 0;
+  for (const auto& [ptr, size] : svr2011::FallbackBlockList()) {
+    const CacheEntry* owner = nullptr;
+    for (const CacheEntry& x : entries)
+      if (x.buf == ptr) owner = &x;
+    const std::string ref = svr2011::BankListPointingInto(base, ptr, size, &lists);
+    if (n++ < 40)
+      REXLOG_ERROR("[svr2011] file cache:   fallback block {:08X} {:.1f} MB - {} - {} - {}", ptr, size / 1048576.0,
+                   FallbackName(ptr),
+                   owner ? fmt::format("cache entry {:08X} '{}' state {}", owner->e, GuestName(base, owner->e + 50),
+                                       owner->state)
+                         : std::string("no cache entry holds it"),
+                   ref.empty() ? std::string("no bank list points into it") : "bank " + ref);
+  }
+  REXLOG_ERROR("[svr2011] file cache: {} fallback block(s), {:.1f} MB; {} cache entries, {} bank lists checked", n,
+               svr2011::FallbackBytesInUse() / 1048576.0, entries.size(), lists);
+}
+}  // namespace
+
 REX_EXTERN(__imp__sub_826A1C70);
 REX_HOOK_RAW(sub_826A1C70) {
   const bool loader = uint32_t(ctx.lr) == 0x826A1F1C;  // (sub_826A1D38's file read: r31 = the request)
@@ -786,7 +813,7 @@ bool LoaderCacheForcedFull(uint32_t size) {
   return (full && size >= full) || CacheFullByName();
 }
 
-uint32_t LoaderCacheFallback(uint32_t size) {
+uint32_t LoaderCacheFallback(uint8_t* base, uint32_t size) {
   CacheAlloc& r = t_alloc;
   if (!r.active || !r.stuck) return 0;
   // (a request of 0 bytes: a file no mounted pac has - its directory entry not found, size 0 - e.g. a character's
@@ -827,6 +854,7 @@ uint32_t LoaderCacheFallback(uint32_t size) {
     REXLOG_ERROR("[svr2011] file cache: out of memory - {} ({} bytes) found no room in 60 s (fallback in use {:.1f} MB); "
                  "the load can't go on - the game is ended rather than left hanging",
                  r.name, size, FallbackBytesInUse() / 1048576.0);
+    LogFallbackHoldersAtAbort(base);
     std::abort();
   }
   // (no room: the cache's retry loop asks again at once, over a million times a second - SVR2011_TEST_FALLBACK_NO_ROOM;
