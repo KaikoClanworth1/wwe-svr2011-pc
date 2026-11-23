@@ -3938,8 +3938,66 @@ void CaePopupSpriteDump(uint8_t* base) {
     }
     return false;
   };
-  std::set<uint32_t> printed;  // (a set once, however it is reached)
   std::string out = "popup screen " + std::to_string(screen) + "\n";
+  std::set<uint32_t> printed;  // (a set once, however it is reached)
+  std::set<uint32_t> layouts;  // (a layout once)
+  std::map<uint32_t, uint32_t> group_of;  // sprite array -> its group (the last layout dumped)
+  auto layout_groups = [&](uint32_t p) -> uint32_t {  // (valid group entries of a layout's table at +12; 0: not one)
+    if (!ok(p, 16)) return 0;
+    const uint32_t t = Rd32(base + p + 12);
+    if (!ok(t, 12 * 8)) return 0;
+    uint32_t good = 0;
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n >= 1 && n <= 512 && ok(arr, n * 256) && str(arr + 96, 16).size() >= 2) ++good;
+    }
+    return good >= 3 ? good : 0;
+  };
+  auto dump_layout = [&](uint32_t lay, const std::string& at) {
+    const uint32_t t = Rd32(base + lay + 12);
+    char line[220];
+    std::snprintf(line, sizeof line, "\nLAYOUT %08X (%s) first word %08X group table %08X\n", lay, at.c_str(), Rd32(base + lay), t);
+    out += line;
+    group_of.clear();
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n < 1 || n > 512 || !ok(arr, n * 256)) continue;
+      group_of[arr] = g;
+      std::snprintf(line, sizeof line, " group %u count %u array %08X\n", g, n, arr);
+      out += line;
+      for (uint32_t i = 0; i < n && i < 96; ++i) {
+        const uint32_t sp = arr + i * 256, tx = Rd32(base + sp + 216), child = Rd32(base + sp + 192);
+        std::snprintf(line, sizeof line,
+                      "   %2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f sc %.2f/%.2f rgba %.2f %.2f %.2f %.2f hid %u",
+                      i, str(sp + 96, 16).c_str(), str(sp + 80, 12).c_str(), f32(sp + 4), f32(sp + 8), f32(sp + 20),
+                      f32(sp + 24), f32(sp + 12), f32(sp + 16), f32(sp + 40), f32(sp + 44), f32(sp + 48), f32(sp + 52),
+                      Rd32(base + sp + 196));
+        out += line;
+        if (child && ok(child, 128)) {  // (a container: its set record and the group it draws)
+          const uint32_t carr = Rd32(base + child + 112);
+          std::snprintf(line, sizeof line, " set %08X(+76 %u +112 %08X)", child, Rd32(base + child + 76), carr);
+          out += line;
+        }
+        if (tx && ok(tx, 4)) out += std::string(" text \"") + str(tx, 48) + "\"";
+        out += "\n";
+      }
+    }
+    // (which group each container's set draws, now that every array is known)
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n < 1 || n > 512 || !ok(arr, n * 256)) continue;
+      for (uint32_t i = 0; i < n && i < 96; ++i) {
+        const uint32_t child = Rd32(base + arr + i * 256 + 192);
+        if (!child || !ok(child, 128)) continue;
+        const auto it = group_of.find(Rd32(base + child + 112));
+        if (it != group_of.end()) {
+          std::snprintf(line, sizeof line, " link: group %u sprite %u (%s) -> set %08X -> group %u\n", g, i,
+                        str(arr + i * 256 + 96, 16).c_str(), child, it->second);
+          out += line;
+        }
+      }
+    }
+  };
   std::set<uint32_t> seen{screen};
   std::vector<std::pair<uint32_t, std::string>> todo{{screen, "screen"}};
   size_t sets = 0;
@@ -3953,6 +4011,7 @@ void CaePopupSpriteDump(uint8_t* base) {
       char hop[24];
       std::snprintf(hop, sizeof hop, "+%X>", off);
       const std::string here = path + hop;
+      if (layout_groups(p) && layouts.insert(p).second) dump_layout(p, here);
       if (is_set(p)) {
         // (the set and, through each sprite's child set (+192), the whole tree under it)
         std::function<void(uint32_t, const std::string&, int)> dump = [&](uint32_t set, const std::string& at, int level) {
@@ -3992,7 +4051,8 @@ void CaePopupSpriteDump(uint8_t* base) {
     std::fwrite(out.data(), 1, out.size(), f);
     std::fclose(f);
   }
-  REXLOG_INFO("[svr2011] cae attire: popup sprite dump - {} set record(s), {} objects looked at -> {}", sets, seen.size(), file);
+  REXLOG_INFO("[svr2011] cae attire: popup sprite dump - {} layout(s), {} set record(s), {} objects looked at -> {}",
+              layouts.size(), sets, seen.size(), file);
 }
 }  // namespace svr2011
 REX_EXTERN(__imp__sub_8245E6B8);
