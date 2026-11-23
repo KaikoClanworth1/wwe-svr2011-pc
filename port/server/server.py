@@ -2782,6 +2782,8 @@ class Service:
                 return no(400, "image%d: only PNG, JPEG or WebP pictures." % n)
         if reports.has_url(text):
             return no(400, reports.url_refusal())
+        if not reports.is_english(text):  # (English only)
+            return no(400, reports.english_refusal())
         if text and self.names.check(text):
             return no(400, "Your answer has a word that isn't allowed - please write it without it.")
         ip = self.client_ip(request)
@@ -2850,6 +2852,8 @@ class Service:
                 return no(400, "image%d: only PNG, JPEG or WebP pictures." % n)
         if any(reports.has_url(t) for t in (what, before, contact)):
             return no(400, reports.url_refusal())
+        if not (reports.is_english(what) and reports.is_english(before)):  # (English only)
+            return no(400, reports.english_refusal())
         if any(t and self.names.check(t) for t in (what, before, contact)):
             return no(400, "Your text has a word that isn't allowed - please write it without it.")
         ip = self.client_ip(request)

@@ -54,9 +54,11 @@
 #include "match_diag.h"
 #include "match_record.h"
 #include "keyboard_typing.h"
+#include "script_input.h"  // (ScriptMenuState: the test aid's main menu)
 #include "native/native_renderer.h"
 
 #include "../launcher/report_urls.h"
+#include "../launcher/report_english.h"
 
 #if defined(_WIN32)
 extern "C" {
@@ -121,7 +123,7 @@ std::atomic<bool> g_from_pause{false};
 // A test run (svrtest's scripted pad, the SVR2011_TEST_* aids): reports only to a server on this PC.
 bool TestRun() {
   static const bool test = std::getenv("SVR2011_INPUT_FILE") || std::getenv("SVR2011_TEST_MATCH") ||
-                           std::getenv("SVR2011_TEST_REPORT");
+                           std::getenv("SVR2011_TEST_REPORT") || std::getenv("SVR2011_TEST_REPORT_SEND");
   return test;
 }
 // Why a test run may not send to `server` ("" when it may).
@@ -714,6 +716,13 @@ void ReportPage::SendIt() {
     sel_ = url_what ? kWhat : kBefore;
     return;
   }
+  // (and English only - the server refuses the rest)
+  const bool en_what = report_text_is_english(a_.what.c_str()), en_before = report_text_is_english(a_.before.c_str());
+  if (!en_what || !en_before) {
+    status_ = REPORT_NOT_ENGLISH, status_bad_ = true;
+    sel_ = en_what ? kBefore : kWhat;
+    return;
+  }
   if (std::string name, why = DiscordWhy(a_.contact, &name); !why.empty()) {
     status_ = why, status_bad_ = true;
     sel_ = kContact;
@@ -857,6 +866,34 @@ void ReportPage::OnDraw(ImGuiIO& io) {
   using namespace rex::input;
   if (release_ != ImGuiKey_None) io.AddKeyEvent(release_, false), release_ = ImGuiKey_None;
   if (g_open_requested.exchange(false) && !g_open) Open();  // (two pad reads can ask before it's open)
+  // Test aid: SVR2011_TEST_REPORT_SEND=<answers file> (UTF-8 lines what= / before= / contact=) - at the main menu the
+  // page opens, takes those answers and presses Send once (the Send row's own SendIt: its checks, then the send - a
+  // test run sends only to a server on this PC); what the page then says is logged ("report: test send - ...").
+  static const std::string test_send = [] {
+    const char* v = std::getenv("SVR2011_TEST_REPORT_SEND");
+    return std::string(v ? v : "");
+  }();
+  static int test_step = 0;  // (0 waits for the main menu, 1 opened, 2 sent)
+  if (!test_send.empty() && test_step == 0 && !g_open) {
+    uint32_t group = 0, row = 0;
+    if (svr2011::ScriptMenuState(&group, &row) && group == 1) svr2011::OpenReportPage(false), test_step = 1;
+  } else if (!test_send.empty() && test_step == 1 && g_open) {
+    test_step = 2;
+    std::ifstream in(test_send);
+    for (std::string line; std::getline(in, line);) {
+      if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+      while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+      if (k == "what") a_.what = v;
+      else if (k == "before") a_.before = v;
+      else if (k == "contact") a_.contact = v;
+    }
+    picture_ = kNone;
+    SendIt();
+    REXLOG_INFO("[svr2011] report: test send - {}{}", status_bad_ ? "refused: " : "", status_);
+  }
   if (!g_open) {
     if (g_wait_release && (!g_input || PadButtons() == 0)) g_wait_release = false;
     std::lock_guard lock(g_tap_mutex);
