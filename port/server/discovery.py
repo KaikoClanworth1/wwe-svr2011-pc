@@ -16,7 +16,7 @@ import zipfile
 
 import discovery_social
 
-TYPES = {"entrance": 1, "superstar": 2, "arena": 4, "moveset": 8}
+TYPES = {"entrance": 1, "superstar": 2, "arena": 4, "moveset": 8, "show": 16}  # (show: a Universe show, type=show)
 MAX_MOD = 250 << 20          # (the user's limit, 20 Oct)
 IMG_W, IMG_H, IMAGES = 1024, 768, 4
 MAX_IMG = 1 << 20            # (a 1024 x 768 JPEG of the launcher's: ~150-400 KB)

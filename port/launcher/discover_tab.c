@@ -35,7 +35,7 @@
 enum {
     D_SEARCH, D_TYPE, D_SORT, D_GO, D_GRID, D_PREV, D_PAGE, D_NEXT, D_UPLOAD, D_STATUS,
     D_PIC, D_PICPREV, D_PICLBL, D_PICNEXT, D_INFO, D_DESC, D_BACK, D_DOWNLOAD, D_DELETE,
-    U_TITLE, U_NAME_L, U_NAME, U_VER_L, U_VER, U_TYPES_L, U_T0, U_T1, U_T2, U_T3, U_TAGS_L, U_TAGS, U_DESC_L, U_DESC,
+    U_TITLE, U_NAME_L, U_NAME, U_VER_L, U_VER, U_TYPES_L, U_T0, U_T1, U_T2, U_T3, U_T4, U_TAGS_L, U_TAGS, U_DESC_L, U_DESC,
     U_FILE_L, U_FILE, U_FILE_PICK, U_PICS_L, U_PICS, U_PICS_PICK, U_AUTHOR, U_SEND, U_CANCEL, U_PROGRESS,
     D_EDIT, D_NEWFILE, D_FIRSTPIC,   /* (the uploader's own: Edit..., New version..., Make first) */
     D_DLBAR, D_DLCANCEL,             /* (a download running: its bar and Cancel) */
@@ -124,8 +124,9 @@ static Comment s_cms[MAX_COMMENTS];
 static int s_cm_n, s_cm_total, s_cm_page, s_cm_can, s_cm_busy;
 static volatile LONG s_cgen;   /* (a newer comments page, or another mod's, drops an older one's answer) */
 
-static const WCHAR *const k_types[4] = { L"entrance", L"superstar", L"arena", L"moveset" };
-static const WCHAR *const k_type_names[4] = { L"Entrance", L"Superstar", L"Arena", L"Move-set" };
+#define K_TYPES 5   /* (the server's discovery.TYPES, in its bit order) */
+static const WCHAR *const k_types[K_TYPES] = { L"entrance", L"superstar", L"arena", L"moveset", L"show" };
+static const WCHAR *const k_type_names[K_TYPES] = { L"Entrance", L"Superstar", L"Arena", L"Move-set", L"Show" };
 
 /* ── small helpers ─────────────────────────────────────────────────────── */
 
@@ -264,7 +265,7 @@ static void jlist(const char *p, const char *end, const WCHAR *const *names, WCH
             int i;
             p = jstr(p, end, one, 64);
             if (names)
-                for (i = 0; i < 4; i++)
+                for (i = 0; i < K_TYPES; i++)
                     if (!wcscmp(one, k_types[i])) wcscpy_s(one, 64, names[i]);
             if (out[0]) wcscat_s(out, n, L", ");
             wcscat_s(out, n, one);
@@ -1583,7 +1584,7 @@ static void social_post(int kind, const WCHAR *path, const char *json, int index
 
 static void search(void)
 {
-    static const char *const types[] = { "", "entrance", "superstar", "arena", "moveset" };
+    static const char *const types[] = { "", "entrance", "superstar", "arena", "moveset", "show" };
     static const char *const sorts[] = { "new", "popular", "name", "updated", "upvotes" };
     WCHAR q[120], qe[400];
     char u[400];
@@ -1708,7 +1709,8 @@ static void form_clear(void)
     int k;
     static const int clear[] = { U_NAME, U_VER, U_TAGS, U_DESC };
     for (k = 0; k < 4; k++) SetWindowTextW(s_c[clear[k]], L"");
-    for (k = 0; k < 4; k++) { SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0); s_up_pics[k][0] = 0; }
+    for (k = 0; k < K_TYPES; k++) SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0);
+    for (k = 0; k < 4; k++) s_up_pics[k][0] = 0;
     s_up_file[0] = 0;
     SetWindowTextW(s_c[U_FILE], L"(none chosen)");
     SetWindowTextW(s_c[U_PICS], L"(four, any size: made 1024 x 768)");
@@ -1734,7 +1736,7 @@ static void edit_view(void)
     }
     crlf[b2] = 0;
     SetWindowTextW(s_c[U_DESC], crlf);
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < K_TYPES; k++)
         SendMessageW(s_c[U_T0 + k], BM_SETCHECK, wcsstr(m->types, k_type_names[k]) ? BST_CHECKED : BST_UNCHECKED, 0);
     SetWindowTextW(s_c[U_FILE], L"(keep the current file - or a new version: then a new version number too)");
     SetWindowTextW(s_c[U_PICS], L"(keep the current pictures - or replace 1-4 of them, from the first)");
@@ -1780,7 +1782,7 @@ static void send_edit(void)
         sprintf_s(json + strlen(json), 16384 - strlen(json), "\"%s\":", keys[k]);
         json_text(json, 16384, w);
     }
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < K_TYPES; k++)
         if (SendMessageW(s_c[U_T0 + k], BM_GETCHECK, 0, 0) == BST_CHECKED) {
             if (types[0]) wcscat_s(types, 80, L", ");
             wcscat_s(types, 80, k_type_names[k]);
@@ -1817,7 +1819,7 @@ static void send_upload(void)
     size_t at = 0;
     int i, k;
     WCHAR w[2001];
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < K_TYPES; i++)
         if (SendMessageW(s_c[U_T0 + i], BM_GETCHECK, 0, 0) == BST_CHECKED) {
             if (types[0]) strcat_s(types, sizeof types, ",");
             WideCharToMultiByte(CP_UTF8, 0, k_types[i], -1, types + strlen(types), (int)(sizeof types - strlen(types)), NULL, NULL);
@@ -1852,7 +1854,7 @@ static void send_upload(void)
 void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_server_fn server,
                     discover_account_fn account)
 {
-    static const WCHAR *const types[] = { L"All types", L"Entrance", L"Superstar", L"Arena", L"Move-set" };
+    static const WCHAR *const types[] = { L"All types", L"Entrance", L"Superstar", L"Arena", L"Move-set", L"Show" };
     static const WCHAR *const sorts[] = { L"Newest", L"Most downloaded", L"By name", L"Recently updated", L"Most upvoted" };
     int i, y;
 #define C(i, cls, text, style, x, y, w, h) (s_c[i] = add(tab, cls, text, style, x, y, w, h, id_base + (i)))
@@ -1864,7 +1866,7 @@ void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_se
     C(D_SEARCH, L"Edit", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 28, 54, 214, 26);
     SendMessageW(s_c[D_SEARCH], EM_SETCUEBANNER, TRUE, (LPARAM)L"Search by name, author or tag");
     C(D_TYPE, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 250, 54, 120, 200);
-    for (i = 0; i < 5; i++) SendMessageW(s_c[D_TYPE], CB_ADDSTRING, 0, (LPARAM)types[i]);
+    for (i = 0; i < 6; i++) SendMessageW(s_c[D_TYPE], CB_ADDSTRING, 0, (LPARAM)types[i]);
     SendMessageW(s_c[D_TYPE], CB_SETCURSEL, 0, 0);
     C(D_SORT, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 378, 54, 120, 200);
     for (i = 0; i < 5; i++) SendMessageW(s_c[D_SORT], CB_ADDSTRING, 0, (LPARAM)sorts[i]);
@@ -1950,8 +1952,8 @@ void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_se
     SendMessageW(s_c[U_VER], EM_LIMITTEXT, 20, 0);
     y += 36;
     C(U_TYPES_L, L"Static", L"Type", SS_LEFT, 28, y + 2, 90, 20);
-    for (i = 0; i < 4; i++)
-        C(U_T0 + i, L"Button", k_type_names[i], BS_AUTOCHECKBOX | WS_TABSTOP, 120 + i * 116, y, 112, 22);
+    for (i = 0; i < K_TYPES; i++)
+        C(U_T0 + i, L"Button", k_type_names[i], BS_AUTOCHECKBOX | WS_TABSTOP, 120 + i * 94, y, 92, 22);
     y += 32;
     C(U_TAGS_L, L"Static", L"Tags", SS_LEFT, 28, y + 4, 90, 20);
     C(U_TAGS, L"Edit", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 120, y, 468, 26);
@@ -2721,7 +2723,8 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
             int k;
             static const int clear[] = { U_NAME, U_VER, U_TAGS, U_DESC };
             for (k = 0; k < 4; k++) SetWindowTextW(s_c[clear[k]], L"");
-            for (k = 0; k < 4; k++) { SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0); s_up_pics[k][0] = 0; }
+            for (k = 0; k < K_TYPES; k++) SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0);
+            for (k = 0; k < 4; k++) s_up_pics[k][0] = 0;
             s_up_file[0] = 0;
             SetWindowTextW(s_c[U_FILE], L"(none chosen)");
             SetWindowTextW(s_c[U_PICS], L"(four, any size: made 1024 x 768)");
