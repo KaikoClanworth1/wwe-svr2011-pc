@@ -136,9 +136,12 @@ struct CharModelIssues {
   std::vector<std::string> attire_clash;
 };
 constexpr int kHairLinesMax = 16;  // the most chain lines a stock 0x3C has
-// With moving hair (chain lines in 0x3C) an attire's models (JBOY children, unpacked) fit in this: the largest stock
-// attire. More ran out of room at the match load (Asuka 2K17: crash building her blood overlay, or a hang).
-constexpr size_t kChainModelBytesMax = 1006376;
+// With moving hair (chain lines in 0x3C) an attire's models (JBOY children, unpacked) fit in this. It was the largest
+// stock attire (kChainModelBytesStock: more ran out of room at the match load - Asuka 2K17 crashed building her blood
+// overlay, or hung); since 2.1.6 the game gives that copy fallback memory, so the room is the converter's
+// (w13_char.CHAIN_MODEL_BYTES_MAX): report c682e2 - Roman Reigns at 2 863 KB with moving hair and blood plays in 2.2.6.
+constexpr size_t kChainModelBytesMax = 4000000;
+constexpr size_t kChainModelBytesStock = 1006376;  // (over it: games before 2.1.6 crash / hang at the match load)
 // The hair-settings problems of every attire of a superstar pac (CharModelIssues::hair).
 std::vector<std::string> CheckHairSettings(const Bytes& pac);
 CharModelIssues CheckCharacterModel(const Bytes& pac, int attire);

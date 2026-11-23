@@ -276,7 +276,7 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
       if (lines > kHairLinesMax)
         out.push_back(who + ": its hair settings list " + std::to_string(lines) + " chains (the game takes at most " +
                       std::to_string(kHairLinesMax) + ")");
-      if (!named.empty()) {  // (moving hair: the models must fit the room the largest stock attire's take)
+      if (!named.empty()) {  // (moving hair: the models must fit the room the moving hair leaves)
         size_t bytes = 0;
         for (const auto& k : kids) {
           const Bytes d = Unpack(k.data);
@@ -285,6 +285,8 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
         if (bytes > kChainModelBytesMax)
           out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB, more than the game has room for (" +
                         std::to_string(kChainModelBytesMax / 1024) + " KB)");
+        else if (bytes > kChainModelBytesStock)  // (a "needs" line: app.cpp makes it a check, not a must fix)
+          out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB - needs 2.1.6 or newer");
       }
     }
   return out;
