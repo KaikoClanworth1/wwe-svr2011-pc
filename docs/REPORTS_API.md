@@ -77,6 +77,25 @@ the forms can say so first, and `test_reports.py` has the test lists. It counts 
 a bare domain, which is a word ending in a web ending from `URL_ENDINGS` (`URL_WITH_PATH` ones only with a `/` after them,
 plus the short-link names in `URL_SITES`). File names, versions, paths, e-mail addresses and "game.Net" (a missing space) don't count.
 
+## English only (from 23 Nov 2026)
+
+A report's what and before, a suggestion's title, what and before, a report edit's what and before, and an answer to a
+question are refused with `400` "Please write your report in English." ("Please write your suggestion in English." for a
+suggestion) when they are in another language. The picked problem / happens, names, ids and the contact aren't checked.
+The rule is `report_english.py` (`reports.is_english`). It refuses only what is clearly another language, so terse English,
+names, game words and numbers pass:
+
+- more than 30% of the letters in a non-Latin script (Cyrillic, Greek, Arabic, Hebrew, Indic, Thai, CJK, kana, Hangul);
+  accented Latin letters count as Latin;
+- or one other language's common words (Spanish, Portuguese, French, Italian, German, Indonesian, Tagalog, Hindi in
+  Latin letters; less any word that is also common English) at least 2 times (once in a text of 3 words or fewer) and
+  more often than the text's English words. One-letter words count for nothing; names made of Spanish words (Sin Cara,
+  Del Rio, La Parka...) are taken out first.
+
+`launcher/report_english.h` (launcher, game, Mod Maker) and the app's `ReportEnglish.java` are written from it
+(`py report_english.py --write`); `test_reports.py` checks they match and has the test lists. Measured on 453 reports
+(23 Nov): 0 of 444 English ones refused, 8 of 8 Spanish ones. A text in English and another language passes.
+
 ## Who sent a report
 
 `reports.py list` and the dashboard's admin list give each row `who`: the online account, else the contact (with the
