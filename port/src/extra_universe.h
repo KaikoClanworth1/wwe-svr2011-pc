@@ -59,6 +59,9 @@ std::vector<ExtraShow> ExtraUniverseShows();
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
 std::string ExtraUniverseNewShow(uint8_t* base);
 const char* ExtraUniverseArenaName(int arena);
+// An arena mod's name for the screen (its manifest's name=, else its folder); "<folder> (NOT INSTALLED)" when
+// Mods\Arenas has no such mod.
+std::string ExtraUniverseArenaModName(const std::string& folder);
 
 // EDIT CHAMPIONSHIPS: the belts a brand's shows defend - RAW's four, then SmackDown's four (world, tag team,
 // mid-card, women's); a title's number (0-13), 255 none. A custom show defends its base show's belts.
@@ -68,6 +71,9 @@ std::array<int, 8> ExtraUniverseTitles();
 void ExtraUniverseSetTitles(const std::array<int, 8>& titles);
 const char* ExtraUniverseTitleName(int title);
 bool ExtraUniverseTitleFits(int title, int slot);
+// The title has a champion in the save now. A vacant title as a brand's belt never gets one: the game books only
+// "#1 contender's" matches for it, at the pay-per-view too [seen over a month] - so the page offers held titles only.
+bool ExtraUniverseTitleHeld(uint8_t* base, int title);
 
 // For title_new.cpp's hooks: the class (0-3) EDIT CHAMPIONSHIPS' table has the title in, 4 in no brand; -1 while the
 // belts are the game's own.

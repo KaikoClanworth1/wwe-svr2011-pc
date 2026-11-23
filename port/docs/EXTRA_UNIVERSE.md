@@ -444,11 +444,17 @@ titles 8 and 2 where the stock run books 5 and 12; no error through four shows.
 **No "none".** A slot without a title (255) crashed the booking job when its script asked for that class's title
 (RAW's tag team slot empty: guest read at lr `825CA568`, first hub entry). The page and the file take titles only.
 
-Not seen yet: a title match on a moved-in belt played or simulated to a new champion (the vacant Hardcore and WWE
-Tag titles kept no holder through three shows); the rankings page's pictures and the announcer's lines for a
-title from outside the stock seven; the pay-per-view with other belts; what the eight contender rows at
-`P + 20776` hold after a change in the middle of a month (they were filled for the old titles). The names on the
-page are fixed English words, not a title mod's name.
+**Only titles with a champion.** A month simulated with RAW = WWE, WWE Tag, Hardcore, Divas and SmackDown =
+World Heavyweight, Unified Tag, Intercontinental, Cruiserweight (Hardcore, WWE Tag and Cruiserweight vacant): no
+error; the weekly shows and the pay-per-view booked the moved-in belts (the pay-per-view's first card was title 8
+where the stock one is title 5). But a vacant belt never got a champion: every match for it, the pay-per-view's
+too, was a "#1 contender's" match (card flags 02), and the holder stayed empty. So LEFT / RIGHT passes over a
+title without a champion (`ExtraUniverseTitleHeld`, the holder table at save + `0x7CD70`), and the page says so.
+
+Not seen yet: a moved-in belt changing hands in a played match; the rankings page's pictures and the announcer's
+lines for a title from outside the stock seven; what the eight contender rows at `P + 20776` hold after a change
+in the middle of a month (they were filled for the old titles). The names on the page are fixed English words,
+not a title mod's name.
 
 ## 20. Design: a custom show with its own belts (not built)
 

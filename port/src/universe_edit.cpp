@@ -337,7 +337,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
         int at = std::clamp(g_belts[size_t(g_page_row)], 0, 13);
         for (int tries = 0; tries < 14; ++tries) {
           at = (at + step + 14) % 14;
-          bool ok = ExtraUniverseTitleFits(at, g_page_row);
+          bool ok = ExtraUniverseTitleFits(at, g_page_row) && ExtraUniverseTitleHeld(base, at);
           for (int k = 0; k < 8; ++k)
             if (k != g_page_row && g_belts[size_t(k)] == at && !(k % 4 == 1 && g_page_row % 4 == 1)) ok = false;
           if (ok) break;
@@ -446,6 +446,11 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
     for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
     return t;
   };
+  auto arena_mod_name = [](const std::string& folder) {  // (read once a folder: this runs every frame)
+    static std::string of, name;
+    if (of != folder) of = folder, name = ExtraUniverseArenaModName(folder);
+    return name;
+  };
   if (g_row == 0) {
     const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
     for (int d = 0; d < 7; ++d) rows.push_back({kDay[d], ExtraUniverseChoiceName(tokens[size_t(d)])});
@@ -453,8 +458,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
   } else if (g_row == 1 && g_page == 10) {
     rows.push_back({"SHOW", upper(g_show.name)});
     rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
-    rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(g_show.arena_mod)});
-    help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO AND BANNER: IN THE LAUNCHER."};
+    rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(arena_mod_name(g_show.arena_mod))});
+    help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."};
     bar_row = 1 + g_page_row;
   } else if (g_row == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
@@ -472,7 +477,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
     static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
     for (int i = 0; i < 8; ++i) rows.push_back({kSlot[i], ExtraUniverseTitleName(belts[size_t(i)])});
-    help = {"A CUSTOM SHOW DEFENDS ITS BASE SHOW'S TITLES."};
+    help = {"ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED.", "A CUSTOM SHOW DEFENDS ITS BASE SHOW'S TITLES."};
   } else if (g_row == 4) {
     rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
     if (g_page == 4) rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});

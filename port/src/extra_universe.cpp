@@ -567,6 +567,14 @@ const char* ExtraUniverseTitleName(int title) { return title >= 0 && title <= 13
 
 bool ExtraUniverseTitleFits(int title, int slot) { return BeltFits(title, slot); }
 
+bool ExtraUniverseTitleHeld(uint8_t* base, int title) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save || title < 0 || title > 13) return false;
+  const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;  // (14 titles x 2 u16 ids, 0x200 none)
+  const uint32_t id = uint32_t(h[0]) << 8 | h[1];
+  return id != 0x200;
+}
+
 void ExtraUniverseSetTitles(const std::array<int, 8>& titles) {
   std::lock_guard lock(g_mutex);
   if (!BeltsValid(titles)) return;
@@ -775,6 +783,22 @@ const char* ExtraUniverseArenaName(int arena) {
                                          "SURVIVOR SERIES", "TLC", "ROYAL RUMBLE", "ELIMINATION CHAMBER", "WRESTLEMANIA XXVI", "BACKLASH",
                                          "JUDGMENT DAY", "NIGHT OF CHAMPIONS", "THE BASH", "EXTREME RULES", "SUPERSTARS", "BRAGGING RIGHTS"};
   return arena >= 0 && arena < 19 ? kArena[arena] : "THE BASE SHOW'S";
+}
+
+std::string ExtraUniverseArenaModName(const std::string& folder) {
+  const fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Arenas" / folder;
+  std::error_code ec;
+  if (folder.empty() || folder.find_first_of("/\\") != std::string::npos || !fs::exists(dir / "manifest.txt", ec) ||
+      fs::exists(dir / "disabled", ec))
+    return folder + " (NOT INSTALLED)";
+  std::ifstream in(dir / "manifest.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) line.erase(0, 3);
+    line = Trim(line);
+    if (Lower(line.substr(0, 5)) == "name=" && !Trim(line.substr(5)).empty()) return Trim(line.substr(5)).substr(0, 40);
+  }
+  return folder;
 }
 
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
