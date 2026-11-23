@@ -3932,14 +3932,18 @@ void CaePopupSpriteDump(uint8_t* base) {
     if (!ok(p, 128)) return false;
     const uint32_t n = Rd32(base + p + 76), arr = Rd32(base + p + 112);
     if (n < 1 || n > 200 || !ok(arr, n * 256)) return false;
-    const std::string name = str(arr + 96, 16);
-    return name.size() >= 3;
+    for (uint32_t i = 0; i < n && i < 64; ++i) {
+      const uint32_t sp = arr + i * 256, t = Rd32(base + sp + 216);
+      if (str(sp + 96, 16).size() >= 2 || (t && ok(t, 4) && !str(t, 8).empty())) return true;
+    }
+    return false;
   };
+  std::set<uint32_t> printed;  // (a set once, however it is reached)
   std::string out = "popup screen " + std::to_string(screen) + "\n";
   std::set<uint32_t> seen{screen};
   std::vector<std::pair<uint32_t, std::string>> todo{{screen, "screen"}};
   size_t sets = 0;
-  for (size_t k = 0; k < todo.size() && k < 600; ++k) {
+  for (size_t k = 0; k < todo.size() && k < 4000; ++k) {
     const auto [obj, path] = todo[k];
     const int depth = int(std::count(path.begin(), path.end(), '>'));
     for (uint32_t off = 0; off < 0x800 && ok(obj + off, 4); off += 4) {
@@ -3952,12 +3956,19 @@ void CaePopupSpriteDump(uint8_t* base) {
       if (is_set(p)) {
         // (the set and, through each sprite's child set (+192), the whole tree under it)
         std::function<void(uint32_t, const std::string&, int)> dump = [&](uint32_t set, const std::string& at, int level) {
-          if (level > 10 || !is_set(set)) return;
+          if (level > 10 || !is_set(set) || !printed.insert(set).second) return;
           ++sets;
           const uint32_t n = Rd32(base + set + 76), arr = Rd32(base + set + 112);
           char line[200];
           std::snprintf(line, sizeof line, "\n%*sset %08X (%s) count %u array %08X\n", level * 2, "", set, at.c_str(), n, arr);
           out += line;
+          out += std::string(size_t(level) * 2 + 2, ' ') + "words:";
+          for (uint32_t w = 0; w < 0x90; w += 4) {
+            char word[16];
+            std::snprintf(word, sizeof word, " %X=%08X", w, Rd32(base + set + w));
+            out += word;
+          }
+          out += "\n";
           for (uint32_t i = 0; i < n; ++i) {
             const uint32_t sp = arr + i * 256, t = Rd32(base + sp + 216), child = Rd32(base + sp + 192);
             std::snprintf(line, sizeof line,
@@ -3974,7 +3985,7 @@ void CaePopupSpriteDump(uint8_t* base) {
         };
         dump(p, here, 0);
       }
-      if (depth < 3) todo.push_back({p, here});
+      if (depth < 4) todo.push_back({p, here});
     }
   }
   if (FILE* f = std::fopen(file, "wb")) {
