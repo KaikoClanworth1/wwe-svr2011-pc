@@ -708,6 +708,7 @@ public class LauncherActivity extends Activity {
             int index = 0;
             for (int i = 0; i < values.length; i++) if (values[i].equals(v)) index = i;
             sp.setSelection(index, false);
+            sp.requestLayout();  // (as pick: a longer label than the one measured was cut off)
         });
         row(card, label, hint, sp);
     }
@@ -747,7 +748,10 @@ public class LauncherActivity extends Activity {
             @Override
             public void onNothingSelected(AdapterView<?> parent) {}
         });
-        Refresh r = () -> sp.setSelection(Math.max(0, Math.min(labels.length - 1, index.now())), false);
+        Refresh r = () -> {
+            sp.setSelection(Math.max(0, Math.min(labels.length - 1, index.now())), false);
+            sp.requestLayout();  // (a longer label set by a preset was cut off: "Leger" - Fold, 23 Nov)
+        };
         refreshers_.add(r);
         derived_.add(r);
         row(card, label, hint, sp);
@@ -993,9 +997,11 @@ public class LauncherActivity extends Activity {
             new String[] {"Off", "2x", "3x", "4x"}, () -> aaLevel() - 1, i -> setAa(i + 1));
         // (the game's GRAPHICS -> UPSCALING: AMD FSR 1 - the scene rendered smaller than the screen, scaled up
         // edge-adaptively and sharpened, in place of the render resolution)
-        pick(quality, "Upscaling", "FSR 1: renders below the screen's resolution and sharpens - faster. Takes the "
-            + "place of the render resolution", new String[] {"Off", "FSR 1 Ultra quality (77%)", "FSR 1 Quality (67%)",
-            "FSR 1 Balanced (59%)", "FSR 1 Performance (50%)"}, this::upscaleLevel, this::setUpscale);
+        // (short labels: the row's text kept only a narrow column beside "FSR 1 Ultra quality (77%)" - Fold, 23 Nov)
+        pick(quality, "Upscaling (FSR 1)", "Renders below the screen's resolution and sharpens - faster. Takes the "
+            + "place of the render resolution. Ultra quality 77% of the screen ... Performance 50%",
+            new String[] {"Off", "Ultra quality", "Quality", "Balanced", "Performance"}, this::upscaleLevel,
+            this::setUpscale);
         choice(quality, "Textures", "Lower: big textures at half / a quarter size - less memory, faster loading",
             "native_texture_quality", new String[] {"High", "Medium", "Low"},
             new String[] {"high", "medium", "low"}, true, "high");
@@ -1097,6 +1103,8 @@ public class LauncherActivity extends Activity {
             settings_.setInt("user_language", 1);
             settings_.setInt("native_max_scale", 4);
             settings_.setInt("native_scene_height", 0);
+            settings_.setDouble("native_render_scale", 1.0);  // (360p / 480p - a preset's - stayed after the defaults)
+            settings_.setInt("frame_rate", 60);
             setAa(2);
             setUpscale(0);
             setShadows(3);
