@@ -42,6 +42,7 @@
 #include "universe_welcome.h"
 #include "move_packs.h"
 #include "startup_pump.h"
+#include "frame_rate.h"
 
 #include <algorithm>
 #include <atomic>
@@ -3528,8 +3529,12 @@ REX_HOOK_RAW(sub_8286E4C8) {
 // attire N = attire digit N - 1). Research: docs/ENTRANCE_ATTIRES.md.
 namespace {
 constexpr uint32_t kSlotTable = 0x82E3DDFC, kSlotsAt = 132, kSlotSize = 52, kSlotKey = 16;
+// The slots of entrance manager g_attire_player_mgr given a player's own entrance for their attire (AttireEntrances,
+// below): the player's choice wins over a manifest's attire<N>_entrance= - its number getters leave these alone.
+uint32_t g_attire_player_mgr = 0, g_attire_player_mask = 0;
 int EntranceForAttire(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t idx, bool part0) {
   if (idx >= 16) return -1;
+  if (mgr == g_attire_player_mgr && (g_attire_player_mask >> idx & 1)) return -1;
   const uint32_t table = Rd32(base + kSlotTable);
   if (!table) return -1;
   const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
@@ -3607,12 +3612,20 @@ REX_HOOK_RAW(sub_82753570) {
                 base[out + 195]);
 }
 
-// ---- Research aids for per-attire entrances (docs/ENTRANCE_ATTIRES.md), test aid SVR2011_TEST_ATTIRE_LOG:
-// sub_82755FB8(mgr) copies each match slot's 280-byte block (the character object +452) into mgr+36+idx*280 at a match
-// / CAE preview load - logged per slot with the slot's costume key (is the attire set by then?); sub_828714E8(cae,
-// out) builds CREATE AN ENTRANCE's edited block into out (its finish step, sub_828721A0) - logged with the character.
+// ---- A player's own entrance per attire (docs/ENTRANCE_ATTIRES.md, "per-attire entrances")
+//
+// sub_82755FB8(mgr) copies each match slot's 280-byte entrance block (the character object +452: music +12, movie +14,
+// entrance +16, champion +18, multi-title +20, the created entrance's 5 parts, its flag +195, the USER PLAYLIST name
+// +200) into S = mgr+36+idx*280 at a match / CREATE AN ENTRANCE preview load - 3 times a match load, the slots'
+// costume keys already set (step-1 runs, 23 Nov). Right after it, a slot whose superstar has the player's own block
+// for the attire it wears gets that whole block: its music, movie, entrance, title entrances and created entrance all
+// follow the attire. No block: as before (the profile's - attire 1's - entrance; a mod's attire<N>_entrance= through
+// the getters). The blocks: <saves>\.entrances\attires.bin, written by CREATE AN ENTRANCE for attires 2-4 (step 3);
+// the save itself is never changed. Mods are keyed by their folder (a mod's id moves), the rest by roster id.
+// Online (lockstep / the online menus) none apply: the other game has no copy of them.
+// The file: "SVRATTE1", then records {u8 who length, who ("id:297" / "mod:roman_reigns"), u8 attire 1-4, 280 bytes}.
 namespace {
-bool AttireLogOn() {
+bool AttireLogOn() {  // (test aid SVR2011_TEST_ATTIRE_LOG: every slot's block after the copy, CAE's built block)
   static const bool on = std::getenv("SVR2011_TEST_ATTIRE_LOG") != nullptr;
   return on;
 }
@@ -3621,17 +3634,131 @@ std::string BlockText(const uint8_t* b) {
          std::to_string(Rd16(b + 16)) + " champion " + std::to_string(Rd16(b + 18)) + " multi " +
          std::to_string(Rd16(b + 20)) + " created " + std::to_string(b[195]);
 }
+constexpr size_t kAttireBlock = 280;
+struct AttireBlocks {
+  fs::path file;                 // (the save's: reloaded when the save or the file changes)
+  fs::file_time_type when{};
+  std::map<std::pair<std::string, uint32_t>, std::vector<uint8_t>> blocks;  // (who, attire 1-4) -> block
+} g_attire_blocks;
+
+fs::path AttireBlocksFile() { return g_save_file.empty() ? fs::path() : g_save_file.parent_path() / ".entrances" / "attires.bin"; }
+
+std::string AttireWho(uint32_t id) {
+  if (const Mod* m = ModOf(id)) return "mod:" + m->folder;
+  return "id:" + std::to_string(id);
+}
+
+void LoadAttireBlocks() {
+  const fs::path f = AttireBlocksFile();
+  std::error_code ec;
+  const auto when = fs::last_write_time(f, ec);
+  if (f == g_attire_blocks.file && (ec ? fs::file_time_type{} : when) == g_attire_blocks.when) return;
+  g_attire_blocks = {f, ec ? fs::file_time_type{} : when, {}};
+  svrfmt::Bytes d;
+  if (ec || !svrfmt::ReadFile(f.string(), d) || d.size() < 8 || std::memcmp(d.data(), "SVRATTE1", 8)) return;
+  for (size_t at = 8; at < d.size();) {
+    const size_t n = d[at];
+    if (at + 1 + n + 1 + kAttireBlock > d.size()) break;
+    const std::string who(reinterpret_cast<const char*>(&d[at + 1]), n);
+    const uint32_t attire = d[at + 1 + n];
+    const uint8_t* b = &d[at + 2 + n];
+    if (attire >= 1 && attire <= 4) g_attire_blocks.blocks[{who, attire}].assign(b, b + kAttireBlock);
+    at += 2 + n + kAttireBlock;
+  }
+  REXLOG_INFO("[svr2011] attire entrances: {} block(s) from {}", g_attire_blocks.blocks.size(), f.string());
+}
+
+bool SaveAttireBlocks() {
+  const fs::path f = AttireBlocksFile();
+  if (f.empty()) return false;
+  svrfmt::Bytes d(8);
+  std::memcpy(d.data(), "SVRATTE1", 8);
+  for (const auto& [k, b] : g_attire_blocks.blocks) {
+    d.push_back(uint8_t(std::min<size_t>(k.first.size(), 255)));
+    d.insert(d.end(), k.first.begin(), k.first.begin() + std::min<size_t>(k.first.size(), 255));
+    d.push_back(uint8_t(k.second));
+    d.insert(d.end(), b.begin(), b.end());
+  }
+  std::error_code ec;
+  fs::create_directories(f.parent_path(), ec);
+  const fs::path tmp = f.string() + ".tmp";
+  if (!svrfmt::WriteFile(tmp.string(), d)) return false;
+  fs::rename(tmp, f, ec);
+  if (ec) return false;
+  g_attire_blocks.file = f;
+  g_attire_blocks.when = fs::last_write_time(f, ec);
+  return true;
+}
+
+// Test aid SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<attire>:<entrance>[:<music>[:<movie>]]: the slot holding superstar <id>
+// wears attire <attire> for the entrance (its costume key's attire digit) and a block for that attire is made from
+// his own with those numbers - kept in the file as the CREATE AN ENTRANCE save will, so the proof covers it all.
+void TestAttireEntrance(uint8_t* base, uint32_t mgr) {
+  static const char* spec = std::getenv("SVR2011_TEST_ATTIRE_ENTRANCE");
+  static bool done = false;
+  if (!spec || done) return;
+  unsigned id = 0, attire = 0, entrance = 0, music = 0, movie = 0;
+  if (std::sscanf(spec, "%u:%u:%u:%u:%u", &id, &attire, &entrance, &music, &movie) < 3 || attire < 1 || attire > 4) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t at = table + kSlotsAt + idx * kSlotSize + kSlotKey;
+    const uint32_t key = Rd32(base + at);
+    if (key / 100 != id || key % 10 != 2) continue;
+    Wr32(base + at, id * 100 + (attire - 1) * 10 + 2);
+    std::vector<uint8_t> b(base + mgr + 36 + idx * 280, base + mgr + 36 + idx * 280 + kAttireBlock);
+    auto put = [&](size_t o, unsigned v) { b[o] = uint8_t(v >> 8), b[o + 1] = uint8_t(v); };
+    for (size_t o : {16u, 18u, 20u}) put(o, entrance);  // (the entrance, with or without a title)
+    if (music) put(12, music);
+    if (movie) put(14, movie);
+    b[195] = 0;  // (not a created entrance: the number plays)
+    LoadAttireBlocks();
+    g_attire_blocks.blocks[{AttireWho(id), attire}] = std::move(b);
+    const bool kept = SaveAttireBlocks();
+    REXLOG_INFO("[svr2011] attire entrances: test - superstar {} slot {} wears attire {}, its block entrance {} music {} "
+                "movie {} ({})", id, idx, attire, entrance, music, movie, kept ? "kept in the file" : "NOT written");
+    done = true;
+    return;
+  }
+}
+
+// Each slot that wears an attire with a player's own block gets it (after the game's copy).
+void AttireEntrances(uint8_t* base, uint32_t mgr) {
+  g_attire_player_mgr = mgr;
+  g_attire_player_mask = 0;
+  if (svr2011::Lockstep() || svr2011::P2POnlineMode()) return;
+  TestAttireEntrance(base, mgr);
+  LoadAttireBlocks();
+  if (g_attire_blocks.blocks.empty()) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
+    if (key % 10 != 2) continue;  // (an empty slot: 51200, kind 0)
+    const Mod* m = ModOf(key / 100);
+    if (m && m->temp) continue;  // (a session's mod for this run)
+    const uint32_t attire = key / 10 % 10 + 1;
+    const auto it = g_attire_blocks.blocks.find({AttireWho(key / 100), attire});
+    if (it == g_attire_blocks.blocks.end()) continue;
+    std::memcpy(base + mgr + 36 + idx * 280, it->second.data(), kAttireBlock);
+    g_attire_player_mask |= 1u << idx;
+    static std::set<std::pair<uint32_t, uint32_t>> told;
+    if (told.insert({key / 100, attire}).second)
+      REXLOG_INFO("[svr2011] attire entrances: {} attire {}: its own entrance ({})", m ? m->name : std::to_string(key / 100),
+                  attire, BlockText(it->second.data()));
+  }
+}
 }  // namespace
 REX_EXTERN(__imp__sub_82755FB8);
 REX_HOOK_RAW(sub_82755FB8) {
   const uint32_t mgr = ctx.r3.u32;
   __imp__sub_82755FB8(ctx, base);
-  if (!AttireLogOn() || !mgr) return;
+  if (!mgr) return;
+  AttireEntrances(base, mgr);
+  if (!AttireLogOn()) return;
   const uint32_t table = Rd32(base + kSlotTable);
   for (uint32_t idx = 0; idx < 16; ++idx) {
     const uint32_t key = table ? Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey) : 0;
     const uint8_t* s = base + mgr + 36 + idx * 280;
-    if (key || Rd16(s + 16))
+    if (key % 10 == 2)
       REXLOG_INFO("[svr2011] attire entrances: slot {} key {} (id {} attire {} kind {}): {}", idx, key, key / 100,
                   key / 10 % 10 + 1, key % 10, BlockText(s));
   }
