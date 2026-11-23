@@ -1240,6 +1240,7 @@ void DiscRow() {
 }  // namespace
 
 void TestClear() { CacheJob(false, true); }
+void TestClearWork() { CacheJob(false, true, {}, true); }  // (--port-clear-work: "Remove the disc copies and work files only")
 void TestTrim() { CacheJob(true, false); }  // (--port-trim: the after-conversion trim, nothing kept)
 void TestFullPreview() { g_test_fp = true; }
 void TestAsAttire(const std::string& spec) { g_test_as_attire = spec; }
