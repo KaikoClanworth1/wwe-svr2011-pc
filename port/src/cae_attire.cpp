@@ -262,6 +262,9 @@ void CaeAttirePad(const uint8_t* state) {
   std::lock_guard<std::mutex> lock(g_mu);
   const uint16_t b = uint16_t(state[4] << 8 | state[5]);
   ShotStep();
+  static const bool log = std::getenv("SVR2011_TEST_ATTIRE_LOG") != nullptr;  // (the pad words the row sees)
+  if (log && g_open && b != g_prev)
+    REXLOG_INFO("[svr2011] cae attire: pad {:04X} (was {:04X}, waiting for a release {})", b, g_prev, g_wait_release);
   if (!g_open) {
     g_prev = b;
     g_was_open = false;
