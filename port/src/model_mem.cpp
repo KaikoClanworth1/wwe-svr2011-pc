@@ -597,6 +597,32 @@ void LogFallbackHolders(const uint8_t* base) {
     REXLOG_INFO("[svr2011] fallback at a match load: {:.1f} MB in use; {} block(s) of 1 MB or more ({} held by no "
                 "cache entry): {}", svr2011::FallbackBytesInUse() / 1048576.0, n, orphans, line);
 }
+
+// Research aid SVR2011_TEST_CACHE_TRACE=1 (report 74b75f, a Royal Rumble's MOT/RR00-02 read again for each wrestler):
+// at each file of 1 MB or more the loader asks a buffer for, before and after, every cache entry of 1 MB or more with
+// its state, buffer (F: a fallback block) and a hash of its bytes - who holds the banks, whether two copies of one
+// file are the same bytes, whether a copy changes after its read (the game patching it in place).
+bool CacheTraceOn() {
+  static const bool on = std::getenv("SVR2011_TEST_CACHE_TRACE") != nullptr;
+  return on;
+}
+void TraceCache(const uint8_t* base, const std::string& when, const std::string& name, uint32_t size) {
+  const uint32_t cache = Rd32(base, kLoaderCache);
+  if (!cache) return;
+  std::string line;
+  uint32_t shown = 0;
+  for (const CacheEntry& x : CacheEntries(base, cache)) {
+    const uint32_t bytes = Rd32(base, x.e + 44) << 8;
+    if (bytes < (1u << 20) || !x.buf) continue;
+    uint64_t h = 1469598103934665603ull;  // (FNV-1a 64 over the whole buffer)
+    for (uint32_t i = 0; i < bytes; ++i) h = (h ^ base[x.buf + i]) * 1099511628211ull;
+    if (shown++ < 32)
+      line += fmt::format("\n    '{}' {:.1f} MB state {} entry {:08X} buffer {:08X}{} hash {:016X}", GuestName(base, x.e + 50),
+                          bytes / 1048576.0, x.state, x.e, x.buf, svr2011::InFallbackBlock(x.buf) ? " F" : "", h);
+  }
+  REXLOG_INFO("[svr2011] file cache: test - {} {} {} bytes: fallback {:.1f} MB, {} big entries:{}", when, name, size,
+              svr2011::FallbackBytesInUse() / 1048576.0, shown, line);
+}
 }  // namespace
 
 REX_EXTERN(__imp__sub_826A1C70);
@@ -607,6 +633,7 @@ REX_HOOK_RAW(sub_826A1C70) {
     ReclaimIdleFallbackFiles(ctx, base, "a match loads");
   }
   if (loader) t_request = SVR_CALLER_NV(ctx, r31);
+  if (loader) svr2011::FallbackPrefill();  // (test aid: caw_limits.cpp)
   if (loader) {  // (CREATE A MOVE-SET's superstar preview: its model reads - thread_cpu.h's load watch)
     const std::string name = GuestName(base, t_request + 50);
     if (name.rfind("/EMD/", 0) == 0) svr2011::LoadWatchModelRead(name.c_str());
@@ -697,7 +724,10 @@ REX_HOOK_RAW(sub_826BA928) {
   if (loader) t_alloc = CacheAlloc{true, false, false, false, ctx.r4.u32, 0, std::chrono::steady_clock::now()};
   const uint32_t size = ctx.r4.u32;
   const std::string name = loader ? RequestName(base) : std::string();
+  const bool trace = loader && size >= (1u << 20) && CacheTraceOn();
+  if (trace) TraceCache(base, "before", name, size);
   __imp__sub_826BA928(ctx, base);
+  if (trace) TraceCache(base, fmt::format("after (-> {:08X})", ctx.r3.u32), name, size);
   if (!loader) return;
   static const bool log_all = std::getenv("SVR2011_TEST_CACHE_LOG") != nullptr;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_alloc.t0).count();
