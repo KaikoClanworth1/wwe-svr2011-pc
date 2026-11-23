@@ -85,6 +85,7 @@ static void setup_console_progress(int permille, const WCHAR *text);
 #include "roster_tab.h"
 #include "ui_theme.h"
 #include "week_tab.h"
+#include "settings_page.h"
 #include "report.h"
 #include "report_flow.h"
 #include "report_match.h"
@@ -136,7 +137,10 @@ static void setup_console_progress(int permille, const WCHAR *text);
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
-enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_WEEK, TAB_COUNT };
+enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_WEEK,
+       /* Settings' other pages (TAB_SETTINGS is Display; paint_set_tabs' bar) and the rows every one of them shows */
+       TAB_SET_GRAPHICS, TAB_SET_ADVANCED, TAB_SET_GAMEPLAY, TAB_SET_CPU, TAB_SET_CONTROLS, TAB_SET_SYSTEM,
+       TAB_SET_COMMON, TAB_COUNT };
 #define ID_MODS_BASE 900  /* the Mods tab's controls (mods_tab.c) */
 #define ID_MUSIC_BASE 950 /* the Music tab's (music_tab.c) */
 #define ID_ROSTER_BASE 1000 /* the Roster tab's (roster_tab.c) */
@@ -147,6 +151,7 @@ enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_
 #define ID_SUGGEST_BASE 1450 /* the Suggestions tab's (suggestions_tab.c) */
 #define ID_SUPPORTERS_BASE 1500 /* the Supporters tab's (supporters_tab.c) */
 #define ID_WEEK_BASE 1550 /* Settings -> Universe -> Edit week's page (week_tab.c) */
+#define ID_SET_BASE 1650 /* Settings' newer rows and the controls editor (settings_page.c) */
 
 enum {
     ID_TAB = 100,
@@ -157,6 +162,7 @@ enum {
     ID_WINDOWED, ID_FULLSCREEN, ID_RESOLUTION, ID_VSYNC, ID_INPUT, ID_AUDIO, ID_MUTE, ID_SHOWFPS, ID_MSAA, ID_RENDERER, ID_LANGUAGE, ID_FRAMERATE, ID_MUSIC_OPEN, ID_DEFAULTS, ID_SAVE,
     ID_SETTINGS_STATUS, ID_PREPARE, ID_PRIORITY, ID_UNLOCK_ALL, ID_TEXTURES, ID_ARENA_LIGHT, ID_UPSCALE, ID_MATCH_CAMERA, ID_VIBRATION,
     ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_EXTRA_UNIVERSE, ID_EDIT_WEEK, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
+    ID_GFX_PRESET, ID_FAST_START, ID_FAST_LOADS2, ID_CLOSE_ON_PLAY2, ID_PAGE_DEFAULTS, ID_SET_HELP,
     /* online */
     ID_ON_ENABLE, ID_ON_NAME, ID_ON_SERVER, ID_ON_SERVER_KIND, ID_ON_SAVE, ID_ON_STATUS,
     ID_ON_PASSWORD, ID_ON_SIGNIN, ID_ON_REGISTER, ID_ON_SIGNOUT, ID_ON_ACCOUNT, ID_ON_SERVER_LABEL, ID_ON_PEERS, ID_ON_ROUTE,
@@ -1014,6 +1020,9 @@ static DWORD WINAPI bundled_thread(LPVOID arg)
 
 static void refresh_play(void);
 static void show_tab(int t);
+static void settings_help_show(int page, int row);
+static void settings_mirrors(void);
+static void settings_page_defaults(int page);
 
 static void start_bundled(void)
 {
@@ -2465,7 +2474,7 @@ static int nvidia_adapter(void)
    nvngx_dlss.dll in the game folder and an NVIDIA GPU; `sel` chosen (one not offered: the same FSR 1 level). */
 static void upscale_fill(int sel)
 {
-    static const WCHAR *const names[] = { L"Upscaling: off", L"FSR 1 Ultra Quality", L"FSR 1 Quality", L"FSR 1 Balanced",
+    static const WCHAR *const names[] = { L"Off", L"FSR 1 Ultra Quality", L"FSR 1 Quality", L"FSR 1 Balanced",
                                           L"FSR 1 Performance", L"FSR 2 Ultra Quality (exp.)", L"FSR 2 Quality (exp.)",
                                           L"FSR 2 Balanced (exp.)", L"FSR 2 Performance (exp.)",
                                           L"DLSS Ultra Quality (exp.)", L"DLSS Quality (exp.)", L"DLSS Balanced (exp.)",
@@ -2518,7 +2527,7 @@ static void display_hint(void)
     dm.dmSize = sizeof dm;
     EnableWindow(ctl(ID_RESOLUTION), windowed);
     if (windowed)
-        wcscpy_s(t, 200, L"The window's size. Frame rate: at most; normal speed at either.");
+        wcscpy_s(t, 200, L"The size of the game's window.");
     else if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmPelsWidth)
         swprintf_s(t, 200, L"Full screen: your screen's own size (%lu \x00D7 %lu now), not the window size.",
                    dm.dmPelsWidth, dm.dmPelsHeight);
@@ -2548,6 +2557,7 @@ static void settings_load(void)
     char online_name[64] = "", online_server[128] = "", online_peers[256] = "";
     s_online_token[0] = s_online_xuid[0] = 0;
     settings_path(p);
+    sp_load_begin(s_game_dir);
     if (toml_read(p, &l)) {
         for (i = 0; i < l.n; i++) {
             char key[64], val[256];
@@ -2558,6 +2568,7 @@ static void settings_load(void)
                 in_section = 1;
             if (in_section || !toml_kv(l.v[i], key, sizeof key, val, sizeof val))
                 continue;
+            sp_load_kv(key, val);   /* (settings_page.c's rows) */
             if (!strcmp(key, "fullscreen")) fullscreen = !strcmp(val, "true");
             else if (!strcmp(key, "fullscreen_exclusive")) exclusive = !strcmp(val, "true");
             else if (!strcmp(key, "native_max_scale")) max_scale = atoi(val);
@@ -2668,6 +2679,8 @@ static void settings_load(void)
     SendMessageW(ctl(ID_MATCH_CAMERA), CB_SETCURSEL, (WPARAM)(match_camera >= 0 && match_camera <= 5 ? match_camera : 0), 0);
     SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, (WPARAM)frame_rate_index(frame_rate), 0);
     SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, (WPARAM)crowd, 0);
+    sp_load_end();
+    settings_mirrors();
     s_settings_dirty = 0;
     set_text(ID_SETTINGS_STATUS, L"");
     set_text(ID_ON_STATUS, L"");
@@ -2675,8 +2688,8 @@ static void settings_load(void)
 
 static int settings_save(void)
 {
-    enum { NK = 49 };
-    static const char *keys[NK] = { "gpu_plugin", "input_backend", "resolution", "resolution_scale", "window_width",
+    enum { NK0 = 49, NKMAX = NK0 + SP_MAX_PAIRS };
+    static const char *const keys0[NK0] = { "gpu_plugin", "input_backend", "resolution", "resolution_scale", "window_width",
                                     "window_height", "fullscreen", "vsync", "audio_mute", "audio_backend", "show_fps",
                                     "native_2x_msaa", "native_renderer", "gpu_backend", "user_language",
                                     "online_enabled", "online_name", "online_server", "native_prepare_pipelines",
@@ -2690,8 +2703,9 @@ static int settings_save(void)
                                     "native_light_beams", "infinite_finishers", "arena_crowd",
                                     "extra_universe" };
     const int renderer = (int)SendMessageW(ctl(ID_RENDERER), CB_GETCURSEL, 0, 0);
-    char vals[NK][160];
-    int done[NK] = { 0 };
+    static char vals[NKMAX][SP_VAL];
+    const char *keys[NKMAX];
+    int done[NKMAX] = { 0 }, NK = NK0;
     WCHAR p[MAX_PATH], tmp[MAX_PATH];
     Lines l;
     FILE *f;
@@ -2811,6 +2825,8 @@ static int settings_save(void)
         }
     }
 
+    memcpy((void *)keys, keys0, sizeof keys0);
+    NK += sp_save_pairs(keys + NK0, vals + NK0, SP_MAX_PAIRS);
     settings_path(p);
     if (!toml_read(p, &l))
         lines_insert(&l, 0, "# WWE SmackDown vs. Raw 2011 - settings (the launcher rewrites this file)");
@@ -2818,7 +2834,7 @@ static int settings_save(void)
      * the rest is kept. Missing keys go before the first [section]. */
     insert_at = -1;
     for (i = 0; i < l.n; i++) {
-        char key[64], val[256], line[256];
+        char key[64], val[256], line[SP_VAL + 80];
         const char *s = l.v[i];
         while (*s == ' ' || *s == '\t')
             s++;
@@ -2836,7 +2852,7 @@ static int settings_save(void)
         free(l.v[i]);
         l.v[i] = NULL;
         if (!done[k]) {
-            sprintf_s(line, 256, "%s = %s", keys[k], vals[k]);
+            sprintf_s(line, sizeof line, "%s = %s", keys[k], vals[k]);
             l.v[i] = _strdup(line);
             done[k] = 1;
         }
@@ -2846,10 +2862,10 @@ static int settings_save(void)
     while (insert_at > 0 && (!l.v[insert_at - 1] || !l.v[insert_at - 1][0]))
         insert_at--;                                 /* before the blank lines */
     for (k = 0; k < NK; k++) {
-        char line[256];
+        char line[SP_VAL + 80];
         if (done[k])
             continue;
-        sprintf_s(line, 256, "%s = %s", keys[k], vals[k]);
+        sprintf_s(line, sizeof line, "%s = %s", keys[k], vals[k]);
         lines_insert(&l, insert_at++, line);
     }
     if (in_section && insert_at < l.n && l.v[insert_at] && l.v[insert_at][0])
@@ -2880,26 +2896,9 @@ static int settings_save(void)
 
 static void settings_defaults(void)
 {
-    settings_show(0, 0, 1, 0, 0, 0, 1, 1, 0, 1);
-    SendMessageW(ctl(ID_RENDER_RES), CB_SETCURSEL, 0, 0);
-    display_hint();
-    CheckDlgButton(s_wnd, ID_PREPARE, BST_CHECKED);
-    CheckDlgButton(s_wnd, ID_LIGHT_BEAMS, BST_CHECKED);
-    CheckDlgButton(s_wnd, ID_INFINITE_FIN, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_EXTRA_UNIVERSE, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_PRIORITY, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_UNLOCK_ALL, BST_CHECKED);
-    CheckDlgButton(s_wnd, ID_SKIP_INTROS, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_SKIP_TRAINING, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_FAST_LOADS, BST_UNCHECKED);
-    CheckDlgButton(s_wnd, ID_VIBRATION, BST_CHECKED);
-    SendMessageW(ctl(ID_TEXTURES), CB_SETCURSEL, 0, 0);
-    SendMessageW(ctl(ID_UPSCALE), CB_SETCURSEL, 0, 0);
-    SendMessageW(ctl(ID_ARENA_LIGHT), CB_SETCURSEL, 5, 0);
-    SendMessageW(ctl(ID_MATCH_CAMERA), CB_SETCURSEL, 0, 0);
-    SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, 1, 0);
-    SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, 0, 0);
-    s_settings_dirty = 1;
+    int i;
+    for (i = 0; i < SP_PAGES; i++)
+        settings_page_defaults(i);
     set_text(ID_SETTINGS_STATUS, L"Defaults restored. Press Save or Play to keep them.");
 }
 
@@ -3297,10 +3296,23 @@ static int setup_step(int tab)
             return i;
     return -1;
 }
+/* Settings, in seven pages (settings_page.h SP_*): a tab bar on top of each (paint_set_tabs). The page of a tab,
+   or -1. */
+static const int k_set_tabs[SP_PAGES] = { TAB_SETTINGS, TAB_SET_GRAPHICS, TAB_SET_ADVANCED, TAB_SET_GAMEPLAY,
+                                          TAB_SET_CPU, TAB_SET_CONTROLS, TAB_SET_SYSTEM };
+static int settings_page_of(int tab)
+{
+    int i;
+    for (i = 0; i < SP_PAGES; i++)
+        if (k_set_tabs[i] == tab)
+            return i;
+    return -1;
+}
 /* The sidebar entry a page belongs to (Setup's steps: Setup). */
 static int nav_tab(int tab)
 {
-    return setup_step(tab) >= 0 ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS : tab == TAB_WEEK ? TAB_SETTINGS : tab;
+    return setup_step(tab) >= 0 ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS
+           : tab == TAB_WEEK || settings_page_of(tab) >= 0 ? TAB_SETTINGS : tab;
 }
 #define NAV_N    ((int)(sizeof k_nav / sizeof k_nav[0]))
 #define NAV_MAIN 6       /* the main pages (big rows), then the line, the others (small rows) */
@@ -3322,7 +3334,7 @@ static RECT nav_rect(int k)
 
 /* A group box: a card the window draws on the page. */
 typedef struct { int tab, x, y, w, h, id; WCHAR title[64]; } Card;
-static Card s_cards[96];
+static Card s_cards[128];
 static int  s_ncards;
 /* The Online tab's folds: their cards and rows in the Friends card's place while open (1 Mod sharing, 2 Connection). */
 static int s_mods_fold;
@@ -3625,7 +3637,7 @@ static void week_open(void)
     const int mods = s_game_dir[0] && join(shows, s_game_dir, L"Mods\\Shows");
     week_show(ok ? plan : NULL, mods ? shows : NULL, IsDlgButtonChecked(s_wnd, ID_EXTRA_UNIVERSE) == BST_CHECKED);
 }
-static void week_back(void) { show_tab(TAB_SETTINGS); }
+static void week_back(void) { show_tab(TAB_SET_GAMEPLAY); }
 
 static void show_tab(int t)
 {
@@ -3635,7 +3647,7 @@ static void show_tab(int t)
     s_cur_tab = t;
     for (k = 0; k < TAB_COUNT; k++)
         for (i = 0; i < s_nctl[k]; i++)
-            ShowWindow(s_ctl[k][i], k == t ? SW_SHOW : SW_HIDE);
+            ShowWindow(s_ctl[k][i], k == t || (k == TAB_SET_COMMON && settings_page_of(t) >= 0) ? SW_SHOW : SW_HIDE);
     s_tab_visible_online = t == TAB_ONLINE;
     if (t == TAB_ONLINE) {  /* (the controls the account/server state hides) */
         static int refreshed;
@@ -3653,8 +3665,14 @@ static void show_tab(int t)
     }
     if (t == TAB_PLAY)
         refresh_play();
-    if (t == TAB_SETTINGS && !s_settings_dirty)
-        settings_load();
+    if (settings_page_of(t) >= 0) {
+        if (!s_settings_dirty)
+            settings_load();
+        {   /* (tests: SVR2011_TEST_SETTINGS_HELP=<page>,<row> - that row's help in the card, as the mouse on it) */
+            const char *hv = getenv("SVR2011_TEST_SETTINGS_HELP"), *hc = hv ? strchr(hv, ',') : NULL;
+            settings_help_show(settings_page_of(t), hv && hc && atoi(hv) == settings_page_of(t) ? atoi(hc + 1) : -1);
+        }
+    }
     if (setup_step(t) >= 0)
         steps_refresh();
     if (t == TAB_INSTALL)
@@ -4579,13 +4597,312 @@ static int big_roster_confirm(const WCHAR *capture_file)
     return s_br_done == 1;
 }
 
+/* ── Settings' pages ───────────────────────────────────────────────────── */
+
+/* A row's label, a list or a tick box at its right (settings_page.h's row geometry). */
+static void srow(int page, int row, const WCHAR *label)
+{
+    add(k_set_tabs[page], L"Static", label, SS_LEFT, X0 + SP_LABEL_X, SP_ROW_Y(row) + 4, SP_LABEL_W, 20, 0);
+}
+static HWND scombo(int page, int row, int id)
+{
+    return add(k_set_tabs[page], L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + SP_CTL_X,
+               SP_ROW_Y(row), SP_CTL_W, 320, id);
+}
+static HWND scheck(int page, int row, const WCHAR *text, int id)
+{
+    return add(k_set_tabs[page], L"Button", text, BS_AUTOCHECKBOX | WS_TABSTOP, X0 + SP_CTL_X, SP_ROW_Y(row) + 1,
+               SP_CTL_W, 24, id);
+}
+
+/* The help of the launcher's own rows (the game's words: graphics_page.cpp help_for); settings_page.c has its
+   rows'. */
+typedef struct { int page, row; const WCHAR *label, *help; } SetHelp;
+static const SetHelp k_set_help[] = {
+    { SP_DISPLAY, 0, L"Display mode",
+      L"Windowed: play in a window. Full screen: a borderless window covering the screen. Exclusive: the game takes "
+      L"the display. F11 switches in the game." },
+    { SP_DISPLAY, 1, L"Window size", L"The window's size. The game renders at the scale that fills it." },
+    { SP_DISPLAY, 2, L"Window size", L"The window's size. The game renders at the scale that fills it." },
+    { SP_DISPLAY, 3, L"Frame rate",
+      L"Frames a second in matches, at most (menus: 60). The game always runs at its normal speed." },
+    { SP_DISPLAY, 5, L"VSync", L"Waits for the monitor's refresh: no tearing." },
+    { SP_DISPLAY, 6, L"Performance overlay",
+      L"FPS: the frame rate. Full: also the game's video memory (its textures and render targets). F2 switches it "
+      L"in the game." },
+    { SP_GRAPHICS, 0, L"Preset",
+      L"Sets render resolution, upscaling, anti-aliasing, textures, effect detail, crowd, shadows and frame rate "
+      L"together. Changing one of them afterwards shows Custom. A new crowd level applies at the next start." },
+    { SP_GRAPHICS, 1, L"Graphics API",
+      L"The graphics API the game draws with. Automatic: Direct3D 12, else Vulkan, else Direct3D 11 (older GPUs)." },
+    { SP_GRAPHICS, 2, L"Render resolution",
+      L"The game's picture size. Auto fills the screen; lower is faster (360p / 480p: softer, for weak PCs; 1080p: "
+      L"sharp on a 1080p screen, lighter than Auto's 1440p). Anti-aliasing draws it bigger." },
+    { SP_GRAPHICS, 3, L"Upscaling",
+      L"AMD FSR 1: the game drawn smaller (77%, 67%, 59% or 50% of the screen's height) and scaled up sharp - faster "
+      L"on weak PCs. FSR 2 and DLSS (experimental): rebuilt over several frames. Replaces the render resolution." },
+    { SP_GRAPHICS, 4, L"Anti-aliasing",
+      L"Smoother edges: the picture is drawn 2, 3 or 4 times as tall and wide as your screen and shrunk to it - "
+      L"slower. Off while Upscaling is on." },
+    { SP_GRAPHICS, 5, L"Textures",
+      L"Medium / Low: big textures at half / a quarter of their size - less memory, faster loading. Menus and text "
+      L"stay sharp." },
+    { SP_GRAPHICS, 6, L"Crowd density",
+      L"The people in the seats. Low: empty seats. Quarter: about a quarter. Medium: about half. High: everyone. "
+      L"Fewer people: faster on weak PCs. Applies at the next start." },
+    { SP_GRAPHICS, 7, L"Arena brightness",
+      L"The arena's lights - on the wrestlers, the ring and the hall. 100%: the game's own. From the next arena "
+      L"that loads." },
+    { SP_GRAPHICS, 8, L"Light beams",
+      L"The arena's spotlight beams, lamp flares, sign glow and camera flashes. Off: a quarter fewer draws in a "
+      L"match - faster, the arena looks flatter." },
+    { SP_GRAPHICS, 9, L"Prepare graphics",
+      L"Builds the graphics ahead in the menus, so matches don't stutter." },
+    { SP_GAMEPLAY, 0, L"Language", L"The game's menus and text (the commentary stays English). From the next start." },
+    { SP_GAMEPLAY, 1, L"Match camera",
+      L"The camera in ring matches: Normal, Far, Close, High, Low or Ramp (the Royal Rumble's view). In a match "
+      L"Back + R3 (F4) changes it." },
+    { SP_GAMEPLAY, 4, L"Everything unlocked",
+      L"Every superstar, arena, title and match type is unlocked from the start. DLC stays as it is." },
+    { SP_GAMEPLAY, 5, L"Fast start",
+      L"At launch: no logo movies (straight to the Start Screen) and / or no practice ring (straight to the main "
+      L"menu). The Play page's two boxes are the same settings." },
+    { SP_GAMEPLAY, 6, L"Faster loading screens",
+      L"The Start Screen's loading screens run faster (their animations speed up)." },
+    { SP_GAMEPLAY, 8, L"Extra Universe Mode",
+      L"Custom shows and your own weekly schedule in WWE Universe. Edit week: which show plays on each day. Off: "
+      L"the stock Universe." },
+    { SP_CPU, 6, L"Infinite finishers",
+      L"On: a finisher doesn't use the momentum meter up - with it full, keep doing finishers (players and CPUs). "
+      L"Offline matches only." },
+    { SP_CONTROLS, 0, L"Controller API",
+      L"XInput: Xbox controllers. SDL: other gamepads (PlayStation, Switch and more). From the next start." },
+    { SP_CONTROLS, 1, L"Controller vibration", L"Controller rumble on or off." },
+    { SP_SYSTEM, 0, L"Audio output", L"How the game plays its sound. XAudio2 is recommended; SDL if there is none." },
+    { SP_SYSTEM, 1, L"Mute", L"The game plays no sound at all." },
+    { SP_SYSTEM, 2, L"CPU priority", L"Helps on busy or weak PCs: the game gets the CPU before other programs." },
+    { SP_SYSTEM, 3, L"Check for updates", L"The launcher looks for a new version of the port each time it starts." },
+    { SP_SYSTEM, 4, L"Close on start", L"The launcher closes when the game starts (the Play page's box)." },
+};
+
+/* The help card: the row's name and what it does (row -1: how to use the page). */
+static void settings_help_show(int page, int row)
+{
+    static int shown_page = -2, shown_row = -2;
+    const WCHAR *label = NULL, *help;
+    WCHAR t[700];
+    size_t i;
+    if (page == shown_page && row == shown_row && !(page == SP_CONTROLS && row >= 5))
+        return;
+    shown_page = page, shown_row = row;
+    help = sp_help(page, row, &label);
+    for (i = 0; !help && i < sizeof k_set_help / sizeof k_set_help[0]; i++)
+        if (k_set_help[i].page == page && k_set_help[i].row == row)
+            label = k_set_help[i].label, help = k_set_help[i].help;
+    if (help)
+        swprintf_s(t, 700, L"%s\r\n%s", label, help);
+    else
+        wcscpy_s(t, 700, L"Point at a setting to see what it does.\r\nSave keeps the changes of every page; they "
+                         L"apply the next time the game starts.");
+    set_text(ID_SET_HELP, t);
+}
+
+/* The row of a page a point of the window is on (-1: none). */
+static int settings_row_at(POINT pt)
+{
+    int r;
+    if (pt.x < S(SB_W + PAD + X0) || pt.x >= S(SB_W + PAD + X0 + 560))
+        return -1;
+    for (r = 0; r < SP_ROWS; r++)
+        if (pt.y >= S(DY + SP_ROW_Y(r) - 2) && pt.y < S(DY + SP_ROW_Y(r + 1) - 2))
+            return r;
+    return -1;
+}
+
+static void settings_changed(void)
+{
+    s_settings_dirty = 1;
+    set_text(ID_SETTINGS_STATUS, L"");
+}
+static void settings_note(const WCHAR *text) { set_text(ID_SETTINGS_STATUS, text); }
+
+/* Graphics presets (the game's ADV. GRAPHICS -> PRESET, graphics_page.cpp kPresets - the PC's and the Deck's):
+   crowd 0 low .. 3 high, shadows 0 off .. 3 high, effects high, textures 0 high .. 2 low, the render resolution's
+   row (k_render), anti-aliasing 1 off - 4, the frame rate's row. Upscaling off. */
+static const struct { const WCHAR *name; int deck, crowd, shadows, effects, textures, scale, aa, frame_rate; } k_gfx_presets[] = {
+    { L"Steam Deck", 1, 3, 3, 0, 0, 3, 1, 1 },
+    { L"Low end PC", 0, 2, 3, 0, 1, 3, 1, 1 },
+    { L"Medium end PC", 0, 3, 3, 0, 0, 5, 1, 1 },
+    { L"High end PC", 0, 3, 3, 1, 0, 6, 2, 1 },
+};
+#define N_GFX_PRESETS ((int)(sizeof k_gfx_presets / sizeof k_gfx_presets[0]))
+
+static int sel_of(int id) { return (int)SendMessageW(ctl(id), CB_GETCURSEL, 0, 0); }
+
+/* The preset list's row for what the rows are now (0: Custom). */
+static void gfx_preset_show(void)
+{
+    int i, row = 0, at = 0;
+    /* (the crowd list: Automatic - everyone on a PC -, High, Medium, Quarter, Low) */
+    const int crowd = sel_of(ID_CROWD) <= 1 ? 3 : 4 - sel_of(ID_CROWD);
+    for (i = 0; i < N_GFX_PRESETS; i++) {
+        if (k_gfx_presets[i].deck && !on_steam_deck())
+            continue;
+        row++;
+        if (!at && crowd == k_gfx_presets[i].crowd && sp_get(SPV_SHADOWS) == k_gfx_presets[i].shadows &&
+            sp_get(SPV_EFFECTS) == k_gfx_presets[i].effects && sel_of(ID_TEXTURES) == k_gfx_presets[i].textures &&
+            sel_of(ID_RENDER_RES) == k_gfx_presets[i].scale && sel_of(ID_MSAA) == k_gfx_presets[i].aa - 1 &&
+            sel_of(ID_FRAMERATE) == k_gfx_presets[i].frame_rate && sel_of(ID_UPSCALE) == 0)
+            at = row;
+    }
+    SendMessageW(ctl(ID_GFX_PRESET), CB_SETCURSEL, (WPARAM)at, 0);
+}
+
+/* A preset picked (the list's row; 0 Custom: nothing): its rows set, on this page and the others. */
+static void gfx_preset_apply(int row)
+{
+    int i, k = 0;
+    for (i = 0; i < N_GFX_PRESETS; i++) {
+        if (k_gfx_presets[i].deck && !on_steam_deck())
+            continue;
+        if (++k != row)
+            continue;
+        SendMessageW(ctl(ID_UPSCALE), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_MSAA), CB_SETCURSEL, (WPARAM)(k_gfx_presets[i].aa - 1), 0);
+        SendMessageW(ctl(ID_RENDER_RES), CB_SETCURSEL, (WPARAM)k_gfx_presets[i].scale, 0);
+        SendMessageW(ctl(ID_TEXTURES), CB_SETCURSEL, (WPARAM)k_gfx_presets[i].textures, 0);
+        SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, (WPARAM)k_gfx_presets[i].frame_rate, 0);
+        SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, (WPARAM)(4 - k_gfx_presets[i].crowd), 0);
+        sp_set(SPV_SHADOWS, k_gfx_presets[i].shadows);
+        sp_set(SPV_EFFECTS, k_gfx_presets[i].effects);
+    }
+    gfx_preset_show();
+}
+
+/* The rows that show another control's setting: Fast start (the Play page's Skip intros / Skip practice ring),
+   Faster loading screens and Close on start (the Play page's boxes), the graphics preset. */
+static void settings_mirrors(void)
+{
+    SendMessageW(ctl(ID_FAST_START), CB_SETCURSEL,
+                 (WPARAM)((IsDlgButtonChecked(s_wnd, ID_SKIP_INTROS) == BST_CHECKED ? 1 : 0) |
+                          (IsDlgButtonChecked(s_wnd, ID_SKIP_TRAINING) == BST_CHECKED ? 2 : 0)), 0);
+    CheckDlgButton(s_wnd, ID_FAST_LOADS2, IsDlgButtonChecked(s_wnd, ID_FAST_LOADS));
+    CheckDlgButton(s_wnd, ID_CLOSE_ON_PLAY2, IsDlgButtonChecked(s_wnd, ID_CLOSE_ON_PLAY));
+    gfx_preset_show();
+}
+
+/* One page's rows back at their defaults (the launcher's own rows; sp_defaults: settings_page.c's). */
+static void settings_page_defaults(int page)
+{
+    switch (page) {
+    case SP_DISPLAY:
+        CheckDlgButton(s_wnd, ID_WINDOWED, BST_CHECKED);
+        CheckDlgButton(s_wnd, ID_FULLSCREEN, BST_UNCHECKED);
+        CheckDlgButton(s_wnd, ID_FULLSCREEN_EX, BST_UNCHECKED);
+        SendMessageW(ctl(ID_RESOLUTION), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_FRAMERATE), CB_SETCURSEL, 1, 0);
+        CheckDlgButton(s_wnd, ID_VSYNC, BST_CHECKED);
+        SendMessageW(ctl(ID_SHOWFPS), CB_SETCURSEL, 1, 0);
+        display_hint();
+        break;
+    case SP_GRAPHICS:
+        SendMessageW(ctl(ID_RENDERER), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_RENDER_RES), CB_SETCURSEL, 0, 0);
+        upscale_fill(0);
+        SendMessageW(ctl(ID_MSAA), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_TEXTURES), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_CROWD), CB_SETCURSEL, 0, 0);
+        SendMessageW(ctl(ID_ARENA_LIGHT), CB_SETCURSEL, 5, 0);
+        CheckDlgButton(s_wnd, ID_LIGHT_BEAMS, BST_CHECKED);
+        CheckDlgButton(s_wnd, ID_PREPARE, BST_CHECKED);
+        break;
+    case SP_GAMEPLAY:
+        SendMessageW(ctl(ID_LANGUAGE), CB_SETCURSEL, (WPARAM)language_index(1), 0);
+        SendMessageW(ctl(ID_MATCH_CAMERA), CB_SETCURSEL, 0, 0);
+        CheckDlgButton(s_wnd, ID_UNLOCK_ALL, BST_CHECKED);
+        CheckDlgButton(s_wnd, ID_SKIP_INTROS, BST_UNCHECKED);
+        CheckDlgButton(s_wnd, ID_SKIP_TRAINING, BST_UNCHECKED);
+        CheckDlgButton(s_wnd, ID_FAST_LOADS, BST_UNCHECKED);
+        CheckDlgButton(s_wnd, ID_EXTRA_UNIVERSE, BST_UNCHECKED);
+        break;
+    case SP_CPU:
+        CheckDlgButton(s_wnd, ID_INFINITE_FIN, BST_UNCHECKED);
+        break;
+    case SP_CONTROLS:
+        SendMessageW(ctl(ID_INPUT), CB_SETCURSEL, 0, 0);
+        CheckDlgButton(s_wnd, ID_VIBRATION, BST_CHECKED);
+        break;
+    case SP_SYSTEM:
+        SendMessageW(ctl(ID_AUDIO), CB_SETCURSEL, 0, 0);
+        CheckDlgButton(s_wnd, ID_MUTE, BST_UNCHECKED);
+        CheckDlgButton(s_wnd, ID_PRIORITY, BST_UNCHECKED);
+        break;
+    default:
+        break;
+    }
+    sp_defaults(page);
+    settings_mirrors();
+    s_settings_dirty = 1;
+}
+
+/* ── Settings' tab bar ─────────────────────────────────────────────────── */
+static RECT s_set_tab_rects[SP_PAGES];
+
+static int set_tab_at(POINT pt)
+{
+    int i;
+    if (settings_page_of(s_cur_tab) < 0)
+        return -1;
+    for (i = 0; i < SP_PAGES; i++)
+        if (PtInRect(&s_set_tab_rects[i], pt))
+            return i;
+    return -1;
+}
+
+/* On top of each Settings page: its seven tabs across the page's width, the page's own underlined in red. */
+static void paint_set_tabs(HDC dc)
+{
+    static const WCHAR *const names[SP_PAGES] = { L"Display", L"Graphics", L"Advanced", L"Gameplay", L"CPU",
+                                                  L"Controls", L"System" };
+    const int cur = settings_page_of(s_cur_tab), x0 = S(SB_W + PAD + X0), full = S(560);
+    int i, x = x0, total = 0, gap;
+    SIZE z[SP_PAGES];
+    RECT line = { x0, S(DY + 38), x0 + full, S(DY + 39) };
+    HBRUSH b = CreateSolidBrush(C_CARD_LINE);
+    FillRect(dc, &line, b);
+    DeleteObject(b);
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, s_nav);
+    for (i = 0; i < SP_PAGES; i++) {
+        GetTextExtentPoint32W(dc, names[i], (int)wcslen(names[i]), &z[i]);
+        total += z[i].cx;
+    }
+    gap = (full - total) / (SP_PAGES - 1);   /* (the names spread over the width, at any scale) */
+    if (gap < S(6))
+        gap = S(6);
+    for (i = 0; i < SP_PAGES; i++) {
+        const int here = i == cur;
+        RECT t = { x, S(DY + 4), x + z[i].cx, S(DY + 34) };
+        SetTextColor(dc, here ? RGB(255, 255, 255) : RGB(190, 192, 202));
+        DrawTextW(dc, names[i], -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (here) {
+            RECT u = { x, S(DY + 37), x + z[i].cx, S(DY + 40) };
+            b = CreateSolidBrush(C_ACCENT);
+            FillRect(dc, &u, b);
+            DeleteObject(b);
+        }
+        SetRect(&s_set_tab_rects[i], x - gap / 2, S(DY), x + z[i].cx + gap / 2, S(DY + 40));
+        x += z[i].cx + gap;
+    }
+}
+
 static void build_ui(void)
 {
     TCITEMW ti;
     HWND h;
     WCHAR v[64];
     int i;
-    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters", L"Week plan" };
+    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters", L"Week plan", L"Graphics", L"Advanced", L"Gameplay", L"CPU", L"Controls", L"System", L"Settings" };
 
     /* The tabs (never shown: the sidebar picks them; --capture and show_tab
        still use its selection). */
@@ -4622,135 +4939,162 @@ static void build_ui(void)
     add(TAB_PLAY, L"Button", L"Report a problem\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 554, 128, 28, ID_REPORT);
     up_setup();
 
-    /* Settings */
-    add(TAB_SETTINGS, L"Button", L"Display", BS_GROUPBOX, X0, 14, 560, 224, 0);
-    add(TAB_SETTINGS, L"Static", L"Mode", SS_LEFT, X0 + 16, 44, 120, 20, 0);
-    add(TAB_SETTINGS, L"Button", L"Windowed", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, X0 + 150, 42, 96, 22, ID_WINDOWED);
-    add(TAB_SETTINGS, L"Button", L"Full screen", BS_AUTORADIOBUTTON, X0 + 252, 42, 100, 22, ID_FULLSCREEN);
-    add(TAB_SETTINGS, L"Button", L"Full screen (exclusive)", BS_AUTORADIOBUTTON, X0 + 358, 42, 188, 22, ID_FULLSCREEN_EX);
-    add(TAB_SETTINGS, L"Static", L"Window size", SS_LEFT, X0 + 16, 76, 120, 20, 0);
+    /* Settings: seven pages (k_set_tabs, a tab bar on top - paint_set_tabs), each a card of rows - a label left,
+       its control right (settings_page.h SP_ROW_Y) - in the order of the game's OPTIONS pages; under it the help
+       of the row the mouse is on (settings_help_show) and, on every page, the defaults and Save. The rows the
+       launcher didn't have before 2.2.7 and the controls editor: settings_page.c. */
+    for (i = 0; i < SP_PAGES; i++)
+        add(k_set_tabs[i], L"Button", L"", BS_GROUPBOX, X0, 46, 560, 384, 0);
+    add(TAB_SET_COMMON, L"Button", L"", BS_GROUPBOX, X0, 436, 560, 84, 0);
+    add(TAB_SET_COMMON, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0 + 14, 443, 532, 72, ID_SET_HELP);
+    add(TAB_SET_COMMON, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 528, 130, 28, ID_DEFAULTS);
+    add(TAB_SET_COMMON, L"Button", L"This page's defaults", BS_PUSHBUTTON | WS_TABSTOP, X0 + 138, 528, 156, 28,
+        ID_PAGE_DEFAULTS);
+    add(TAB_SET_COMMON, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 528, 108, 28, ID_SAVE);
+    add(TAB_SET_COMMON, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0, 562, 560, 34, ID_SETTINGS_STATUS);
+
+    /* Display */
+    srow(SP_DISPLAY, 0, L"Display mode");
+    add(TAB_SETTINGS, L"Button", L"Windowed", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, X0 + SP_CTL_X, SP_ROW_Y(0) + 1, 96, 24, ID_WINDOWED);
+    add(TAB_SETTINGS, L"Button", L"Full screen", BS_AUTORADIOBUTTON, X0 + SP_CTL_X + 100, SP_ROW_Y(0) + 1, 104, 24, ID_FULLSCREEN);
+    add(TAB_SETTINGS, L"Button", L"Exclusive", BS_AUTORADIOBUTTON, X0 + SP_CTL_X + 208, SP_ROW_Y(0) + 1, 106, 24, ID_FULLSCREEN_EX);
+    srow(SP_DISPLAY, 1, L"Window size");
     h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP,
-            X0 + 150, 72, 240, 200, ID_RESOLUTION);
+            X0 + SP_CTL_X, SP_ROW_Y(1), SP_CTL_W, 320, ID_RESOLUTION);
     res_list_build(s_wnd);
     for (i = 0; i < N_RES; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_res[i].label);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 400, 72, 146, 200,
-            ID_FRAMERATE);
+    /* (which size counts: the window's, or the screen's in full screen - display_hint; two lines at any scale) */
+    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0 + SP_CTL_X, SP_ROW_Y(2) - 3, SP_CTL_W, 34, ID_RES_HINT);
+    srow(SP_DISPLAY, 3, L"Frame rate");
+    h = scombo(SP_DISPLAY, 3, ID_FRAMERATE);
     for (i = 0; i < N_FRAME_RATES; i++) {
         WCHAR t[32];
         swprintf_s(t, 32, L"%d FPS", k_frame_rates[i]);
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)t);
     }
-    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0 + 150, 98, 396, 18, ID_RES_HINT);
+    srow(SP_DISPLAY, 5, L"VSync");
+    scheck(SP_DISPLAY, 5, L"On (no tearing)", ID_VSYNC);
+    srow(SP_DISPLAY, 6, L"Performance overlay");
+    h = scombo(SP_DISPLAY, 6, ID_SHOWFPS);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Off");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"FPS (F2 switches it)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Full (F2 switches it)");
+
+    /* Graphics (the game's GRAPHICS and ADV. GRAPHICS rows the preset sets, then the arena's) */
+    srow(SP_GRAPHICS, 0, L"Preset");
+    h = scombo(SP_GRAPHICS, 0, ID_GFX_PRESET);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Custom");
+    for (i = 0; i < N_GFX_PRESETS; i++)
+        if (!k_gfx_presets[i].deck || on_steam_deck())
+            SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_gfx_presets[i].name);
+    srow(SP_GRAPHICS, 1, L"Graphics API");
+    h = scombo(SP_GRAPHICS, 1, ID_RENDERER);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic (Direct3D 12 recommended)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Vulkan");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Direct3D 11 (older GPUs)");
     /* (the game's GRAPHICS -> RENDER RESOLUTION: the same keys) */
-    add(TAB_SETTINGS, L"Static", L"Render resolution", SS_LEFT, X0 + 16, 126, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 122, 240, 240,
-            ID_RENDER_RES);
+    srow(SP_GRAPHICS, 2, L"Render resolution");
+    h = scombo(SP_GRAPHICS, 2, ID_RENDER_RES);
     for (i = 0; i < N_RENDER; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_render[i].label);
     /* native_upscale (the game's GRAPHICS -> UPSCALING): AMD FSR 1, in place of the render resolution */
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 400, 122, 146, 200,
-            ID_UPSCALE);
+    srow(SP_GRAPHICS, 3, L"Upscaling");
+    scombo(SP_GRAPHICS, 3, ID_UPSCALE);
     upscale_fill(0);  /* (filled again as the settings are read) */
-    add(TAB_SETTINGS, L"Button", L"VSync (no tearing)", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 154, 160, 24, ID_VSYNC);
-    /* arena_brightness (the game's GRAPHICS -> ARENA BRIGHTNESS): the arenas' lights, 50-200% */
-    add(TAB_SETTINGS, L"Static", L"Arena light", SS_LEFT, X0 + 190, 158, 76, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 270, 154, 90, 300,
-            ID_ARENA_LIGHT);
-    for (i = 50; i <= 200; i += 10) {
-        WCHAR t[16];
-        swprintf_s(t, 16, L"%d%%", i);  /* (100%: the game's own) */
-        SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)t);
-    }
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 400, 154, 150, 120, ID_SHOWFPS);
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Overlay: off");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Overlay: FPS (F2)");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Overlay: full (F2)");
-    add(TAB_SETTINGS, L"Static", L"Anti-aliasing", SS_LEFT, X0 + 16, 186, 100, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 116, 182, 140, 200, ID_MSAA);
+    srow(SP_GRAPHICS, 4, L"Anti-aliasing");
+    h = scombo(SP_GRAPHICS, 4, ID_MSAA);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Off");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"2x (4 samples)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"3x (9 samples)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"4x (16 samples)");
-    add(TAB_SETTINGS, L"Static", L"Graphics API", SS_LEFT, X0 + 270, 186, 80, 20, 0);
-    add(TAB_SETTINGS, L"Button", L"Prepare graphics (no stutter)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 210, 196, 24, ID_PREPARE);
-    /* native_light_beams (the game's ADV. GRAPHICS -> LIGHT BEAMS): the arena's beams, flares, camera flashes */
-    add(TAB_SETTINGS, L"Button", L"Light beams", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 222, 210, 120, 24, ID_LIGHT_BEAMS);
     /* native_texture_quality: big textures from the game's own smaller mipmaps */
-    add(TAB_SETTINGS, L"Static", L"Textures", SS_LEFT, X0 + 350, 214, 60, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 410, 210, 136, 200,
-            ID_TEXTURES);
+    srow(SP_GRAPHICS, 5, L"Textures");
+    h = scombo(SP_GRAPHICS, 5, ID_TEXTURES);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Medium (half size)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low (quarter size)");
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 350, 182, 196, 200,
-            ID_RENDERER);
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic (Direct3D 12 recommended)");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Vulkan");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Direct3D 11 (older GPUs)");
-    add(TAB_SETTINGS, L"Button", L"Input and audio", BS_GROUPBOX, X0, 248, 560, 110, 0);
-    add(TAB_SETTINGS, L"Static", L"Controller API", SS_LEFT, X0 + 16, 274, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 270, 300, 200, ID_INPUT);
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XInput (Xbox controllers)");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL (other gamepads)");
-    add(TAB_SETTINGS, L"Static", L"Audio output", SS_LEFT, X0 + 16, 304, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 300, 300, 200, ID_AUDIO);
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XAudio2 (recommended)");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL");
-    add(TAB_SETTINGS, L"Button", L"Mute", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 464, 302, 84, 24, ID_MUTE);
-    add(TAB_SETTINGS, L"Button", L"High CPU priority (helps on busy or weak PCs)", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 328, 340, 24, ID_PRIORITY);
-    /* (vibration: the game's OPTIONS -> CONTROLS -> VIBRATION - off, no controller rumbles) */
-    add(TAB_SETTINGS, L"Button", L"Controller vibration", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 380, 328, 168, 24,
-        ID_VIBRATION);
-    /* Launcher: its own settings (launcher.ini) - the update check (up_setup puts it here). Entrance music is on
-       the Music page. */
-    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 364, 260, 72, 0);
-    /* Universe: Extra Universe Mode (extra_universe, the game's src/extra_universe.cpp - off: the stock Universe) and
-       its week plan page (week_tab.c). */
-    add(TAB_SETTINGS, L"Button", L"Universe", BS_GROUPBOX, X0 + 268, 364, 292, 72, 0);
-    add(TAB_SETTINGS, L"Button", L"Extra Universe Mode", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 284, 388, 160, 24,
-        ID_EXTRA_UNIVERSE);
-    add(TAB_SETTINGS, L"Button", L"Edit week\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 448, 386, 96, 26, ID_EDIT_WEEK);
-    add(TAB_SETTINGS, L"Static", L"Custom shows and your own weekly schedule.", SS_LEFT, X0 + 284, 414, 262, 18, 0);
-    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 442, 560, 116, 0);
-    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 470, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 466, 200, 200,
-            ID_LANGUAGE);
-    for (i = 0; i < N_LANGUAGES; i++)
-        SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
-    /* (two lines at any scale: at 200% the longer text took three and its end hid under the camera list) */
-    add(TAB_SETTINGS, L"Static", L"Menus and text; commentary stays English.",
-        SS_LEFT, X0 + 362, 460, 186, 32, 0);
-    add(TAB_SETTINGS, L"Button", L"Everything unlocked (DLC stays)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 496, 226, 22, ID_UNLOCK_ALL);
-    /* infinite_finishers (the game's OPTIONS -> CPU -> INFINITE FINISHERS): a finisher doesn't use the meter up */
-    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 496, 128, 22,
-        ID_INFINITE_FIN);
-    /* match_camera (the game's GRAPHICS -> MATCH CAMERA; BACK + R3 / F4 in a match) */
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 494, 166, 200,
-            ID_MATCH_CAMERA);
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Normal");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Far");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Close");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: High");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Low");
-    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Ramp");
     /* arena_crowd (the game's ADV. GRAPHICS -> CROWD DENSITY): the people in the seats - k_crowds */
-    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 528, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 524, 200, 200,
-            ID_CROWD);
+    srow(SP_GRAPHICS, 6, L"Crowd density");
+    h = scombo(SP_GRAPHICS, 6, ID_CROWD);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High (everyone)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Medium (about half)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Quarter (about a quarter)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low (empty seats)");
-    add(TAB_SETTINGS, L"Static", L"Fewer people: faster on weak PCs. Applies at the next start.",
-        SS_LEFT, X0 + 362, 515, 186, 32, 0);
-    add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 564, 140, 28, ID_DEFAULTS);
-    add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 564, 108, 28, ID_SAVE);
-    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0 + 152, 560, 292, 36, ID_SETTINGS_STATUS);
+    /* arena_brightness (the game's GRAPHICS -> ARENA BRIGHTNESS): the arenas' lights, 50-200% */
+    srow(SP_GRAPHICS, 7, L"Arena brightness");
+    h = scombo(SP_GRAPHICS, 7, ID_ARENA_LIGHT);
+    for (i = 50; i <= 200; i += 10) {
+        WCHAR t[32];
+        swprintf_s(t, 32, i == 100 ? L"%d%% (the game's own)" : L"%d%%", i);
+        SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)t);
+    }
+    /* native_light_beams (the game's ADV. GRAPHICS -> LIGHT BEAMS): the arena's beams, flares, camera flashes */
+    srow(SP_GRAPHICS, 8, L"Light beams");
+    scheck(SP_GRAPHICS, 8, L"On", ID_LIGHT_BEAMS);
+    srow(SP_GRAPHICS, 9, L"Prepare graphics");
+    scheck(SP_GRAPHICS, 9, L"On (no stutter in matches)", ID_PREPARE);
+
+    /* Gameplay */
+    srow(SP_GAMEPLAY, 0, L"Language");
+    h = scombo(SP_GAMEPLAY, 0, ID_LANGUAGE);
+    for (i = 0; i < N_LANGUAGES; i++)
+        SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
+    /* match_camera (the game's DISPLAY -> MATCH CAMERA; BACK + R3 / F4 in a match) */
+    srow(SP_GAMEPLAY, 1, L"Match camera");
+    h = scombo(SP_GAMEPLAY, 1, ID_MATCH_CAMERA);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Normal");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Far");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Close");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Ramp");
+    srow(SP_GAMEPLAY, 4, L"Everything unlocked");
+    scheck(SP_GAMEPLAY, 4, L"On (DLC stays as it is)", ID_UNLOCK_ALL);
+    /* (the game's DISPLAY -> FAST START; the Play page's two boxes are the same settings - settings_mirrors) */
+    srow(SP_GAMEPLAY, 5, L"Fast start");
+    h = scombo(SP_GAMEPLAY, 5, ID_FAST_START);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Off");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Skip intros");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Skip practice ring");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Skip both");
+    srow(SP_GAMEPLAY, 6, L"Faster loading screens");
+    scheck(SP_GAMEPLAY, 6, L"On (animations speed up)", ID_FAST_LOADS2);
+    /* Universe: Extra Universe Mode (extra_universe, the game's src/extra_universe.cpp - off: the stock Universe) and
+       its week plan page (week_tab.c). */
+    srow(SP_GAMEPLAY, 8, L"Extra Universe Mode");
+    add(TAB_SET_GAMEPLAY, L"Button", L"On", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + SP_CTL_X, SP_ROW_Y(8) + 1, 150, 24,
+        ID_EXTRA_UNIVERSE);
+    add(TAB_SET_GAMEPLAY, L"Button", L"Edit week\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + SP_CTL_X + SP_CTL_W - 120,
+        SP_ROW_Y(8) - 1, 120, 28, ID_EDIT_WEEK);
+
+    /* CPU (the game's CPU page; rows 8-11 are kept for its SMART AI rows) */
+    srow(SP_CPU, 6, L"Infinite finishers");
+    scheck(SP_CPU, 6, L"On", ID_INFINITE_FIN);
+
+    /* Controls: the controller, then the keyboard, the mouse and each player's buttons (settings_page.c) */
+    srow(SP_CONTROLS, 0, L"Controller API");
+    h = scombo(SP_CONTROLS, 0, ID_INPUT);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XInput (Xbox controllers)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL (other gamepads)");
+    /* (vibration: the game's OPTIONS -> CONTROLS -> VIBRATION - off, no controller rumbles) */
+    srow(SP_CONTROLS, 1, L"Controller vibration");
+    scheck(SP_CONTROLS, 1, L"On", ID_VIBRATION);
+
+    /* System: the sound, the PC, the launcher's own settings (launcher.ini: up_setup puts the update check here) */
+    srow(SP_SYSTEM, 0, L"Audio output");
+    h = scombo(SP_SYSTEM, 0, ID_AUDIO);
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XAudio2 (recommended)");
+    SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL");
+    srow(SP_SYSTEM, 1, L"Mute");
+    scheck(SP_SYSTEM, 1, L"On (no sound)", ID_MUTE);
+    srow(SP_SYSTEM, 2, L"CPU priority");
+    scheck(SP_SYSTEM, 2, L"High (helps on busy or weak PCs)", ID_PRIORITY);
+    srow(SP_SYSTEM, 3, L"Check for updates");
+    srow(SP_SYSTEM, 4, L"Close on start");
+    scheck(SP_SYSTEM, 4, L"On (the launcher closes when the game starts)", ID_CLOSE_ON_PLAY2);
+    sp_build(s_wnd, add, k_set_tabs, ID_SET_BASE, X0, settings_changed, settings_note);
 
     /* Online */
     /* the last online match's connection (online_route_show: the game's log) */
@@ -8813,8 +9157,8 @@ static void up_setup(void)
     add(-1, L"Static", v, SS_LEFT, X0 + 16, 354, 150, 20, ID_VERSION);
     add(TAB_PLAY, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, X0 + 290, 550, 156, 36, ID_UP_STATUS);
     add(TAB_PLAY, L"Button", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, X0 + 724 - 16 - 160, 414, 160, 28, ID_UP_BUTTON);
-    add(TAB_SETTINGS, L"Button", L"Check for updates at start", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 388, 236, 24, ID_UP_AUTO);
+    add(TAB_SET_SYSTEM, L"Button", L"On (when the launcher starts)", BS_AUTOCHECKBOX | WS_TABSTOP,
+        X0 + SP_CTL_X, SP_ROW_Y(3) + 1, SP_CTL_W, 24, ID_UP_AUTO);
     add(TAB_PLAY, PROGRESS_CLASSW, L"", PBS_SMOOTH, X0 + 290, 584, 156, 4, ID_UP_PROGRESS);
     ShowWindow(ctl(ID_UP_PROGRESS), SW_HIDE);
     CheckDlgButton(s_wnd, ID_UP_AUTO,
@@ -8830,7 +9174,7 @@ static int card_at(HWND c)
     MapWindowPoints(NULL, s_wnd, (POINT *)&r, 2);
     for (i = 0; i < s_ncards; i++) {
         const Card *cd = &s_cards[i];
-        if (cd->tab != s_cur_tab || card_hidden(cd))
+        if ((cd->tab != s_cur_tab && !(cd->tab == TAB_SET_COMMON && settings_page_of(s_cur_tab) >= 0)) || card_hidden(cd))
             continue;
         if (r.left >= S(cd->x + SB_W) && r.top >= S(cd->y + DY) && r.right <= S(cd->x + cd->w + SB_W) + 1 &&
             r.bottom <= S(cd->y + cd->h + DY) + 1)
@@ -9353,7 +9697,8 @@ static void paint_window(HDC dc)
                                                     L"Saves", L"Paint Tool", L"Movies", L"Setup", L"Mods",
                                                     L"Music", L"Roster: sort categories", L"Mods",
                                                     L"Setup", L"Mods", L"Setup", L"Reports", L"Suggestions", L"Setup",
-                                                    L"Supporters", L"Universe week plan" };
+                                                    L"Supporters", L"Universe week plan", L"Settings", L"Settings", L"Settings",
+                                                    L"Settings", L"Settings", L"Settings", L"Settings" };
     RECT cl, r;
     HBRUSH sb = CreateSolidBrush(C_SIDEBAR);
     HGDIOBJ old;
@@ -9487,7 +9832,8 @@ static void paint_window(HDC dc)
         for (i = 0; i < s_ncards; i++) {
             const Card *cd = &s_cards[i];
             RECT c;
-            if (cd->tab != s_cur_tab || card_hidden(cd) || (cd->title[0] == 1 && !s_notice[0]))
+            if ((cd->tab != s_cur_tab && !(cd->tab == TAB_SET_COMMON && settings_page_of(s_cur_tab) >= 0)) ||
+                card_hidden(cd) || (cd->title[0] == 1 && !s_notice[0]))
                 continue;
             c.left = S(cd->x + SB_W); c.top = S(cd->y + DY); c.right = S(cd->x + cd->w + SB_W);
             c.bottom = S(cd->y + cd->h + DY);
@@ -9506,6 +9852,8 @@ static void paint_window(HDC dc)
             paint_steps(dc);
         if (mods_tab_of(s_cur_tab) >= 0)
             paint_mod_tabs(dc);
+        if (settings_page_of(s_cur_tab) >= 0)
+            paint_set_tabs(dc);
     }
     SelectObject(dc, old);
 }
@@ -9518,6 +9866,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         LRESULT cd;
         if (n->code == NM_CUSTOMDRAW && discover_custom_draw(n, &cd))   /* (Discovery's tiles) */
             return cd;
+        if (sp_notify(n))   /* (Settings -> Controls: its list) */
+            return 0;
         if (n->idFrom == ID_TAB && n->code == TCN_SELCHANGE)
             show_tab(TabCtrl_GetCurSel(s_tab));
         if (n->idFrom == ID_FR_LIST && n->code == LVN_ITEMCHANGED) {
@@ -9544,6 +9894,19 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             discover_command(LOWORD(wp), HIWORD(wp)) ||
             setup_command(LOWORD(wp), HIWORD(wp)))
             return 0;
+        if (settings_page_of(s_cur_tab) >= 0 && lp) {   /* (a row used: its help; keyboard users have no mouse on it) */
+            RECT cr;
+            POINT at;
+            GetWindowRect((HWND)lp, &cr);
+            at.x = cr.left + 2, at.y = (cr.top + cr.bottom) / 2;
+            ScreenToClient(w, &at);
+            if (settings_row_at(at) >= 0)
+                settings_help_show(settings_page_of(s_cur_tab), settings_row_at(at));
+        }
+        if (sp_command(LOWORD(wp), HIWORD(wp))) {
+            gfx_preset_show();   /* (SHADOW QUALITY, EFFECT DETAIL: the preset's rows) */
+            return 0;
+        }
         if (HIWORD(wp) == EN_CHANGE && (LOWORD(wp) == ID_ON_PASSWORD || LOWORD(wp) == ID_ON_NAME) &&
             (s_on_mode == ON_SIGNUP || s_on_mode == ON_FORGOT) && !s_online_token[0])
             online_password_hint();   /* (the password rule, as it's typed) */
@@ -9607,6 +9970,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 if (LOWORD(wp) == ID_RENDERER)  /* (FSR 2 offered or not) */
                     upscale_fill((int)SendMessageW(ctl(ID_UPSCALE), CB_GETCURSEL, 0, 0));
+                gfx_preset_show();
                 s_settings_dirty = 1;
                 set_text(ID_SETTINGS_STATUS, L"");
             }
@@ -9617,12 +9981,54 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (HIWORD(wp) == BN_CLICKED) {
                 if (LOWORD(wp) == ID_WINDOWED || LOWORD(wp) == ID_FULLSCREEN || LOWORD(wp) == ID_FULLSCREEN_EX)
                     display_hint();
+                settings_mirrors();   /* (Skip intros / practice ring: the Gameplay page's Fast start) */
                 s_settings_dirty = 1;
                 set_text(ID_SETTINGS_STATUS, L"");
             }
             break;
+        case ID_GFX_PRESET:
+            if (HIWORD(wp) == CBN_SELCHANGE) {
+                gfx_preset_apply((int)SendMessageW(ctl(ID_GFX_PRESET), CB_GETCURSEL, 0, 0));
+                s_settings_dirty = 1;
+                set_text(ID_SETTINGS_STATUS, L"");
+            }
+            break;
+        case ID_FAST_START:   /* (the Play page's two boxes are the settings) */
+            if (HIWORD(wp) == CBN_SELCHANGE) {
+                const int fs = (int)SendMessageW(ctl(ID_FAST_START), CB_GETCURSEL, 0, 0);
+                CheckDlgButton(s_wnd, ID_SKIP_INTROS, fs & 1 ? BST_CHECKED : BST_UNCHECKED);
+                CheckDlgButton(s_wnd, ID_SKIP_TRAINING, fs & 2 ? BST_CHECKED : BST_UNCHECKED);
+                s_settings_dirty = 1;
+                set_text(ID_SETTINGS_STATUS, L"");
+            }
+            break;
+        case ID_FAST_LOADS2:
+            if (HIWORD(wp) == BN_CLICKED) {
+                CheckDlgButton(s_wnd, ID_FAST_LOADS, IsDlgButtonChecked(s_wnd, ID_FAST_LOADS2));
+                s_settings_dirty = 1;
+                set_text(ID_SETTINGS_STATUS, L"");
+            }
+            break;
+        case ID_FAST_LOADS:
+            if (HIWORD(wp) == BN_CLICKED)
+                settings_mirrors();
+            break;
+        case ID_CLOSE_ON_PLAY2:   /* (launcher.ini, kept as the Play page's box is) */
+            if (HIWORD(wp) == BN_CLICKED)
+                CheckDlgButton(s_wnd, ID_CLOSE_ON_PLAY, IsDlgButtonChecked(s_wnd, ID_CLOSE_ON_PLAY2));
+            break;
+        case ID_CLOSE_ON_PLAY:
+            if (HIWORD(wp) == BN_CLICKED)
+                settings_mirrors();
+            break;
         case ID_DEFAULTS:
             settings_defaults();
+            break;
+        case ID_PAGE_DEFAULTS:
+            if (settings_page_of(s_cur_tab) >= 0) {
+                settings_page_defaults(settings_page_of(s_cur_tab));
+                set_text(ID_SETTINGS_STATUS, L"This page's defaults restored. Press Save or Play to keep them.");
+            }
             break;
         case ID_EDIT_WEEK:
             show_tab(TAB_WEEK);
@@ -10029,6 +10435,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             show_tab(k_steps[step_at(pt)]);
         else if (k < 0 && mod_tab_at(pt) >= 0)
             show_tab(k_mod_tabs[mod_tab_at(pt)]);
+        else if (k < 0 && set_tab_at(pt) >= 0)
+            show_tab(k_set_tabs[set_tab_at(pt)]);
         else if (k < 0 && play_link_at(pt) >= 0)
             show_tab(play_link_at(pt) == TAB_SETUP ? setup_first_step() : play_link_at(pt));
         return 0;
@@ -10052,12 +10460,19 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_SETCURSOR:
+        if (settings_page_of(s_cur_tab) >= 0) {   /* (Settings: the help of the row the mouse is on) */
+            POINT at;
+            GetCursorPos(&at);
+            ScreenToClient(w, &at);
+            if (settings_row_at(at) >= 0)
+                settings_help_show(settings_page_of(s_cur_tab), settings_row_at(at));
+        }
         if ((HWND)wp == w && LOWORD(lp) == HTCLIENT) {
             POINT pt;
             GetCursorPos(&pt);
             ScreenToClient(w, &pt);
             if (nav_at(pt.x, pt.y) >= 0 || PtInRect(&s_credit_link, pt) || PtInRect(&s_kofi_link, pt) || PtInRect(&s_paypal_link, pt) || PtInRect(&s_patreon_link, pt) || PtInRect(&s_discord_link, pt) ||
-                play_link_at(pt) >= 0 || step_at(pt) >= 0 || mod_tab_at(pt) >= 0) {
+                play_link_at(pt) >= 0 || step_at(pt) >= 0 || mod_tab_at(pt) >= 0 || set_tab_at(pt) >= 0) {
                 SetCursor(LoadCursor(NULL, IDC_HAND));
                 return TRUE;
             }
@@ -10778,7 +11193,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return 0;
     }
     if (argv && argc >= 4 && !wcscmp(argv[1], L"--capture")) {
-        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters", L"week" };
+        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters", L"week", L"settings-graphics", L"settings-advanced", L"settings-gameplay", L"settings-cpu", L"settings-controls", L"settings-system", L"settings-common" };
         int i;
         const WCHAR *p = argv[2];
         /* A comma list: each tab is shown in turn (after 300 ms), the last captured. */
@@ -10986,6 +11401,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                         DispatchMessageW(&pm);
                     }
         }
+        if (getenv("SVR2011_TEST_SETTINGS")) {
+            settings_load();
+            sp_test(getenv("SVR2011_TEST_SETTINGS"));
+            settings_mirrors();
+            if (getenv("SVR2011_TEST_SETTINGS_SAVE"))
+                settings_save();
+        }
+
         for (k = 0; k < (capture_seq_n ? capture_seq_n : 1); k++) {
             ULONGLONG t0 = GetTickCount64();
             {   /* SVR2011_CAPTURE_SIGNIN_AT=<k>|<name>|<password>: signed in as that account (name "-": signed out)
