@@ -260,6 +260,9 @@ void UniverseLogTick(uint8_t* base) {
     REXLOG_INFO("[svr2011] universe log: event {}: kind {} ids {} {} {} {} {} +11 {:02X}", i, e[10], Rd16(e), Rd16(e + 2), Rd16(e + 4),
                 Rd16(e + 6), Rd16(e + 8), e[11]);
   }
+  // (the 32 bytes before the event list: the "#1 contender" rows, 8 x u16 by brand and class, and what follows them)
+  if (std::memcmp(p + kEvents - 32, old + kEvents - 32, 32))
+    REXLOG_INFO("[svr2011] universe log: contender rows {} (were {})", Hex(p + kEvents - 32, 32), Hex(old + kEvents - 32, 32));
   if (!titles_same) {
     for (uint32_t i = 0; i < 14; ++i)
       if (std::memcmp(titles + i * 4, g_seen.titles.data() + i * 4, 4))
