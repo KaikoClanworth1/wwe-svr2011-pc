@@ -24,6 +24,7 @@
 // extra ones repeat the controller reading and leave the characters' job to
 // the frame's last update (below). Online lockstep: one update a frame.
 #include "frame_rate.h"
+#include "cae_attire.h"
 #include "cae_steps.h"
 #include "match_box.h"
 #include "match_record.h"
@@ -640,6 +641,7 @@ REX_HOOK_RAW(sub_8239A6B0) {
 REX_EXTERN(__imp__sub_8269D768);
 REX_HOOK_RAW(sub_8269D768) {
   svr2011::PerfHintThread();  // (android_perf.h: the world update's thread in the phone's hint session)
+  svr2011::CaeAttireFrame();   // (cae_attire.h: CREATE AN ENTRANCE's attire row - its input)
   if (!g_kernel) g_kernel = REX_KERNEL_STATE();  // (for the stuck-update thread dump)
   // Test aid: SVR2011_TEST_GUEST_FAULT=<seconds> - that long after the first world update, one write to guest
   // address 0 (unmapped: a fault no handler takes) - proves guest_faults.cpp: one log line with the place, then a

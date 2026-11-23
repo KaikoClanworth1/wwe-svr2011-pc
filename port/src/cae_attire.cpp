@@ -58,35 +58,7 @@ class Row final : public rex::ui::ImGuiDialog {
     uint32_t attire, mask;
     {
       std::lock_guard<std::mutex> lock(g_mu);
-      if (!g_open) {
-        prev_ = PadButtons();
-        was_open_ = false;
-        return;
-      }
-      if (!was_open_) wait_release_ = true, was_open_ = true;  // (just up: the A that opened it is still down)
-      if (std::chrono::steady_clock::now() - g_opened > std::chrono::minutes(5)) {  // (left some other way)
-        g_open = false;
-        return;
-      }
-      // Input: edges; the A that opened the popup is still down at first - wait for a release.
-      const uint16_t b = PadButtons();
-      if (wait_release_) {
-        if (!b) wait_release_ = false;
-        prev_ = b;
-      }
-      const uint16_t pressed = wait_release_ ? 0 : uint16_t(b & ~prev_);
-      prev_ = b;
-      if (pressed & rex::input::X_INPUT_GAMEPAD_DPAD_LEFT) g_attire = Step(g_attire, g_mask, -1);
-      if (pressed & rex::input::X_INPUT_GAMEPAD_DPAD_RIGHT) g_attire = Step(g_attire, g_mask, +1);
-      if (pressed & (rex::input::X_INPUT_GAMEPAD_A | rex::input::X_INPUT_GAMEPAD_B)) {
-        const bool take = pressed & rex::input::X_INPUT_GAMEPAD_A;
-        g_chosen_id = take ? g_id : 0;
-        g_chosen = take ? g_attire : 1;
-        g_open = false;
-        REXLOG_INFO("[svr2011] cae attire: {} - superstar {} attire {}", take ? "taken" : "popup closed (B)", g_id,
-                    g_attire);
-        return;
-      }
+      if (!g_open) return;
       attire = g_attire, mask = g_mask;
     }
     // The popup's box (1280 x 720 frame: x 548-958, y 303-403; its rows 573-933 x 318-348 / 360-390) one row taller:
@@ -118,15 +90,47 @@ class Row final : public rex::ui::ImGuiDialog {
       dl->AddTriangleFilled(ImVec2(bx + 6 * s, c.y), ImVec2(bx - 5 * s, c.y - 7 * s), ImVec2(bx - 5 * s, c.y + 7 * s), kArrow);
     }
   }
-
- private:
-  uint16_t prev_ = 0;
-  bool wait_release_ = true, was_open_ = false;
 };
 
 Row* g_row = nullptr;
+uint16_t g_prev = 0;
+bool g_wait_release = true, g_was_open = false;
 
 }  // namespace
+
+// Once a frame (the game loop's world update, frame_rate.cpp - the overlay's draw doesn't run for a hidden window):
+// the row's input while the popup is up.
+void CaeAttireFrame() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  const uint16_t b = PadButtons();
+  if (!g_open) {
+    g_prev = b;
+    g_was_open = false;
+    return;
+  }
+  if (!g_was_open) g_wait_release = true, g_was_open = true;  // (just up: the A that opened it is still down)
+  if (std::chrono::steady_clock::now() - g_opened > std::chrono::minutes(5)) {  // (left some other way)
+    g_open = false;
+    return;
+  }
+  if (g_wait_release) {
+    if (!b) g_wait_release = false;
+    g_prev = b;
+  }
+  const uint16_t pressed = g_wait_release ? 0 : uint16_t(b & ~g_prev);
+  g_prev = b;
+  const uint32_t before = g_attire;
+  if (pressed & rex::input::X_INPUT_GAMEPAD_DPAD_LEFT) g_attire = Step(g_attire, g_mask, -1);
+  if (pressed & rex::input::X_INPUT_GAMEPAD_DPAD_RIGHT) g_attire = Step(g_attire, g_mask, +1);
+  if (g_attire != before) REXLOG_INFO("[svr2011] cae attire: row shows attire {}", g_attire);
+  if (pressed & (rex::input::X_INPUT_GAMEPAD_A | rex::input::X_INPUT_GAMEPAD_B)) {
+    const bool take = pressed & rex::input::X_INPUT_GAMEPAD_A;
+    g_chosen_id = take ? g_id : 0;
+    g_chosen = take ? g_attire : 1;
+    g_open = false;
+    REXLOG_INFO("[svr2011] cae attire: {} - superstar {} attire {}", take ? "taken" : "popup closed (B)", g_id, g_attire);
+  }
+}
 
 void InstallCaeAttireOverlay(rex::ui::ImGuiDrawer* drawer, rex::input::InputSystem* input) {
   g_input = input;

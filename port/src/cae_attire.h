@@ -27,5 +27,7 @@ void CaeAttirePopup(uint32_t id, uint32_t attire_mask);
 // none (or another superstar). Ends with CaeAttireEnd (the editor left, a match).
 uint32_t CaeAttireChosen(uint32_t id);
 void CaeAttireEnd();
+// Once a frame, on the game's thread (frame_rate.cpp): the row's LEFT / RIGHT / A / B while the popup is up.
+void CaeAttireFrame();
 
 }  // namespace svr2011
