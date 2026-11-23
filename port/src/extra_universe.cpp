@@ -89,6 +89,9 @@ Stash g_stash;
 // A day the plan gives no show, while the save sits on it (the plan changed, or the option was just turned on):
 // it keeps the game's own show until the calendar leaves it.
 uint32_t g_hold_day = 0;
+// The Universe block as the game makes it at start, before any save loads (day 84): RESET UNIVERSE puts it back.
+std::vector<uint8_t> g_default_block;
+bool g_save_loaded = false;
 uint32_t g_last_day = 0;  // (the day last seen: a smaller one is a new Universe)
 // A custom show is booked from another script variant than its base show (the same variant gives nearly the base
 // show's card again): the base type's variant byte holds the custom show's for its day.
@@ -481,6 +484,7 @@ int ExtraUniverseShowType(uint32_t day, int stock) {
 }
 
 void ExtraUniverseLoaded(uint8_t* base) {
+  g_save_loaded = true;
   if (!On()) return;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
@@ -647,6 +651,23 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
   REXLOG_INFO("[svr2011] extra universe: the plan written by the editor ({})", g_plan_file.string());
 }
 
+bool ExtraUniverseReset(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p || g_default_block.size() != kBlockSize) return false;
+  const uint32_t was = Rd32(p + kDay);
+  std::memcpy(p, g_default_block.data(), kBlockSize);
+  for (Show& s : g_shows) s.has = {}, s.cards = {};
+  g_stash = {};
+  g_variant_on = false;
+  g_swapped = false;
+  g_last_day = 84;
+  g_plan_reload_at_advance = false;
+  g_hold_day = g_plan_ok && PlanType(84) == 0 ? 84 : 0;  // (the first Monday keeps its RAW when the plan has none there)
+  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the calendar, rankings, rivalries and cards as at the start (it was day {})", was);
+  return true;
+}
+
 uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
   if (!t_in_name || id < 27100 || id > 27102 || !On()) return 0;
   std::lock_guard lock(g_mutex);
@@ -659,6 +680,11 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
+  if (g_default_block.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
+    std::lock_guard lock(g_mutex);
+    const uint8_t* p = Block(base);
+    if (p && Rd32(p + kDay) == 84) g_default_block.assign(p, p + kBlockSize);
+  }
   // Test aid SVR2011_TEST_EXTRA_LAYOUT_DUMP=<folder>: every 4 s while the hub's layout is up, all its sprite groups
   // (layout_<n>.bin: per group u32 number, u32 count, then count x 256 bytes) - up to 16 files, to read its menus.
   if (static const char* ldir = std::getenv("SVR2011_TEST_EXTRA_LAYOUT_DUMP"); ldir) {

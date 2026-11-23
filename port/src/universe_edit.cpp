@@ -57,12 +57,13 @@ rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
 bool g_wait_release = false;
 int g_row = 0;
-// a page open (the cursor in the right panel): 0 EDIT SCHEDULE; -1 none
+// a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 4 RESET UNIVERSE (the question); -1 none
 int g_page = -1;
 int g_page_row = 0;
 std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
 std::vector<std::string> g_choices;
 bool g_page_changed = false;
+int g_leave_frames = 0;  // (after a reset: B for the game, so the hub is left - it books the first show when entered again)
 uint32_t g_layout = 0;
 uint16_t g_pad_was = 0;
 std::chrono::steady_clock::time_point g_repeat_at{}, g_step_at{};
@@ -223,6 +224,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
     g_pad_was = pad;
     if (g_wait_release && pad == 0) g_wait_release = false;
     if (take) std::memset(pad_state + 4, 0, 12);  // (the game sees an idle controller: buttons, triggers, sticks)
+    if (g_leave_frames > 0) {  // (B, pressed for a moment and let go: the hub goes back to the main menu)
+      std::memset(pad_state + 4, 0, 12);
+      if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
+    }
 
     if (!g_active) {
       if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
@@ -239,6 +244,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
       if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
         REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
+        if (g_row == 4) g_page = 4;  // RESET UNIVERSE: asks first
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
           g_page = 0, g_page_row = 0, g_page_changed = false;
           g_tokens = ExtraUniversePlanTokens();
@@ -246,6 +252,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
         }
       }
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else if (g_page == 4) {
+      // RESET UNIVERSE: A does it, B leaves it
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        const bool done = ExtraUniverseReset(base);
+        REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE {}", done ? "done - leaving the hub" : "not possible now");
+        g_page = -1;
+        if (done) g_active = false, g_leave_frames = 20;
+        g_wait_release = !done;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
     } else {
       // EDIT SCHEDULE: up / down a day, left / right its show, B or A back (the plan written when it changed)
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 6);
@@ -335,6 +353,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state) {
       const std::string name = ExtraUniverseChoiceName(tokens[size_t(d)]);
       rows.push_back(std::string(kDay[d]) + ":  " + (g_page == 0 && d == g_page_row ? "< " + name + " >" : name));
     }
+  } else if (g_row == 4) {
+    heading = g_page == 4 ? "ARE YOU SURE?" : "";
+    rows = {"THE CALENDAR GOES BACK TO THE FIRST WEEK.", "RANKINGS, ALLIES, ENEMIES AND MATCH CARDS START AGAIN.", "THE CHAMPIONS AND YOUR WEEK PLAN STAY.", "YOU GO BACK TO THE MAIN MENU.", ""};
+    rows.push_back(g_page == 4 ? "A: RESET UNIVERSE        B: CANCEL" : "PRESS A TO RESET");
   } else {
     rows.push_back("NOT AVAILABLE YET");
   }

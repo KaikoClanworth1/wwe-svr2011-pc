@@ -42,6 +42,10 @@ std::array<std::string, 7> ExtraUniversePlanTokens();
 std::vector<std::string> ExtraUniverseChoices();
 std::string ExtraUniverseChoiceName(const std::string& token);
 void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens);
+// RESET UNIVERSE: the Universe block as the game makes it at start (day 84) - the calendar, the superstars' points,
+// the allies and enemies, the cards, the news; the custom shows' cards cleared. The champions and the week plan
+// stay. False: not possible now. The hub must be left and entered again after it (it books the first show then).
+bool ExtraUniverseReset(uint8_t* base);
 
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);
