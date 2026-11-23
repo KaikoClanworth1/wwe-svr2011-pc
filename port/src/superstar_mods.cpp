@@ -43,6 +43,7 @@
 #include "move_packs.h"
 #include "startup_pump.h"
 #include "frame_rate.h"
+#include "cae_attire.h"
 
 #include <algorithm>
 #include <atomic>
@@ -3763,6 +3764,20 @@ REX_HOOK_RAW(sub_82755FB8) {
   const uint32_t mgr = ctx.r3.u32;
   __imp__sub_82755FB8(ctx, base);
   if (!mgr) return;
+  // (CREATE AN ENTRANCE - its slot 0 the only superstar - makes the attire its popup's row took: the slot wears it,
+  // so the layer below gives it that attire's own block and SAVE keeps the edit for it; a match ends the choice)
+  if (const uint32_t table = Rd32(base + kSlotTable)) {
+    const uint32_t at0 = table + kSlotsAt + kSlotKey, key0 = Rd32(base + at0);
+    const bool alone = Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey) % 10 != 2;
+    if (key0 % 10 == 2 && alone) {
+      if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1 && key0 / 10 % 10 != a - 1) {
+        Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
+        REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
+      }
+    } else if (!alone) {
+      svr2011::CaeAttireEnd();
+    }
+  }
   AttireEntrances(base, mgr);
   if (!AttireLogOn()) return;
   const uint32_t table = Rd32(base + kSlotTable);
@@ -3801,6 +3816,14 @@ REX_HOOK_RAW(sub_8245E6B8) {
   if (!screen) return;
   g_cae_popup_screen = screen;
   g_cae_popup_at = std::chrono::steady_clock::now().time_since_epoch().count();
+  // (the attire row under it: the superstar's own attires - a mod's, else the game's and DLC pacs', plus attire mods')
+  if (const uint32_t id = g_cae_picked.load(); id && !svr2011::P2POnlineMode()) {
+    const Mod* m = ModOf(id);
+    uint32_t mask = m ? (1u << std::clamp<uint32_t>(m->attires, 1, 4)) - 1 : OwnAttires(id);
+    for (uint32_t a = 0; a < 4; ++a)
+      if (AttireModOf(id, a)) mask |= 1u << a;
+    svr2011::CaeAttirePopup(id, mask | 1);
+  }
   if (AttireLogOn())
     REXLOG_INFO("[svr2011] attire entrances: cae popup on screen {:08X} - +72 {} +76 {} +80 {} +84 {} +100 {}", screen,
                 Rd32(base + screen + 72), Rd32(base + screen + 76), Rd32(base + screen + 80), Rd32(base + screen + 84),

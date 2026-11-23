@@ -79,6 +79,7 @@ set(SVR2011_SOURCES
     src/online_rules.cpp
     src/three_stages.cpp
     src/mystery_opponent.cpp
+    src/cae_attire.cpp
     src/backgrounds_page.cpp
     src/weapons_page.cpp
     src/report_page.cpp

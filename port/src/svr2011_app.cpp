@@ -51,6 +51,7 @@
 #include "online_rules.h"
 #include "port_map.h"
 #include "mystery_opponent.h"
+#include "cae_attire.h"
 #include "arena_mods.h"
 #include "story_designer.h"
 #include "move_packs.h"
@@ -868,6 +869,7 @@ void Svr2011App::OnConfigureFonts(ImFontAtlas* atlas) {
   svr2011::SetWeaponsPageFonts(menu, title ? title : menu);
   svr2011::SetReportPageFonts(menu, title ? title : menu);
   svr2011::SetMatchHudFonts(menu, title ? title : menu);
+  svr2011::SetCaeAttireFont(menu);  // (cae_attire.h: the popup's attire row)
 }
 
 void Svr2011App::OnPostLoadXexImage() {
@@ -1164,6 +1166,7 @@ void Svr2011App::OnPostLoadXexImage() {
     svr2011::InstallOnlineRulesOverlay(imgui_drawer());  // (online_rules.h)
     svr2011::InstallThreeStagesOverlay(imgui_drawer());
     svr2011::InstallMysteryOpponentOverlay(imgui_drawer());  // (the hidden opponent's "?")
+    svr2011::InstallCaeAttireOverlay(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     // The ONLINE overlay: friends, invites (online_overlay.h).
     svr2011::InstallOnlineOverlay(imgui_drawer(), window(),
                                   static_cast<rex::input::InputSystem*>(runtime()->input_system()),
