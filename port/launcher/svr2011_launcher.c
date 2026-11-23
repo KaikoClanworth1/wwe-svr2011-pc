@@ -3318,7 +3318,7 @@ static int nav_tab(int tab)
 #define NAV_MAIN 6       /* the main pages (big rows), then the line, the others (small rows) */
 #define NAV_TOP  86
 #define NAV_H    42
-#define NAV_H2   31
+#define NAV_H2   29      /* (7 of them end at 556: 16 clear of the Join us / Support me lines, 572 on) */
 #define NAV_LINE 15
 
 /* A sidebar row's place. */
@@ -3670,7 +3670,8 @@ static void show_tab(int t)
             settings_load();
         {   /* (tests: SVR2011_TEST_SETTINGS_HELP=<page>,<row> - that row's help in the card, as the mouse on it) */
             const char *hv = getenv("SVR2011_TEST_SETTINGS_HELP"), *hc = hv ? strchr(hv, ',') : NULL;
-            settings_help_show(settings_page_of(t), hv && hc && atoi(hv) == settings_page_of(t) ? atoi(hc + 1) : -1);
+            settings_help_show(settings_page_of(t), hv && hc && atoi(hv) == settings_page_of(t) ? atoi(hc + 1)
+                                                    : t == TAB_SET_CONTROLS ? 5 : -1);   /* (Controls: its list's help) */
         }
     }
     if (setup_step(t) >= 0)
@@ -9905,6 +9906,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         if (sp_command(LOWORD(wp), HIWORD(wp))) {
             gfx_preset_show();   /* (SHADOW QUALITY, EFFECT DETAIL: the preset's rows) */
+            if (s_cur_tab == TAB_SET_CONTROLS)   /* (the list picked: its own help) */
+                settings_help_show(SP_CONTROLS, 5);
             return 0;
         }
         if (HIWORD(wp) == EN_CHANGE && (LOWORD(wp) == ID_ON_PASSWORD || LOWORD(wp) == ID_ON_NAME) &&
@@ -11288,6 +11291,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                             CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
     if (!s_wnd)
         return 1;
+    {   /* The client area exactly the layout's: AdjustWindowRectExForDpi sizes the caption for s_dpi, Windows draws
+           it for the screen's own (a test scale, a per-monitor change) - a taller caption took the page's last
+           lines (the sidebar's Join us line landed on Supporters). */
+        RECT wr, cr;
+        if (GetWindowRect(s_wnd, &wr) && GetClientRect(s_wnd, &cr) &&
+            (cr.right != S(SB_W + CLIENT_W) || cr.bottom != S(CLIENT_H + DY)))
+            SetWindowPos(s_wnd, NULL, 0, 0, wr.right - wr.left + S(SB_W + CLIENT_W) - cr.right,
+                         wr.bottom - wr.top + S(CLIENT_H + DY) - cr.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     {   /* the dark title bar (Windows 10 2004+ / 11; older ones ignore it) - imported normally, not looked up
            (GetProcAddress lookups are one more thing antivirus heuristics weigh) */
         BOOL on = TRUE;

@@ -1082,6 +1082,8 @@ void sp_test(const char *script)
                 sp_defaults(!strcmp(arg, "all") ? -1 : atoi(arg));
             } else if (!strcmp(t, "device")) {
                 SendMessageW(s_device, CB_SETCURSEL, (WPARAM)atoi(arg), 0);
+                /* (as picked by hand: the window's own handling - the list, its help) */
+                SendMessageW(s_wnd, WM_COMMAND, MAKEWPARAM(s_base + C_DEVICE, CBN_SELCHANGE), (LPARAM)s_device);
             } else if ((!strcmp(t, "capture") || !strcmp(t, "capture+")) && b >= 0) {   /* (Change / Add pressed) */
                 s_capture = b, s_capture_add = t[7] == '+', s_capture_mod = 0;
             } else if (!strcmp(t, "vk") || !strcmp(t, "vkup")) {   /* (a key down / up: vk:<code>[,<held>]) */
