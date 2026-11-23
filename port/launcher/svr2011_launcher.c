@@ -84,6 +84,7 @@ static void setup_go_install(void);
 static void setup_console_progress(int permille, const WCHAR *text);
 #include "roster_tab.h"
 #include "ui_theme.h"
+#include "week_tab.h"
 #include "report.h"
 #include "report_flow.h"
 #include "report_match.h"
@@ -135,7 +136,7 @@ static void setup_console_progress(int permille, const WCHAR *text);
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
-enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_COUNT };
+enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_WEEK, TAB_COUNT };
 #define ID_MODS_BASE 900  /* the Mods tab's controls (mods_tab.c) */
 #define ID_MUSIC_BASE 950 /* the Music tab's (music_tab.c) */
 #define ID_ROSTER_BASE 1000 /* the Roster tab's (roster_tab.c) */
@@ -145,6 +146,7 @@ enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_
 #define ID_REPORTS_BASE 1400 /* the Reports tab's (reports_tab.c) */
 #define ID_SUGGEST_BASE 1450 /* the Suggestions tab's (suggestions_tab.c) */
 #define ID_SUPPORTERS_BASE 1500 /* the Supporters tab's (supporters_tab.c) */
+#define ID_WEEK_BASE 1550 /* Settings -> Universe -> Edit week's page (week_tab.c) */
 
 enum {
     ID_TAB = 100,
@@ -154,7 +156,7 @@ enum {
     /* settings */
     ID_WINDOWED, ID_FULLSCREEN, ID_RESOLUTION, ID_VSYNC, ID_INPUT, ID_AUDIO, ID_MUTE, ID_SHOWFPS, ID_MSAA, ID_RENDERER, ID_LANGUAGE, ID_FRAMERATE, ID_MUSIC_OPEN, ID_DEFAULTS, ID_SAVE,
     ID_SETTINGS_STATUS, ID_PREPARE, ID_PRIORITY, ID_UNLOCK_ALL, ID_TEXTURES, ID_ARENA_LIGHT, ID_UPSCALE, ID_MATCH_CAMERA, ID_VIBRATION,
-    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
+    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_EXTRA_UNIVERSE, ID_EDIT_WEEK, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
     /* online */
     ID_ON_ENABLE, ID_ON_NAME, ID_ON_SERVER, ID_ON_SERVER_KIND, ID_ON_SAVE, ID_ON_STATUS,
     ID_ON_PASSWORD, ID_ON_SIGNIN, ID_ON_REGISTER, ID_ON_SIGNOUT, ID_ON_ACCOUNT, ID_ON_SERVER_LABEL, ID_ON_PEERS, ID_ON_ROUTE,
@@ -2539,7 +2541,7 @@ static void settings_load(void)
     int i, fullscreen = 0, vsync = 1, sdl = 0, sdl_audio = 0, mute = 0, fps = 1, perf = -1, w = 1280, h = 720, res = 0, in_section = 0;
     int msaa = 0, aa = 0, emulated = 0, api = 0, language = 1, online = 0, prepare = 1, frame_rate = 60, light_beams = 1, infinite_fin = 0;
     int priority = 0, unlock_all = 1, textures = 0, skip_intros = 0, skip_training = 0, fast_loads = 0, arena_light = 100, vibration = 1;
-    int match_camera = 0, crowd = 0;
+    int match_camera = 0, crowd = 0, extra_universe = 0;
     int share = 1, up_kbs = 0, up_peers = 0, mod_mb = 0, mods_mb = 0;  /* (the game's online mod settings) */
     int exclusive = 0, max_scale = 4, scene_height = 0, upscale = 0, upscale_quality = 1;
     double render_scale = 1.0;
@@ -2575,6 +2577,7 @@ static void settings_load(void)
             else if (!strcmp(key, "native_prepare_pipelines")) prepare = !strcmp(val, "true");
             else if (!strcmp(key, "native_light_beams")) light_beams = strcmp(val, "false") != 0;
             else if (!strcmp(key, "infinite_finishers")) infinite_fin = !strcmp(val, "true");
+            else if (!strcmp(key, "extra_universe")) extra_universe = !strcmp(val, "true");
             else if (!strcmp(key, "process_priority")) priority = atoi(val) >= 1;
             else if (!strcmp(key, "unlock_everything")) unlock_all = strcmp(val, "false") != 0;
             else if (!strcmp(key, "skip_intros")) skip_intros = !strcmp(val, "true");
@@ -2648,6 +2651,7 @@ static void settings_load(void)
     CheckDlgButton(s_wnd, ID_PREPARE, prepare ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_LIGHT_BEAMS, light_beams ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_INFINITE_FIN, infinite_fin ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(s_wnd, ID_EXTRA_UNIVERSE, extra_universe ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_PRIORITY, priority ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_UNLOCK_ALL, unlock_all ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_SKIP_INTROS, skip_intros ? BST_CHECKED : BST_UNCHECKED);
@@ -2671,7 +2675,7 @@ static void settings_load(void)
 
 static int settings_save(void)
 {
-    enum { NK = 48 };
+    enum { NK = 49 };
     static const char *keys[NK] = { "gpu_plugin", "input_backend", "resolution", "resolution_scale", "window_width",
                                     "window_height", "fullscreen", "vsync", "audio_mute", "audio_backend", "show_fps",
                                     "native_2x_msaa", "native_renderer", "gpu_backend", "user_language",
@@ -2683,7 +2687,8 @@ static int settings_save(void)
                                     "native_upscale", "native_upscale_quality", "match_camera",
                                     "online_mod_upload", "online_mod_upload_kbs", "online_mod_upload_peers",
                                     "online_mod_max_mb", "online_mods_max_mb", "fast_loads", "vibration",
-                                    "native_light_beams", "infinite_finishers", "arena_crowd" };
+                                    "native_light_beams", "infinite_finishers", "arena_crowd",
+                                    "extra_universe" };
     const int renderer = (int)SendMessageW(ctl(ID_RENDERER), CB_GETCURSEL, 0, 0);
     char vals[NK][160];
     int done[NK] = { 0 };
@@ -2757,6 +2762,8 @@ static int settings_save(void)
     strcpy_s(vals[45], 64, IsDlgButtonChecked(s_wnd, ID_LIGHT_BEAMS) == BST_CHECKED ? "true" : "false");
     /* (the game's OPTIONS -> CPU -> INFINITE FINISHERS: a finisher doesn't use the meter up - offline only) */
     strcpy_s(vals[46], 64, IsDlgButtonChecked(s_wnd, ID_INFINITE_FIN) == BST_CHECKED ? "true" : "false");
+    /* (Extra Universe Mode: the week plan in Saves\.universe\extra_plan.txt - week_tab.c; off: the stock Universe) */
+    strcpy_s(vals[48], 64, IsDlgButtonChecked(s_wnd, ID_EXTRA_UNIVERSE) == BST_CHECKED ? "true" : "false");
     {
         static const char *k_textures[3] = { "\"high\"", "\"medium\"", "\"low\"" };
         const int ti = (int)SendMessageW(ctl(ID_TEXTURES), CB_GETCURSEL, 0, 0);
@@ -2879,6 +2886,7 @@ static void settings_defaults(void)
     CheckDlgButton(s_wnd, ID_PREPARE, BST_CHECKED);
     CheckDlgButton(s_wnd, ID_LIGHT_BEAMS, BST_CHECKED);
     CheckDlgButton(s_wnd, ID_INFINITE_FIN, BST_UNCHECKED);
+    CheckDlgButton(s_wnd, ID_EXTRA_UNIVERSE, BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_PRIORITY, BST_UNCHECKED);
     CheckDlgButton(s_wnd, ID_UNLOCK_ALL, BST_CHECKED);
     CheckDlgButton(s_wnd, ID_SKIP_INTROS, BST_UNCHECKED);
@@ -3290,7 +3298,10 @@ static int setup_step(int tab)
     return -1;
 }
 /* The sidebar entry a page belongs to (Setup's steps: Setup). */
-static int nav_tab(int tab) { return setup_step(tab) >= 0 ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS : tab; }
+static int nav_tab(int tab)
+{
+    return setup_step(tab) >= 0 ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS : tab == TAB_WEEK ? TAB_SETTINGS : tab;
+}
 #define NAV_N    ((int)(sizeof k_nav / sizeof k_nav[0]))
 #define NAV_MAIN 6       /* the main pages (big rows), then the line, the others (small rows) */
 #define NAV_TOP  86
@@ -3330,7 +3341,7 @@ static int is_primary_id(int id)
 {
     return id == ID_PLAY || id == ID_INSTALL || id == ID_SAVE || id == ID_DLC_INSTALL || id == ID_ON_SIGNIN ||
            id == ID_ON_STEP ||
-           id == ID_MV_CREATE || id == ID_APK_CREATE || id == ID_ADB_INSTALL || id == ID_NX_CREATE;
+           id == ID_MV_CREATE || id == ID_APK_CREATE || id == ID_ADB_INSTALL || id == ID_NX_CREATE || week_is_primary(id);
 }
 
 static LRESULT CALLBACK btn_proc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
@@ -3606,9 +3617,21 @@ static void online_mods_fold_apply(void)
     InvalidateRect(s_wnd, NULL, TRUE);  /* (the cards: drawn by the window) */
 }
 
+/* Settings -> Universe -> Edit week: the week plan page (week_tab.c) with the plan of this folder's saves. */
+static void week_open(void)
+{
+    WCHAR saves[MAX_PATH], plan[MAX_PATH], shows[MAX_PATH];
+    const int ok = saves_dir(saves) && join(plan, saves, L".universe\\extra_plan.txt");
+    const int mods = s_game_dir[0] && join(shows, s_game_dir, L"Mods\\Shows");
+    week_show(ok ? plan : NULL, mods ? shows : NULL, IsDlgButtonChecked(s_wnd, ID_EXTRA_UNIVERSE) == BST_CHECKED);
+}
+static void week_back(void) { show_tab(TAB_SETTINGS); }
+
 static void show_tab(int t)
 {
     int i, k;
+    if (s_cur_tab == TAB_WEEK && t != TAB_WEEK && !week_leave())
+        return;  /* (unsaved week plan: Cancel stays) */
     s_cur_tab = t;
     for (k = 0; k < TAB_COUNT; k++)
         for (i = 0; i < s_nctl[k]; i++)
@@ -3658,6 +3681,8 @@ static void show_tab(int t)
         suggestions_show(s_game_dir);
     if (t == TAB_SUPPORTERS)
         supporters_show();
+    if (t == TAB_WEEK)
+        week_open();
     if (t == TAB_SETUP || t == TAB_TOOLS)
         setup_show(s_game_dir, s_launcher_dir);
     if (t == TAB_PLAY && !s_up_busy)
@@ -4560,7 +4585,7 @@ static void build_ui(void)
     HWND h;
     WCHAR v[64];
     int i;
-    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters" };
+    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters", L"Week plan" };
 
     /* The tabs (never shown: the sidebar picks them; --capture and show_tab
        still use its selection). */
@@ -4664,40 +4689,47 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic (Direct3D 12 recommended)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Vulkan");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Direct3D 11 (older GPUs)");
-    add(TAB_SETTINGS, L"Button", L"Input and audio", BS_GROUPBOX, X0, 248, 560, 118, 0);
-    add(TAB_SETTINGS, L"Static", L"Controller API", SS_LEFT, X0 + 16, 276, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 272, 300, 200, ID_INPUT);
+    add(TAB_SETTINGS, L"Button", L"Input and audio", BS_GROUPBOX, X0, 248, 560, 110, 0);
+    add(TAB_SETTINGS, L"Static", L"Controller API", SS_LEFT, X0 + 16, 274, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 270, 300, 200, ID_INPUT);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XInput (Xbox controllers)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL (other gamepads)");
-    add(TAB_SETTINGS, L"Static", L"Audio output", SS_LEFT, X0 + 16, 308, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 304, 300, 200, ID_AUDIO);
+    add(TAB_SETTINGS, L"Static", L"Audio output", SS_LEFT, X0 + 16, 304, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 300, 300, 200, ID_AUDIO);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"XAudio2 (recommended)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"SDL");
-    add(TAB_SETTINGS, L"Button", L"Mute", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 464, 306, 84, 24, ID_MUTE);
+    add(TAB_SETTINGS, L"Button", L"Mute", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 464, 302, 84, 24, ID_MUTE);
     add(TAB_SETTINGS, L"Button", L"High CPU priority (helps on busy or weak PCs)", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 334, 340, 24, ID_PRIORITY);
+        X0 + 16, 328, 340, 24, ID_PRIORITY);
     /* (vibration: the game's OPTIONS -> CONTROLS -> VIBRATION - off, no controller rumbles) */
-    add(TAB_SETTINGS, L"Button", L"Controller vibration", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 380, 334, 168, 24,
+    add(TAB_SETTINGS, L"Button", L"Controller vibration", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 380, 328, 168, 24,
         ID_VIBRATION);
     /* Launcher: its own settings (launcher.ini) - the update check (up_setup puts it here). Entrance music is on
        the Music page. */
-    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 372, 560, 52, 0);
-    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 430, 560, 116, 0);
-    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 458, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 454, 200, 200,
+    add(TAB_SETTINGS, L"Button", L"Launcher", BS_GROUPBOX, X0, 364, 260, 72, 0);
+    /* Universe: Extra Universe Mode (extra_universe, the game's src/extra_universe.cpp - off: the stock Universe) and
+       its week plan page (week_tab.c). */
+    add(TAB_SETTINGS, L"Button", L"Universe", BS_GROUPBOX, X0 + 268, 364, 292, 72, 0);
+    add(TAB_SETTINGS, L"Button", L"Extra Universe Mode", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 284, 388, 160, 24,
+        ID_EXTRA_UNIVERSE);
+    add(TAB_SETTINGS, L"Button", L"Edit week\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 448, 386, 96, 26, ID_EDIT_WEEK);
+    add(TAB_SETTINGS, L"Static", L"Custom shows and your own weekly schedule.", SS_LEFT, X0 + 284, 414, 262, 18, 0);
+    add(TAB_SETTINGS, L"Button", L"Game", BS_GROUPBOX, X0, 442, 560, 116, 0);
+    add(TAB_SETTINGS, L"Static", L"Language", SS_LEFT, X0 + 16, 470, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 466, 200, 200,
             ID_LANGUAGE);
     for (i = 0; i < N_LANGUAGES; i++)
         SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)k_languages[i].label);
-    add(TAB_SETTINGS, L"Static", L"Menus and text (commentary stays English). "
-                                 L"Also in game: GRAPHICS.",
-        SS_LEFT, X0 + 362, 448, 186, 32, 0);
+    /* (two lines at any scale: at 200% the longer text took three and its end hid under the camera list) */
+    add(TAB_SETTINGS, L"Static", L"Menus and text; commentary stays English.",
+        SS_LEFT, X0 + 362, 460, 186, 32, 0);
     add(TAB_SETTINGS, L"Button", L"Everything unlocked (DLC stays)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 484, 226, 22, ID_UNLOCK_ALL);
+        BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 16, 496, 226, 22, ID_UNLOCK_ALL);
     /* infinite_finishers (the game's OPTIONS -> CPU -> INFINITE FINISHERS): a finisher doesn't use the meter up */
-    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 484, 128, 22,
+    add(TAB_SETTINGS, L"Button", L"Infinite finishers", BS_AUTOCHECKBOX | WS_TABSTOP, X0 + 248, 496, 128, 22,
         ID_INFINITE_FIN);
     /* match_camera (the game's GRAPHICS -> MATCH CAMERA; BACK + R3 / F4 in a match) */
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 482, 166, 200,
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 380, 494, 166, 200,
             ID_MATCH_CAMERA);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Normal");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Far");
@@ -4706,8 +4738,8 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Low");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Camera: Ramp");
     /* arena_crowd (the game's ADV. GRAPHICS -> CROWD DENSITY): the people in the seats - k_crowds */
-    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 516, 130, 20, 0);
-    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 512, 200, 200,
+    add(TAB_SETTINGS, L"Static", L"Crowd", SS_LEFT, X0 + 16, 528, 130, 20, 0);
+    h = add(TAB_SETTINGS, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 150, 524, 200, 200,
             ID_CROWD);
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Automatic");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"High (everyone)");
@@ -4715,10 +4747,10 @@ static void build_ui(void)
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Quarter (about a quarter)");
     SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)L"Low (empty seats)");
     add(TAB_SETTINGS, L"Static", L"Fewer people: faster on weak PCs. Applies at the next start.",
-        SS_LEFT, X0 + 362, 503, 186, 32, 0);
-    add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 552, 140, 28, ID_DEFAULTS);
-    add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 552, 108, 28, ID_SAVE);
-    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0, 582, 560, 18, ID_SETTINGS_STATUS);
+        SS_LEFT, X0 + 362, 515, 186, 32, 0);
+    add(TAB_SETTINGS, L"Button", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, X0, 564, 140, 28, ID_DEFAULTS);
+    add(TAB_SETTINGS, L"Button", L"Save", BS_PUSHBUTTON | WS_TABSTOP, X0 + 452, 564, 108, 28, ID_SAVE);
+    add(TAB_SETTINGS, L"Static", L"", SS_LEFT | SS_NOPREFIX, X0 + 152, 560, 292, 36, ID_SETTINGS_STATUS);
 
     /* Online */
     /* the last online match's connection (online_route_show: the game's log) */
@@ -5000,6 +5032,7 @@ static void build_ui(void)
     /* (who supports the project: the server's list, read-only; supporting unlocks nothing) */
     supporters_build(s_wnd, add, TAB_SUPPORTERS, ID_SUPPORTERS_BASE, discover_server, test_run_refuses_url, PATREON_URL,
                      KOFI_URL, PAYPAL_URL);
+    week_build(s_wnd, add, TAB_WEEK, ID_WEEK_BASE, X0, week_back);
     discover_set_ini(s_launcher_ini);
     discover_set_running(any_game_running);   /* (asked before an update from Discovery replaces a mod) */
     /* Setup: what's needed, found or missing; the Mod Maker's tools (setup_tab.c) */
@@ -8780,8 +8813,8 @@ static void up_setup(void)
     add(-1, L"Static", v, SS_LEFT, X0 + 16, 354, 150, 20, ID_VERSION);
     add(TAB_PLAY, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, X0 + 290, 550, 156, 36, ID_UP_STATUS);
     add(TAB_PLAY, L"Button", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, X0 + 724 - 16 - 160, 414, 160, 28, ID_UP_BUTTON);
-    add(TAB_SETTINGS, L"Button", L"Check for updates when the launcher starts", BS_AUTOCHECKBOX | WS_TABSTOP,
-        X0 + 16, 396, 400, 22, ID_UP_AUTO);
+    add(TAB_SETTINGS, L"Button", L"Check for updates at start", BS_AUTOCHECKBOX | WS_TABSTOP,
+        X0 + 16, 388, 236, 24, ID_UP_AUTO);
     add(TAB_PLAY, PROGRESS_CLASSW, L"", PBS_SMOOTH, X0 + 290, 584, 156, 4, ID_UP_PROGRESS);
     ShowWindow(ctl(ID_UP_PROGRESS), SW_HIDE);
     CheckDlgButton(s_wnd, ID_UP_AUTO,
@@ -9320,7 +9353,7 @@ static void paint_window(HDC dc)
                                                     L"Saves", L"Paint Tool", L"Movies", L"Setup", L"Mods",
                                                     L"Music", L"Roster: sort categories", L"Mods",
                                                     L"Setup", L"Mods", L"Setup", L"Reports", L"Suggestions", L"Setup",
-                                                    L"Supporters" };
+                                                    L"Supporters", L"Universe week plan" };
     RECT cl, r;
     HBRUSH sb = CreateSolidBrush(C_SIDEBAR);
     HGDIOBJ old;
@@ -9506,7 +9539,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         if (mv_command(LOWORD(wp), HIWORD(wp)) || up_command(LOWORD(wp), HIWORD(wp)) ||
             mods_command(LOWORD(wp), HIWORD(wp)) || music_command(LOWORD(wp), HIWORD(wp)) ||
             reports_command(LOWORD(wp), HIWORD(wp)) || suggestions_command(LOWORD(wp), HIWORD(wp)) ||
-            supporters_command(LOWORD(wp), HIWORD(wp)) ||
+            supporters_command(LOWORD(wp), HIWORD(wp)) || week_command(LOWORD(wp), HIWORD(wp)) ||
             roster_command(LOWORD(wp), HIWORD(wp)) || texpacks_command(LOWORD(wp), HIWORD(wp)) ||
             discover_command(LOWORD(wp), HIWORD(wp)) ||
             setup_command(LOWORD(wp), HIWORD(wp)))
@@ -9580,7 +9613,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             break;
         case ID_WINDOWED: case ID_FULLSCREEN: case ID_FULLSCREEN_EX: case ID_VSYNC: case ID_MUTE:
         case ID_PREPARE: case ID_PRIORITY: case ID_UNLOCK_ALL: case ID_SKIP_INTROS: case ID_SKIP_TRAINING: case ID_VIBRATION:
-        case ID_LIGHT_BEAMS: case ID_INFINITE_FIN:
+        case ID_LIGHT_BEAMS: case ID_INFINITE_FIN: case ID_EXTRA_UNIVERSE:
             if (HIWORD(wp) == BN_CLICKED) {
                 if (LOWORD(wp) == ID_WINDOWED || LOWORD(wp) == ID_FULLSCREEN || LOWORD(wp) == ID_FULLSCREEN_EX)
                     display_hint();
@@ -9590,6 +9623,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             break;
         case ID_DEFAULTS:
             settings_defaults();
+            break;
+        case ID_EDIT_WEEK:
+            show_tab(TAB_WEEK);
             break;
         case ID_ON_MODS_FOLD:
             s_mods_fold = !s_mods_fold;
@@ -10159,6 +10195,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     RECT r;
     int argc = 0, capture_tab = -1, capture_seq[8], capture_seq_n = 0, capture_verify = 0, updated = 0;
     int capture_report = 0;
+    int capture_week_save = 0;  /* (--capture week <file> --week-save: Save week pressed before the shot) */
     int capture_bundled = 0;  /* (--bundled-start: the start's bundled install too - timed, a shot while it runs) */
     const ULONGLONG t_start = GetTickCount64();
     ULONGLONG t_shown = 0;
@@ -10741,7 +10778,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return 0;
     }
     if (argv && argc >= 4 && !wcscmp(argv[1], L"--capture")) {
-        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters" };
+        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters", L"week" };
         int i;
         const WCHAR *p = argv[2];
         /* A comma list: each tab is shown in turn (after 300 ms), the last captured. */
@@ -10789,6 +10826,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         /* ... --big-roster-warning: the big roster's Turn on / Cancel warning is captured instead. */
         if (argc >= 5 && !wcscmp(argv[4], L"--big-roster-warning"))
             capture_report = -1;
+        /* ... --week-save (with week): the week plan page's Save week pressed, then the shot (its status line). */
+        if (argc >= 5 && !wcscmp(argv[4], L"--week-save"))
+            capture_week_save = 1;
         /* ... --bundled-start: the start's bundled-mod install runs as without --capture (after the window shows,
            on a worker); <file>.during.png is taken while it runs, <file>.times.txt says when the window showed and
            when the install was done (ms from the start), and the capture waits for it (2 minutes at most). */
@@ -11148,8 +11188,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             big_roster_confirm(capture_file);
         else if (capture_report)
             report_window(capture_report, capture_file);
-        else
+        else {
+            if (capture_week_save && s_cur_tab == TAB_WEEK) {
+                MSG pm;
+                week_save();
+                while (PeekMessageW(&pm, NULL, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&pm);
+                    DispatchMessageW(&pm);
+                }
+            }
+            /* (every control painted before the shot: a page of many controls was still partly white) */
+            RedrawWindow(s_wnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            {   /* (and on screen: the shot is the composed window) */
+                MSG pm;
+                int k;
+                for (k = 0; k < 40; k++) {
+                    while (PeekMessageW(&pm, NULL, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&pm);
+                        DispatchMessageW(&pm);
+                    }
+                    Sleep(25);
+                }
+            }
             capture(capture_file);
+        }
         return 0;
     }
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
