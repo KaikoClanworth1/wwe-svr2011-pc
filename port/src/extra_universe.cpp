@@ -2105,3 +2105,105 @@ REX_HOOK_RAW(sub_825B0888) {
   REXLOG_INFO("[svr2011] universe log: test - ranking list of title {} (max {}, from {:08X}): returned {}; first records (9 words each){}", title, max, from,
               ctx.r3.u32, text);
 }
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_827319B0, the game's "ask for a text" call (it opens the on-screen
+// keyboard through the text field), logged with its object, the caller and the guest stack's return addresses (the
+// walk stays inside the stack) - to see which of its eight callers the hub's TEAMS rename is. Nothing is changed.
+REX_EXTERN(__imp__sub_827319B0);
+REX_HOOK_RAW(sub_827319B0) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 12 && sp > 0x10000; ++i) {
+      const uint32_t up = svr2011::Rd32(base + sp);
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    REXLOG_INFO("[svr2011] universe log: test - a text asked for: object {:08X}, from {:08X}; stack{}", ctx.r3.u32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_827319B0(ctx, base);
+}
+
+// ---- rankings. sub_825B0888(this, title, out, max) fills the title's ranking - a record of 36 bytes a line: five
+// ids (0x200 none), how many, the rank value, the points now and at the last snapshot - and returns the number of
+// lines; `this` is only used for this + 4 = the Universe block. sub_825B7660(id) is a superstar's place (-1 none);
+// a place's entry is 24 bytes from the block's +16, with the points for class 0 world at +0, 1 tag at +4, 2
+// mid-card at +2, 3 women's at +6 (UNIVERSE.md 3.1).
+REX_EXTERN(__imp__sub_825B7660);
+namespace svr2011 {
+namespace {
+std::string RosterNameOf(uint8_t* base, uint32_t id) {
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32, kName = 34;  // (the roster: test_match.cpp)
+  const uint32_t index = RosterIndex(base, id);
+  if (index >= 512) return {};
+  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id) return {};
+  return std::string(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
+}
+int PlaceOf(PPCContext& ctx, uint8_t* base, int id) {
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = uint32_t(id);
+  __imp__sub_825B7660(ctx, base);
+  const int place = ctx.r3.s32;
+  ctx = was;
+  return place;
+}
+}  // namespace
+
+std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title) {
+  std::vector<ExtraRank> out;
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save || !g_memory || title < 0 || title > 13) return out;
+  constexpr uint32_t kMax = 50, kRecord = 36;
+  static uint32_t room = 0;  // (guest memory: a stand-in `this` of 8 bytes, then the records)
+  if (!room) room = g_memory->SystemHeapAlloc(8 + (kMax + 2) * kRecord);
+  if (!room) return out;
+  Wr32(base + room, 0);
+  Wr32(base + room + 4, save + kUniverse);
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = room, ctx.r4.u64 = uint32_t(title), ctx.r5.u64 = room + 8, ctx.r6.u64 = kMax;
+  __imp__sub_825B0888(ctx, base);
+  const uint32_t count = std::min<uint32_t>(ctx.r3.u32, kMax);
+  ctx = was;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* r = base + room + 8 + i * kRecord;
+    if (Rd32(r + 20) != 1) continue;  // (a team's line: singles titles only here)
+    ExtraRank one;
+    one.id = int(Rd32(r)), one.value = int(Rd32(r + 24)), one.points = int(Rd32(r + 28));
+    one.name = RosterNameOf(base, uint32_t(one.id));
+    if (one.name.empty()) one.name = fmt::format("#{}", one.id);
+    out.push_back(std::move(one));
+  }
+  return out;
+}
+
+bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save || upper.value >= 1000 || lower.value >= 1000) return false;  // (not the champion)
+  const int cls = DivisionClass(title);
+  if (cls != 0 && cls != 2 && !(title == 7 || title == 11)) return false;
+  const uint32_t at = cls == 0 ? 0u : cls == 2 ? 2u : 6u;  // (world, mid-card, women's)
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const int pu = PlaceOf(ctx, base, upper.id), pl = PlaceOf(ctx, base, lower.id);
+  if (pu < 0 || pl < 0 || pu >= 150 || pl >= 150) return false;
+  uint8_t* eu = base + save + kUniverse + 16 + uint32_t(pu) * 24 + at;
+  uint8_t* el = base + save + kUniverse + 16 + uint32_t(pl) * 24 + at;
+  int high = eu[0] << 8 | eu[1], low = el[0] << 8 | el[1];
+  if (high < low) std::swap(high, low);
+  if (high == low) {  // (a tie: one point apart, inside 1-998)
+    if (high < 998) ++high;
+    else --low;
+  }
+  // the lower one of the two gets the higher points, the upper one the lower
+  el[0] = uint8_t(high >> 8), el[1] = uint8_t(high);
+  eu[0] = uint8_t(low >> 8), eu[1] = uint8_t(low);
+  REXLOG_INFO("[svr2011] extra universe: rankings - title {}: {} ({}) above {} ({}) now, points {} / {}", title, lower.name, lower.id, upper.name, upper.id,
+              high, low);
+  return true;
+}
+}  // namespace svr2011

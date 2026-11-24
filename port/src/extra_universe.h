@@ -129,6 +129,19 @@ bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base);
 bool ExtraUniverseTyping();
 bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text);
 
+// ---- rankings (EDIT CHAMPIONSHIPS -> RANKINGS; EXTRA_UNIVERSE.md 29). A singles title's ranking as the game lists
+// it (champion first, then by rank value downward), and two neighbours of it changing places - their points for
+// the title's class are swapped (a tie: one point apart). guest_context: the calling hook's PPCContext, left as
+// it was.
+struct ExtraRank {
+  int id = 0;
+  std::string name;
+  int value = 0;   // the rank value (1000: the champion)
+  int points = 0;  // the points for the title's class
+};
+std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title);
+bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower);
+
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
 void ExtraUniverseSimPick(int side);
