@@ -325,6 +325,9 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (ExtraUniverseTyped(guest_context, base, &typed)) {
         if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) g_show.name = typed, g_page_changed = true;
         g_wait_release = true;
+        // (the press that closed the keyboard - B, START - is still down: the hub under it must not get it too.
+        // Seen: a cancel with B also took the hub back to the main menu.)
+        std::memset(pad_state + 4, 0, 12);
       }
       g_pad_was = pad;
       return;
