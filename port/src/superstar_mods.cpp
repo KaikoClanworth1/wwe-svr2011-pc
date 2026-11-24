@@ -4565,6 +4565,18 @@ REX_HOOK_RAW(sub_82BEC030) {
         music_log && (std::strstr(e, "MUS") || std::strstr(e, "Mus") || std::strstr(e, "Theme") || std::strstr(e, "Entr") ||
                       std::strstr(e, "Pause")))
       REXLOG_INFO("[svr2011] music event: {:.60} (object {:08X}, frame {})", e, ctx.r4.u32, Rd32(base + 0x82E3CD0C));
+    // Test aid SVR2011_TEST_SOUND_LOG=1 (tests are muted): every sound event by name in a match, with the object, the
+    // match frame and the caller - which hit, table and ladder sounds a match type plays (reports 63da60 / 2b8cc7).
+    // Chants, crowd and commentary left out; at most 4000 lines.
+    if (static const bool sound_log = std::getenv("SVR2011_TEST_SOUND_LOG") != nullptr; sound_log) {
+      static int lines = 0;
+      if (const uint32_t frame = Rd32(base + 0x82E3CD0C); frame && lines < 4000 && !std::strstr(e, "Crowd") &&
+                                                          !std::strstr(e, "Chant") && std::strncmp(e, "Play_RA_", 8)) {
+        ++lines;
+        REXLOG_INFO("[svr2011] sound event: {:.60} (object {:08X}, frame {}, from {:08X})", e, ctx.r4.u32, frame,
+                    uint32_t(ctx.lr));
+      }
+    }
     uint32_t id = 0;
     if (svr2011::JukeboxEvent(base, e, ctx.r4.u32)) {  // (jukebox.h: every menu song off)
       ctx.r3.u64 = 0x7E000001u;  // (a playing id: not 0)
