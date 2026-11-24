@@ -2330,3 +2330,32 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
 }
 }  // namespace svr2011
+
+// Typing a name with a controller: the hub's left menu must not act on the pad while the game's keyboard is up.
+// Every menu of the hub has an input receiver at +28 (the hub's function table 8201EB10, the receiver's 8201EA88),
+// and the receiver's per-frame read (sub_823D6250) does nothing while its +224 is 0 - the gate the game itself
+// closes on the hub (receiver slot 4, sub_8274B098) when a page takes over, and opens again (slot 5, sub_82349D80:
+// 1, which the read turns into 2 a frame later). sub_82493B98 is the hub's own step (its page-switch state machine
+// at +296), run each frame with the hub in r3: while our keyboard is up the gate is closed here, and opened again
+// when it is gone - only if it was open before. Read from the image's data (EXTRA_UNIVERSE.md 30.10); not run yet.
+REX_EXTERN(__imp__sub_82493B98);
+REX_HOOK_RAW(sub_82493B98) {
+  static uint32_t held = 0;  // (the hub whose gate we closed)
+  const uint32_t hub = ctx.r3.u32;
+  uint8_t* gate = base + hub + 28 + 224;
+  const uint32_t now = uint32_t(gate[0]) << 24 | uint32_t(gate[1]) << 16 | uint32_t(gate[2]) << 8 | gate[3];
+  if (svr2011::ExtraUniverseTyping()) {
+    if (now != 0) {
+      gate[0] = gate[1] = gate[2] = gate[3] = 0;
+      held = hub;
+      REXLOG_INFO("[svr2011] extra universe: typing - the hub's input held (its gate was {})", now);
+    }
+  } else if (held) {
+    if (held == hub && now == 0) {
+      gate[3] = 1;
+      REXLOG_INFO("[svr2011] extra universe: typing - the hub's input back");
+    }
+    held = 0;
+  }
+  __imp__sub_82493B98(ctx, base);
+}
