@@ -1062,3 +1062,23 @@ Three hidden launches (NXT on Tuesday with ITS OWN): the state made as in 34.6 (
 One hidden run (a new save; NXT on Tuesday with `look=paint:1` in its manifest; RAW simulated, "next show"): the hub on NXT's day shows **the Paint Tool picture as the show's logo**, in the logo's place between the two superstars, with NXT's own banner behind it - the banner stayed, as decided (`proof\look\hub_with_paint_tool_look.png`). The log: "NXT (nxt, 4 pictures, look paint:1)", "pictures - NXT, 4". 0 errors.
 - The picture comes as it was painted: this one has a white ground, so the logo is a white square with the drawing on it. A Paint Tool image drawn on a see-through ground would sit on the banner like the game's own logos; the port does not cut a ground away.
 - Not seen: the SCHEDULE page's tile; another show mod's look; ITS OWN again after a pick; a slot of pages 2-10; Vulkan / Direct3D 11 / Android.
+
+## 35. Item 8, tag teams that last - what breaks a team, and a design (read, nothing built; 24 November 2026)
+
+**How the game breaks a team** (`sub_825C2408`, called once a person from the relationship pass `sub_825C3D70` - so only after a match that was played, never after a simulated one):
+- it takes the person's team (`sub_828C0650(id, 512, 512)` -> the 270-byte team record);
+- a team that holds a member who is one of the two tag team champions is left alone;
+- on the pass's first kind of call only people whose finishing place in the match is 2 or 4 are looked at (`sub_82790D38`);
+- then for each member: the relationship **level** with every other member (`sub_825AF998`: the pair's value 0-19 is level 0, 20-29 level 1, 30-49 level 2, 50-79 level 3, 80-109 level 4, 110 and up level 5; enemies the same with a minus). A member who has **no teammate at level 2 or above** - no pair value of 30 or more - is taken out of the team (`sub_828C0EE0`, `sub_828C10D0`); a team left with one member is wiped (`sub_828C0188`).
+- New teammates start at 50 (level 3); the relationship rules of the same pass move the values after every played match (losing together costs), so a team that keeps losing drifts under 30 and falls apart. That is the "teams do not last".
+- Teams are made by the same pass (`sub_825C3A20`: people who teamed and may team - `sub_825B7B40` - join or make a team), and the booking job looks teams up when it fills a tag match (`sub_828C0650` from `sub_825CA018`, `sub_825CA5F8`, `sub_825CD9D0`), so a team that exists is booked as a team.
+
+**The design**: a hook on `sub_825C2408` (not hooked anywhere) that does not let the game take a member out of a team that is set to last. The pair values still move as the game moves them - teammates can come to dislike each other - but the team stays until the player breaks it up on the hub's own TEAMS page. Nothing in the save changes shape.
+
+For the user:
+1. **One switch or team by team?** (a) one switch - TAG TEAMS: AS THE GAME DECIDES / LAST - no team is ever broken up by the game; or (b) a page listing the teams, each with LASTS: YES / NO (and the switch for all on top). Proposed: (b) is what "like the newer WWE games" would be, (a) is small and can ship first.
+2. **Where**: a sixth row under EDIT UNIVERSE, EDIT TEAMS (the heading's frame grows by one row); or, for (a) alone, a row on an existing page.
+3. **Our own added tag matches** (the MATCHES row's extras, section 30) pair superstars from the rankings, not by team. With teams that last they should take existing teams of the brand first and only then pair by ranking. Proposed: yes.
+4. Should a team set to last also be kept from **growing** (the game adds a third and fourth member after matches)? Proposed: no - only breaking is stopped.
+
+To read before building (b): the team records' names and members for the page (the hub's TEAMS page shows them: `sub_8257B758` and the 0x828C0000 helpers), and which place of our own keeps the "lasts" marks (a file by team slot beside the save, cleared with a new Universe).
