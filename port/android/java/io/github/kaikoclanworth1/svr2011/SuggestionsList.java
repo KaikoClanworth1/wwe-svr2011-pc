@@ -32,8 +32,8 @@ import java.util.List;
 final class SuggestionsList {
     static final int kMaxPictures = 3;
     // (on the page, above the form, and again before Send - as the PC launcher's Suggestions tab)
-    static final String kAbout = "Suggestions are for the game and its tools (the launcher, the Mod Maker, the porters)"
-        + " - not requests for mods. Ask mod makers for mods on Discord.";
+    // (game features and what mod makers want to mod - no mod requests: report_english.py's words, the PC's too)
+    static final String kAbout = ReportEnglish.SUGGEST_ABOUT;
 
     static void show(LauncherActivity a) {
         LinearLayout v = new LinearLayout(a);
@@ -148,9 +148,15 @@ final class SuggestionsList {
         text.setHint("Your idea - what it would do, and where");
         text.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(3000)});
         v.addView(text);
-        if (draft != null) {  // (a report's text: the player gives it a title)
+        if (draft != null) {  // (a report's text: all of it here, its first line - clipped at a word - the title)
             text.setText(draft.length() > 3000 ? draft.substring(0, 3000) : draft);
-            v.addView(a.text("Your report's text is here: give your idea a short title, then Send idea.", 13,
+            String first = draft.split("\n", 2)[0].trim();
+            if (first.length() > 110) {
+                int cut = first.lastIndexOf(' ', 107);
+                first = first.substring(0, cut > 40 ? cut : 107) + "…";
+            }
+            title.setText(first);
+            v.addView(a.text("Your report's text is here: check its title, then Send idea.", 13,
                 LauncherActivity.kDim));
             title.requestFocus();
         }
@@ -231,6 +237,11 @@ final class SuggestionsList {
             }
             if (!ReportEnglish.isEnglish(t) || !ReportEnglish.isEnglish(w)) {  // (English only)
                 error.setText(ReportEnglish.REFUSAL_SUGGESTION);
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (ReportEnglish.isModRequest(t) || ReportEnglish.isModRequest(w)) {  // (no mod / character requests)
+                error.setText(ReportEnglish.MOD_REFUSAL);
                 error.setVisibility(View.VISIBLE);
                 return;
             }

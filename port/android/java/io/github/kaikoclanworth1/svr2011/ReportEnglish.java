@@ -10,6 +10,8 @@ final class ReportEnglish {
     static final String REFUSAL = "Please write your report in English.";
     static final String REFUSAL_SUGGESTION = "Please write your suggestion in English.";
     static final String SUGGEST_ASK = "Is this message a suggestion? If so, would you like to move over to the suggestions tab?";
+    static final String SUGGEST_ABOUT = "Suggestions are for game features and for things mod makers want to be able to mod. Requests for a character, arena or mod to be made are not accepted.";
+    static final String MOD_REFUSAL = "Suggestions are not for requesting mods or characters. Mod requests are not accepted here.";
 
     private ReportEnglish() {}
 
@@ -143,11 +145,34 @@ final class ReportEnglish {
         {"would", "be", "cool", "to"},
         {"please", "add"},
         {"pls", "add"},
-        {"plz", "add"}};
+        {"plz", "add"},
+        {"can", "you", "add"},
+        {"could", "you", "add"},
+        {"it", "would", "be", "nice"}};
     private static final String[][] SUGGEST_NOT = {
         {"no", "idea"},
         {"any", "idea"},
         {"any", "ideas"}};
+    private static final String[] MOD_PATTERNS = {
+        "add <n> as [a/an] [built] [in] [modded/playable/new] character/wrestler/superstar/caw",
+        "add <n> to [the/your] roster",
+        "add [this/the] <n> from wwe/svr/smackdown/tna/aew/wwf/k",
+        "add <n> k port",
+        "add [some/new/more] superstars/wrestlers/characters",
+        "make [a/the] mod",
+        "make [a/an] <n> mod",
+        "please/pls/plz make [a/an/the] mod/character/caw/model/superstar/wrestler",
+        "can/could you make [a/an/the] mod/character/caw/model/superstar/wrestler",
+        "can/could you mod",
+        "can/could you mod in",
+        "please/pls/plz mod",
+        "mod him/her/them/it in",
+        "please/pls/plz port [some/the/more] [new] superstars/wrestlers/characters/arenas",
+        "can/could you port <n> from",
+        "mod/character/superstar/wrestler request",
+        "request [a/an] mod/character/superstar/wrestler",
+        "mods please/pls/plz",
+        "in [the] mod/mods section"};
 
     private static boolean in(int cp, int[][] r) {
         for (int[] x : r) if (cp >= x[0] && cp <= x[1]) return true;
@@ -232,6 +257,50 @@ final class ReportEnglish {
             }
             for (String[] p : SUGGEST) if (match(words, i, p) > 0) return true;
             i++;
+        }
+        return false;
+    }
+
+    private static boolean alt(String t, String w) {
+        for (String a : t.split("/")) if (a.equals(w)) return true;
+        return false;
+    }
+
+    /** Does the pattern's words tok[t..] (a/b, [a/b], &lt;n&gt;: 1-3 words) match the words from i on? */
+    private static boolean modAt(java.util.List<String> w, int i, String[] tok, int t) {
+        if (t == tok.length) return true;
+        String k = tok[t];
+        if (k.equals("<n>")) {
+            for (int g = 1; g <= 3 && i + g <= w.size(); g++) if (modAt(w, i + g, tok, t + 1)) return true;
+            return false;
+        }
+        if (k.startsWith("["))
+            return (i < w.size() && alt(k.substring(1, k.length() - 1), w.get(i)) && modAt(w, i + 1, tok, t + 1))
+                || modAt(w, i, tok, t + 1);
+        return i < w.size() && alt(k, w.get(i)) && modAt(w, i + 1, tok, t + 1);
+    }
+
+    /** Is a suggestion's text a request for a mod or a character (one of MOD_PATTERNS)? -> refuse MOD_REFUSAL. */
+    static boolean isModRequest(String text) {
+        if (text == null) return false;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        split(text, words, lens, new int[2]);
+        stripS(words, lens);
+        java.util.List<String> w = new java.util.ArrayList<>();
+        for (int i = 0; i < words.size(); i++) {
+            String s = words.get(i);
+            if (s.equals("mod") && i + 1 < words.size()
+                && (words.get(i + 1).equals("maker") || words.get(i + 1).equals("makers"))) {
+                w.add("modmaker");
+                i++;
+            } else {
+                w.add(s);
+            }
+        }
+        for (String p : MOD_PATTERNS) {
+            String[] tok = p.split(" ");
+            for (int i = 0; i < w.size(); i++) if (modAt(w, i, tok, 0)) return true;
         }
         return false;
     }

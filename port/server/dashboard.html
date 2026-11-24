@@ -505,6 +505,7 @@ td.acts { text-align: right; white-space: nowrap; }
     <p class="intro">Ideas sent from the launcher's Suggestions tab and Android's My suggestions. The player sees your answer
       there: Sure (planned), No (not planned), or Done in a version - each with an optional short note.
       (<code>reports.py mark &lt;id&gt; --planned / --not-planned / --fixed ... --version</code> does the same.)</p>
+    <p class="note" id="sg-modreq"></p>
     <div id="suggestions"><span class="empty">Loading&hellip;</span></div>
   </section>
 
@@ -1741,6 +1742,10 @@ td.acts { text-align: right; white-space: nowrap; }
       reportRows = anthMode ? anthRows : portRows;
       sugRows = all.filter(function (r) { return !isAnth(r) && r.kind === 'suggestion'; });
       reportError = ''; modStore = d.mod_store || null; renderModStore();
+      var mr = d.mod_requests_refused || {};  // (Suggestions refused as mod / character requests: never stored)
+      el('sg-modreq').textContent = 'Refused as mod or character requests: ' + (mr.count || 0) +
+        (mr.since ? ' since ' + new Date(mr.since * 1000).toISOString().slice(0, 10) : '') +
+        (mr.last ? ' (last ' + new Date(mr.last * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC)' : '') + '.';
       el('n-sug').textContent = sugRows.filter(function (r) { return !r.status; }).length || '';
       if (current === 'suggestions') renderSuggestions();
       function waiting(r) { return !r.status || r.status === 'replied'; }

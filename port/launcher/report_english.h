@@ -12,6 +12,10 @@
 #define REPORT_NOT_ENGLISH_SUGGESTION_W L"Please write your suggestion in English."
 #define REPORT_SUGGEST_ASK "Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
 #define REPORT_SUGGEST_ASK_W L"Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
+#define REPORT_SUGGEST_ABOUT "Suggestions are for game features and for things mod makers want to be able to mod. Requests for a character, arena or mod to be made are not accepted."
+#define REPORT_SUGGEST_ABOUT_W L"Suggestions are for game features and for things mod makers want to be able to mod. Requests for a character, arena or mod to be made are not accepted."
+#define REPORT_MOD_REFUSAL "Suggestions are not for requesting mods or characters. Mod requests are not accepted here."
+#define REPORT_MOD_REFUSAL_W L"Suggestions are not for requesting mods or characters. Mod requests are not accepted here."
 
 static const unsigned rep_en_latin[][2] = {{0x41, 0x5A}, {0x61, 0x7A}, {0xC0, 0xD6}, {0xD8, 0xF6}, {0xF8, 0x24F}, {0x1E00, 0x1EFF}};
 static const unsigned rep_en_other[][2] = {{0x370, 0x3FF}, {0x400, 0x52F}, {0x531, 0x58F}, {0x5D0, 0x5EA}, {0x620, 0x64A}, {0x66E, 0x6D3}, {0x6FA, 0x6FF}, {0x710, 0x74F}, {0x780, 0x7B1}, {0x904, 0x939}, {0x958, 0x961}, {0x972, 0x97F}, {0x985, 0xDFF}, {0xE01, 0xE30}, {0xE40, 0xE46}, {0xE81, 0xEDF}, {0xF00, 0x109F}, {0x10A0, 0x10FF}, {0x1100, 0x11FF}, {0x1200, 0x137F}, {0x1780, 0x17B3}, {0x3041, 0x3096}, {0x30A1, 0x30FA}, {0x3105, 0x312F}, {0x3131, 0x318E}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFB50, 0xFDFF}, {0xFE70, 0xFEFC}};
@@ -151,12 +155,36 @@ static const char *const rep_sg_words[][5] = {
     {"would", "be", "cool", "to", 0},
     {"please", "add", 0},
     {"pls", "add", 0},
-    {"plz", "add", 0}
+    {"plz", "add", 0},
+    {"can", "you", "add", 0},
+    {"could", "you", "add", 0},
+    {"it", "would", "be", "nice", 0}
 };
 static const char *const rep_sg_not[][3] = {
     {"no", "idea", 0},
     {"any", "idea", 0},
     {"any", "ideas", 0}
+};
+static const char *const rep_mr_pats[] = {
+    "add <n> as [a/an] [built] [in] [modded/playable/new] character/wrestler/superstar/caw",
+    "add <n> to [the/your] roster",
+    "add [this/the] <n> from wwe/svr/smackdown/tna/aew/wwf/k",
+    "add <n> k port",
+    "add [some/new/more] superstars/wrestlers/characters",
+    "make [a/the] mod",
+    "make [a/an] <n> mod",
+    "please/pls/plz make [a/an/the] mod/character/caw/model/superstar/wrestler",
+    "can/could you make [a/an/the] mod/character/caw/model/superstar/wrestler",
+    "can/could you mod",
+    "can/could you mod in",
+    "please/pls/plz mod",
+    "mod him/her/them/it in",
+    "please/pls/plz port [some/the/more] [new] superstars/wrestlers/characters/arenas",
+    "can/could you port <n> from",
+    "mod/character/superstar/wrestler request",
+    "request [a/an] mod/character/superstar/wrestler",
+    "mods please/pls/plz",
+    "in [the] mod/mods section"
 };
 
 static int rep_en_in(unsigned cp, const unsigned (*r)[2], size_t n)
@@ -321,6 +349,74 @@ static int report_text_suggestion(const char *text)
             if (!rep_sg_words[m][j]) return 1;
         }
         i++;
+    }
+    return 0;
+}
+
+/* (a word w one of "a/b/c" - the n characters at s) */
+static int rep_mr_alt(const char *s, size_t n, const char *w)
+{
+    const size_t wl = strlen(w);
+    for (;;) {
+        const char *bar = (const char *)memchr(s, '/', n);
+        const size_t k = bar ? (size_t)(bar - s) : n;
+        if (k == wl && !memcmp(s, w, k)) return 1;
+        if (!bar) return 0;
+        n -= k + 1;
+        s = bar + 1;
+    }
+}
+
+/* Does the pattern's words tok[0..nt) (a/b, [a/b], <n>: 1-3 words) match the words from i on? */
+static int rep_mr_at(const char *const *w, int nw, char *const *tok, int nt, int i)
+{
+    const char *t;
+    size_t l;
+    int g;
+    if (!nt) return 1;
+    t = tok[0];
+    l = strlen(t);
+    if (!strcmp(t, "<n>")) {
+        for (g = 1; g <= 3 && i + g <= nw; g++)
+            if (rep_mr_at(w, nw, tok + 1, nt - 1, i + g)) return 1;
+        return 0;
+    }
+    if (t[0] == '[')
+        return (i < nw && rep_mr_alt(t + 1, l - 2, w[i]) && rep_mr_at(w, nw, tok + 1, nt - 1, i + 1)) ||
+               rep_mr_at(w, nw, tok + 1, nt - 1, i);
+    return i < nw && rep_mr_alt(t, l, w[i]) && rep_mr_at(w, nw, tok + 1, nt - 1, i + 1);
+}
+
+/* Is a suggestion's text (UTF-8) a request for a mod or a character (one of rep_mr_pats)? 1 = refuse it with
+   REPORT_MOD_REFUSAL. ("mod maker(s)" reads as one word: never "mod".) */
+static int report_text_mod_request(const char *text)
+{
+    static const char *mw[REP_EN_MAXW];
+    int latin, other, nw = rep_en_split(text, &latin, &other), n = 0, i;
+    size_t m;
+    rep_en_strip_s(nw);
+    for (i = 0; i < nw; i++) {
+        if (!strcmp(rep_en_w[i], "mod") && i + 1 < nw &&
+            (!strcmp(rep_en_w[i + 1], "maker") || !strcmp(rep_en_w[i + 1], "makers"))) {
+            mw[n++] = "modmaker";
+            i++;
+        } else {
+            mw[n++] = rep_en_w[i];
+        }
+    }
+    for (m = 0; m < sizeof rep_mr_pats / sizeof *rep_mr_pats; m++) {
+        char buf[200], *tok[24], *p;
+        int nt = 0;
+        size_t k = 0;
+        while (rep_mr_pats[m][k] && k + 1 < sizeof buf) { buf[k] = rep_mr_pats[m][k]; k++; }
+        buf[k] = 0;
+        for (p = buf; *p && nt < 24;) {
+            tok[nt++] = p;
+            while (*p && *p != ' ') p++;
+            if (*p) *p++ = 0;
+        }
+        for (i = 0; i < n; i++)
+            if (rep_mr_at(mw, n, tok, nt, i)) return 1;
     }
     return 0;
 }

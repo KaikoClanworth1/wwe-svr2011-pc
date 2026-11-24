@@ -11150,11 +11150,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             if (!_wfopen_s(&f, log, L"w, ccs=UTF-8") && f) {
                 fwprintf(f, L"suggestions: %d\nstatus: %s\n", n, line);
                 {   /* (the idea's text box: a report's text moved here shows) */
-                    WCHAR box[1000], *c;
-                    suggestions_test_box(box, 1000);
+                    WCHAR box[1000], title[130], *c;
+                    suggestions_test_box(box, 1000, title, 130);
                     for (c = box; *c; c++)
                         if (*c == L'\r' || *c == L'\n') *c = L'/';
-                    fwprintf(f, L"box: %s\n", box);
+                    fwprintf(f, L"title: %s\nbox: %s\n", title, box);
                 }
                 suggestions_test_dump(f);
                 fclose(f);

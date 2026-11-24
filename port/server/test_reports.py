@@ -509,7 +509,20 @@ def accounts(url, node_data):
 SUGGESTS = ["I suggest a ladder match mode", "Suggestion: more arenas", "SUGGESTIONS for the next update", "An idea for CAW",
             "Ideas: tag titles", "feature request - a weapon editor", "It would be cool if the crowd sang",
             "would be cool to have 8 man tags", "Please add blood", "pls add the 2K14 roster", "plz add more slots",
-            "We suggested this before", "my suggestion's title", "Feature Requests"]
+            "We suggested this before", "my suggestion's title", "Feature Requests", "can you add ladders",
+            "Could you add a mode?", "It would be nice to have more slots"]
+MOD_REQUESTS = ["Add Cody Rhodes as a character", "please add The Rock to the roster", "can you mod in Roman Reigns",
+                "please make a Cody Rhodes mod", "Can you make a mod of Sting?", "mod request: Bray Wyatt",
+                "Could you mod Seth Rollins in?", "please port some new superstars", "add John Cena from WWE 2K19",
+                "Please add Demon Kane 2K17 port with entrance.", "Request a character: AJ Styles", "Add new wrestlers",
+                "more attitude era mods pls", "add them in the mod section", "add Kevin Owens as a playable superstar"]
+NOT_MOD_REQUESTS = ["Make a mod maker for Android", "Please make the Mod Maker work on phones", "use the blood mod in RTWM",
+                    "Could you make the AI smarter and kick out more?", "Feature Request: a unified character select",
+                    "Add support for porting tag team moves from the original SVR 2011", "Add More Created Superstars",
+                    "can you make 30 man royal rumble use other arenas", "port menu poses from past games",
+                    "please port the mod maker to android", "Make modded superstars playable in RTWM",
+                    "add a way to make mods for arenas easier", "mod slots: can you add more mod slots",
+                    "I port Rey Mysterio from SvR 2008 and it crashes"]
 NOT_SUGGESTS = ["No idea why it crashes", "Any idea? It freezes", "any ideas, it closes at the menu", "The game crashed",
                 "suggestive", "ideally it should load", "it would be cool",
                 "feature", "requested a refund", "", "the add button does nothing, please help"]
@@ -528,6 +541,33 @@ def suggest_rule():
     j = open(report_english._here(report_english.JAVA_PATH), encoding="utf-8").read()
     check("the clients' copies have the check and the question", "report_text_suggestion" in c and "REPORT_SUGGEST_ASK" in c
           and "looksLikeSuggestion" in j and "SUGGEST_ASK" in j)
+    # (Suggestions: no mod or character requests)
+    check("mod requests: refused (missed: %s)" % [t for t in MOD_REQUESTS if not report_english.is_mod_request(t)],
+          all(report_english.is_mod_request(t) for t in MOD_REQUESTS))
+    check("mod requests: features pass (refused: %s)" % [t for t in NOT_MOD_REQUESTS if report_english.is_mod_request(t)],
+          not any(report_english.is_mod_request(t) for t in NOT_MOD_REQUESTS))
+    check("the clients' copies have the mod check and its words", "report_text_mod_request" in c and
+          "REPORT_MOD_REFUSAL" in c and "REPORT_SUGGEST_ABOUT" in c and "isModRequest" in j and "MOD_REFUSAL" in j)
+
+
+def mod_requests(url):
+    """The server refuses a suggestion that asks for a mod or a character (400, code mod_request, the words), counts it
+    for the dashboard, and still takes a feature idea and a report with the same words."""
+    def count():
+        return (json.loads(get(url, "/api/admin/reports")[1] or b"{}").get("mod_requests_refused") or {}).get("count", -1)
+    n0 = count()
+    sug = lambda **kw: meta(**dict({"kind": "suggestion", "problem": "A new superstar", "what": "Thanks."}, **kw))
+    for field in ("problem", "what", "before"):
+        st, r = post(url, sug(**{field: "Please add Cody Rhodes as a character"}), ip="203.0.113.91")
+        check("a mod request in a suggestion's %s -> 400 mod_request (%s)" % (field, r.get("error")), st == 400 and
+              r.get("code") == "mod_request" and r.get("error") ==
+              "Suggestions are not for requesting mods or characters. Mod requests are not accepted here.")
+    check("the dashboard's count of refused ones: +3 (%d -> %d)" % (n0, count()), count() == n0 + 3)
+    st, r = post(url, sug(problem="A mod maker for Android", what="Please make the Mod Maker work on phones."),
+                 ip="203.0.113.92")
+    check("a feature idea about the Mod Maker -> taken (%s)" % (r.get("id") or r.get("error")), st == 200 and r.get("ok"))
+    st, r = post(url, meta(what="Can you make a mod of Sting? The game crashed when I tried."), ip="203.0.113.92")
+    check("a report with the same words -> taken (only Suggestions refuse)", st == 200 and r.get("ok"))
 
 
 def blacklist(url, node_data):
@@ -741,6 +781,7 @@ def main():
     who(url, a.node_data)
     anthology(url, a.node_data)
     suggest_rule()
+    mod_requests(url)
     blacklist(url, a.node_data)
     check("index.jsonl: a line for each accepted report (%d)" % len(mine), len(mine) == 12)
 

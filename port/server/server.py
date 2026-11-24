@@ -63,6 +63,7 @@ import namefilter
 import relay
 import reports
 import report_blacklist as rbl
+import report_english
 import signup
 import storage
 import supporters
@@ -2676,6 +2677,13 @@ class Service:
             meta, why = reports.clean_meta(meta)
             if why:
                 return no(400, why)
+            if meta["kind"] == "suggestion" and any(report_english.is_mod_request(meta.get(k, ""))
+                                                    for k in ("problem", "what", "before")):
+                # (Suggestions aren't for mod or character requests - report_english.MOD_PATTERNS; counted for the
+                # dashboard's Suggestions tab)
+                self.blacklist.count_mod_request()
+                gs.log("reports: a suggestion refused from %s %s (a mod request)" % (meta["app"], meta["version"]))
+                return no(400, report_english.MOD_REFUSAL, "mod_request")
             if SETTINGS["reports_need_account"] == "on" and meta["app"] not in reports.ANTHOLOGY_APPS:
                 refused = self.report_account(request, meta)
                 if refused:
@@ -2916,7 +2924,8 @@ class Service:
             usage = await asyncio.get_running_loop().run_in_executor(None, self.reports.mod_usage)
         except Exception:
             usage = None
-        return web.json_response({"ok": True, "reports": rows, "mod_store": usage}, headers=ADMIN_HEADERS)
+        return web.json_response({"ok": True, "reports": rows, "mod_store": usage,
+                                  "mod_requests_refused": self.blacklist.mod_requests()}, headers=ADMIN_HEADERS)
 
     async def stream_opened(self, request, opened, filename):
         """(file, size, temporary path or None) -> the download, read in pieces; the file closed (and removed)."""

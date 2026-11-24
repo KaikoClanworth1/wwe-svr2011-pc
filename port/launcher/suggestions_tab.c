@@ -23,9 +23,9 @@
 enum { S_INTRO, S_NEW, S_TITLE_L, S_TITLE, S_TEXT_L, S_TEXT, S_PICS, S_PICS_L, S_SEND, S_MINE, S_LIST, S_EMPTY,
        S_DETAIL, S_REFRESH, S_STATUS, S_DISC_L, S_DISC, S_SIGNIN, S_COUNT };
 enum { SUG_MAX_PICS = 3 };
-/* (above the form, and again before Send: ideas are for the game and its tools, not mod requests) */
-#define SUGGEST_ABOUT L"Suggestions are for the game and its tools (the launcher, the Mod Maker, the porters) - not " \
-                      L"requests for mods. Ask mod makers for mods on Discord."
+/* (above the form, and again before Send: game features and what mod makers want to mod - no mod requests; the
+   words are report_english.py's SUGGEST_ABOUT, the server's too) */
+#define SUGGEST_ABOUT REPORT_SUGGEST_ABOUT_W
 
 static HWND s_wnd, s_c[S_COUNT];
 static int s_base;
@@ -42,7 +42,7 @@ static void (*s_sign_in)(void);
 static int s_blocked, s_blk_busy;   /* the blacklist keeps this account off Suggestions (s_blk_text: its words) */
 static WCHAR s_blk_text[600];
 static int s_draft_note;            /* a report's text was put in the box (DRAFT_NOTE stays until it's sent) */
-#define DRAFT_NOTE L"Your report's text is here: give your idea a short title, then Send idea."
+#define DRAFT_NOTE L"Your report's text is here: check its title, then Send idea."
 
 void suggestions_set_sign_in(void (*go)(void)) { s_sign_in = go; }
 
@@ -272,6 +272,12 @@ static void send_idea(void)
         status(REPORT_NOT_ENGLISH_SUGGESTION_W);
         return;
     }
+    if (report_text_mod_request(j->title) || report_text_mod_request(j->text)) {  /* (no mod / character requests) */
+        SetFocus(s_c[report_text_mod_request(j->title) ? S_TITLE : S_TEXT]);
+        free(j);
+        status(REPORT_MOD_REFUSAL_W);
+        return;
+    }
     {   /* (2.2.1: the Discord name - the server's rule - and a sign-in) */
         WCHAR disc[64], why[200];
         GetWindowTextW(s_c[S_DISC], disc, 64);
@@ -419,7 +425,22 @@ void suggestions_show(const WCHAR *game_dir)
             }
             crlf[k] = 0;
             MultiByteToWideChar(CP_UTF8, 0, crlf, -1, w, 8000);
-            SetWindowTextW(s_c[S_TEXT], w);
+            SetWindowTextW(s_c[S_TEXT], w);   /* (the whole text: nothing is cut off) */
+            {   /* the title: its first line, clipped at a word to the title's 110 (an ellipsis when clipped) */
+                WCHAR t[112];
+                size_t n = wcscspn(w, L"\r\n");
+                if (n > 110) {
+                    n = 107;
+                    while (n > 40 && w[n] != L' ') n--;
+                    wmemcpy(t, w, n);
+                    t[n] = L'\x2026';
+                    t[n + 1] = 0;
+                } else {
+                    wmemcpy(t, w, n);
+                    t[n] = 0;
+                }
+                SetWindowTextW(s_c[S_TITLE], t);
+            }
             SetFocus(s_c[S_TITLE]);
             s_draft_note = 1;
             status(DRAFT_NOTE);
@@ -560,7 +581,11 @@ void suggestions_test_pick(int row)
     detail();
 }
 
-void suggestions_test_box(WCHAR *out, int n) { GetWindowTextW(s_c[S_TEXT], out, n); }
+void suggestions_test_box(WCHAR *out, int n, WCHAR *title, int title_n)
+{
+    GetWindowTextW(s_c[S_TEXT], out, n);
+    GetWindowTextW(s_c[S_TITLE], title, title_n);
+}
 
 void suggestions_test_dump(FILE *f)
 {

@@ -38,18 +38,32 @@ class Blacklist:
         self.log = log or (lambda s: None)
         self.lock = threading.Lock()
         self.entries = []
+        self.mod_count = {"count": 0, "since": int(time.time()), "last": 0}  # (Suggestions refused as mod requests)
         try:
             with open(self.path, encoding="utf-8") as f:
                 got = json.load(f)
             self.entries = [e for e in got.get("entries", []) if isinstance(e, dict) and e.get("id")]
+            if isinstance(got.get("mod_requests"), dict):
+                self.mod_count.update(got["mod_requests"])
         except (OSError, ValueError, AttributeError):
             pass
 
     def _save(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"entries": self.entries}, f, ensure_ascii=False, indent=1)
+            json.dump({"entries": self.entries, "mod_requests": self.mod_count}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
+
+    def count_mod_request(self):
+        """A suggestion refused as a mod / character request (report_english.MOD_PATTERNS): counted for the dashboard."""
+        with self.lock:
+            self.mod_count["count"] = int(self.mod_count.get("count", 0)) + 1
+            self.mod_count["last"] = int(time.time())
+            self._save()
+
+    def mod_requests(self):
+        with self.lock:
+            return dict(self.mod_count)
 
     def _audit(self, line):
         line = dict(line, at=int(time.time()))
