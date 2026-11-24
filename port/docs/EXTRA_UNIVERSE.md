@@ -1100,3 +1100,15 @@ The user's answers: one switch for all teams, no page of teams; inside EDIT CHAM
 - **The extra tag matches** (section 30): each side is two free members of one of the save's teams when there is such a team among the brand's people not on the card, else the next two of the ranking as before; the log says "(a team)".
 - **Test aid** `SVR2011_TEST_PAIR=<id>:<id>=<value>[,...]`: the friendship of two superstars set once with the hub up, through the game's own setter - a team's members under 30 for the proof.
 - The proof needs a played match (the pass does not run after a simulated one): a team with its members' friendship set low, a tag match with it on the card played and lost - without the switch the team log says "dissolved", with it the check is skipped and the team is still there.
+
+### 34.10 The own rankings on the fixed build (24 November 2026)
+
+The route of 34.4 again, on the build with 150 places: "its own rankings in (0 ...)", NXT's four matches simulated, "its own rankings out (**9** superstars with points of its own)". The four matches of that day have nine people on their cards - 3 (one comes with a manager), 2, 2, 2 - so the number is the matches' people and nothing else (`proof\rankings\own_rankings_fixed_log.txt`). 0 errors.
+
+### 35.2 Tag teams that last: the proof (24 November 2026)
+
+Two hidden launches on one new save, each with the same played match: DX's two members' friendship set to 0 (`SVR2011_TEST_PAIR=102:145=0`), RAW's first card replaced by a tag match - Morrison & R-Truth against DX (`SVR2011_TEST_UNIVERSE_OWNCARD`), played, DX losing at 12 seconds (`SVR2011_TEST_LOSE`). 0 errors each (`proof\teams\`).
+1. **TAG TEAMS: AS THE GAME DECIDES** (the control): after the match "team 7 DX dissolved - it had 102, 145, now none (during a match)". The game's break-up as read in 35.
+2. **TAG TEAMS: LAST** (`tag-teams=last` in the settings file): after the same match "tag teams last: the break-up check for a match's people skipped", and no change of any team in the log - DX is still a team.
+- Not seen: the TAG TEAMS row on the screen (the setting came from the file) and the page's scroll with eleven rows; an extra tag match taking a team ("(a team)" in the log); a team growing while LAST is on.
+- Seen beside it, the game's own and not looked into: on entering the hub team 2 gets a third member (219) and loses him again at the next advance, "outside a match" - with LAST off as well as on.
