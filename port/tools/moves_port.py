@@ -55,6 +55,7 @@ carried: finger poses (the template's hands), the source's own sounds and damage
 source's attacker (and victim) as YMBs channels: ymbs_retarget.py solves the game's limb IK + rotations
 (worst joint error in the notes), ymbs.py encodes; the motion keeps the template's header times.
 """
+import glob
 import json
 import math
 import os
@@ -155,6 +156,124 @@ def progress(pct, text):
 def norm(s):
     s = s.lower().replace('_', ' ').strip()
     return re.sub(r'[^a-z0-9]', '', re.sub(r'^\d+ ', '', s))
+
+
+# Report 74b75f: the game's file loader cache (20 MB) and the m.pac motion banks every wrestler in a match reads
+# whole through it - past it each wrestler's copy takes the fallback memory and a Royal Rumble ran out of memory.
+# The same numbers as port/modmaker/svrfmt/cache_limits.h (kFileCacheBytes, kPerWrestlerBanks): change both.
+FILE_CACHE_BYTES = 20 << 20
+PER_WRESTLER_BANKS = ('MOT/RR00', 'MOT/RR01', 'MOT/RR02', 'MOT/RR03', 'MOT/RB00')
+BANK_ENTRY_BYTES = 16   # (a motion's directory entry in its bank)
+
+
+def pac_sizes(path):
+    """{'TYPE/NAME': size} from a pac's table (its first 0x4000 bytes only; the names without the padding)"""
+    with open(path, 'rb') as f:
+        head = f.read(0x4000)
+    for wide_pref in (None, False, True):
+        out, q, ok = {}, 0x800, True
+        while q + 12 <= 0x4000:
+            typ = head[q:q + 4]
+            if typ == b'\0\0\0\0':
+                break
+            cnt, flags = struct.unpack_from('<HH', head, q + 4)
+            wide = bool(flags & 1) if wide_pref is None else wide_pref
+            esz = 16 if wide else 12
+            q += 12
+            for _ in range(cnt // (4 if wide else 3)):
+                if q + esz > 0x4000:
+                    ok = False
+                    break
+                nm = head[q:q + esz - 8].split(b'\0')[0]
+                sz = struct.unpack_from('<I', head, q + esz - 4)[0]
+                out[(typ.decode('latin-1') + '/' + nm.decode('latin-1')).replace(' ', '')] = sz * 0x100
+                q += esz
+            if not ok:
+                break
+        if ok:
+            return out
+    return {}
+
+
+def bank_room(pac11, new_pack=None, source=None):
+    r"""warnings for the per-wrestler banks (PER_WRESTLER_BANKS) the move packs beside the game - Mods\Moves\<pack>,
+    then Mods\Superstars\<mod>\moves, in the game's order, a motion key the first pack's - plus new_pack (a pack
+    just written, not installed yet) grow past FILE_CACHE_BYTES, or to within 1 MB of it. The stock size: the
+    biggest copy - pac11's m.pac or a DLC package's m*.pac (the game loads that one, grown the same). A mod whose
+    manifest says source=<source> is the one being ported again and is left out."""
+    game = os.path.dirname(os.path.abspath(pac11))
+    mine = re.compile(r'^source\s*=\s*%s\s*$' % re.escape(source), re.M) if source else None
+    packs = []
+    for d in sorted(glob.glob(os.path.join(game, 'Mods', 'Moves', '*'))):
+        if os.path.isfile(os.path.join(d, 'pack.txt')) and not os.path.exists(os.path.join(d, 'disabled')):
+            packs.append((d, 'move pack ' + os.path.basename(d)))
+    for d in sorted(glob.glob(os.path.join(game, 'Mods', 'Superstars', '*'))):
+        if not os.path.isfile(os.path.join(d, 'moves', 'pack.txt')) or os.path.exists(os.path.join(d, 'disabled')):
+            continue
+        man = os.path.join(d, 'manifest.txt')
+        try:
+            if mine and os.path.exists(man) and mine.search(open(man, encoding='utf-8', errors='replace').read()):
+                continue
+        except OSError:
+            pass
+        packs.append((os.path.join(d, 'moves'), os.path.basename(d)))
+    if new_pack and all(os.path.normcase(os.path.abspath(new_pack)) != os.path.normcase(os.path.abspath(d)) for d, _ in packs):
+        packs.insert(0, (new_pack, 'this port'))   # (first: its own share always counted)
+    keys, added = {}, {}
+    for d, who in packs:
+        try:
+            lines = open(os.path.join(d, 'pack.txt'), encoding='utf-8', errors='replace').read().splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            t = ln.split()
+            if len(t) < 8 or t[0] != 'motion' or t[1].lower() != 'm.pac':
+                continue
+            bank = '/'.join(t[2].split('/')[:2])
+            if bank not in PER_WRESTLER_BANKS or not (t[3].isdigit() and t[4].isdigit() and t[5].isdigit()):
+                continue
+            k = (int(t[3]), int(t[4]), int(t[5]))
+            if k in keys.setdefault(bank, set()):
+                continue
+            keys[bank].add(k)
+            try:
+                sz = os.path.getsize(os.path.join(d, t[7]))
+            except OSError:
+                continue
+            added.setdefault(bank, {})
+            added[bank][who] = added[bank].get(who, 0) + sz + BANK_ENTRY_BYTES
+    if not added:
+        return []
+    stock = {}
+    pacs = [os.path.join(game, 'pac', 'm.pac')]
+    for f in glob.glob(os.path.join(game, 'UserData', '0000000000000000', '5451085D', '00000002', '*', 'pac', '*.pac')):
+        n = os.path.basename(f).lower()
+        if n == 'm.pac' or n.startswith('m_dlc'):
+            pacs.append(f)
+    for f in pacs:
+        try:
+            for k, v in pac_sizes(f).items():
+                if k in PER_WRESTLER_BANKS:
+                    stock[k] = max(stock.get(k, 0), v)
+        except OSError:
+            continue
+    out = []
+    for bank in sorted(added):
+        if bank not in stock:
+            continue
+        total = stock[bank] + sum(added[bank].values())
+        top = ', '.join('%s %.1f MB' % (w, b / 1048576.0) for b, w in sorted(((b, w) for w, b in added[bank].items()),
+                                                                             reverse=True)[:5])
+        if total > FILE_CACHE_BYTES:
+            out.append('%s (a motion bank every wrestler loads) would be about %.1f MB with this port and the move packs '
+                       'that are on - more than the game\'s %d MB file cache: a match with many wrestlers (a Royal Rumble) '
+                       'can run out of memory. Turn off mods adding about %.1f MB to it (most: %s)'
+                       % (bank, total / 1048576.0, FILE_CACHE_BYTES >> 20, (total - FILE_CACHE_BYTES) / 1048576.0, top))
+        elif total + (1 << 20) > FILE_CACHE_BYTES:
+            out.append('%s (a motion bank every wrestler loads) would be about %.1f MB with this port and the move packs '
+                       'that are on - close to the game\'s %d MB file cache (most: %s)'
+                       % (bank, total / 1048576.0, FILE_CACHE_BYTES >> 20, top))
+    return out
 
 
 def read_pac(raw):
@@ -2481,6 +2600,11 @@ def main(argv):
                     raise BadInput('convert needs --item and --out')
                 rep_path = os.path.join(os.path.abspath(a['out']), 'report.json')
                 res = convert(a, rep)
+                if isinstance(res, dict) and res.get('ok') and res.get('folder') and a.get('pac11'):
+                    try:   # (report 74b75f: the banks every wrestler reads through the 20 MB file cache)
+                        res.setdefault('warnings', []).extend(bank_room(a['pac11'], res['folder']))
+                    except (OSError, ValueError, struct.error):
+                        pass
         else:
             raise BadInput('unknown command %r' % cmd)
     except (BadInput, FileNotFoundError) as e:
