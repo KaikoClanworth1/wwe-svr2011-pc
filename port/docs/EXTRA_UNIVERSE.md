@@ -899,3 +899,30 @@ The user's answers: NEW SHOW out of EDIT SHOWS; the DAY row on every custom show
 - **EDIT SHOWS' list** ends with the last show; its help says where a new one is made.
 - For the routes of the kit: the left menu has one more step - TEAMS, CREATE SHOW, EDIT SCHEDULE, EDIT SHOWS ... - so a route that counted eight steps down to EDIT SHOWS needs nine.
 - To see in a run: the two bars closed and each open (the one-row frame is the five-row frame squeezed - its look is a guess until seen); a show made and named, given a day, B, the week plan and the list; the hub on that day; cancel makes nothing; delete and its day back; a name that is all signs (folder `my_show`).
+
+## 33. LOOK - a picture picked in the game for a show (the user's answer, 24 November 2026; plan from the code, nothing built)
+
+The user: a LOOK row on a show's page - logo, banner and the calendar tile if it fits - choosing from pictures already installed: other shows' logos and banners, show mods' pictures, Paint Tool images if they can be reached. Through the run-time override path, exact sizes only.
+
+How a show gets its look today: its folder's `logo.png` / `banner.png` (or .dds) replace its base show's hub logo and banner by content hash while its day is the calendar's (`SetOverride(hash, file)`; the hashes of RAW's, SmackDown's and Superstars' pictures are in `kBasePictures`), and `calendar.png` (else the logo) replaces a stand-in tile on the SCHEDULE page. The override takes **a picture file**. The sizes hashed: 256x128 (logos), 512x128 (banners), 256x256 (tiles).
+
+What can be reached, by source:
+1. **Another show mod's pictures** - files already (`Mods\Shows\<folder>\logo.png, banner.png, calendar.png`). Reachable as they are: all three.
+2. **Paint Tool images** - reachable. A slot of `Saves\00PaintTool.pt` (and of the pages' files in `Saves\.paint\`) holds its canvas as 256x256 pixels of 32 bits (the format the launcher's Paint Tool tab and `tools\pt_tool.py` read). A square: it fits the **calendar tile** exactly and the **logo** (256x128) scaled to its height and centred; it does not make a 512x128 banner - the banner would stay the base show's.
+3. **The game's own shows' logos and banners** (RAW's on a SmackDown-based show, and so on) - not files: they are textures inside the game's data. Reachable only by **keeping a copy the first time the game uploads one**: the texture code already has a texture's pixels at that moment when dumping is on (`DumpPixels`), so a short list of wanted hashes (the ones in `kBasePictures`) could be saved once as pictures in the player's own data folder. That is a change in the renderer's texture code (Rendering to review), and such a look can be picked only after the game has shown that show once. Nothing of the game's goes into the repository or a release: the copies are made on the player's machine from their own game.
+4. **The pay-per-views' logos** (Backlash and the rest) - not now: their texture hashes and sizes are not known (a dump run would give them), and a size outside the three is not hashed at all.
+
+The plan:
+- **One row LOOK** on a custom show's page, left / right through: ITS OWN (the folder's pictures, or the base show's look when it has none) - each other show mod by name - RAW / SMACKDOWN / SUPERSTARS (when its copy exists) - the used Paint Tool images, by slot number.
+- The pick is a line in the show's manifest (`look=own | show:<folder> | stock:<raw|smackdown|superstars> | paint:<page>:<slot>`); **the show's own pictures are never overwritten**. A look that is gone (a mod removed, a slot emptied) falls back to ITS OWN.
+- What each kind sets: a show mod's - logo, banner, tile (what it has); a stock show's - logo and banner, the tile if its texture is found; a Paint Tool image - logo and tile, the banner stays.
+- Pictures the port makes (from a Paint Tool slot, from a kept texture) are written at exactly the hashed sizes - 256x128, 512x128, 256x256 - into `Saves\.universe\looks\`; a show mod's own files are used as they are, as today.
+- **Preview**: the page's top strip already draws the base show's banner texture; with the picked look's override on while the page is open, the strip shows the banner picked. The logo and tile are seen on the hub and the SCHEDULE page.
+
+Limits, to be said before building:
+- A Paint Tool image gives no banner. A stock show's look needs that show to have been on screen once. No pay-per-view logos.
+- Up to 200 Paint Tool slots in one left / right row: only the used ones are offered; a picker with thumbnails would be its own job.
+- The content-hash overrides have been seen on Direct3D 12 at 16:9 only - Vulkan, Direct3D 11 and Android are unseen for the looks as for the show mods' pictures today.
+- Seen so far: at most a handful of calendar stand-ins (eight exist, three sizes measured) - a ninth custom show with a tile has none.
+
+Proposed order: (a) show mods' pictures and Paint Tool images - port code only, no renderer change; (b) the stock shows' looks with the renderer's keep-a-copy, after Rendering's word; (c) pay-per-view logos only if asked, after a dump run.
