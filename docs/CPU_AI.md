@@ -363,13 +363,29 @@ passes it. Test log (`SVR2011_TEST_SMART_LOG`): "smart: pin bar of person".
 *The CPU tab's PIN KICK-OUT row is not this bar.* `sub_8221DD88` (15 / 13 / 11 / 9 frames by difficulty) is a
 "pressed within N frames" check with 28 callers and three kinds: x 1.0-0.8 by a damage score, x 1.0-0.8 by a
 count on the character (`+1978`), x 0.9 after three minutes, +-1 by a rating, x 0.8-1.2 by a game slider, floor 2.
-That reads as the timed-press (reversal-style) window, not the pin bar - to confirm in a run before the row's name
-or help changes (the row has shipped since 2.2.0).
+That reads as the timed-press (reversal-style) window, not the pin bar. **Confirmed in one hidden run** (24 Nov,
+`SVR2011_TEST_WINDOW_LOG=1`, HARD, a scripted player tapping the reversal, the CPU made to pin him at 70 s): six
+callers, all in attack code, kinds 0 and 1, for both wrestlers; six accepted presses during strikes and grapples
+(window 10 frames); no call at all in the 132 frames of the pin count. So the row sets how long a reversal press
+counts, and nothing about the pin. The row's name and help have been wrong since it shipped; behaviour unchanged,
+a new name is proposed to Main (REVERSAL WINDOW).
 
 *The CPU's kick-out* (AI: KICK-OUTS): the lever now takes "stays down" away by the CPU's damage - white lever x
 10 %, yellow 8 %, orange 4 %, red none (it was 6 % on every colour). At 10: a white CPU always kicks out, a red
 one stays down as the game has it. The early-match rule is unchanged. The tables above were measured with the
-old shape: a new short series is owed.
+old shape. Seen in hidden runs (24 Nov): EASY, lever 6 - yellow "stays down 40 -> 21", orange "60 -> 46"; PIN BAR
+BY DAMAGE 10 - "starts 14, width 21 -> 20" at 6 % damage, "starts 18, width 21 -> 18" at 11 % (the scripted
+player never got more hurt, and never let go inside the zone: a kick-out through the bar is a hand check).
+
+The new shape, 3 CPU-vs-CPU matches each (Cena v Orton, AUTO, hidden; old shape in brackets, from the table above):
+
+| | min / match | special moves / 10 min | pins / 10 min | kick-outs / pins |
+|---|---|---|---|---|
+| HARD | 3.9 (6.1) | 1.3 (1.1) | 3.0 (1.4) | 4/7 (3/5) |
+| LEGEND | 7.0 (6.4) | 1.2 (1.3) | 2.2 (2.3) | 8/9 (7/9) |
+
+HARD matches are shorter again (stock 3.2 min): a red CPU now stays down as the game has it. LEGEND is where it
+was; two of its three matches ended without a pin. Three matches a cell: a direction, not a size.
 
 **Open.** The game's signature machines (`S01Front`...) never
 start - worth a look at their strategy conditions. 
