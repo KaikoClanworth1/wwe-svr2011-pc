@@ -103,10 +103,57 @@ Venis walks out in the towel, the match model has none.
 
 Per-(id, attire) prop and belt attach offsets come from a text table read by `sub_82761C88`.
 
-## 5. Open
+## 5. A player's own entrance per attire (CREATE AN ENTRANCE) [C, hidden runs on PC]
 
-- Per-attire champion entrances, music and movie (`attire<N>_champion=` etc. through the same
-  getters, and `sub_82756468` / `sub_82756648` like the game does Swagger) - not added yet.
+Any superstar (stock, DLC, mod, Created) can have its own entrance per attire, made in the game.
+
+**Where the match takes it.** `sub_82755FB8(mgr)` copies each match slot's 280-byte block (the
+character's profile `+452` = E+4: music, movie, entrance, title entrances, the created parts and
+flag, the playlist name) into S. It runs 3 times a match load, with the slots' costume keys already
+set; empty slots hold key 51200 (kind 0). After it (superstar_mods.cpp):
+1. `ModAttireMedia`: a mod's `attire<N>_music=` (a game theme 1-253) and `attire<N>_titantron=` (a
+   game titantron, the movie number) go into S+12 / S+14. Online too: both games have them.
+2. `AttireEntrances`: a slot whose superstar has the player's own block for the attire it wears gets
+   it whole (and the number getters of section 3 leave that slot alone). Not online (lockstep /
+   the online menus): the other game has no copy.
+Both write whole values from their sources, so the 3 copies give the same result.
+
+**Where the blocks live.** `<saves>\.entrances\attires.bin`: "SVRATTE1", then records {u8 length,
+who ("id:297", or "mod:<folder>" - a mod's id moves), u8 attire 1-4, 280 bytes}. The save itself is
+never changed.
+
+**The editor.** CREATE AN ENTRANCE's select is its own screen (no attire step; its states don't go
+through `sub_82463090`), and its EASY / ADVANCED popup is `sub_8245E6B8(screen)`. The popup's labels
+are a prebuilt layout (no string ids asked while it is up). The select layout (screen `+0x114`,
+groups at layout `+12`: 12-byte entries {count, sprite array}) holds the popup as group 26 (7 sprites)
+and the game's own 3-row popup as group 27 (10). While the popup is up, the set record drawing group
+26 draws a copy of ours: its 7 sprites in their index order on group 27's geometry, plus group 27's
+third bar, highlight (hidden) and text, "< ATTIRE n >" (`CaeAttireSprites`); the game's array goes
+back when it closes. LEFT / RIGHT (read where the game reads player 1's pad: cae_attire.cpp) go through
+the superstar's own attires (`OwnAttires`, a mod's, attire mods'). A takes EASY or ADVANCED with it.
+At the editor's load (`sub_82755FB8`, slot 0 the only superstar) the slot wears that attire, so S
+already holds the attire's own block and the preview wears its model.
+
+**The save.** EASY CREATION's SAVE does not build through `sub_828714E8` (ADVANCED's finish step).
+So the superstar's profile entrance block is kept when the editor opens on attire 2-4, and a change
+to it, seen once a pad read and at the save writer (`sub_827235D8`, before the image is built), is the
+save: the edit goes to attires.bin, the profile gets its block back. Attire 1 is the profile's own,
+as before.
+
+**Proof (hidden runs, 23 Nov):** Batista: popup "< ATTIRE 2 >" in frame shots; the editor in attire
+2; MOVIE changed and saved, attires.bin holds it, SaveData.dat rewritten with Batista's own block
+unchanged (saveblock.py); a match in attire 2 played that block ("entrance music: slot 0 starts
+music 160", the movie changed). Test aids: `SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<attire>:<entrance>
+[:<music>[:<movie>]]` (`:0`: only the attire), `SVR2011_TEST_ATTIRE_LOG`, `SVR2011_TEST_CAE_SPRITES=<file>`
+(the popup's layouts and groups), `SVR2011_TEST_STRING_LOG=popup`.
+
+Not done: a "same as attire 1" choice (delete a record), sending the blocks in an online match's set-up,
+Created Superstars' attires (the row offers attire 1 only for ids under 100), a run on Android.
+
+## 6. Open
+
+- Per-attire champion entrances for mods (`attire<N>_champion=`) - not added; a player's own block
+  (section 5) carries its champion and multi-title numbers already.
 - A per-attire number whose script is not installed gives no entrance (the game's fallback);
   the Mod Maker should only offer installed numbers (`entrance_port.py free-numbers` lists the
   used ones).

@@ -45,6 +45,8 @@ import threading
 import time
 import zipfile
 
+from report_english import is_english, refusal as english_refusal  # (reports in English only)
+
 APPS = ("launcher", "modmaker", "game", "android", "anthology", "anthology-android")
 ANTHOLOGY_APPS = ("anthology", "anthology-android")  # (SvR Anthology's launcher and phone app: the dashboard's own page)
 MAX_ZIP = 25 << 20
@@ -210,6 +212,10 @@ def clean_meta(raw):
         return None, "app must be one of: " + ", ".join(APPS)
     if any(has_url(meta.get(k, "")) for k in ("problem", "happens", "what", "before", "contact")):
         return None, url_refusal(meta["kind"])
+    # (English only, 23 Nov 2026: the free text - what / before, and a suggestion's title; not the picked problem /
+    # happens, names or the contact)
+    if not all(is_english(meta.get(k, "")) for k in ("what", "before") + (("problem",) if meta["kind"] == "suggestion" else ())):
+        return None, english_refusal(meta["kind"])
     if not meta.get("version") or not meta.get("problem"):
         return None, ("A version and a title are needed." if meta["kind"] == "suggestion" else
                       "A version and a problem are needed.")

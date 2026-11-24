@@ -214,7 +214,7 @@ static int maker_present(void);
 static void scan(void)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff" };
     int t;
     s_nmods = 0;
     s_installed_dirty = 1;
@@ -392,7 +392,7 @@ int mods_find_installed(const WCHAR *game_dir, const WCHAR *name, const WCHAR *a
                         WCHAR *version, size_t version_n)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff" };
     int k, found = 0;
     if (!game_dir || !game_dir[0] || !name || !name[0]) return 0;
     if (s_installed_dirty || _wcsicmp(s_known_game, game_dir) || !s_known) {
@@ -1005,7 +1005,7 @@ static const WCHAR *kind_folder(const WCHAR *type)
     static const struct { const WCHAR *type, *folder; } k[] = {
         {L"superstar", L"Superstars"}, {L"arena", L"Arenas"}, {L"backstage", L"Backstage"}, {L"signs", L"Signs"},
         {L"media", L"Media"}, {L"matchtype", L"MatchTypes"}, {L"background", L"Backgrounds"}, {L"attire", L"Attires"},
-        {L"moves", L"Moves"}, {L"title", L"Titles"}, {L"cawpart", L"CawParts"},
+        {L"moves", L"Moves"}, {L"title", L"Titles"}, {L"cawpart", L"CawParts"}, {L"staff", L"Staff"},
     };
     int i;
     for (i = 0; i < (int)(sizeof k / sizeof *k); ++i)
@@ -2113,9 +2113,10 @@ static int install_file(const WCHAR *zip)
         const int attire = !_wcsicmp(m.type, L"attire");
         const int title = !_wcsicmp(m.type, L"title");  /* a championship's name / belt / pictures (Mods/Titles) */
         const int caw_part = !_wcsicmp(m.type, L"cawpart");  /* Create A Superstar parts (Mods/CawParts) */
+        const int staff = !_wcsicmp(m.type, L"staff");  /* an arena's referee / ring announcer (Mods/Staff) */
         WCHAR need1[MAX_PATH], need2[MAX_PATH];
-        if (signs || media || match_type || title || caw_part) {
-            wcsncpy_s(kind, 32, signs ? L"Signs" : media ? L"Media" : title ? L"Titles" : caw_part ? L"CawParts" : L"MatchTypes", _TRUNCATE);
+        if (signs || media || match_type || title || caw_part || staff) {
+            wcsncpy_s(kind, 32, signs ? L"Signs" : media ? L"Media" : title ? L"Titles" : caw_part ? L"CawParts" : staff ? L"Staff" : L"MatchTypes", _TRUNCATE);
             goto place;
         }
         if (background) {  /* main menu pictures: picture.dds or a pack's *.dds (1024 x 512 DXT5) */
@@ -2256,6 +2257,8 @@ place:
                        : !wcscmp(kind, L"Signs") ? L"Installed \"%s\". The crowd holds these signs up in every match."
                        : !wcscmp(kind, L"Titles") ? L"Installed \"%s\". The game shows the title's new name, belt and "
                                                     L"picture the next time it starts."
+                       : !wcscmp(kind, L"Staff") ? L"Installed \"%s\". Pick it as an arena's referee or ring announcer "
+                                                   L"on the Mod Maker's Arena page."
                        : !wcscmp(kind, L"CawParts") ? L"Installed \"%s\". The part is in Create A Superstar's lists the "
                                                       L"next time the game starts."
                        : !wcscmp(kind, L"Attires") ? L"Installed \"%s\". The superstar has it on CHANGE ATTIRE the next "

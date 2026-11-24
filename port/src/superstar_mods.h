@@ -85,6 +85,18 @@ std::filesystem::path SuperstarModsSavesDir();
 // The game's text for string id (menu_hooks.cpp's lookup): a mod's attire
 // names, else 0.
 uint32_t SuperstarModString(uint32_t id);
+
+// CREATE AN ENTRANCE's EASY / ADVANCED popup (sub_8245E6B8 built it for `screen` less than `secs` ago): the per-attire
+// entrance research's string log (menu_hooks.cpp, SVR2011_TEST_STRING_LOG=popup) asks while it is up.
+bool CaePopupRecent(uint32_t* screen, double secs);
+// Once a pad read (frame_rate.cpp): CREATE AN ENTRANCE's save of attire 2-4 caught in the profile and moved to
+// attires.bin (per-attire entrances), the profile keeping attire 1's entrance.
+void AttireSaveWatch();
+// Test aid SVR2011_TEST_CAE_SPRITES=<file>: the EASY / ADVANCED popup's sprite groups written once (frame_rate.cpp).
+void CaePopupSpriteDump(uint8_t* base);
+// Once a pad read (frame_rate.cpp): while CREATE AN ENTRANCE's popup is up, it is drawn as the game's 3-row popup
+// with the ATTIRE row (cae_attire.h); the game's own sprites back when it closes.
+void CaeAttireSprites(uint8_t* base);
 // Another pac in Mods/SuperstarOverlay to mount with the mods' (media mods);
 // before InstallSuperstarMods.
 void AddOverlayMount(const std::string& file);

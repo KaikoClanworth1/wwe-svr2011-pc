@@ -381,6 +381,10 @@ public class LauncherActivity extends Activity {
     void saved(String what) {
         if (loading_) return;
         status_.setText(settings_.save() ? what + " saved." : "Could not save the settings.");
+        // (the presets: CUSTOM as soon as a row of theirs is moved by hand)
+        loading_ = true;
+        for (Refresh r : derived_) r.run();
+        loading_ = false;
     }
 
     // ── Play ─────────────────────────────────────────────────────────────
@@ -560,6 +564,8 @@ public class LauncherActivity extends Activity {
 
     interface Refresh { void run(); }
     private final List<Refresh> refreshers_ = new ArrayList<>();
+    // (the rows worked out from other rows - pick: read again after every save)
+    private final List<Refresh> derived_ = new ArrayList<>();
 
     void refresh() {
         loading_ = true;
@@ -702,8 +708,189 @@ public class LauncherActivity extends Activity {
             int index = 0;
             for (int i = 0; i < values.length; i++) if (values[i].equals(v)) index = i;
             sp.setSelection(index, false);
+            sp.requestLayout();  // (as pick: a longer label than the one measured was cut off)
         });
         row(card, label, hint, sp);
+    }
+
+    // A choice worked out from more than one setting (ANTI-ALIASING, SHADOW QUALITY, the presets): which label fits
+    // the settings now, and what choosing a label writes. The whole page is read again afterwards.
+    interface Index { int now(); }
+    interface Pick { void set(int index); }
+
+    void pick(LinearLayout card, String label, String hint, String[] labels, Index index, Pick pick) {
+        Spinner sp = new Spinner(this, Spinner.MODE_DROPDOWN);
+        ArrayAdapter<String> a = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView t = (TextView) super.getView(position, convertView, parent);
+                t.setTextColor(kText);
+                t.setTextSize(15);
+                return t;
+            }
+        };
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(a);
+        final boolean[] touched = {false};  // (as choice: only the player's own choice is saved)
+        sp.setOnTouchListener((v, e) -> {
+            touched[0] = true;
+            return false;
+        });
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (loading_ || !touched[0] || position == index.now()) return;
+                pick.set(position);
+                saved(label);
+                refresh();  // (a preset moves other rows; CUSTOM chosen by hand goes back to what fits)
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        Refresh r = () -> {
+            sp.setSelection(Math.max(0, Math.min(labels.length - 1, index.now())), false);
+            sp.requestLayout();  // (a longer label set by a preset was cut off: "Leger" - Fold, 23 Nov)
+        };
+        refreshers_.add(r);
+        derived_.add(r);
+        row(card, label, hint, sp);
+    }
+
+    // ANTI-ALIASING (graphics_page.cpp): native_aa 1 off, 2-4; 0 / not set: the older native_2x_msaa (on = 2x).
+    int aaLevel() {
+        int aa = settings_.getInt("native_aa", 0);
+        if (aa > 0) return Math.min(aa, 4);
+        return settings_.getBool("native_2x_msaa", true) ? 2 : 1;
+    }
+
+    void setAa(int level) {
+        settings_.setInt("native_aa", level);
+        settings_.setBool("native_2x_msaa", level >= 2);
+    }
+
+    // SHADOW QUALITY: 0 OFF (native_shadows false), 1-3 LOW / MEDIUM / HIGH (native_shadow_size 0.25 / 0.5 / 1).
+    int shadowLevel() {
+        if (!settings_.getBool("native_shadows", true)) return 0;
+        double size = 1.0;
+        try {
+            size = Double.parseDouble(settings_.getString("native_shadow_size", "1.0"));
+        } catch (NumberFormatException e) {
+            // (unreadable: the default, HIGH)
+        }
+        return size < 0.375 ? 1 : size < 0.75 ? 2 : 3;
+    }
+
+    void setShadows(int level) {
+        settings_.setBool("native_shadows", level > 0);
+        if (level > 0) settings_.setDouble("native_shadow_size", level == 1 ? 0.25 : level == 2 ? 0.5 : 1.0);
+    }
+
+    // UPSCALING: 0 off, 1-4 FSR 1 ultra quality .. performance (native_upscale_quality 0-3). FSR 2 / DLSS are the
+    // PC's; a file saying so reads as FSR 1 here, as the game falls back to it.
+    int upscaleLevel() {
+        if ("off".equals(settings_.getString("native_upscale", "off"))) return 0;
+        return 1 + Math.max(0, Math.min(3, settings_.getInt("native_upscale_quality", 0)));
+    }
+
+    void setUpscale(int level) {
+        settings_.setString("native_upscale", level == 0 ? "off" : "fsr1");
+        if (level > 0) settings_.setInt("native_upscale_quality", level - 1);
+    }
+
+    // The game's ADV. GRAPHICS -> PRESET for phones (graphics_page.cpp kPresets: MALI, SNAPDRAGON): crowd, shadows,
+    // effect detail, textures, render resolution, anti-aliasing, frame rate - and upscaling off.
+    static final String[][] kPresets = {
+        // crowd, shadows, textures, resolution, frame rate
+        {"off", "0", "low", "1@0.5", "30"},
+        {"on", "3", "high", "1", "60"},
+    };
+
+    int graphicsPreset() {
+        for (int i = 0; i < kPresets.length; i++) {
+            String[] p = kPresets[i];
+            if (settings_.getString("arena_crowd", "auto").equals(p[0]) && shadowLevel() == Integer.parseInt(p[1])
+                && !settings_.getBool("native_scale_effects", false)
+                && settings_.getString("native_texture_quality", "high").equals(p[2])
+                && current("native_max_scale", "4").equals(p[3]) && aaLevel() == 1
+                && settings_.getString("frame_rate", "60").equals(p[4]) && upscaleLevel() == 0) return i + 1;
+        }
+        return 0;  // (CUSTOM)
+    }
+
+    void setGraphicsPreset(int index) {
+        if (index < 1 || index > kPresets.length) return;
+        String[] p = kPresets[index - 1];
+        settings_.setString("arena_crowd", p[0]);
+        setShadows(Integer.parseInt(p[1]));
+        settings_.setBool("native_scale_effects", false);
+        settings_.setString("native_texture_quality", p[2]);
+        String[] low = p[3].split("@");
+        settings_.setInt("native_max_scale", Integer.parseInt(low[0]));
+        settings_.setInt("native_scene_height", 0);
+        settings_.setDouble("native_render_scale", low.length > 1 ? Double.parseDouble(low[1]) : 1.0);
+        setAa(1);
+        settings_.setInt("frame_rate", Integer.parseInt(p[4]));
+        setUpscale(0);
+    }
+
+    // The game's OPTIONS -> CPU (cpu_difficulty.cpp): -1 AUTO each; LEGEND+ is 200 %, 10, LEGEND x 3.
+    static final String[] kCpuKeys = {"cpu_reversal_chance", "cpu_reversal_rates", "cpu_damage_level",
+        "cpu_pin_level", "cpu_momentum_level"};
+    static final int[] kLegendPlus = {200, 10, 3, 3, 3};
+
+    int cpuPreset() {
+        boolean auto = true, legend = true;
+        for (int i = 0; i < kCpuKeys.length; i++) {
+            int v = settings_.getInt(kCpuKeys[i], -1);
+            auto &= v < 0;
+            legend &= v == kLegendPlus[i];
+        }
+        return auto ? 0 : legend ? 1 : 2;  // (AUTO, LEGEND+, CUSTOM)
+    }
+
+    void setCpuPreset(int index) {
+        if (index > 1) return;
+        for (int i = 0; i < kCpuKeys.length; i++) settings_.setInt(kCpuKeys[i], index == 1 ? kLegendPlus[i] : -1);
+    }
+
+    // The game's OPTIONS -> CPU tab.
+    void cpuCard(LinearLayout c) {
+        LinearLayout cpu = card(c, "CPU");
+        pick(cpu, "Preset", "Auto: as the match's difficulty. Legend+: every row below at its hardest",
+            new String[] {"Auto", "Legend+", "Custom"}, this::cpuPreset, this::setCpuPreset);
+        String[] chance = new String[22], chance_values = new String[22];
+        chance[0] = "Auto";
+        chance_values[0] = "-1";
+        for (int i = 0; i <= 20; i++) {
+            chance[i + 1] = (i * 10) + "%";
+            chance_values[i + 1] = Integer.toString(i * 10);
+        }
+        choice(cpu, "CPU reversal chance", "How often the CPU reverses your moves (Auto: Easy 30%, Normal 55%, Hard "
+            + "80%, Legend 100%)", "cpu_reversal_chance", chance, chance_values, false, "-1");
+        String[] rates = new String[12], rate_values = new String[12];
+        rates[0] = "Auto";
+        rate_values[0] = "-1";
+        for (int i = 0; i <= 10; i++) {
+            rates[i + 1] = Integer.toString(i);
+            rate_values[i + 1] = Integer.toString(i);
+        }
+        choice(cpu, "CPU reversal rates", "The game's A.I. reversal balancing sliders, all kinds at once (Auto: its own)",
+            "cpu_reversal_rates", rates, rate_values, false, "-1");
+        String[] levels = {"Auto", "Easy", "Normal", "Hard", "Legend"};
+        String[] level_values = {"-1", "0", "1", "2", "3"};
+        choice(cpu, "Damage", "Damage as on this difficulty", "cpu_damage_level", levels, level_values, false, "-1");
+        choice(cpu, "Pin kick-out", "The pin kick-out window as on this difficulty", "cpu_pin_level", levels,
+            level_values, false, "-1");
+        choice(cpu, "Momentum", "Momentum and stamina rates as on this difficulty", "cpu_momentum_level", levels,
+            level_values, false, "-1");
+        // (src/infinite_finishers.cpp: the game's OPTIONS -> CPU -> INFINITE FINISHERS - offline matches only)
+        toggle(cpu, "Infinite finishers", "A finisher doesn't use the momentum meter up: with it full, keep doing "
+            + "finishers (offline matches)", "infinite_finishers", false);
+        // (src/match_types.cpp: title_belt_weapon)
+        toggle(cpu, "Title belt at ringside", "Title matches: a title belt lies by the ringside bell - a weapon to "
+            + "pick up (offline matches)", "title_belt_weapon", true);
+        // (the SMART AI rows: once branch cpu-ai is in main)
     }
 
     // A choice's value now: the render resolution with the scene height the in-game 900P / 1080P set ("2:1080").
@@ -766,6 +953,15 @@ public class LauncherActivity extends Activity {
         // (frame_rate.cpp: 30 = two world updates a frame, full speed; Mali mode picks 30 unless the player chose)
         choice(display, "Frame rate", "60: smooth when the phone keeps up; 30: steadier on slow phones (Mali)",
                "frame_rate", new String[] {"60", "30"}, new String[] {"60", "30"}, false, "60");
+        // (frame_rate.cpp: full_speed - the game's DISPLAY -> FULL SPEED; 30 needs it on)
+        toggle(display, "Full speed", "The game keeps its normal speed when the frame rate drops (and at 30). Off: "
+            + "it slows down, as the Xbox 360", "full_speed", true);
+        // (fps_overlay.cpp: show_ping; port_map.cpp: p2p_port_mapping - the game's DISPLAY rows)
+        toggle(display, "Online ping", "Online: the round trip to the other players, top right", "show_ping", true);
+        toggle(display, "Router port (UPnP)", "Online: asks the router to open the game's port. At the next start",
+            "p2p_port_mapping", true);
+        // (replays.cpp: replays)
+        toggle(display, "Replays", "Instant replays after finishers and at the end of a match", "replays", true);
         // (no Renderer choice: the game draws only natively; an old "off" becomes "main")
         if ("off".equals(settings_.getString("native_renderer", "main"))) {
             settings_.setString("native_renderer", "main");
@@ -786,13 +982,26 @@ public class LauncherActivity extends Activity {
             "device_vibration", true);
 
         LinearLayout quality = card(c, "Quality");
+        // (the game's ADV. GRAPHICS -> PRESET, the phones' two)
+        pick(quality, "Preset", "Sets the rows below in one go. Mali: the fastest. Snapdragon: 720p, everyone in "
+            + "the seats, shadows", new String[] {"Custom", "Mali", "Snapdragon"}, this::graphicsPreset,
+            this::setGraphicsPreset);
         // (above 720p: supersampling - rendered bigger, scaled down to the screen; "2:1080" is 2x with the in-game
         // 1080P's native_scene_height)
         choice(quality, "Render resolution", "The most the game renders at; lower is faster. Higher: sharper, warmer phone",
             "native_max_scale",
             new String[] {"Auto", "360p", "480p", "720p (Xbox 360)", "1080p (1.5x)", "1440p (2x)", "2160p (3x)"},
             new String[] {"4", "1@0.5", "1@0.6667", "1", "2:1080", "2", "3"}, false, "4");
-        toggle(quality, "Anti-aliasing", "Smoother edges, slower", "native_2x_msaa", true);
+        // (the game's GRAPHICS -> ANTI-ALIASING: supersampling, that many times the screen a side)
+        pick(quality, "Anti-aliasing", "Smoother edges; each step is slower and warmer",
+            new String[] {"Off", "2x", "3x", "4x"}, () -> aaLevel() - 1, i -> setAa(i + 1));
+        // (the game's GRAPHICS -> UPSCALING: AMD FSR 1 - the scene rendered smaller than the screen, scaled up
+        // edge-adaptively and sharpened, in place of the render resolution)
+        // (short labels: the row's text kept only a narrow column beside "FSR 1 Ultra quality (77%)" - Fold, 23 Nov)
+        pick(quality, "Upscaling (FSR 1)", "Renders below the screen's resolution and sharpens - faster. Takes the "
+            + "place of the render resolution. Ultra quality 77% of the screen ... Performance 50%",
+            new String[] {"Off", "Ultra quality", "Quality", "Balanced", "Performance"}, this::upscaleLevel,
+            this::setUpscale);
         choice(quality, "Textures", "Lower: big textures at half / a quarter size - less memory, faster loading",
             "native_texture_quality", new String[] {"High", "Medium", "Low"},
             new String[] {"high", "medium", "low"}, true, "high");
@@ -800,8 +1009,26 @@ public class LauncherActivity extends Activity {
         choice(quality, "Crowd", "The people in the seats. Fewer: faster on slow phones (Quarter, Low). At the next start",
             "arena_crowd", new String[] {"Automatic", "High (everyone)", "Medium (about half)", "Quarter (about a quarter)",
             "Low (empty seats)"}, new String[] {"auto", "on", "medium", "quarter", "off"}, true, "auto");
-        toggle(quality, "Shadows & effects: high", "At the render resolution (off: the console's, faster)",
-            "native_scale_effects", false);
+        // (the game's ADV. GRAPHICS -> SHADOW QUALITY: native_shadows, native_shadow_size)
+        pick(quality, "Shadow quality", "The real-time shadows. Lower: blurrier and cheaper. Off: none, fewer draws",
+            new String[] {"Off", "Low", "Medium", "High"}, this::shadowLevel, this::setShadows);
+        // (the game's ADV. GRAPHICS -> EFFECT DETAIL)
+        toggle(quality, "Effect detail: high", "Shadows, reflections and glow at the render resolution (off: the "
+            + "console's, faster)", "native_scale_effects", false);
+        // (the game's GRAPHICS -> ARENA BRIGHTNESS: arena_brightness, 50-200 %)
+        String[] light = new String[16], light_values = new String[16];
+        for (int i = 0; i < 16; i++) {
+            light_values[i] = Integer.toString(50 + 10 * i);
+            light[i] = light_values[i] + "%";
+        }
+        choice(quality, "Arena light", "The arenas' lights in matches (100%: the game's own)", "arena_brightness",
+            light, light_values, false, "100");
+        // (native/textures.cpp: native_mat_fix - the game's GRAPHICS -> RING MAT, SMOOTH / ORIGINAL)
+        toggle(quality, "Ring mat: smooth", "Off: the original mat texture", "native_mat_fix", true);
+        // (post_effects.cpp - the game's ADV. GRAPHICS rows)
+        toggle(quality, "Depth of field", "Far shots blur what is out of focus", "depth_of_field", true);
+        toggle(quality, "Motion blur", "Radial blur and after-image trails", "motion_blur", true);
+        toggle(quality, "Soft filter", "The Xbox 360's soft picture", "soft_filter", false);
         // (native/textures.cpp EvictUnused: a match's textures let go when it is unloaded, not a minute later)
         toggle(quality, "Immediate memory cleanup", "A match's textures leave memory as soon as it ends (off: after "
             + "a minute unused). For phones with 4 GB or less", "native_cleanup_at_match_end", false);
@@ -828,9 +1055,13 @@ public class LauncherActivity extends Activity {
             false);
         // (src/fast_loads.cpp: the Start Screen's loading screens at four updates a frame)
         toggle(game, "Faster loading screens", "Their animations play faster", "fast_loads", false);
-        // (src/infinite_finishers.cpp: the game's OPTIONS -> CPU -> INFINITE FINISHERS - offline matches only)
-        toggle(game, "Infinite finishers", "A finisher doesn't use the momentum meter up: with it full, keep doing "
-            + "finishers (offline matches)", "infinite_finishers", false);
+        // (free_cam.cpp: match_camera - the game's DISPLAY -> MATCH CAMERA; BACK + R3 cycles it in a match)
+        choice(game, "Match camera", "Ring matches, offline (online matches: Normal)", "match_camera",
+            new String[] {"Normal", "Far", "Close", "High", "Low", "Ramp"},
+            new String[] {"0", "1", "2", "3", "4", "5"}, false, "0");
+        // (caw_limits.cpp: caw_no_limits - the game's DISPLAY -> CAW LIMITS, OFF / STOCK)
+        toggle(game, "No Create A Superstar limits", "No points budget, stack any parts (they may clip). Off: the "
+            + "game's stock limits", "caw_no_limits", true);
         // (src/superstar_mods.cpp: per_mod_saves - the save is backed up first when it's turned on)
         Switch per_mod = toggle(game, "Experimental: mod saves in their own files",
             "Each superstar mod's save data in Saves/.mods - an uninstalled mod leaves the save clean. At the next "
@@ -853,6 +1084,11 @@ public class LauncherActivity extends Activity {
             if (big) per_mod.setChecked(true);
         });
 
+        cpuCard(c);
+        // (a "Universe" card goes here: Extra Universe Mode - extra_universe - and its week plan page, once branch
+        // extra-universe-launcher is in main)
+        // (the controller's buttons and the VS screen style are set in the game: OPTIONS -> CONTROLS / GRAPHICS)
+
         drivers_ = new Drivers(this, settings_);
         drivers_.build(c);
 
@@ -867,7 +1103,24 @@ public class LauncherActivity extends Activity {
             settings_.setInt("user_language", 1);
             settings_.setInt("native_max_scale", 4);
             settings_.setInt("native_scene_height", 0);
-            settings_.setBool("native_2x_msaa", true);
+            settings_.setDouble("native_render_scale", 1.0);  // (360p / 480p - a preset's - stayed after the defaults)
+            settings_.setInt("frame_rate", 60);
+            setAa(2);
+            setUpscale(0);
+            setShadows(3);
+            settings_.setInt("arena_brightness", 100);
+            settings_.setBool("native_mat_fix", true);
+            settings_.setBool("depth_of_field", true);
+            settings_.setBool("motion_blur", true);
+            settings_.setBool("soft_filter", false);
+            settings_.setBool("full_speed", true);
+            settings_.setBool("show_ping", true);
+            settings_.setBool("p2p_port_mapping", true);
+            settings_.setBool("replays", true);
+            settings_.setInt("match_camera", 0);
+            settings_.setBool("caw_no_limits", true);
+            settings_.setBool("title_belt_weapon", true);
+            setCpuPreset(0);
             settings_.setBool("native_scale_effects", false);
             settings_.setBool("unlock_30fps", true);
             settings_.setBool("native_widescreen", true);

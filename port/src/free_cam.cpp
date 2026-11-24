@@ -156,6 +156,10 @@ void Hotkey(uint8_t vk) {
       CycleMatchCamera();
       return;
     case 0x75:  // F6
+      if (Lockstep()) {  // (the referee places himself by the view: online every game must build the same one)
+        Notice("No free camera in an online match");
+        break;
+      }
       if (g_mode == Mode::kOff) {
         g_capture = true;
         Notice("Free camera: W A S D, Q E, arrows, [ ] (or a controller) - F6 keeps it there, F5 back");
@@ -299,7 +303,7 @@ void InstallFreeCam(rex::ui::Window* window) {
 }
 
 void FreeCamSceneView(uint8_t* base, uint32_t view, uint32_t eye, uint32_t dir) {
-  if (view == kSceneView) OnSceneView(base, eye, dir);
+  if (view == kSceneView && !Lockstep()) OnSceneView(base, eye, dir);
 }
 
 void FreeCamFrame(uint8_t* base) {
@@ -382,6 +386,14 @@ int MatchCamera() {
   return p;
 }
 
+// (FAR and CLOSE keep the game's view direction: online they apply - see free_cam.h)
+bool KeepsDirection(int preset) { return preset == 1 || preset == 2; }
+
+int MatchCameraOnline() {
+  const int p = MatchCamera();
+  return p && !KeepsDirection(p) && Lockstep() ? 0 : p;
+}
+
 const char* MatchCameraName(int preset) {
   static const char* const kNames[kMatchCameras] = {"NORMAL", "FAR", "CLOSE", "HIGH", "LOW", "RAMP"};
   return kNames[std::clamp(preset, 0, kMatchCameras - 1)];
@@ -398,11 +410,22 @@ void CycleMatchCamera() {
   const int p = (MatchCamera() + 1) % kMatchCameras;
   SetMatchCamera(p, true);
   REXLOG_INFO("[svr2011] match camera: {}", MatchCameraName(p));
-  if (InMatch()) ShowNotice(std::string("CAMERA: ") + MatchCameraName(p) + "   (BACK + R3 / F4)", 2.0f);
+  if (InMatch())
+    ShowNotice(std::string("CAMERA: ") + MatchCameraName(p) +
+                   (MatchCameraOnline() != p ? "   (offline only - online matches: NORMAL)" : "   (BACK + R3 / F4)"),
+               2.0f);
 }
 
 void MatchCameraBefore(uint8_t* base, uint32_t lr, uint32_t view, uint32_t eye, uint32_t dir) {
   g_saved.active = false;
+  if (static uint32_t told = 0xFFFFFFFF; InMatch() && MatchCameraOnline() != MatchCamera()) {
+    const uint32_t match = Rd32(base + 0x82EDEB48);
+    if (match != told) {
+      told = match;
+      REXLOG_INFO("[svr2011] match camera {}: NORMAL in this online match (the referee places himself by the view - "
+                  "every game must build the same one)", MatchCameraName(MatchCamera()));
+    }
+  }
   static const bool lr_log = std::getenv("SVR2011_TEST_CAM_LR") != nullptr;  // (test aid: who builds the view)
   if (lr_log && view == kSceneView && InMatch()) {
     static uint32_t seen[32] = {};
@@ -414,7 +437,7 @@ void MatchCameraBefore(uint8_t* base, uint32_t lr, uint32_t view, uint32_t eye, 
       REXLOG_INFO("[svr2011] match camera: the view built from {:08X}", lr);
     }
   }
-  const int p = MatchCamera();
+  const int p = MatchCameraOnline();
   if (!p || view != kSceneView || !eye || !dir || lr != kFollowBuild || !g_follow || !InMatch()) return;
   if (Rd32(base + kLive + 64) == kBackstageArena) return;
   {
@@ -443,6 +466,8 @@ void MatchCameraBefore(uint8_t* base, uint32_t lr, uint32_t view, uint32_t eye, 
     const float back = std::clamp(g_sr.load() * 2.5f + 80.0f, 95.0f, 180.0f);  // (the Rumble's: about 95 away)
     ne = c + nd * -back;
   }
+  // (FAR, CLOSE: the game's own direction, bit for bit - the referee reads it, online the games must agree)
+  const bool keep_dir = KeepsDirection(p);
   static int logged_preset = -1;
   if (p != logged_preset) {
     logged_preset = p;
@@ -451,7 +476,7 @@ void MatchCameraBefore(uint8_t* base, uint32_t lr, uint32_t view, uint32_t eye, 
   }
   g_saved = {true, eye, dir, {e.x, e.y, e.z}, {RdF(base + dir), RdF(base + dir + 4), RdF(base + dir + 8)}};
   WrF(base + eye, ne.x), WrF(base + eye + 4, ne.y), WrF(base + eye + 8, ne.z);
-  WrF(base + dir, nd.x), WrF(base + dir + 4, nd.y), WrF(base + dir + 8, nd.z);
+  if (!keep_dir) WrF(base + dir, nd.x), WrF(base + dir + 4, nd.y), WrF(base + dir + 8, nd.z);
 }
 
 void MatchCameraAfter(uint8_t* base) {

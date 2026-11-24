@@ -1350,7 +1350,15 @@ void AddBox(float w, float h, float d) {
     for (int i = 0; i < 8; ++i) std::fprintf(f, "v %g %g %g\n", x[i & 1], y[(i >> 1) & 1], z[(i >> 2) & 1]);
     std::fprintf(f, "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n");
     const int faces[6][4] = {{1, 2, 4, 3}, {5, 7, 8, 6}, {1, 5, 6, 2}, {3, 4, 8, 7}, {1, 3, 7, 5}, {2, 6, 8, 4}};
-    for (const auto& q : faces) std::fprintf(f, "f %d/1 %d/2 %d/3 %d/4\n", q[0], q[1], q[2], q[3]);
+    // a normal for each face, in the round trip's convention (what Export to Blender writes, ImportObject reads back:
+    // the outward direction negated - the game's normals point away from the side they light, its ring top is
+    // 0,+1,0 in a y-down world). Without them every face came in facing down and the box drew black in matches
+    // (report cb130b): faces -z, +z, bottom, top, -x, +x
+    const int vn[6][3] = {{0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}};
+    for (const auto& n : vn) std::fprintf(f, "vn %d %d %d\n", n[0], n[1], n[2]);
+    for (int k = 0; k < 6; ++k)
+      std::fprintf(f, "f %d/1/%d %d/2/%d %d/3/%d %d/4/%d\n", faces[k][0], k + 1, faces[k][1], k + 1, faces[k][2], k + 1,
+                   faces[k][3], k + 1);
     std::fclose(f);
   }
   const int i = ImportObject(tmp.string(), "box");

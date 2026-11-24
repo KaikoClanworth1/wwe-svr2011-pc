@@ -889,7 +889,8 @@ def write_mod(mod, man, out_svrmod, rep=None, pac11=None):
     tmp = out_svrmod + '.tmp'
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(mod):
-            for f in sorted(files):
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))   # (work / backup folders: never packed)
+            for f in sorted(x for x in files if not x.startswith('.') or x == '.mm_project.txt'):
                 fp = os.path.join(root, f)
                 z.write(fp, os.path.relpath(fp, mod).replace('\\', '/'))
     os.replace(tmp, out_svrmod)
@@ -2913,8 +2914,18 @@ def cmd_convert(a):
     out, mod = fn(cid, outdir, o, rep)
     rep.update(ok=True, out=out, folder=mod)
     gear_flag(rep)
+    clean_work(outdir)
     progress(100, 'done')
     return rep
+
+
+def clean_work(outdir):
+    """after a successful port: the converter's own dot folders beside the mod go - .src_<game> (the disc's files
+    copied: 327 MB for a 2K17 superstar, one copy per port in the Mod Maker's Mods\\.convert\\port) and .work_* (its
+    steps). Never the mod folder or the .svrmod; a re-port copies the disc's files again"""
+    for n in os.listdir(outdir):
+        if (n.startswith('.src_') or n.startswith('.work')) and os.path.isdir(os.path.join(outdir, n)):
+            shutil.rmtree(os.path.join(outdir, n), ignore_errors=True)
 
 
 def gear_flag(rep):

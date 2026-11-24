@@ -29,4 +29,6 @@ int reports_test_state(int *n, WCHAR *line, size_t line_n);
 void reports_test_pick(int row);
 /* The selected row's change box opened (SVR2011_REPORTS_EDIT). */
 void reports_test_edit(void);
+/* (tests: SVR2011_REPORTS_ANSWER) that text in the answer / change box, then Send - send_answer's checks too */
+void reports_test_answer(const char *utf8);
 void reports_test_dump(FILE *f);
