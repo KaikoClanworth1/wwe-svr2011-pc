@@ -560,3 +560,22 @@ The user's items 3 and 4. EDIT SHOWS lists the game's three shows (RAW, SMACKDOW
   - RAW with `weekly,shown`: match 1 became a United States title match, the champion against the booked challenger (flags 01), simulated, the champion kept the title; the main event got the "#1 contender's" label and its winner went into the WWE title's row;
   - a custom show (NXT on Monday, base RAW) with `weekly,none`: the same title match; the main event lost its contender kind and no contender was made.
 - **Not seen:** a title match against the month's number one contender (needs a later week with a row filled); the turn of the weeks (monthly, every 2 weeks) and the belts' turn over a month; a tag team title match; SmackDown and Superstars; any of it played, not simulated; the pay-per-view after a month of weekly title matches; with EDIT CHAMPIONSHIPS' belts changed (the contender rows are read by the game's own seven titles only).
+
+### 23.1 A simulated month with the match settings (24 November 2026)
+
+One hidden run, a new save, `raw=weekly,shown` and `smackdown=biweekly,none`, every match simulated through the pay-per-view into the next month:
+
+- RAW had a title match every Monday, a different belt by the week: United States, the tag team title (the champions against the booked team), the WWE title **against the month's number one contender** (the contender won: the holder changed), the WWE title again the week after (the new champion against the old one, who won it back), and the United States title on the next month's first Monday.
+- SmackDown had its title match in the month's first and third week only; its contender matches lost their kind, and its titles' contender rows stayed empty.
+- The contender rows filled from RAW's shown contender matches (WWE, United States, Divas, the two tag team rows), and the pay-per-view booked its six title matches as before - the United States and tag team challengers were the rows' contenders; SmackDown's titles, with no contender, still got a challenger from the game. The rows were cleared after the pay-per-view.
+- The page's help now follows the cursor's row.
+- The log's error lines (925, memory allocation refusals) are the same number as in the earlier month run without these settings.
+- Not seen: MONTHLY; Superstars; a custom show over a month; anything played; with EDIT CHAMPIONSHIPS' belts changed.
+
+## 24. Stage (c): pick the winner (24 November 2026)
+
+The user's item 7. In the hub's match list, **LB or RB held as SIMULATE (X) is pressed**: the left or the right side of the match wins the simulation. X alone is the game's own result. The game is given X without the shoulder buttons.
+
+- How: `sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9)` writes a match's result into its card (the winner's side the winning place, the loser's the losing one). A simulated match comes through it with the game's pick; our hook turns the two slots when the picked side is not the winner's (`ExtraUniverseSimPick`, good for 5 seconds, one match). The after-match passes read the card as usual, so titles, contenders and points follow the picked result.
+- Seen (one hidden run, a new save, RAW, scripted pad): four matches simulated with LB, RB, RB, LB - three results turned (a tag team match among them), one was already the picked side's; each card's finishing places agree with the pick.
+- Not seen: a picked title match changing the holder (it goes through the same card, as in section 22); a match with three sides or more (the pick is left or right only); the 30-man form (left alone); a real pad or keyboard; and nothing on the screen tells the player about LB / RB yet - the hub's button bar is not mapped.

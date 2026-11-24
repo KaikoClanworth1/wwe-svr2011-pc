@@ -232,6 +232,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (act & kMove) g_step_at = now + std::chrono::milliseconds(150);
     g_pad_was = pad;
     if (g_wait_release && pad == 0) g_wait_release = false;
+    // Pick the winner (MATCHES open, the game's own cursor): LB or RB held as X (SIMULATE) is pressed - the left or
+    // the right side of the match wins the simulation. The game sees X alone.
+    constexpr uint16_t kShoulders = X_INPUT_GAMEPAD_LEFT_SHOULDER | X_INPUT_GAMEPAD_RIGHT_SHOULDER;
+    if (open == 0 && !g_active && (pad & X_INPUT_GAMEPAD_X) && (pad & kShoulders)) {
+      if (pressed & X_INPUT_GAMEPAD_X) ExtraUniverseSimPick((pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? 0 : 1);
+      const uint16_t seen = uint16_t(pad & ~kShoulders);
+      pad_state[4] = uint8_t(seen >> 8), pad_state[5] = uint8_t(seen & 0xFF);
+    }
     if (take) std::memset(pad_state + 4, 0, 12);  // (the game sees an idle controller: buttons, triggers, sticks)
     if (g_leave_frames > 0) {  // (B, pressed for a moment and let go: the hub goes back to the main menu)
       std::memset(pad_state + 4, 0, 12);
@@ -473,8 +481,12 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     }
     rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
     rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
-    if (g_show.stock.empty()) help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."};
-    else help = {"TITLE MATCHES: HOW OFTEN THE SHOW HAS ONE.", "THE CHAMPION FACES THE #1 CONTENDER."};
+    switch ((g_show.stock.empty() ? 0 : 2) + g_page_row) {  // (the help: the cursor's row)
+      case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."}; break;
+      case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
+      case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
+      default: help = {"SHOWN: THE GAME'S OWN GET THEIR LABEL.", "NONE: THE SHOW MAKES NO #1 CONTENDER."}; break;
+    }
     bar_row = 1 + g_page_row;
   } else if (g_row == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();

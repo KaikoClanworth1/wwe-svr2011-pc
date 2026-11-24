@@ -109,6 +109,10 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
 void ExtraUniverseMatchesTick(uint8_t* base);
 
+// Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
+// (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
+void ExtraUniverseSimPick(int side);
+
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
 // PPCContext, left as it was. 0: none.

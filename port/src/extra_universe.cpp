@@ -1670,3 +1670,53 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
               champions[0], contender ? "the number one contender" : "the booked challenger", others[0]);
 }
 }  // namespace svr2011
+
+// ---- pick the winner. sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9) writes a match's
+// result into its card: the winner's side gets the winning place, the loser's the losing one (slot 6 = none; both 6:
+// a draw; the 30-man form: the winner's index). A simulated match comes through it with the game's own pick; with a
+// side picked in the hub (ExtraUniverseSimPick) the slots are turned so that side wins. The after-match passes
+// (titles, contenders, points) then read the card as usual.
+REX_EXTERN(__imp__sub_825AE520);
+namespace svr2011 {
+namespace {
+std::atomic<int> g_sim_pick{-1};
+std::chrono::steady_clock::time_point g_sim_pick_at{};
+}  // namespace
+void ExtraUniverseSimPick(int side) {
+  if (!REXCVAR_GET(extra_universe)) return;
+  g_sim_pick_at = std::chrono::steady_clock::now();
+  g_sim_pick = side ? 1 : 0;
+  REXLOG_INFO("[svr2011] extra universe: pick the winner - the {} side, for the match simulated next", side ? "right" : "left");
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_825AE520) {
+  using namespace svr2011;
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log)
+    REXLOG_INFO("[svr2011] universe log: test - result writer: show type {}, week {}, match {}, winner slot {}, loser slot {}, r9 {} (from {:08X})",
+                ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, uint32_t(ctx.lr));
+  const int side = g_sim_pick.exchange(-1);
+  if (side >= 0 && std::chrono::steady_clock::now() - g_sim_pick_at < std::chrono::seconds(5) && ctx.r7.u32 < 6 && ctx.r8.u32 < 6) {
+    const uint32_t type = ctx.r4.u32;
+    const uint8_t* card = ExtraUniverseCardAt(base, type == 5 ? 3 : int(type), ctx.r5.u32, ctx.r6.u32);
+    const bool big = card && ((card[0] >= 20 && card[0] <= 24) || card[0] == 86);
+    if (card && !big && card[3] != 2) {
+      auto side_of = [&](uint32_t slot) { return int(card[16 + slot * 12 + 3]); };
+      const uint32_t won = ctx.r7.u32, lost = ctx.r8.u32;
+      if (side_of(won) != side) {
+        uint32_t take = 6;
+        if (side_of(lost) == side) take = lost;
+        for (uint32_t s = 0; s < 6 && take == 6; ++s)
+          if ((card[16 + s * 12] << 8 | card[16 + s * 12 + 1]) != 0x200 && side_of(s) == side) take = s;
+        if (take < 6) {
+          ctx.r7.u64 = take, ctx.r8.u64 = won;
+          REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (slot {} over slot {}; the game had slot {})",
+                      ctx.r6.u32 + 1, side ? "right" : "left", take, won, won);
+        }
+      } else {
+        REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (the game's own result)", ctx.r6.u32 + 1, side ? "right" : "left");
+      }
+    }
+  }
+  __imp__sub_825AE520(ctx, base);
+}
