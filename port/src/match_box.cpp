@@ -25,6 +25,7 @@
 #include <rex/ppc.h>
 
 #include "arena_mods.h"
+#include "cpu_smart.h"
 #include "match_diag.h"
 #include "match_record.h"
 #include "move_packs.h"
@@ -453,11 +454,11 @@ std::string MatchBoxText(const char* why, bool full) {
   if (const size_t at = manifest.find("name="); at != std::string::npos)
     arena_mod = manifest.substr(at + 5, manifest.find('\n', at) - at - 5);
   s += fmt::format("  rule {:02X}, arena {}{}, frame rate {}, {}, CPU tab: reversal chance {} rates {} damage {} pin {} momentum {}"
-                   " (-1: the game's)\n",
+                   " (-1: the game's); {}\n",
                    base ? base[kLive] : 0, base ? Rd32(base + kLive + 64) : 0, arena_mod.empty() ? "" : " - mod " + arena_mod,
                    REXCVAR_GET(frame_rate), P2POnlineMode() ? "online" : "offline", REXCVAR_GET(cpu_reversal_chance),
                    REXCVAR_GET(cpu_reversal_rates), REXCVAR_GET(cpu_damage_level), REXCVAR_GET(cpu_pin_level),
-                   REXCVAR_GET(cpu_momentum_level));
+                   REXCVAR_GET(cpu_momentum_level), svr2011::SmartTuningLine());
   s += fmt::format("  camera: {} (mode {}), eye ({:.0f}, {:.0f}, {:.0f})", g_cam.cut ? std::string("cut") : CameraKind(g_cam.lr), g_cam.mode, g_eye_x.load(),
                    g_eye_y.load(), g_eye_z.load());
   if (g_cam.cut)

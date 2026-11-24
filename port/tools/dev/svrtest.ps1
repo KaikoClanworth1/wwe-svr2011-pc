@@ -399,7 +399,7 @@ try {
         Shot $p.label
         if ($o.until -and (LogHas $o.until)) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1); break }
     }
-    if ($o.until -and -not $timings.until_s) { if (Wait-Log $o.until 300) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) } }
+    if ($o.until -and -not $timings.until_s) { if (Wait-Log $o.until $(if ($env:SVRTEST_UNTIL_WAIT) { [int]$env:SVRTEST_UNTIL_WAIT } else { 300 })) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) } }
     if ($quitAt) { while (((Get-Date) - $from).TotalSeconds -lt $quitAt -and -not $proc.HasExited) { Start-Sleep -Milliseconds 250 } }
     if ($proc.HasExited -and $ok -and -not $timings.quit_s) { $ok = $false; $why = "the game exited (code $($proc.ExitCode))" }
 } finally {

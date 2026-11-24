@@ -55,6 +55,8 @@ with `inputs.bin` at 192 bytes.
   "entrances": true,
   "renderer": "any",
   "cpu_tab": {"reversal_chance": -1, "reversal_rates": -1, "damage_level": -1, "pin_level": -1, "momentum_level": -1},
+  "cpu_ai": {"aggression": -1, "moves": -1, "finishers": -1, "pins": -1, "kickouts": -1, "weapons": -1, "ringout": -1,
+             "reads": -1, "difficulty": 1, "in_use": [5, 6, 6, 5, 4, 4, 7, 4]},
   "weapons": {"picks": "mod:light_tube:3,4:1"},
   "inputs": {"file": "inputs.bin", "version": 1},
   "frames": 1769,
@@ -91,6 +93,10 @@ with `inputs.bin` at 192 bytes.
   - The fallbacks are `rule XX` and `arena N`. `port/server/match_names.py` has English names, tidied in places,
     for the dashboard.
 - `cpu_tab` gives -1 for anything left at the game's own setting.
+- `cpu_ai` (docs/CPU_AI.md): the CPU tab's eight AI levers as set on the page (-1 AUTO, 0 the game's own), the
+  difficulty the match's CPUs play at, and `in_use` - the eight values the CPUs really play with, in the same order
+  (AUTO resolved by the difficulty; online the host's). `tools/replay_match.ps1` starts the replay's game with
+  `in_use`, `cpu_tab`'s values and the difficulty, so its CPUs decide as the recording's did.
 
 The launcher's report form (HCTP) and the server (Extras) read these keys. Tell both before renaming a key or
 changing a separator.

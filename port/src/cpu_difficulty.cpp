@@ -5,7 +5,7 @@
 //  - the CPU's reversal chance: each CPU's reversal roll (sub_82835200) takes the action when a 0-99 roll is under
 //    PROB x the move's value / 100; PROB comes from the misc.pac text file (PROB_EASY.. 30 / 55 / 80 / 100) when the
 //    roll's object is made (sub_82835150 -> its +8). Set here after that: any 0-200.
-//  - damage (sub_821F32C8: a level's scale 0.75 / 1 / 1 / 1.2 on a move's damage fields), the pin kick-out window
+//  - damage (sub_821F32C8: a level's scale 0.75 / 1 / 1 / 1.2 on a move's damage fields), the reversal window
 //    (sub_8221DD88: 15 / 13 / 11 / 9) and the momentum / stamina rates (sub_821F4D90, sub_821F4FA0, sub_821F5FC0):
 //    each reads the byte while it runs - for the call, the byte holds the level chosen here, then its own again.
 // Online the host's values count for everyone (session property 0x1000F006), so every game makes the same rolls.
@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -27,6 +28,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "cpu_smart.h"
 #include "graphics_page.h"
 #include "infinite_finishers.h"
 #include "p2p.h"
@@ -40,7 +42,7 @@ REXCVAR_DEFINE_INT32(cpu_reversal_rates, -1, "Gameplay",
 REXCVAR_DEFINE_INT32(cpu_damage_level, -1, "Gameplay",
                      "Damage as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO: the match's difficulty)");
 REXCVAR_DEFINE_INT32(cpu_pin_level, -1, "Gameplay",
-                     "The pin kick-out window as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
+                     "How long a reversal press counts, as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
 REXCVAR_DEFINE_INT32(cpu_momentum_level, -1, "Gameplay",
                      "Momentum and stamina rates as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
 
@@ -227,6 +229,9 @@ void Rates(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_t
   original(ctx, base);
   const int rates = svr2011::EffectiveCpuTuning().rates;
   if (rates >= 0 && self) ctx.r3.u64 = uint64_t(int64_t(int32_t(svr2011::Rd32(base + self + kOffset))) * rates * 10 / 50);
+  // (a kind the opponent repeats: the CPU's charge for it up - cpu_smart.h; the kinds in the getters' order)
+  const int kind = kOffset == 24 ? 0 : kOffset == 28 ? 1 : kOffset == 32 ? 2 : kOffset == 36 ? 3 : kOffset == 44 ? 4 : 5;
+  if (self && int32_t(ctx.r3.u32) > 0) ctx.r3.u64 = svr2011::SmartReversalCharge(base, self, kind, ctx.r3.u32);
 }
 }  // namespace
 REX_EXTERN(__imp__sub_82815738);
@@ -242,7 +247,9 @@ REX_HOOK_RAW(sub_82815918) { Rates<44>(ctx, base, __imp__sub_82815918); }
 REX_EXTERN(__imp__sub_82815990);
 REX_HOOK_RAW(sub_82815990) { Rates<48>(ctx, base, __imp__sub_82815990); }
 
-// Damage, the pin kick-out window, momentum / stamina: as on the chosen level.
+// Damage, the reversal window, momentum / stamina: as on the chosen level. (The window, sub_8221DD88, was taken
+// for the pin kick-out's until 24 Nov 2026 - report 0b9b1a, docs/CPU_AI.md: it is the "pressed within N frames"
+// check of the reversals, never called during a pin. The key keeps its name, cpu_pin_level.)
 REX_EXTERN(__imp__sub_821F32C8);
 REX_HOOK_RAW(sub_821F32C8) {
   const uint32_t move = ctx.r4.u32;  // (the attack: its +4 holds four 5-bit damage fields)
@@ -257,12 +264,36 @@ REX_HOOK_RAW(sub_821F32C8) {
 }
 REX_EXTERN(__imp__sub_8221DD88);
 REX_HOOK_RAW(sub_8221DD88) {
+  // Research aid SVR2011_TEST_WINDOW_LOG=1 (report 0b9b1a: is this the pin's window at all?): each caller and kind
+  // once, and every accepted press - the caller, the kind (r4), the person, the window in frames (+1376), the frame.
+  static const bool log = std::getenv("SVR2011_TEST_WINDOW_LOG") != nullptr;
+  const uint32_t lr = uint32_t(ctx.lr), ch = ctx.r3.u32, kind = ctx.r4.u32;
   svr2011::WithLevel(base, svr2011::EffectiveCpuTuning().pin, [&] { __imp__sub_8221DD88(ctx, base); });
+  if (log && ch >= 0x40000000u && ch < 0xF0000000u) {
+    static std::mutex m;
+    static std::vector<uint64_t> seen;
+    std::lock_guard lock(m);
+    const uint64_t key = uint64_t(lr) << 8 | (kind & 255);
+    const bool first = std::find(seen.begin(), seen.end(), key) == seen.end();
+    if (first) seen.push_back(key);
+    if (first || ctx.r3.u32)
+      REXLOG_INFO("window log: caller {:08X} kind {} person {} -> {} (window {} frames, match frame {}){}", lr, kind,
+                  svr2011::Rd32(base + ch + 1156), ctx.r3.u32, svr2011::Rd32(base + ch + 1376),
+                  svr2011::Rd32(base + 0x82E3CD0C), first ? " first call" : "");
+  }
 }
 REX_EXTERN(__imp__sub_821F4D90);
 REX_HOOK_RAW(sub_821F4D90) {
-  const uint32_t stats = ctx.r3.u32;  // (+32 the character, +148 the momentum meter, float)
+  // (r3 the stats block: +148 the pending gain, +32 the character - a CPU's gain scaled by cpu_smart.h's lever)
+  const uint32_t stats = ctx.r3.u32;
+  const bool ok = stats >= 0x40000000u && stats < 0xF0000000u;
+  float before = 0;
+  if (ok) {
+    const uint32_t v = svr2011::Rd32(base + stats + 148);
+    std::memcpy(&before, &v, 4);
+  }
   svr2011::WithLevel(base, svr2011::EffectiveCpuTuning().momentum, [&] { __imp__sub_821F4D90(ctx, base); });
+  if (ok) svr2011::SmartMomentumGain(base, stats, before);
   // Research aid SVR2011_TEST_FIN_LOG=1 (infinite finishers, suggestion 9beda8): each character's stats object
   // +120..+199 once a second (words as hex, the meter's neighbours)
   static const bool fin_log = std::getenv("SVR2011_TEST_FIN_LOG") != nullptr;

@@ -8,6 +8,7 @@
 // 0x82EC6A2C / +1 (loaded.txt). The C runtime's rand() (sub_828F2430, its state per thread) is used besides, about 20
 // places in a match (replay research: SVR2011_TEST_RAND_LOG / SVR2011_TEST_RAND_FIXED).
 #include "superstar_mods.h"
+#include "cpu_smart.h"
 #include "match_record.h"
 
 #include <algorithm>
@@ -283,14 +284,14 @@ void WriteJson(bool complete) {  // (under g_rec)
       "  \"length_s\": {},\n  \"result\": {},\n  \"rule\": {{\"id\": {}, \"name\": {}}},\n"
       "  \"arena\": {{\"id\": {}, \"name\": {}, \"mod\": {}}},\n  \"people\": [\n    {}\n  ],\n  \"frame_rate\": {},\n"
       "  \"online\": {},\n  \"entrances\": {},\n  \"renderer\": {},\n  \"cpu_tab\": {{\"reversal_chance\": {}, \"reversal_rates\": {}, "
-      "\"damage_level\": {}, \"pin_level\": {}, \"momentum_level\": {}}},\n  \"weapons\": {{\"picks\": {}}},\n"
+      "\"damage_level\": {}, \"pin_level\": {}, \"momentum_level\": {}}},\n  \"cpu_ai\": {},\n  \"weapons\": {{\"picks\": {}}},\n"
       "  \"inputs\": {{\"file\": \"inputs.bin\", \"version\": {}}},\n  \"frames\": {},\n  \"seeds\": {}\n}}\n",
       complete ? "true" : "false", Json(SVR2011_PORT_VERSION), Json(SVR2011_BUILD_COMMIT), Json(g.start), len, Json(g.result),
       g.rule, Json(g.rule_name), g.arena, Json(g.arena_name),
       arena_id.empty() ? std::string("null") : ModJson("Arenas", arena_id), people, REXCVAR_GET(frame_rate),
       svr2011::P2POnlineMode() ? "true" : "false", g.entrances ? "true" : "false", Json(rex::cvar::Query<std::string>("gpu_backend")),
       REXCVAR_GET(cpu_reversal_chance), REXCVAR_GET(cpu_reversal_rates), REXCVAR_GET(cpu_damage_level),
-      REXCVAR_GET(cpu_pin_level), REXCVAR_GET(cpu_momentum_level),
+      REXCVAR_GET(cpu_pin_level), REXCVAR_GET(cpu_momentum_level), svr2011::SmartTuningJson(),
       Json(rex::cvar::Query<std::string>("extreme_weapons")), kInputsVersion, g_updates - g.bell, SeedsJson());
   if (FILE* f = std::fopen((g.dir / "match.json").string().c_str(), "wb")) std::fwrite(s.data(), 1, s.size(), f), std::fclose(f);
 }
@@ -770,6 +771,7 @@ void MatchRecordUpdate(PPCContext& ctx, uint8_t* base) {
   t_logic = true;
   g_base = base;
   ++g_updates;
+  svr2011::SmartNoteLevel(base);
   const uint32_t clock = Rd32(base + kMatchFrames);
   // Replay research: SVR2011_TEST_PRE_BELL_SLOW_MS=<ms> - each frame from a match's load to its bell this much
   // longer (does the people's loading pace decide the pre-bell intro?)
