@@ -92,6 +92,7 @@ struct UniverseCard {
   int kind = 0;      // +5: 10 = the winner becomes `title`'s number one contender (the after-match pass reads it)
   int state = 0;     // 0 empty, 1 booked, 2 finished (read only)
   int code = 0;      // the booking script's title code (+7; read only, ours are written with 0)
+  int after = -1;    // +6, an added match only: the place in the show's list it goes after (-1: a regular card)
   struct Person {
     int id = 0x200, side = 0, place = 0;  // (place: the finishing place once played, read only)
   };
@@ -103,7 +104,8 @@ bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out);
 // cannot be written in this form (no people, more than 6, a 30-man rule).
 bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in);
 // A show's card in the save: table 1 RAW, 2 SmackDown, 4 Superstars (week 0-3, index 0-3 / 0-2), 3 the
-// pay-per-view (index 0-5). Null: no save, or no such card.
+// pay-per-view (index 0-5). The shows' ADDED matches (four a show type; UNIVERSE.md 4.4): table 11 RAW's, 12
+// SmackDown's, 14 Superstars', 13 the pay-per-view's (index 0-3). Null: no save, or no such card.
 uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index);
 
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).

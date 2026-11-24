@@ -1029,7 +1029,14 @@ void ExtraUniverseTestTick(uint8_t* base) {
       int table = 0, week = 0, index = 0, used = 0;
       if (std::sscanf(one.c_str(), "%d:%d:%d=%n", &table, &week, &index, &used) < 3 || !used) continue;
       uint8_t* card = ExtraUniverseCardAt(base, table, uint32_t(week), uint32_t(index));
-      if (!card || card[3] != 1) continue;  // (not booked yet)
+      // (not booked yet; an added match's card is empty until we write it: then the show's first card must be booked)
+      if (!card) continue;
+      if (table >= 11) {
+        const uint8_t* first = ExtraUniverseCardAt(base, table == 11 ? 1 : table == 12 ? 2 : table == 14 ? 4 : 3, uint32_t(week), 0);
+        if (!first || first[3] != 1 || card[3] == 1) continue;
+      } else if (card[3] != 1) {
+        continue;
+      }
       UniverseCard c;
       std::vector<std::string> parts;
       for (size_t a = size_t(used); a <= one.size();) {
@@ -1039,7 +1046,10 @@ void ExtraUniverseTestTick(uint8_t* base) {
       }
       if (parts.size() < 4) continue;
       c.rule = int(std::strtol(parts[0].c_str(), nullptr, 0)), c.title = int(std::strtol(parts[1].c_str(), nullptr, 0));
-      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>])
+      if (table >= 11) c.after = 3;  // (an added match: after the show's fourth - "<flags>/<kind>/<after>" for another place)
+      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>[/<after>]])
+      if (const size_t s1 = parts[2].find('/'); s1 != std::string::npos)
+        if (const size_t s2 = parts[2].find('/', s1 + 1); s2 != std::string::npos) c.after = std::atoi(parts[2].c_str() + s2 + 1);
       if (const size_t slash = parts[2].find('/'); slash != std::string::npos) c.kind = std::atoi(parts[2].c_str() + slash + 1);
       const uint32_t save = Rd32(base + kSavePtr);
       for (size_t i = 3; i < parts.size(); ++i) {
@@ -1554,6 +1564,7 @@ bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out) {
   if (!card || card[0] == 119 || BigRule(card[0])) return false;
   UniverseCard c;
   c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.kind = card[5], c.code = card[7];
+  c.after = int(int8_t(card[6]));
   for (uint32_t i = 0; i < 6; ++i) {
     const uint8_t* q = card + 16 + i * 12;
     const int id = q[0] << 8 | q[1];
@@ -1568,7 +1579,7 @@ bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in) {
   if (!card || card[3] == 2 || in.people.empty() || in.people.size() > 6 || BigRule(in.rule) || in.rule < 0 || in.rule >= 119) return false;
   std::memset(card, 0, kCard);
   card[0] = uint8_t(in.rule), card[1] = uint8_t(in.title), card[2] = uint8_t(in.people.size()), card[3] = 1;
-  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = 0xFF, card[11] = 124, card[15] = 124;
+  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = uint8_t(int8_t(in.after)), card[11] = 124, card[15] = 124;
   for (uint32_t i = 0; i < 6; ++i) {
     uint8_t* q = card + 16 + i * 12;
     const int id = i < in.people.size() ? in.people[i].id : 0x200;
@@ -1582,6 +1593,10 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
   uint8_t* p = Block(base);
   if (!p) return nullptr;
   if (table == 3) return index < 6 ? p + 18814 + index * kCard : nullptr;
+  if (table >= 11 && table <= 14) {  // (the added matches: SmackDown's, RAW's, Superstars', the pay-per-view's blocks)
+    static const uint32_t kAdded[4] = {19694, 19342, 20398, 20046};  // (by table 11 RAW, 12 SmackDown, 13 PPV, 14 Superstars)
+    return index < 4 ? p + kAdded[table - 11] + index * kCard : nullptr;
+  }
   if ((table != 1 && table != 2 && table != 4) || week > 3 || index >= (table == 4 ? 3u : 4u)) return nullptr;
   uint32_t size = 0;
   return Slots(p, table, week, &size) + index * kCard;
