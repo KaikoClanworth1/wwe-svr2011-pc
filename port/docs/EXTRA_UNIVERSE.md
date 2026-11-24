@@ -854,3 +854,25 @@ Two more hidden runs, then the test switches came off:
 - **Typing at the limit.** With the pad, 25 presses of a key: the field stopped at 21 (LEFT 0), START gave back 21 characters. With a PC keyboard (the script's `type`), "Monday Nitro Live Tonight 99" came back as "Monday Nitro Live Ton"; the list shows MONDAY NITRO LIVE TON next to its base show without running into it (`proof\keyboard\pad_typing_21_limit.png`, `pc_keyboard_long_name_in_list.png`).
 - **In the code now**: `SVR2011_TEST_EXTRA_PPV_MATCHES` and `SVR2011_TEST_EXTRA_TYPE` are gone. The pay-per-view is filled up to 8 and has its entry in EDIT SHOWS (MATCHES: GAME'S OWN / 7 / 8). On a custom show's page Y opens the game's keyboard for its name and the help's last line reads "Y: RENAME THE SHOW."
 - Not seen, for the 2.2.7 test pass: the pay-per-view with 7; an added match of any show played by hand on a pay-per-view; a real pad, a real PC keyboard (the script's keys go the same path), touch / Android's own keyboard; other languages' key grids; a name of 21 capitals in the hub's ticker.
+
+## 31. CREATE SHOW - design from the code (nothing built; 24 November 2026)
+
+What is there already:
+- EDIT SHOWS' last row NEW SHOW makes a show at once: a folder `Mods\Shows\my_show_<n>` with a manifest (`name=MY SHOW n`, `base=raw`), reread, and its page opened (`ExtraUniverseNewShow`). On that page: BASE SHOW, ARENA, TITLE MATCHES, #1 CONTENDERS, MATCHES, and now Y for its name. The show is on no day until EDIT SCHEDULE gives it one. Without pictures it looks like its base show (logo, banner, calendar tile) - pictures come from the Mod Maker or the launcher.
+- The left menu's EDIT UNIVERSE is drawn by the port under the game's MY WWE (one closed bar; open: a frame with five rows, in MY WWE's arrangement), reached with "down" from TEAMS. A second heading above it is more of the same drawing and one more step in that up / down chain.
+- Typed names work with a pad and a PC keyboard (21 characters; the starting text is shown selected).
+
+The proposal:
+- **CREATE**: a heading between MY WWE and EDIT UNIVERSE, opened like EDIT UNIVERSE; down from its last row goes on to EDIT UNIVERSE, up from its first back to TEAMS. For now one row, **CREATE SHOW**; the other approved rows are added with their stages.
+- **CREATE SHOW**: A opens the keyboard at once, empty. Cancel: nothing is made. A name: the show is made - its folder from the name (small letters, digits and `_`; a number added if taken), the name as typed in the manifest - and its page opens, the same page as EDIT SHOWS', with one more row on top:
+  - **DAY**: NOT ON THE SCHEDULE / MONDAY ... SUNDAY - the week plan's line for the show, so a new show can be put on air from its own page. A day that has a show: that show leaves the day (as in EDIT SCHEDULE; the pay-per-view keeps its Sunday).
+- B leaves the page; the show is in EDIT SHOWS' list from then on.
+
+For the user to decide:
+1. EDIT SHOWS' NEW SHOW row: taken out (CREATE SHOW is the one place a show is made), or kept as a second way in. Proposed: out.
+2. The DAY row: on the new show's page only, or on every custom show's page in EDIT SHOWS too. Proposed: every custom show's page.
+3. The CREATE heading with one row until the next stages bring theirs. Proposed: yes.
+4. A way to delete a made show in the game (a row or a button with a question), or only in the Mod Maker / by its folder. Proposed: X on the show's page with an "are you sure" - a show on the schedule gives its day back to the stock show.
+5. A show made in the game has no pictures of its own. Proposed: say so on the page ("LOGO, BANNER: MOD MAKER OR LAUNCHER" - the line that is there today).
+
+To read before building: nothing new in the game - it is the port's own menu drawing, the week plan writer (`ExtraUniverseSetPlan`) and the manifest writer. Runs to ask for when built: the heading in the left menu with the scripted pad (up / down through TEAMS, CREATE, EDIT UNIVERSE and back), a show made and named, put on a day, seen on the hub on its day; cancel makes nothing.
