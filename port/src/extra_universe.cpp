@@ -1736,10 +1736,11 @@ REX_HOOK_RAW(sub_825AE520) {
   __imp__sub_825AE520(ctx, base);
 }
 
-// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the game's name-entry screen (its on-screen keyboard) being opened -
-// sub_82721620(r3, r4, r5, .., r8) makes the screen's task (1680 bytes, built by sub_82721478(obj, r4, r5, -1, r8))
-// unless one is up. Logged with the caller and the guest stack's return addresses, to learn what a screen passes
-// (for CREATE's typed names, EXTRA_UNIVERSE.md 25). Nothing is changed.
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_82721620(r3, r4, r5, .., r8) makes a task of 1680 bytes (built by
+// sub_82721478) that holds the game's USB-keyboard DEVICE object (class at 0x8274A310: it polls the keystrokes the
+// port's PC typing feeds). It runs once, seconds after start-up, with what look like text lengths (31, 79, 80) -
+// it is not the on-screen keyboard being opened (EXTRA_UNIVERSE.md 27). Logged with the caller and the guest
+// stack's return addresses. Nothing is changed.
 REX_EXTERN(__imp__sub_82721620);
 REX_HOOK_RAW(sub_82721620) {
   static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
