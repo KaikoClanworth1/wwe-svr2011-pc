@@ -4190,7 +4190,7 @@ REX_HOOK_RAW(sub_8277C2A0) {
   __imp__sub_8277C2A0(ctx, base);
   static int32_t last_idx = -2;
   static uint32_t last_music = ~0u;
-  if (idx != last_idx || ctx.r3.u32 != last_music)
+  if (idx >= 0 && idx < 16 && (idx != last_idx || ctx.r3.u32 != last_music))  // (r4 isn't always a slot)
     REXLOG_INFO("[svr2011] entrance music: slot {} starts music {}", idx, ctx.r3.u32 & 0xFFFF);
   last_idx = idx, last_music = ctx.r3.u32;
 }
