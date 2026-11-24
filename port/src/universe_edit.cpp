@@ -492,8 +492,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (the rows: a custom show's five, a stock show's three, the pay-per-view's one - MATCHES)
       // (a custom show has one more row on top, DAY - field -1: the week plan's day it is on)
       const bool custom = g_show.stock.empty();
-      // (and one more at the end, LOOK - field 5: the pictures it wears)
-      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = (custom ? 6 : 5) - first_field;
+      // (and two more at the end: LOOK - field 5, the pictures it wears; RANKINGS - field 6, the base show's or its own)
+      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = (custom ? 7 : 5) - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -508,6 +508,9 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
       if (step && field == -1) {
         g_show_day = (g_show_day + 1 + step + 8) % 8 - 1;  // (not on the schedule, Monday .. Sunday)
+      } else if (step && field == 6) {
+        g_show.own_rankings = !g_show.own_rankings;
+        g_page_changed = true;
       } else if (step && field == 5) {
         const int count = int(g_looks.size());
         int at = 0;
@@ -812,11 +815,13 @@ pad_done:
       for (const ExtraLook& l : g_looks)
         if (l.token == g_show.look) look = upper(l.name);
       rows.push_back({"LOOK", look});
+      rows.push_back({"RANKINGS", g_show.own_rankings ? "ITS OWN" : "BASE SHOW'S"});
     }
     switch ((g_show.stock.empty() ? -1 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
       case 5: help = {"ITS PICTURES: ANOTHER SHOW'S OR A PAINT TOOL IMAGE."}; break;
+      case 6: help = {"ITS OWN: ITS MATCHES MOVE ONLY ITS OWN ORDER."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
