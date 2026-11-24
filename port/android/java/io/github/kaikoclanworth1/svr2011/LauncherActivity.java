@@ -854,6 +854,25 @@ public class LauncherActivity extends Activity {
         for (int i = 0; i < kCpuKeys.length; i++) settings_.setInt(kCpuKeys[i], index == 1 ? kLegendPlus[i] : -1);
     }
 
+    // The game's AI rows (cpu_smart.cpp): -1 AUTO, 0 the game's own, 1-10.
+    static final String[] kAiKeys = {"cpu_ai_aggression", "cpu_ai_moves", "cpu_ai_finishers", "cpu_ai_pins",
+        "cpu_ai_kickouts", "cpu_ai_weapons", "cpu_ai_ringout", "cpu_ai_reads"};
+    static final int[] kAiPresets = {-1, 10, 0};  // (AUTO, SMART AI, ORIGINAL)
+
+    int aiPreset() {
+        for (int p = 0; p < kAiPresets.length; p++) {
+            boolean all = true;
+            for (String key : kAiKeys) all &= settings_.getInt(key, -1) == kAiPresets[p];
+            if (all) return p;
+        }
+        return kAiPresets.length;  // (CUSTOM)
+    }
+
+    void setAiPreset(int index) {
+        if (index >= kAiPresets.length) return;
+        for (String key : kAiKeys) settings_.setInt(key, kAiPresets[index]);
+    }
+
     // The game's OPTIONS -> CPU tab.
     void cpuCard(LinearLayout c) {
         LinearLayout cpu = card(c, "CPU");
@@ -907,6 +926,10 @@ public class LauncherActivity extends Activity {
         }
         choice(cpu, "Pin bar by damage", "Your kick-out zone gets narrower the more damage you have taken (Off: the "
             + "game's own zone)", "cpu_pin_bar", bar, bar_values, false, "0");
+        // (the game's AI PRESET: AUTO every row -1, SMART AI every row 10, ORIGINAL every row 0 - cpu_smart.h)
+        pick(cpu, "AI preset", "Sets the AI rows below in one go. Auto: by difficulty. Smart AI: all at 10. "
+            + "Original: the game's own AI", new String[] {"Auto", "Smart AI", "Original", "Custom"}, this::aiPreset,
+            this::setAiPreset);
         String[][] rows = {
             {"AI: aggression", "The CPU attacks when it can instead of waiting, and taunts less", "cpu_ai_aggression"},
             {"AI: move variety", "The CPU mixes its attacks: strong grapples, combos, corner and running moves",
@@ -1150,6 +1173,8 @@ public class LauncherActivity extends Activity {
             settings_.setBool("caw_no_limits", true);
             settings_.setBool("title_belt_weapon", true);
             setCpuPreset(0);
+            setAiPreset(0);
+            settings_.setInt("cpu_pin_bar", 0);
             settings_.setBool("native_scale_effects", false);
             settings_.setBool("unlock_30fps", true);
             settings_.setBool("native_widescreen", true);
