@@ -850,7 +850,8 @@ std::vector<ExtraShow> ExtraUniverseShows() {
   std::vector<ExtraShow> out;
   static const char* const kStock[4][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}, {"ppv", "PAY-PER-VIEW"}};
   static const int kStockBase[4] = {1, 2, 4, 1};
-  static const int stock_shows = 4;  // (the PAY-PER-VIEW entry: its MATCHES row only, 7 or 8)
+  // (the PAY-PER-VIEW entry - its MATCHES row only, 7 or 8 - with the test switch: see ExtraUniverseFillMatches)
+  static const int stock_shows = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") ? 4 : 3;
   for (int i = 0; i < stock_shows; ++i) {
     ExtraShow s;
     s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
@@ -2259,7 +2260,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     type = g_plan_ok ? PlanType(day) : StockType(day);
     week = Week(day);
     const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
-    // (the pay-per-view: 8 at most, see below - with 9 the game's after-match pass crashed. EXTRA_UNIVERSE.md 30.4, 30.6)
+    // (the pay-per-view: only with the test switch SVR2011_TEST_EXTRA_PPV_MATCHES. With 8 its two added cards are
+    // made and get their results when the show is simulated as a whole, but the hub's list on the pay-per-view's
+    // day shows the game's six only - ours cannot be seen, played or picked there. With 9 the game's after-match
+    // pass crashed. EXTRA_UNIVERSE.md 30.4, 30.6, 30.12)
+    static const bool ppv_trial = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") != nullptr;
+    if (type == 5 && !ppv_trial) return;
     if (type == 5) key = "ppv", regular = 6, added_table = 13;
     else if (type == 1 || type == 2 || type == 4) {
       key = custom ? "show:" + custom->token : type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
