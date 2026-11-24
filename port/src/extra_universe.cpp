@@ -2485,6 +2485,45 @@ std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, 
   return out;
 }
 
+// Whose order the RANKINGS page can show: "" as the save has it now (the day's show), "*base" the base shows' while
+// a show's own set is in the save, then each show that has a set of its own and is not the one in the save.
+std::vector<std::string> ExtraUniverseRankSets() {
+  std::lock_guard lock(g_mutex);
+  std::vector<std::string> out;
+  out.push_back("");
+  if (g_point_stash.valid) out.push_back("*base");
+  for (const auto& [name, set] : g_point_sets)
+    if (!(g_point_stash.valid && g_point_stash.show == name)) out.push_back(name);
+  return out;
+}
+
+// A title's ranking by another set of points than the one in the save: the set is put into the place entries for
+// the length of the game's own list call and taken out again - the game orders it, as on its own screen.
+std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set) {
+  if (set.empty()) return ExtraUniverseRanking(guest_context, base, title);
+  Points now{}, view{};
+  {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (!p) return {};
+    now = ReadPoints(p);
+    view = g_point_stash.valid ? g_point_stash.base : now;
+    if (set != "*base") {
+      const auto it = g_point_sets.find(set);
+      if (it == g_point_sets.end()) return {};
+      for (uint32_t i = 0; i < kPlaces; ++i)
+        if (it->second.touched[i]) std::memcpy(&view[i * kPlacePoints], &it->second.values[i * kPlacePoints], kPlacePoints);
+    }
+    WritePoints(p, view);
+  }
+  std::vector<ExtraRank> out = ExtraUniverseRanking(guest_context, base, title);  // (not under the lock: the list asks the divisions' hook)
+  {
+    std::lock_guard lock(g_mutex);
+    if (uint8_t* p = Block(base)) WritePoints(p, now);
+  }
+  return out;
+}
+
 bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower) {
   const uint32_t save = Rd32(base + kSavePtr);
   if (!guest_context || !save || upper.value >= 1000 || lower.value >= 1000) return false;  // (not the champion)

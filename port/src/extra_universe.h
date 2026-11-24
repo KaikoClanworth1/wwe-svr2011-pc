@@ -161,6 +161,10 @@ struct ExtraRank {
 };
 std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title);
 bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower);
+// The RANKINGS page's SHOW row (item 11): the sets of points to look at - "" the one in the save (the day's show),
+// "*base" the base shows' while a show's own is in, then the shows with a set of their own - and a title's list by one.
+std::vector<std::string> ExtraUniverseRankSets();
+std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 
 // More matches (ExtraShow::matches): once the game has booked today's show, the show's unused "added match" cards
 // are filled - the brand's superstars who are not on the card yet, from the game's rankings down, a one-on-one
