@@ -588,3 +588,21 @@ The user's choice: the control stays LB / RB + X, and the button bar says so. Wh
 - What did not work, for the next reader: the label "SIMULATE" is string 487, but the bar never asks the string function for it while the hub is up, so overriding the string changes nothing; the sprite and its set hold no string to append to.
 - Test aid `SVR2011_TEST_UNIVERSE_FIND_STRING=<text>`: logs the string ids (0-40000) whose text holds it.
 - Known limits: the hint is shown whenever MATCHES is the open item, also on its SELECT MATCH / CUSTOM MATCH step (the game's own bar already shows SIMULATE there); seen on Direct3D 12 at 16:9 only - other aspect ratios and Android's touch bar are not checked; a keyboard player sees "LB/RB" (the pad's names), not their keys.
+
+## 25. CREATE (the user's request, 24 November 2026) and typed names - notes, nothing built
+
+The user: a CREATE heading above EDIT UNIVERSE under MY WWE, with rows that make new things. Approved rows and order: CREATE SHOW, (Edit Divisions), CREATE RIVALRY, CREATE BELT with the own-belts work (section 20), CREATE PAY-PER-VIEW with brand-exclusive pay-per-views, CREATE DIVISION and CREATE TOURNAMENT with their stages. No cut-scene, tag team or match row. **Names are typed in the game: no list of ready names, and no CREATE row ships without typing.** A created belt may start vacant; the page says a vacant belt waits for a tournament (the game never crowns one, section 19).
+
+The game's name-entry screen (its on-screen keyboard; the port's PC typing already feeds it, `keyboard_typing.cpp`), from reading the code:
+- It is a task object of 1680 bytes with the keyboard object inside it at +308. `sub_82721620(r3, r4, r5, .., r8)` makes it: nothing when such a task is already in the task manager, else it allocates, builds it with `sub_82721478(obj, r4, r5, -1, r8)` and adds it to the manager.
+- Its one direct caller (`sub_8271AA10`) is a Create A Superstar page's own method and passes a kind of name from that page; other screens reach it through virtual calls, so what the hub's TEAMS page passes is not readable from the calls.
+- Test aid: with `SVR2011_TEST_UNIVERSE_LOG` a log-only hook prints each opening's arguments, caller and the guest stack's return addresses. Next: a run into MY WWE -> TEAMS (and the Create A Superstar NAME keyboard) to read them, then try the call from EDIT SHOWS.
+
+## 26. Stage (d): Edit Divisions - design from the code (nothing built)
+
+The user's item 1: per brand, who goes after the world title and who after the secondary title. A second page inside EDIT CHAMPIONSHIPS.
+
+- The game's own rule is one function: `sub_828BD9D0(person, title, mode)` answers whether a person may go after a title (the women's titles for women only, the cruiserweight title by weight; everything else is open to everyone). The Universe side asks it when it lists a title's contenders (`sub_825AF0F0`, together with "the person is of the title's brand"), in `sub_825AFFD8` and in the booking job (`sub_825C9F98`); the other callers are title screens outside Universe.
+- So a division is one more "no" there, for callers in the Universe code only: a person set to MID-CARD is refused for a title of the world class, one set to WORLD for a title of the mid-card class (the class from the belt table, section 19). BOTH is the game's own.
+- The page: the Universe's people (the save's places) by brand with a value each - BOTH / WORLD / MID-CARD; women and the tag team classes have one title each and no choice. Names from the roster records. Stored in `Saves\.universe\extra_divisions.txt`, a line a person.
+- To check in runs: that the rankings screen and the points per class (which do not ask this function) still read sensibly - the rankings screen lists by points, so a mid-carder may still show in the world ranking until Edit Rankings (stage e) deals with it; that a champion set to the other division keeps the belt until beaten.

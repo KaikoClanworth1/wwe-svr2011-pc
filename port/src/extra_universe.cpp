@@ -1721,3 +1721,35 @@ REX_HOOK_RAW(sub_825AE520) {
   }
   __imp__sub_825AE520(ctx, base);
 }
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the game's name-entry screen (its on-screen keyboard) being opened -
+// sub_82721620(r3, r4, r5, .., r8) makes the screen's task (1680 bytes, built by sub_82721478(obj, r4, r5, -1, r8))
+// unless one is up. Logged with the caller and the guest stack's return addresses, to learn what a screen passes
+// (for CREATE's typed names, EXTRA_UNIVERSE.md 25). Nothing is changed.
+REX_EXTERN(__imp__sub_82721620);
+REX_HOOK_RAW(sub_82721620) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 10 && sp > 0x10000; ++i) {  // (the back chain: each frame's saved link register at -8)
+      const uint32_t up = svr2011::Rd32(base + sp);
+      if (up <= sp || up - sp > 0x4000) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    auto text = [&](uint32_t at) {
+      std::string t;
+      if ((at >> 24) == 0x82 || (at >> 28) == 0xA || (at >> 28) == 7)
+        for (uint32_t i = 0; i < 24; ++i) {
+          const char ch = char(base[at + i]);
+          if (ch < 0x20 || ch > 0x7E) break;
+          t += ch;
+        }
+      return t;
+    };
+    REXLOG_INFO("[svr2011] universe log: test - name entry opened: r3 {:08X} r4 {:08X} \"{}\" r5 {:08X} \"{}\" r6 {:08X} r7 {:08X} r8 {:08X} from {:08X}; stack{}",
+                ctx.r3.u32, ctx.r4.u32, text(ctx.r4.u32), ctx.r5.u32, text(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_82721620(ctx, base);
+}
