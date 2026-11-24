@@ -126,6 +126,15 @@ bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in);
 // SmackDown's, 14 Superstars', 13 the pay-per-view's (index 0-3). Null: no save, or no such card.
 uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index);
 
+// Brand-exclusive pay-per-views (EXTRA_UNIVERSE.md 37): a word a month of the day counter - "" both brands (the
+// game's own), "raw", "smackdown", "show:<folder>" (the show's base brand). Saves\.universe\extra_matches.txt, the
+// line "ppv-brands=". On an exclusive night the other brand's title matches come off the card; that brand defends
+// its titles on its weekly show in the event's week.
+std::array<std::string, 12> ExtraUniversePpvBrands();
+void ExtraUniverseSetPpvBrands(const std::array<std::string, 12>& brands);
+int ExtraUniverseEventBrand(uint32_t day);                    // (0 both, 1 RAW, 2 SmackDown; the lock held)
+uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title);  // (the title's row in the save, null: none)
+
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
 void ExtraUniverseMatchesTick(uint8_t* base);
 
