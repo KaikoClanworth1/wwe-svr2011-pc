@@ -1090,3 +1090,26 @@ Found while reading for item 8: the place entries are **150** (created superstar
 - The fix: `kPlaces = 150`; the side file's mark for the sets is now `XPT2`, so a set written by the faulty build is not read (the show starts its own order again from the base show's).
 - The runs of 34.4-34.8 stand for what they showed (the swap at both ends, save and load, the page), but "9 superstars with points of its own" after four matches counted pair bytes among them: with 150 places the number after a show is the people of its matches. To be seen again in the next run that has a show with ITS OWN.
 - Superstar mods keep their entries outside the save's table and are not part of a set: on a show with ITS OWN a mod's superstar keeps the base show's numbers. A limit, said here.
+
+### 35.1 Tag teams that last, as built (24 November 2026; built, not run)
+
+The user's answers: one switch for all teams, no page of teams; inside EDIT CHAMPIONSHIPS; the extra tag matches take existing teams first; only breaking up is stopped, the game may still add members.
+
+- **The switch**: EDIT CHAMPIONSHIPS' eleventh row, TAG TEAMS - AS THE GAME DECIDES / LAST, written at once (the shows' settings file gets the line `tag-teams=last`). The page shows ten rows and a line of help; with the cursor on the last row the first belt's row scrolls off. The help follows the cursor on the three last rows.
+- **The hook** on `sub_825C2408`: with LAST the game's break-up check after a played match does nothing. Teams are still made and grown by `sub_825C3A20`; friendships still move.
+- **The extra tag matches** (section 30): each side is two free members of one of the save's teams when there is such a team among the brand's people not on the card, else the next two of the ranking as before; the log says "(a team)".
+- **Test aid** `SVR2011_TEST_PAIR=<id>:<id>=<value>[,...]`: the friendship of two superstars set once with the hub up, through the game's own setter - a team's members under 30 for the proof.
+- The proof needs a played match (the pass does not run after a simulated one): a team with its members' friendship set low, a tag match with it on the card played and lost - without the switch the team log says "dissolved", with it the check is skipped and the team is still there.
+
+### 34.10 The own rankings on the fixed build (24 November 2026)
+
+The route of 34.4 again, on the build with 150 places: "its own rankings in (0 ...)", NXT's four matches simulated, "its own rankings out (**9** superstars with points of its own)". The four matches of that day have nine people on their cards - 3 (one comes with a manager), 2, 2, 2 - so the number is the matches' people and nothing else (`proof\rankings\own_rankings_fixed_log.txt`). 0 errors.
+
+### 35.2 Tag teams that last: the proof (24 November 2026)
+
+Two hidden launches on one new save, each with the same played match: DX's two members' friendship set to 0 (`SVR2011_TEST_PAIR=102:145=0`), RAW's first card replaced by a tag match - Morrison & R-Truth against DX (`SVR2011_TEST_UNIVERSE_OWNCARD`), played, DX losing at 12 seconds (`SVR2011_TEST_LOSE`). 0 errors each (`proof\teams\`).
+1. **TAG TEAMS: AS THE GAME DECIDES** (the control): after the match "team 7 DX dissolved - it had 102, 145, now none (during a match)". The game's break-up as read in 35.
+2. **TAG TEAMS: LAST** (`tag-teams=last` in the settings file): after the same match "tag teams last: the break-up check for a match's people skipped", and no change of any team in the log - DX is still a team.
+- Not seen: the TAG TEAMS row on the screen (the setting came from the file) and the page's scroll with eleven rows; an extra tag match taking a team ("(a team)" in the log); a team growing while LAST is on.
+- Seen beside it, the game's own and not looked into: on entering the hub team 2 gets a third member (219) and loses him again at the next advance, "outside a match" - with LAST off as well as on.
+- **The row seen** (a short hidden launch, the cursor put on EDIT CHAMPIONSHIPS by the test aid): ten steps down - the page scrolls by one, RAW WORLD off the top, TAG TEAMS the last row with `< AS THE GAME DECIDES >` and its help line under it; right - `< LAST >`, "tag teams - last (written by the editor)", the settings file's line `tag-teams=last` (`proof\teams\tag_teams_row_as_the_game_decides.png`, `tag_teams_row_last.png`).

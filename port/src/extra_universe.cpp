@@ -1001,16 +1001,22 @@ struct MatchSet {
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
+std::atomic<bool> g_teams_last{false};  // (the file's line "tag-teams=last": the game breaks no team up - item 8)
 const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
 const char* const kContenderWord[3] = {"game", "shown", "none"};
 fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
 void ReadMatches() {
   g_matches_read = true;
   g_matches.clear();
+  g_teams_last = false;
   std::ifstream in(MatchesFile());
   std::string line;
   while (std::getline(in, line)) {
     line = Trim(line);
+    if (Lower(line) == "tag-teams=last") {
+      g_teams_last = true;
+      continue;
+    }
     const size_t eq = line.find('='), comma = line.find(',', eq == std::string::npos ? 0 : eq);
     if (line.empty() || line[0] == '#' || eq == std::string::npos || comma == std::string::npos) continue;
     const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1)));
@@ -1036,12 +1042,30 @@ MatchSet MatchesOf(const std::string& key) {
   return it == g_matches.end() ? MatchSet{} : it->second;
 }
 bool ShowOwnRankings(const std::string& token) { return MatchesOf("show:" + token).own_rankings != 0; }
+void WriteMatches();
+}  // namespace
+
+bool ExtraUniverseTeamsLast() {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  return g_teams_last;
+}
+void ExtraUniverseSetTeamsLast(bool last) {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  g_teams_last = last;
+  WriteMatches();
+  REXLOG_INFO("[svr2011] extra universe: tag teams - {} (written by the editor)", last ? "last" : "as the game decides");
+}
+
+namespace {
 void WriteMatches() {
   std::error_code ec;
   fs::create_directories(MatchesFile().parent_path(), ec);
   std::ofstream out(MatchesFile(), std::ios::binary | std::ios::trunc);
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
          "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
+  if (g_teams_last) out << "tag-teams=last\n";
   for (const auto& [key, m] : g_matches)
     if (m.titles || m.contenders || m.matches || m.own_rankings) {
       out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
@@ -2631,23 +2655,56 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     return e ? std::atoi(e) : 3;  // (the rule table: 0 single, 1-2 single with managers, 3 TAG TEAM, 5-6 tag with
                                   // managers, 0x0D triple threat - docs/MATCH_TYPES_RESEARCH.md; 13 was labelled TRIPLE THREAT)
   }();
-  size_t next = 0;
+  // (a tag match takes the brand's existing teams first - two of a team's members that are free - and only then
+  // pairs by ranking: with tag teams that last, teams are seen together. The save's team table: 70 records of 270
+  // bytes at save + 0xF5C8 - a count, five ids, 512 none.)
+  std::vector<int> taken;
+  auto is_free = [&](int id) { return std::find(pool.begin(), pool.end(), id) != pool.end() && std::find(taken.begin(), taken.end(), id) == taken.end(); };
+  auto single = [&]() {
+    for (const int id : pool)
+      if (is_free(id)) {
+        taken.push_back(id);
+        return id;
+      }
+    return -1;
+  };
+  auto team = [&](int* a, int* b) {
+    const uint32_t save = Rd32(base + kSavePtr);
+    for (uint32_t t = 0; save && t < 70; ++t) {
+      const uint8_t* r = base + save + 0xF5C8 + t * 270;
+      std::vector<int> free_members;
+      for (int m = 0; m < 5; ++m) {
+        const int id = int(r[2 + m * 2] << 8 | r[3 + m * 2]);
+        if (id != 512 && is_free(id)) free_members.push_back(id);
+      }
+      if (free_members.size() >= 2) {
+        *a = free_members[0], *b = free_members[1];
+        taken.push_back(*a), taken.push_back(*b);
+        return true;
+      }
+    }
+    *a = single(), *b = single();  // (no team left: the next two of the ranking)
+    return false;
+  };
   int made = 0;
   for (int k = 0; k < extra; ++k) {
     const bool tag = (k % 2) == 1;
-    const size_t need = tag ? 4 : 2;
-    if (next + need > pool.size()) break;
     UniverseCard card;
     card.rule = tag ? tag_rule : 0;
     card.title = 255, card.flags = 0, card.kind = tag ? 2 : 1;
     card.after = regular - 2;  // (before the show's last regular card: every one of ours, in the order made)
-    for (size_t i = 0; i < need; ++i) card.people.push_back({pool[next + i], int(i % 2), 0});
+    int a0 = -1, a1 = -1, b0 = -1, b1 = -1;
+    bool team_a = false, team_b = false;
+    if (tag) team_a = team(&a0, &a1), team_b = team(&b0, &b1);
+    else a0 = single(), b0 = single();
+    if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
+    card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
+    if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});
     uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k));
     if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
-    next += need;
     ++made;
-    REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", pool[next - need],
-                tag ? fmt::format(" & {} against {} & {}", pool[next - 2], pool[next - 3], pool[next - 1]) : fmt::format(" against {}", pool[next - 1]));
+    REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", a0,
+                tag ? fmt::format(" & {}{} against {} & {}{}", a1, team_a ? " (a team)" : "", b0, b1, team_b ? " (a team)" : "") : fmt::format(" against {}", b0));
   }
   if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
 }
@@ -2695,4 +2752,47 @@ REX_HOOK_RAW(sub_825AC908) {
     ctx = saved;
   }
   __imp__sub_825AC908(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_825AD8E0);
+// Test aid SVR2011_TEST_PAIR=<id>:<id>=<value>[,...]: once, with the hub up, the friendship of two superstars is set
+// (the game's own setter, sub_825AD8E0(object, a, b, value), with a stand-in object whose +4 is the pair table,
+// P + 3616) - a team's members put under 30 so that the next played match lets the game break the team up.
+namespace svr2011 {
+void ExtraUniverseTestPairs(void* guest_context, uint8_t* base) {
+  static const char* const pairs = std::getenv("SVR2011_TEST_PAIR");
+  static bool done = false;
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!pairs || done || !guest_context || !save || !g_memory) return;
+  done = true;
+  static uint32_t room = 0;
+  if (!room) room = g_memory->SystemHeapAlloc(16);
+  if (!room) return;
+  Wr32(base + room, 0), Wr32(base + room + 4, save + kUniverse + 3616);
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  for (const char* at = pairs; at && *at;) {
+    int a = 0, b = 0, value = 0;
+    if (std::sscanf(at, "%d:%d=%d", &a, &b, &value) == 3) {
+      Call(ctx, base, __imp__sub_825AD8E0, {room, uint64_t(a), uint64_t(b), uint64_t(int64_t(value))});
+      REXLOG_INFO("[svr2011] extra universe: test - the friendship of {} and {} set to {}", a, b, value);
+    }
+    at = std::strchr(at, ',');
+    if (at) ++at;
+  }
+}
+}  // namespace svr2011
+
+// Tag teams that last (the user's item 8; EXTRA_UNIVERSE.md 35). After a played match the relationship pass asks
+// sub_825C2408 for each person of the match: a member of their team who has no teammate at friendship level 2 or
+// above (a pair value of 30) is taken out, and a team left with one member is wiped - the tag team champions' team
+// excepted. With TAG TEAMS: LAST (EDIT CHAMPIONSHIPS) the game does not get to do it: the pair values still move,
+// the team stays until the player breaks it up on the hub's TEAMS page. Teams are still made and grown as before.
+REX_EXTERN(__imp__sub_825C2408);
+REX_HOOK_RAW(sub_825C2408) {
+  if (REXCVAR_GET(extra_universe) && svr2011::ExtraUniverseTeamsLast()) {
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    if (log) REXLOG_INFO("[svr2011] extra universe: test - tag teams last: the break-up check for a match's people skipped (from {:08X})", uint32_t(ctx.lr));
+    return;
+  }
+  __imp__sub_825C2408(ctx, base);
 }

@@ -215,6 +215,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   }
   for (Copy& c : g_copies) Release(base, c);
   ExtraUniverseFillMatches(guest_context, base);  // (more matches a show: once the day's cards are booked)
+  ExtraUniverseTestPairs(guest_context, base);
 
   // Test aid SVR2011_TEST_UNIVERSE_FIND_STRING=<text>: once, the string ids (0-40000) whose text
   // holds it - to find a label's id.
@@ -652,10 +653,13 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     } else if (g_page == 2) {
       // EDIT CHAMPIONSHIPS: up / down a belt's row, left / right its title, B or A back (written when it changed).
       // Its last row, DIVISIONS: A opens the second page.
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 9);
+      // (and its eleventh row, TAG TEAMS: left / right - as the game decides, or teams that last; written at once)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 10);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-      if (g_page_row == 9) {  // RANKINGS: the third page, on the first singles title of the table
+      if (g_page_row == 10) {
+        if (step) ExtraUniverseSetTeamsLast(!ExtraUniverseTeamsLast());
+      } else if (g_page_row == 9) {  // RANKINGS: the third page, on the first singles title of the table
         if (pressed & X_INPUT_GAMEPAD_A) {
           if (g_page_changed) ExtraUniverseSetTitles(g_belts);
           g_page_changed = false;
@@ -903,7 +907,14 @@ pad_done:
     for (int i = 0; i < 8; ++i) rows.push_back({kSlot[i], ExtraUniverseTitleName(belts[size_t(i)])});
     rows.push_back({"DIVISIONS", ""});
     rows.push_back({"RANKINGS", ""});
-    help = {"ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};  // (ten rows: one line of help)
+    rows.push_back({"TAG TEAMS", ExtraUniverseTeamsLast() ? "LAST" : "AS THE GAME DECIDES"});
+    // (eleven rows, ten on the screen with one line of help: the first row scrolls off when the cursor is on the last)
+    const int row = g_page == 2 ? g_page_row : 0, first = row >= 10 ? 1 : 0;
+    rows.erase(rows.begin() + (first ? 0 : 10));
+    if (g_page == 2) bar_row = row - first;
+    help = {row == 10 ? "LAST: THE GAME BREAKS NO TEAM UP. YOU CAN, ON TEAMS."
+            : row >= 8 ? (row == 8 ? "WHO GOES AFTER WHICH SINGLES TITLE." : "A TITLE'S ORDER; A SHOW'S OWN ORDER.")
+            : "ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};
   } else if (prow == 4) {
     rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
     if (g_page == 4) rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});
