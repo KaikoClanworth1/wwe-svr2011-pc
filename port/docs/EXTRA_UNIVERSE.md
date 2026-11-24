@@ -1,0 +1,653 @@
+# Extra Universe Mode - design
+
+A design for review. Nothing here is built. The facts about the stock game come from `UNIVERSE.md`
+(sections named below); each is marked there as read in the code or seen in a running game.
+
+The goal, in the user's words: any day of the week can hold any custom show; a custom show has its own logo,
+arena, announcers and banners; shows can be shared as .svrmod files; the week is edited inside the game's
+Universe menus; it must feel like part of the game; rivalries and belts must work on custom shows; and
+everything must show correctly.
+
+## 1. How the stock game works, and where a custom show can plug in
+
+| Stock fact | Where | What it means for us |
+|---|---|---|
+| The only clock is a day counter. The weekday decides the show: Monday RAW (type 1), Thursday Superstars (type 4), Friday SmackDown (type 2), the last Sunday of a 28-day month a pay-per-view (type 5). | `UNIVERSE.md` 4.1, 4.2: `sub_825B7788` | One function decides where the calendar stops. Hooking it moves or adds shows. Seen: Tuesday answered as RAW or Superstars runs as a normal show. |
+| Tuesday, Wednesday, Saturday and most Sundays have no show. | 4.2 | Free days. |
+| Cards live in the save per show type and week: 4 weeks x 4 (RAW, SmackDown), 4 x 3 (Superstars), 6 (pay-per-view). | 3.3, 4.4 | There are no card slots for a fifth show. |
+| A show's cards are built when its day arrives, whatever is in the slots. | 10.4 | A second RAW in one week overwrites Monday's results. Custom shows need their own card storage. |
+| Show type 3 is in the switches but has no card table. Forced on a day, the booking poll crashes. | 10.4: `sub_825B3738` | Type 3 is not a free show type. |
+| There is no "show" record. Each screen asks for the show type and the month and picks its own name, logo and loading picture. | 4.6 | A custom show's look is a set of small overrides, one per screen. |
+| Each show type loads its own arena (RAW 1, Superstars 17, SmackDown 0). | 10.2 | The arena can be overridden per show. The function that picks it is not found yet. |
+| Points, rivalries, contenders and the pay-per-view card are driven by match results, not by the show. | 10.1, 10.3 | Matches on a custom show feed the same rankings, rivalries and title pictures. |
+| The save file is written only when the game saves, not on an advance. | 10.1 | We can control what a save holds at the moment it is written. |
+
+## 2. The main design choice: a custom show borrows a stock show type
+
+Two ways to add a show were considered.
+
+**A. New show type ids.** Every custom show gets its own type number. Every function that switches on the
+type (12 call sites outside the Universe code, more inside, plus the booking job and its script sets) has no
+case for it. Type 3 shows what happens: a crash in the first one reached. Each of those places would need a
+hook and a test.
+
+**B. A base type and a card swap (recommended).** Each custom show names a stock show it is based on: RAW,
+SmackDown or Superstars. On its day the game is told the base type, so booking, simulation, match end,
+rankings and rivalries all run as stock code. The port does two things around it:
+
+1. **Card swap.** When the calendar arrives on a custom show's day, the port moves the base show's cards for
+   that week out to a side file and empties the slots; the game then books the custom show into them. When
+   the calendar leaves the day, the custom show's cards move to the side file and the base show's cards come
+   back. Monday's RAW results are intact again.
+2. **Identity overrides.** While a custom show is the current show, the port answers the name, logo, loading
+   picture, arena and announcers for it (section 5).
+
+Choice B needs a handful of hooks instead of dozens, and the parts the user cares most about (rivalries and
+belts working) are stock code from the first step.
+
+This answers the question "is type 3 enough, or does each show need its own type id": neither. Type 3 stays
+unused; a custom show is "base type + the port's own show id".
+
+## 3. The week plan
+
+A week plan is seven entries, Monday to Sunday. Each entry is a stock show, a custom show, or nothing.
+
+- **Free days:** a custom show can sit on any day with no show.
+- **Moving a stock show:** RAW on Tuesday is just a plan entry. No card swap is needed, as long as each stock
+  show appears at most once a week.
+- **Replacing a stock show:** the stock show's entry is removed and a custom show takes the day.
+- **A stock show twice a week:** not allowed as a stock show (it would overwrite itself). The user makes it a
+  custom show based on that stock show instead; the editor can offer this in one step.
+- **Two shows on one day:** proposed as not allowed. The day counter is the game's only clock and every
+  screen assumes one show per day. With seven days and three stock shows there is room for four custom shows
+  a week without it.
+- **Pay-per-view:** stays on the last Sunday of the month and wins that day. A custom show on Sunday runs on
+  the other three Sundays.
+- **Limits:** any number of shows installed; one per day in the plan.
+
+The plan is the same every week (NXT every Tuesday). Different plans per week of the month are possible later
+with the same storage.
+
+## 4. Storage and what "off" means
+
+**Side file:** `Saves\.universe\extra.bin`, next to the Universe mods' side table. It holds the week plan, and
+for each custom show in use its cards (four weeks, like a stock show) and the base show's cards while they are
+swapped out. It belongs to the save it sits beside.
+
+**The save file always holds stock data.** When the game writes the save while a custom show is the current
+show, the port puts the base show's cards back into the image for the write and swaps again afterwards. The
+only non-stock thing a save can then hold is a day counter on a day that has no stock show.
+
+**The launcher option:** "Extra Universe Mode", off by default.
+
+- Off: no hook does anything, the side file is not read or written, and the plan is ignored. Stock Universe
+  runs exactly as now.
+- Turning it off in the middle of a Universe: the save has stock cards (above). If the day counter is on a
+  custom show's day, the stock game finds no show there and moves to the next stock show. This is how the
+  stock "next show" search reads in the code; it must be confirmed in a test before the option ships.
+- Turning it on again: the side file is still there and the plan resumes.
+- A show mod that is missing or switched off: its day counts as free; its cards stay in the side file.
+- New Universe (the day counter back at 84): the side file's cards are cleared, the plan is kept.
+
+## 5. A custom show's look
+
+Each row is one override, active only when the option is on and a custom show is the current show.
+
+| What the player sees | Stock source | Override | Known? |
+|---|---|---|---|
+| Show name (hub, loading, news) | `sub_82443410`, strings 27100-27102 | the show's name | function known |
+| Hub logo | `sub_82496F20`, four fixed logo widgets | the base show's widget with the show's logo picture | function known; picture swap to be tried |
+| "TONIGHT" banner on the hub | part of the hub | the show's banner picture | not located |
+| Loading picture | `sub_82595F38`, `/LOAD/UN13-15` | the show's loading picture | function known |
+| Arena | per show type (1, 17, 0) | a stock arena number or an installed arena mod | values seen; the picker is not found |
+| Announcers | Cole and Lawler in every stock show seen | the show's pair | not located |
+| Ring look, titantron, crowd signs | come with the arena | an arena mod brings its own | follows the arena |
+| VS screen and match intro | not checked | the show's logo if they show one | to check |
+| Schedule and calendar page | hub SCHEDULE menu | the week plan's shows on their days | not read yet |
+| Rankings and news | driven by results | nothing to do | stock |
+
+The pictures use the port's existing texture replacement (as title mods' pictures and texture packs do), so
+no game file is changed.
+
+**Logo from the Paint Tool:** a show can name a Paint Tool logo of the save instead of a picture file. The
+port already reads Paint Tool logos for created superstars. This is a later step.
+
+## 6. Rivalries, titles, rosters
+
+- **Results:** a match on a custom show is a stock match of the base type. Points, rivalry and ally values,
+  news events and cutscene triggers follow as on the base show. Seen for forced days: the relationship pass
+  and the points changes run the same.
+- **Contenders and the pay-per-view:** "#1 contender's" matches on a custom show fill the same eight
+  contender rows, so the month's pay-per-view picks them up.
+- **Titles:** by default the base show's titles (RAW: 0, 12, 5, 11; SmackDown: 1, 12, 4, 7). A show's own title
+  list is an override of that table while the show is current. New-title mods can be listed once they are out
+  of their test gate.
+- **Roster:** by default the base show's brand. A show can ask for both brands or a list of superstars. The
+  list needs the booking scripts' people selectors, which are not fully read yet (`UNIVERSE.md` open list 2);
+  until then a show's roster is "the base brand" or "both".
+- **Match count:** the base show's (4 or 3). More matches per show waits for the "added matches" blocks
+  (open list 1).
+
+## 7. The show mod (.svrmod)
+
+A new mod kind, `type=show`, in `Mods\Shows\<folder>\`. A .svrmod is a zip of the folder, as for other mods.
+
+`manifest.txt`:
+
+- `type=show`
+- `name=<the show's name>` (NXT), `short=`, `author=`, `version=` as other mods
+- `base=raw | smackdown | superstars`
+- `day=<monday..sunday>` (a suggestion; the week plan decides)
+- `arena=<stock arena number>` or `arena_mod=<arena mod's folder name>`
+- `announcers=<pair>` (once located)
+- `roster=base | both` (later: `superstars=<names>`)
+- `titles=<title keys>` (optional, later)
+
+Pictures in the folder: `logo.png`, `banner.png`, `loading.png` (any size; scaled like texture pack pictures).
+
+A show whose arena mod is not installed uses the base show's arena, and the launcher says so.
+
+No game or DLC content goes into a show mod: it is a manifest and the maker's own pictures.
+
+## 8. The week editor inside the game
+
+The target: a row in the Universe hub's left menu, under SCHEDULE, named EDIT WEEK. It opens a page in the
+hub's own style: seven day rows, LEFT / RIGHT cycles through "no show", the stock shows and the installed
+custom shows, A confirms, B goes back with the stock "save changes?" prompt.
+
+Whether a row can be added to the hub's left menu is not known yet (it is a different menu from the main
+menu, where the port already adds rows). If it cannot, the page opens from MY WWE > OPTIONS, where the port
+already has its own pages drawn with the game's fonts.
+
+Rules the editor enforces: one show per day, each stock show at most once, a change applies from the next
+day the calendar reaches (the current show finishes first).
+
+Until the in-game editor exists, the launcher edits the plan (step 2 below), so the feature can be tested
+end to end early.
+
+## 9. Online, Android, Switch
+
+- **Online:** Universe is offline only. A show mod changes nothing in a match that both players must agree
+  on, so it stays out of the online mod checks. An arena mod named by a show follows the arena mods' own
+  online rules.
+- **Android:** the same game code. The option goes into the app's settings; show mods install through the
+  app's mod import. The editor must work by touch (the menus already do). Pictures count against texture
+  memory on small phones.
+- **Switch:** the same game code and option. Show mods on the SD card as other mods.
+- **Problem reports:** the report should say whether the option is on and name the week plan.
+
+## 10. Risks
+
+1. **The save and the side file drift apart** (a crash between a swap and a save, a save copied without its
+   side file). Guard: the side file records the day and week it was written for; on a mismatch the port
+   keeps the save's cards and drops its own.
+2. **Turning the option off mid-Universe.** Covered by "the save always holds stock data", but the stock
+   game's behaviour on a day with no show needs its test.
+3. **A screen that shows the base show's name or logo** because its override was missed. Each screen is
+   checked with a screenshot in step 4.
+4. **The arena picker and the announcers are not found.** If the picker cannot be hooked cleanly, the arena
+   is set the way the test-match aid already sets it.
+5. **The hub menu cannot take a new row.** Fallback in section 8.
+6. **Save writes on other threads** while a swap is in progress. The swap happens inside the save writer's
+   own hook, on its thread.
+7. **Per-mod saves and the save cleaner** must learn about the side file.
+
+## 11. Steps, each testable alone
+
+0. **Reading, no build:** find the arena picker, the announcer source, the hub banner and the schedule page;
+   read the stock load path on a day with no show; check whether the hub menu takes a row.
+   *Test:* one logging run in a test folder.
+1. **The option and the hook.** `sub_825B7788` answers from a week plan; plan limited to moving stock shows.
+   *Test:* RAW on Tuesday for a simulated month; option off gives the stock calendar on the same save.
+2. **The side file, the card swap, the save-time swap, and a plan page in the launcher.** A custom show is a
+   name and a base only.
+   *Test:* a show on Tuesday based on RAW for a month: Monday's RAW cards intact, the Tuesday cards kept,
+   points and rivalries move, the pay-per-view takes its contenders; save, restart, same state; option off
+   loads and plays on.
+3. **The show mod kind.** `Mods\Shows`, the loader, the launcher's mod list. (Mod Maker chat: a "Show" page
+   and the Paint Tool logo; Discovery: the new kind.)
+   *Test:* install, switch off, remove a show mod with a Universe in progress.
+4. **The look.** Name, hub logo, banner, loading picture, arena, then announcers.
+   *Test:* screenshots of every Universe screen on a custom show's day.
+5. **The in-game week editor.**
+   *Test:* scripted input through the page; the plan after a restart.
+6. **Rosters and titles of a show, Paint Tool logos, more matches per show.**
+7. **Android and Switch checks, problem report fields.**
+
+Steps 1 and 2 give a working custom show with stock looks; everything after is presentation and tools.
+
+## 12. Questions for the user
+
+1. One show per day - is that acceptable, or is a double-header day wanted?
+2. Is "based on RAW / SmackDown / Superstars" acceptable as how a custom show gets its match style and
+   default roster?
+3. Should the pay-per-view Sunday stay fixed, or should the plan be able to move it too?
+
+## 13. Decisions and step 0 results
+
+**The user's answers (22 November 2026):** one show per day; custom shows are based on RAW, SmackDown or
+Superstars; the pay-per-view Sunday stays fixed.
+
+**Step 0, read in the code (`UNIVERSE.md` 4.7):**
+
+- **Arena picker: found.** `sub_825A6810` switches on the show type and calls `sub_82734BC8(screen, arena, 0)`;
+  for a pay-per-view the arena comes from the month (`..., 1)`). Type 3 would get arena 2. A custom show's
+  arena is one hook here.
+- **Announcers:** the same two (Cole, Lawler) on RAW, Superstars, SmackDown and the pay-per-view. The stock
+  game has no per-show announcers to override; another pair for a custom show is a new feature of its own
+  (models and commentary), not a lookup to redirect. It moves to the last step.
+- **Schedule page: a fixed grid.** A table at `0x8201F510` holds 13 cells of 32 bytes: four weeks of RAW,
+  Superstars, SmackDown, and one pay-per-view cell, each with its week, show type, the four neighbour links for
+  the cursor, a widget row and a column. The hub finds "today's cell" by matching the show type within the
+  week (`sub_8249FFE0`). A custom show appears there as its base show's cell. Showing more shows than three a
+  week on that page needs our own drawing; it joins step 4.
+- **A day with no show.** The advance (`sub_825AFAC8`) raises the day until `sub_825B7788` answers a show. Nothing
+  found moves the day at load; the hub on a no-show day gets no "today's cell". So a save must never be
+  written on a custom show's day. Design change to section 4: at write time the save gets the base show's
+  cards **and the day of the last stock show**; the side file keeps the real day. With the option off the
+  game loads on that stock show, finished, and advances from there - a state the stock game makes itself.
+- **Hub banner and the hub's left menu:** not read yet. The banner's show logo is likely part of the show
+  name text (`sub_82443410`). The menu row is needed only in step 5.
+
+**Files (steps 1 and 2 as built):** the plan is `Saves\.universe\extra_plan.txt`, a line a day
+(`tue=NXT,raw`, `mon=none`, `wed=raw`); the shows' cards are in `Saves\.universe\extra.bin`. The side file is
+written only when the game saves, so it cannot run ahead of the save.
+
+## 14. Built and seen so far (22 November 2026)
+
+Built on the branch, off by default (`extra_universe`): the week plan, the card swap, the save view, a custom
+show's own script variant, its arena and its name on the hub and the VS screen. Plan line:
+`tue=NXT,raw,17` (name, base show, arena number - the arena is optional).
+
+Seen in hidden test games:
+
+- A stock show on another day, a custom show on a free day, three custom shows a week: the base show's cards
+  are byte-identical before and after the custom show's day.
+- **Own card:** the base type's script variant byte holds another variant for the custom show's day
+  (stock + 1 + weekday, of 11) and the game's own value otherwise. NXT's card then has other match types and
+  people than Monday's RAW.
+- **Arena:** a match on NXT with arena 17 loaded arena 17 (its base, RAW, loads 1).
+- **Name:** "NXT" shows on the hub's ticker and on the VS screen. The loading screen and the hub's logo still
+  show RAW (step 4).
+- **Saves:** the game saves from the Save Data Manager (SAVE, YES, then "overwrite?" YES) and by itself after a
+  played match. Both gave a file with the base show's finished cards, the game's own variant and the last
+  stock show's day. Restarted with the option on: back on NXT, the show finished, RAW's cards back. Restarted
+  with the option off: a stock Universe on the finished RAW, advancing to Superstars.
+- **The game builds the save before it asks "overwrite?".** The side file therefore carries a check value of
+  the Universe block it was written with, and the one before it is kept as `extra.bak`; a side file that does
+  not match the save is left out.
+- **Plan changed while the save sat on NXT** (Tuesday freed, or another show put there): the game carries on
+  from the finished RAW.
+
+Not tested: a new Universe (the code clears the custom shows' cards when the day goes back; no scripted way to
+start one was found). Not done: numbers of points and rivalry values compared against a stock run.
+
+## 15. The show mod as built (step 3)
+
+`Mods\Shows\<folder>\manifest.txt` (a .svrmod is a zip of the folder, as other mods):
+
+| Field | Needed | Meaning |
+|---|---|---|
+| `type=show` | yes | the mod kind |
+| `name=<text>` | yes | the show's name as the game shows it; up to 47 characters, no comma |
+| `base=raw` / `smackdown` / `superstars` | yes | the stock show it borrows (match count, roster brand, titles) |
+| `arena=<number>` | no | the arena its matches load; without it the base show's |
+| `day=<weekday>` | no | a suggestion for the plan page; the game does not read it |
+| `short=`, `author=`, `version=` | no | as other mods |
+
+Reserved for step 4, not read yet: `logo.png`, `banner.png`, `loading.png` in the folder; `arena_mod=<arena mod's
+folder>`; later `roster=`, `titles=`, `announcers=`.
+
+Off with a `disabled` file in the folder (the launcher's switch) or Start Without Mods. A folder whose manifest is
+not a valid show is left out with a log line.
+
+The plan (`Saves\.universe\extra_plan.txt`) names a show mod by its folder or its name: `tue=nxt`. A show that is
+not installed or is switched off leaves its day free (a log line says so); the plan line stays, so the show is
+back on its day when the mod is. `tue=NXT,raw,17` (a show without a mod) still works and is for tests.
+
+For the Mod Maker: a show mod is this manifest plus, from step 4, three pictures. For the launcher: list
+`Mods\Shows` like the other kinds; the plan page writes the folder name. The test harness places `type=show` in
+`Mods\Shows` (`tools/dev/svrtest.ps1`).
+
+Step 4's pictures need one thing outside this file's reach: the hub logo and the loading picture are stock
+textures (`/LOAD/UN13`-`15`, the hub's four logo widgets), and a custom show must replace them only on its own
+day. Texture packs replace a texture by its content hash for the whole run. So step 4 needs a small addition to
+the texture packs: an override for a hash that can be set and cleared while the game runs (and drops the cached
+texture). That is the native renderer's code; to be agreed through Main.
+
+## 16. Step 3 and the first looks as built (22 November 2026, later)
+
+Changes to section 15:
+
+- `name=` may be left out: the folder's name is the show's name (as the launcher lists it).
+- `arena=` takes only the game's own arena numbers (0-29). Another number is ignored and the base show's
+  arena is used: 205 was tried and left the match on an unrelated arena (5). An arena mod has no number; a show
+  on an arena mod needs `arena_mod=<folder>` (step 4, through the arena mods' `RedirectArena`).
+- **Pictures:** `textures\<anything>_<hash16>.png` or `.dds` in the show's folder, named as in texture packs by
+  the content hash of the stock texture they replace. They are shown in place of that texture only while the
+  calendar is on the show's day. For a RAW-based show the hub's panel is `menuHD_PPV_rawHD2`
+  (`db0b5805ad14462c`, the logo, 256x128) and `menuHD_PPV_BG_raw` (`65717fca9222a304`, the panel's background,
+  512x128). The SmackDown and Superstars panels' hashes and the loading pictures (`/LOAD/UN13`-`15`, not in the
+  dump) are still to be listed; then `logo.png` / `loading.png` can be mapped by the base show so a mod maker
+  needs no hashes.
+
+The texture packs got a small run-time override for this (`native/texture_packs.h`: `KeepHashes`,
+`SetOverride`, `ClearOverride` and two counters). The texture cache uploads a texture again when its own
+override is set, changed or cleared. Nothing in it runs unless a show with pictures is in the plan.
+
+Seen in hidden test games:
+
+- The launcher's plan file (two `#` lines, shows by folder, by name with spaces, `thu=none`) with its three
+  test mods: two read, the disabled one left out; seven shows a week (days 84, 85, 86, 88, 89, 90, 91, 92, 93),
+  each custom show on its own script variant, the base shows' cards back after each.
+- NXT's two test pictures on the hub on Tuesday; RAW's own on Monday before and the Monday after; Superstars and
+  SmackDown untouched (`proof_look_nxt_pictures.png` in the kit).
+- A new Universe, by the test aid that sets the day back (`SVR2011_TEST_EXTRA_NEW`): "a new Universe, the custom
+  shows' cards cleared", and the week carries on. The game's own restart choice was not found for a script.
+
+## 17. The SCHEDULE page, logo / banner by base show, arena mods (22 November 2026)
+
+**Show mod, added files and field** (on top of sections 15-16):
+
+- `logo.png`, `banner.png`: the hub panel's logo (256x128) and background (512x128). Mapped to the base show's
+  stock textures, so no hashes are needed. PNG works on every device; `.dds` only where the GPU has DXT.
+- `calendar.png`: the show's square tile on the SCHEDULE page's calendar (128x128; without it `logo.png` is used,
+  stretched).
+- `arena_mod=<arena mod's folder>`: the show's matches play in that arena mod, put on the show's arena tile
+  (`arena=`, else the base show's arena) through the arena mods' `UseArenaMod` and taken off when the show's day is
+  left. The arena mod brings its own VS look, loading screen, title card and screens. Not installed: the base
+  show's arena, with a log line.
+
+**The SCHEDULE page.** The calendar is a month of 7 x 4 day squares, but the game has sprites only for RAW,
+Superstars, SmackDown and the pay-per-view: each week is a group of 16 sprites of 256 bytes in the hub's layout,
+4 a cell (dim tile, bright tile, today's mark, cursor). A sprite: +4 x (33 Monday, 44 a day), +8 y, +20 / +24
+size, +40 colour, +52 alpha, +64 the layout's texture id, +196 hidden, +220 a picture object when its texture is
+set by name (the pay-per-view tile: `sub_823CBCB8(out, bank, name)` then `sub_827023A0(object, handle)`).
+`sub_824A12A0` fills the page (opened, a month turned, the cursor moved); `sub_824A1050` one cell.
+
+After the game's fill the port now:
+
+- moves a stock show's cell to its planned day, or hides it when the plan has taken the show out;
+- gives each custom show a cell: a sprite the fill left hidden (or the unused pay-per-view sprites of weeks 1-3),
+  made a copy of the pay-per-view's bright tile at the show's day, with a picture object of its own;
+- shows the show's `calendar.png` through a stand-in texture: menuHD's `cale_*` set, which the game has but never
+  draws (it uses `calender_*`). Each custom show gets one stand-in; its picture replaces it by a run-time texture
+  override. Eight stand-ins, so eight different custom tiles. A show without a picture shows its base show's tile;
+- dims a custom cell whose day has gone by, as the game does;
+- puts every changed sprite back before the game's next fill.
+
+Seen: a plan of NXT on Tuesday, ECW on Wednesday and HAVOC on Saturday shows the three tiles in their columns in
+all four weeks beside RAW, Superstars, SmackDown and the pay-per-view (`port/out/proof/schedule_custom.png`). A
+played NXT match with `arena_mod=raw_is_war_wwe13` loaded the arena mod with its VS screen and loading screen
+(`nxt_day.png`).
+
+Not done on this page: the cursor still moves over the game's own cells only (a custom cell cannot be picked to
+"simulate up to here"); "today" is still marked on the base show's cell on a custom show's day; a moved stock
+show keeps the game's own day for its dim / bright state; pictures for pad-picture-sized textures are hashed only
+once a run-time override exists.
+
+## 18. EDIT UNIVERSE in the hub (23 November 2026)
+
+The Universe hub's left menu has a sixth item, EDIT UNIVERSE, under MY WWE (`src/universe_edit.cpp`). The cursor
+steps into it with DOWN from TEAMS and back with UP or B. Its five rows: EDIT SCHEDULE, EDIT SHOWS, EDIT
+CHAMPIONSHIPS, EDIT CUTSCENES, RESET UNIVERSE. The right panel is the team list's layout with our own words.
+
+How it is drawn: the hub's layouts are sprite tables (root `*0x82EDE628`: hub +128, team list +136). A group of
+sprites is drawn through its "set" record (the sprite's +192: +76 count, +112 sprites). Each frame the port
+points that record at a longer copy of the game's sprites with its own rows added, and puts it back when the
+cursor leaves. The game's own sprites are never changed, so nothing is left behind. Input is taken in the pad
+hook (`frame_rate.cpp`, `sub_82905058`) before the game's cached reading; the game sees an idle pad meanwhile.
+
+- **EDIT SCHEDULE** (seen): the week, a row a day. UP / DOWN a day, LEFT / RIGHT its show (a stock show that
+  another day has is passed over), B or A writes `extra_plan.txt`. Today's show stays until the next advance.
+- **RESET UNIVERSE** (seen): asks first. Puts the Universe block back as the game makes it at start (day 84),
+  clears the custom shows' cards, keeps the champions and the week plan, then leaves the hub.
+- **EDIT CHAMPIONSHIPS** (seen, `port/out/proof/edit_championships.png`): section 19.
+- **EDIT SHOWS** (seen, `edit_shows_list.png`, `edit_shows_show.png`): the show mods listed; A opens one - BASE SHOW
+  and ARENA with LEFT / RIGHT (the base show's own arena, the game's 0-18, the arena mod the show came with), B
+  writes `base=` / `arena=` / `arena_mod=` into its `manifest.txt`. NEW SHOW makes `Mods\Shows\my_show_<n>`
+  ("MY SHOW n", RAW's base). Name, logo and banner stay with the launcher: the hub has no text entry.
+- **EDIT CUTSCENES**: "NOT AVAILABLE YET".
+
+Open: keyboard, a real pad and Android touch are untested (only the scripted pad); MY WWE's label is too dark
+while EDIT UNIVERSE is open.
+
+**The top picture** (the panel's strip over the page's name): the base show's hub banner in place of the teams' crowd strip - the show under the cursor on EDIT SHOWS, RAW's on the other pages. The hub's own banner sprite ("dummy_BG", drawn from a picture object) is the model; our objects are copies of its object set to the menu textures `PPV_BG_raw` / `PPV_BG_SD` / `PPV_BG_super` by name, made once a layout with the game's two functions the SCHEDULE page's tiles use, called from the pad hook with the hook's context saved and put back. Seen in a hidden run (Direct3D 12): RAW's banner on EDIT SCHEDULE, SmackDown's on a SmackDown-based show. Not seen: Superstars'. A custom show's own banner file is not shown here (its base show's is); the hub's own banner object could not be reused, as the game sets it to the open item's picture.
+
+## 19. EDIT CHAMPIONSHIPS: the brands' belts
+
+The game keeps one table of belts by brand (`0x82032268`, `UNIVERSE.md` 5.1): RAW's four, then SmackDown's four,
+by class - world, tag team, mid-card, women's. Stock: RAW WWE, Unified Tag, United States, Divas; SmackDown World
+Heavyweight, Unified Tag, Intercontinental, Women's.
+
+The page lists the eight rows. LEFT / RIGHT goes through the game's 14 titles: a tag team title only in
+a tag team row, a singles title in the others, one title in one place (the tag team title alone may be both
+brands'). B or A writes `Saves\.universe\extra_titles.txt` (`raw=WWE,UNIFIED_TAG,US,DIVAS`, `smackdown=...`).
+The page says that a custom show defends its base show's championships.
+
+While the table is not the game's own (and `extra_universe` is on):
+
+- `sub_825B7560(brand 1 / 2, class)` and `sub_825B8500(brand 0 / 1, class)`, the table's only two readers,
+  answer from our table (contenders, rankings, the pay-per-view, the booking's brand title codes);
+- `sub_825B74D0(title)` gives the class our table has the title in, and 4 "none" for a title in no brand;
+- `sub_828BDA98(title)` ("one of Universe's titles?") says yes for the titles in our table only;
+- the booking's title code (`sub_825C7150`): the weekly job holds its show's four titles itself (+12 world, +8
+  tag team, +16 mid-card, +4 women's) as the game's own numbers, whatever the table says, and codes 15 / 25 are a
+  fixed 12 - the hook gives the title our table has in that place (the brand from the title; for the tag team
+  title from the job's other titles).
+
+The titles' numbers: 0 WWE, 1 World Heavyweight, 2 WWE Tag, 3 World Tag, 4 Intercontinental, 5 United States,
+6 Cruiserweight, 7 Women's, 8 Hardcore, 9 ECW, 10 WCW, 11 Divas, 12 Unified Tag, 13 Million Dollar.
+
+Seen (23 November 2026, simulated shows from a new Universe, RAW = WWE, WWE Tag, Hardcore, Divas; SmackDown =
+World Heavyweight, Unified Tag, Intercontinental, Cruiserweight): the page; the file; RAW's cards booked with
+titles 8 and 2 where the stock run books 5 and 12; no error through four shows.
+
+**No "none".** A slot without a title (255) crashed the booking job when its script asked for that class's title
+(RAW's tag team slot empty: guest read at lr `825CA568`, first hub entry). The page and the file take titles only.
+
+**Only titles with a champion.** A month simulated with RAW = WWE, WWE Tag, Hardcore, Divas and SmackDown =
+World Heavyweight, Unified Tag, Intercontinental, Cruiserweight (Hardcore, WWE Tag and Cruiserweight vacant): no
+error; the weekly shows and the pay-per-view booked the moved-in belts (the pay-per-view's first card was title 8
+where the stock one is title 5). But a vacant belt never got a champion: every match for it, the pay-per-view's
+too, was a "#1 contender's" match (card flags 02), and the holder stayed empty. So LEFT / RIGHT passes over a
+title without a champion (`ExtraUniverseTitleHeld`, the holder table at save + `0x7CD70`), and the page says so.
+
+Not seen yet: a moved-in belt changing hands in a played match; the rankings page's pictures and the announcer's
+lines for a title from outside the stock seven; what the eight contender rows at `P + 20776` hold after a change
+in the middle of a month (they were filled for the old titles). The names on the page are fixed English words,
+not a title mod's name.
+
+## 20. Design: a custom show with its own belts (not built)
+
+Today a custom show is its base show for everything about titles: it defends the base brand's four belts, its "#1
+contender's" matches fill the base brand's contender rows, and the month's pay-per-view takes them from there.
+"NXT has an NXT Championship that RAW does not defend" needs four things.
+
+1. **Which belts.** A show mod line `titles=<world>,<tag team>,<mid-card>,<women's>` (keys; a new-title
+   mod's folder once those leave their test gate), also editable on the EDIT CHAMPIONSHIPS page as a third,
+   fourth ... block of four rows under SmackDown's. A belt may be in one show's list only (the base brand's table
+   counts), so a title never has two sets of contenders.
+2. **Defended on the show.** While a custom show with own belts is the current show, the two table readers answer
+   with the show's four instead of the base brand's - the same switch the card swap already makes for the show's
+   cards (on arrival and when the calendar leaves the day). The booking job then books title matches on those
+   belts with no other change. `sub_825B74D0` / `sub_828BDA98` count every listed show's belts, whatever show is
+   current, so rankings and title screens always know them.
+3. **Contenders (side rows).** The contender table at `P + 20776` has one row per brand belt. A custom show's
+   belts get rows of their own beside the save (in `extra.bin`, as the show's cards are), swapped into the base
+   brand's rows with the cards. So the base brand's contenders for its own belts wait untouched while the custom
+   show is on, and come back when the calendar leaves the day. The rankings (`sub_825B0888`) are computed from the
+   superstars' points by class, not stored per title, so they need no rows - but they list the base brand's
+   people; a show's own roster is a later step.
+4. **The pay-per-view.** The month's pay-per-view books one match per brand belt from the contender rows. A
+   custom show's belts have no place on that card. Two ways, to be chosen after reading how the pay-per-view job
+   fills its six cards: (a) the pay-per-view takes over a card for each custom belt that has a contender (fewer
+   plain matches); (b) the custom show's last day of the month is its own "big show": the title match is booked
+   there with the #1 contender, and the pay-per-view is left alone. (b) needs no change to the pay-per-view job
+   and is the first to try.
+
+Save and "off": nothing new in the save file. Holders are in the game's own holder table (14 titles, all of
+them storable today), the side rows are in `extra.bin`. With the option off the belts are plain titles outside
+Universe again, with the holders they had.
+
+Order of work: 2 (the switch, no rows: contenders shared with the base brand - testable at once), then 3, then
+4 (b). Risks: the hand-over after a match (`sub_825B2710`) and the "title has no holder" pass
+(`sub_825ADE20`) run on the current table, so a belt of a show that is not current must not be touched by
+them - to be watched in the first test.
+
+## 21. EDIT CUTSCENES: what the runs showed (23 November 2026, nothing built)
+
+**Card +7 is not a cutscene byte.** It is the booking script's title code (`UNIVERSE.md` 6.1) kept on the card:
+RAW's first week had 1, 2, 19, 4 (mid-card, tag team, world, world) with titles 5, 12, 0, 0, and the
+pay-per-view's six cards 9, 15, 12, 10, 14, 11 with titles 5, 12, 4, 11, 1, 0 - exactly `sub_825C7150`'s table.
+Forcing +7 to 0 on RAW's cards (test aid `SVR2011_TEST_UNIVERSE_CARD7`) changed nothing that could be told
+apart from chance. +8 went 0 -> 1 on one card when it was opened; +9 / +10 (`03 1C` on the code-19 card) are
+not read yet.
+
+**No Universe cutscene has been caught yet.** Four played RAW matches from a new Universe, two of them with no
+input after PLAY (shots every 3 s): the entrances, then the match - no scene before the bell. What looked like an
+attack before the match in the sheets was the match's own first seconds (the broadcast marks are up; the port's
+"match: rule" line comes some seconds after the bell). One earlier run listed a third person on the player's
+side in a one on one match (David Hart Smith); the same card played again without him - so a run-in is drawn by
+chance per play, not stored on the card. The log asks for `Sound\SeasonVO\<number>.ogg` files around the
+entrances (not on the disc: refused) - the story voice lines' loader, a place to start from.
+
+So "cutscenes off per show" cannot be a card byte. Next: read the run-in (`UNIVERSE.md` 6.3, the person on team
+0) and the scene player from the match set-up side - who decides before a Universe match that a scene or a
+run-in happens - and gate it there by the show of the day. A new Universe has few rivalries, so the test save
+for it should be one some months in (the kit's real-save copy).
+
+## 22. The user's list, stage (a): cards the port writes (23 November 2026)
+
+The first stage of the approved order (title matches on weekly shows, "#1 contender's" matches, pick the winner, ... all need it): the port can read a match card and write one of its own into a show's slot.
+
+- `ExtraUniverseReadCard`, `ExtraUniverseWriteCard`, `ExtraUniverseCardAt` (extra_universe.h). A written card is "booked, not played": rule, the title, the people with their sides, flags (01 a title match, 02 a "#1 contender's" match), +6 -1, +11 and +15 124 as on every card the game books, the script's title code (+7) 0. A finished card is never written over; the 30-man form is refused.
+- What every booked card showed in the logs: +1 holds a title on matches that are not title matches too (flags 00) - the belt the script's line is about; only the flags make it a title match.
+- Test aid `SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>,<id>/<side>,...` (several with `;`, id `h<title>` = that title's holder): replaces the card once the game has booked it.
+- Seen (one hidden run, a new save, Monday's RAW simulated, option off): two of RAW's four cards replaced by ours. The title match (WWE title, flags 01, the champion against another superstar) was simulated like the game's own: finishing places written, the champion lost, **the title's holder changed to the winner** and the news list got its title-change entry. The "#1 contender's" card (flags 02, United States title) was simulated and finished too. The calendar went on to Thursday.
+- Not seen: what a won "#1 contender's" card of ours leaves behind (the contender rows are not in the test log yet); a card of ours played, not simulated (entrances, the title on the VS screen, the belt after the match); a tag team or multi-person card; a card of ours on SmackDown, Superstars or the pay-per-view; with the option on and a custom show.
+
+### 22.1 Stage (b), first looks: a title card of ours played; the contender rows (23 November 2026)
+
+- **Played, not simulated** (hidden run with shots, a new save, RAW's first card replaced by ours: WWE title, flags 01, the player as the challenger): the hub's list shows the match with the belt's picture, the match screen says CHAMPIONSHIP, the match plays in RAW's arena, the result banner says "Title Successfully Retained" (the champion won by count out: the idle player stood outside the ring, and the champion's ally ran in during the match - the game's own interference), the card is finished with the finishing places, the holder is unchanged, and the news list gets the same entry as a simulated one. A played card also gets flag bit 40 and the player's slot +4 = 0. Picture: `port/out/proof/own_title_card_played.png`.
+- **Correction to 22:** the news entry of kind 1 holds the card's two people in the card's order for every title match, retained or lost; it is not a "title changed" entry. Three runs: lost by the champion (holder changed), retained simulated, retained played - the entry had the same shape each time.
+- **The contender rows did not move.** The test log now prints the 32 bytes before the event list when they change (`contender rows`). A "#1 contender's" card of ours (flags 02, United States title) was simulated and won, and those bytes stayed as they were. Open: whether a stock flags-02 card moves them (not in this run), and which function writes them - the next thing to read before item 4 is built.
+- Not seen: a title of ours lost in a played match (the belt changing hands on the screen); the lose test aid did not decide this match (the count out came first).
+
+### 22.2 What makes a number one contender: the card's kind (+5)
+
+- From the code: the after-match pass (`sub_825B4E38`) takes today's card, and when its byte **+5 is 10** it writes each winner (a person whose finishing place is the winning one) into the contender row of the card's title (`sub_825AD368(this, title, id, n)`; the rows: UNIVERSE.md 10.3). Flags 02 is not read there: it is the "#1 CONTENDER'S MATCH" label.
+- Confirmed in one hidden simulated run (new save, RAW): our card with flags 02 and kind 10 for the United States title - the winner went into that title's row. In 22.1 the same card with kind 0 left the rows alone.
+- The game's own cards in that run: kinds 1, 2, 9 and 10 seen. RAW's main event was title 0, flags 00, **kind 10**: a contender match without the label, and its winner went into the WWE title's row. So the game books contender matches silently too.
+- `UniverseCard::kind` holds +5; the writer writes it; the test log prints it (`kind`); the test aid takes `<flags>/<kind>`. The log already printed the rows when they change (`contender rows`), in the block of changes - 22.1's run had no such line because nothing changed.
+- Open: what kinds 1, 2 and 9 mean (1 and 2 look like the script's plain singles and tag lines); whether a row filled by our card gets its pay-per-view title match like the game's own (a month run).
+
+## 23. Stage (b): title matches and "#1 contender's" matches on weekly shows (23 November 2026)
+
+The user's items 3 and 4. EDIT SHOWS lists the game's three shows (RAW, SMACKDOWN, SUPERSTARS) above the custom ones, and every show's page has two more rows:
+
+| Row | Choices |
+| --- | --- |
+| TITLE MATCHES | PPV ONLY (the game's own) / MONTHLY / EVERY 2 WEEKS / EVERY WEEK |
+| #1 CONTENDERS | GAME'S OWN / SHOWN / NONE |
+
+- **Stored** in `Saves\.universe\extra_matches.txt`, a line a show: `<raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>`. A custom show's line is there too, not in its mod's manifest: it is the player's choice, not part of the mod. A show left out is as the game makes it.
+- **Applied** by `ExtraUniverseMatchesTick`, once the game has booked the day (every card of today's show booked, none played): booked cards are changed in place. It needs the option, not a week plan. At the stock choices nothing is written.
+- **#1 CONTENDERS.** SHOWN: the game's own contender matches (kind 10, section 22.2) get the label (flags 02). NONE: label and kind taken off, so the match makes no contender.
+- **TITLE MATCHES.** Due every week, in the month's first and third week (every 2 weeks), or in its second week (monthly; the pay-per-view is the fourth week's Sunday). Among the day's matches the candidates are those already about a title that has a champion, in a form that fits (two people for a singles title, two against two for a tag team title); which one is taken changes week by week. The champion goes on side 0 against the month's number one contender for that title (the contender rows, the game's seven titles), else against the person the game booked on the other side. The card gets flags 01; a contender kind is taken off. A day that already has a title match is left alone (so a reload does not make a second one).
+- **Seen** (hidden runs, new saves, the day simulated, Direct3D 12):
+  - the pages by scripted pad: RAW set to EVERY WEEK / SHOWN and a custom show to MONTHLY, the file written (`port/out/proof/show_matches/`);
+  - RAW with `weekly,shown`: match 1 became a United States title match, the champion against the booked challenger (flags 01), simulated, the champion kept the title; the main event got the "#1 contender's" label and its winner went into the WWE title's row;
+  - a custom show (NXT on Monday, base RAW) with `weekly,none`: the same title match; the main event lost its contender kind and no contender was made.
+- **Not seen:** a title match against the month's number one contender (needs a later week with a row filled); the turn of the weeks (monthly, every 2 weeks) and the belts' turn over a month; a tag team title match; SmackDown and Superstars; any of it played, not simulated; the pay-per-view after a month of weekly title matches; with EDIT CHAMPIONSHIPS' belts changed (the contender rows are read by the game's own seven titles only).
+
+### 23.1 A simulated month with the match settings (24 November 2026)
+
+One hidden run, a new save, `raw=weekly,shown` and `smackdown=biweekly,none`, every match simulated through the pay-per-view into the next month:
+
+- RAW had a title match every Monday, a different belt by the week: United States, the tag team title (the champions against the booked team), the WWE title **against the month's number one contender** (the contender won: the holder changed), the WWE title again the week after (the new champion against the old one, who won it back), and the United States title on the next month's first Monday.
+- SmackDown had its title match in the month's first and third week only; its contender matches lost their kind, and its titles' contender rows stayed empty.
+- The contender rows filled from RAW's shown contender matches (WWE, United States, Divas, the two tag team rows), and the pay-per-view booked its six title matches as before - the United States and tag team challengers were the rows' contenders; SmackDown's titles, with no contender, still got a challenger from the game. The rows were cleared after the pay-per-view.
+- The page's help now follows the cursor's row.
+- The log's error lines (925, memory allocation refusals) are the same number as in the earlier month run without these settings.
+- Not seen: MONTHLY; Superstars; a custom show over a month; anything played; with EDIT CHAMPIONSHIPS' belts changed.
+
+## 24. Stage (c): pick the winner (24 November 2026)
+
+The user's item 7. In the hub's match list, **LB or RB held as SIMULATE (X) is pressed**: the left or the right side of the match wins the simulation. X alone is the game's own result. The game is given X without the shoulder buttons.
+
+- How: `sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9)` writes a match's result into its card (the winner's side the winning place, the loser's the losing one). A simulated match comes through it with the game's pick; our hook turns the two slots when the picked side is not the winner's (`ExtraUniverseSimPick`, good for 5 seconds, one match). The after-match passes read the card as usual, so titles, contenders and points follow the picked result.
+- Seen (one hidden run, a new save, RAW, scripted pad): four matches simulated with LB, RB, RB, LB - three results turned (a tag team match among them), one was already the picked side's; each card's finishing places agree with the pick.
+- Not seen: a picked title match changing the holder (it goes through the same card, as in section 22); a match with three sides or more (the pick is left or right only); the 30-man form (left alone); a real pad or keyboard; and nothing on the screen tells the player about LB / RB yet - the hub's button bar is not mapped.
+
+### 24.1 The hint in the hub's button bar (24 November 2026)
+
+The user's choice: the control stays LB / RB + X, and the button bar says so. While MATCHES is open the bar shows "LB/RB + X: PICK WINNER" after the game's own prompts (`port/out/proof/pick_winner/button_bar_hint.png`, hidden run).
+
+- The bar is group 84 of the layout at the hub root's +52: the buttons' pictures ("smartmenu_a" ...), and one text sprite "font000_button" that has no string of its own - the game draws its prompts through it. Ours is a copy of that sprite with a string, added to the group's set (found by the set record whose sprites are the group's). **That sprite is right-aligned: its x is where the text ends** (405 for ours; test aid `SVR2011_TEST_EDIT_HINT_X`).
+- What did not work, for the next reader: the label "SIMULATE" is string 487, but the bar never asks the string function for it while the hub is up, so overriding the string changes nothing; the sprite and its set hold no string to append to.
+- Test aid `SVR2011_TEST_UNIVERSE_FIND_STRING=<text>`: logs the string ids (0-40000) whose text holds it.
+- Known limits: the hint is shown whenever MATCHES is the open item, also on its SELECT MATCH / CUSTOM MATCH step (the game's own bar already shows SIMULATE there); seen on Direct3D 12 at 16:9 only - other aspect ratios and Android's touch bar are not checked; a keyboard player sees "LB/RB" (the pad's names), not their keys.
+
+## 25. CREATE (the user's request, 24 November 2026) and typed names - notes, nothing built
+
+The user: a CREATE heading above EDIT UNIVERSE under MY WWE, with rows that make new things. Approved rows and order: CREATE SHOW, (Edit Divisions), CREATE RIVALRY, CREATE BELT with the own-belts work (section 20), CREATE PAY-PER-VIEW with brand-exclusive pay-per-views, CREATE DIVISION and CREATE TOURNAMENT with their stages. No cut-scene, tag team or match row. **Names are typed in the game: no list of ready names, and no CREATE row ships without typing.** A created belt may start vacant; the page says a vacant belt waits for a tournament (the game never crowns one, section 19).
+
+The game's name-entry screen (its on-screen keyboard; the port's PC typing already feeds it, `keyboard_typing.cpp`), from reading the code:
+- It is a task object of 1680 bytes with the keyboard object inside it at +308. `sub_82721620(r3, r4, r5, .., r8)` makes it: nothing when such a task is already in the task manager, else it allocates, builds it with `sub_82721478(obj, r4, r5, -1, r8)` and adds it to the manager.
+- Its one direct caller (`sub_8271AA10`) is a Create A Superstar page's own method and passes a kind of name from that page; other screens reach it through virtual calls, so what the hub's TEAMS page passes is not readable from the calls.
+- Test aid: with `SVR2011_TEST_UNIVERSE_LOG` a log-only hook prints each opening's arguments, caller and the guest stack's return addresses. Next: a run into MY WWE -> TEAMS (and the Create A Superstar NAME keyboard) to read them, then try the call from EDIT SHOWS.
+
+## 26. Stage (d): Edit Divisions - design from the code (nothing built)
+
+The user's item 1: per brand, who goes after the world title and who after the secondary title. A second page inside EDIT CHAMPIONSHIPS.
+
+- The game's own rule is one function: `sub_828BD9D0(person, title, mode)` answers whether a person may go after a title (the women's titles for women only, the cruiserweight title by weight; everything else is open to everyone). The Universe side asks it when it lists a title's contenders (`sub_825AF0F0`, together with "the person is of the title's brand"), in `sub_825AFFD8` and in the booking job (`sub_825C9F98`); the other callers are title screens outside Universe.
+- So a division is one more "no" there, for callers in the Universe code only: a person set to MID-CARD is refused for a title of the world class, one set to WORLD for a title of the mid-card class (the class from the belt table, section 19). BOTH is the game's own.
+- The page: the Universe's people (the save's places) by brand with a value each - BOTH / WORLD / MID-CARD; women and the tag team classes have one title each and no choice. Names from the roster records. Stored in `Saves\.universe\extra_divisions.txt`, a line a person.
+- To check in runs: that the rankings screen and the points per class (which do not ask this function) still read sensibly - the rankings screen lists by points, so a mid-carder may still show in the world ranking until Edit Rankings (stage e) deals with it; that a champion set to the other division keeps the belt until beaten.
+
+## 27. Rendering's review of the texture overrides; Edit Divisions as built (24 November 2026)
+
+**The review's fixes** (textures.cpp, texture_packs.*):
+- An override set, changed or cleared always takes a new slot for the texture (frames in flight sampled a resource not filled yet). One slot per change.
+- `KeepHashes(area)` is gone: `KeepSize(width, height)` keeps a short list of exact sizes and `HashFor` checks it. Registered at install whenever the option is on (before, only when the plan at start had a show with pictures - a show added later in the editor came after the hub's logos were first uploaded, unhashed).
+- Pad pictures' sizes look in the overrides only; no lock on uploads while no override was ever set; the sampler tests the replaced count.
+- **Sizes measured** (texture hash log, hidden runs): RAW's, SmackDown's and Superstars' hub logos 256x128 and panels 512x128 - the two sizes in the list. The calendar's stand-in tiles are not one size: `cale_dummy` 256x128, `cale_ex` and `cale_Noc` 256x256 (a size 30 of the hub's own textures have; the other five not measured). So **one calendar stand-in for now**: the first custom show with a `calendar.png` shows it, a second one gets its base show's tile. More when the sizes are settled with Rendering. The menuSD variants of the logos are not measured (no run at that picture size).
+- There is no loading-picture override in the code.
+- Seen after the fixes: a SmackDown-based custom show on its day - its logo and banner on the hub, its calendar tile on the SCHEDULE page (`port/out/proof/review_fixes/`).
+
+**Edit Divisions** (stage (d), the user's item 1): EDIT CHAMPIONSHIPS' last row DIVISIONS opens a second page - the roster's names (the roster's order, 175 in the test save) with BOTH / WORLD / MID-CARD each, left / right changes it, written at once to `Saves\.universe\extra_divisions.txt` (`<id>=<world | mid-card>`). The rule: section 26's hook on `sub_828BD9D0` for callers in the Universe code.
+- Seen (hidden runs): the page by scripted pad (`port/out/proof/divisions/`), the file written; a simulated Monday with five people set - the contender list asked 40 times and was refused for the wrong class each time, and RAW's main event (the WWE title's contender match) was booked with two other people than in every earlier run of that save.
+- Not seen / limits: only the contender list's caller (`825AF1CC`) showed in the log - the booking job's own call and `sub_825AFFD8` did not come up in one Monday; a plain match "about" a title (not a contender or title match) still had a person of the other division; the list is not by brand and lists women too (the setting does nothing for them); a champion set to the other division; the rankings screen (stage e); real pad / keyboard.
+
+**The button bar's hint** (24.1): it should show only while the bar offers SIMULATE, and still shows on MATCHES' SELECT MATCH step where the bar has no X. The bar's button pictures' records do not differ between the two (logged); what the game uses to show X is not found yet.
+
+**The name-entry task** (25): `sub_82721620` is called once at start-up (from `8271AAD0`, small numbers as arguments), so it makes a long-lived task that has the keyboard inside it, not "the keyboard being opened". Opening is a method of that task - still to find.
+
+### 27.1 Later the same day: the hint's gate, the keyboard search (reading only)
+
+- **The hint** is now shown only on the match list: MATCHES' own two rows (the hub's group 6: rows 7 / 8, their selected bars 9 / 10, texts 16 / 17 - the same shape as MY WWE's group 10) have neither selected bar shown while the cursor is in the list. From a dump of the group, not yet seen in a run.
+- **The keyboard, corrected.** The class at `0x8274A310` (constructor; it polls the keystrokes) is the game's USB-keyboard **device**, a kind-3 input device built on a common base (`sub_82747888(this, 3, ..)`), and `sub_82721620` makes the task that holds it, once at start-up - so section 25's "name-entry task" was the wrong thing. The on-screen keyboard screen is whoever asks that device for keys while it is open. The caller at start-up is a method of an object in `0x8271A000`-`0x82722000` (about 150 functions; `sub_8271A320` is its per-frame update, `sub_8271AD90` -> `sub_8271AA10` made the task with a "kind" from the object's +44: 3, 4, 5 or 7) - a candidate for the screen itself, not proven.
+- The cheap way to settle it is one run with the Create A Superstar NAME keyboard open and a log-only hook on the device's poll (`sub_8274B0A8`) printing the guest stack's return addresses: the frames above it are the screen's update, and its object is the thing to open. No probe of unknown memory: the stack walk stays inside the stack.
+
+### 27.2 256x256 in the kept sizes: the measure Rendering asked for
+
+Rendering chose 256x256 in the exact list (all the calendar stand-ins back, section 27's one-tile limit gone), after a measure. The texture perf line now ends with the content hashes done at upload and their time. Two hidden runs of the same route (the hub, a played match of about 20 s, back to the hub; a new save; the option on), with and without 256x256 kept (`SVR2011_TEST_EXTRA_NO_256`):
+
+| | uploads | content hashes | their time, whole run | busiest 5 s |
+| --- | --- | --- | --- | --- |
+| 256x256 kept | 2034 | 145 | 1.97 ms | 60 hashes, 0.83 ms |
+| not kept | 2065 | 46 | 0.50 ms | 11 hashes, 0.06 ms |
+
+About 1.5 ms more over the whole run and under 1 ms in the match load's busiest five seconds - inside the 2 ms a load that was asked for. One run each, on a PC with other work going on.
+
+- Seen with it: the SCHEDULE page with three custom shows, each with its own calendar tile (`port/out/proof/review_fixes/calendar_three_custom_tiles.png`).
+- The hint's gate (27.1) seen for the "no" case: no hint on MATCHES' SELECT MATCH step (`port/out/proof/pick_winner/no_hint_on_select_match_step.png`). On the list itself it was last seen before the gate went in.
+- Still unmeasured: the other five stand-ins' sizes (a fourth custom show with a calendar picture uses the first of them), the menuSD variants.
+
+### 27.3 The hint's gate, right this time; the keyboard found on TEAMS
+
+- **The gate of 27.1 was wrong**: it hid the hint on the match list too (Main's check caught it - run C's "no hint on SELECT MATCH" would have passed a gate that hides it everywhere). A log of MATCHES' rows in both steps showed what does differ: the rows' bars are the same, but **in the list the game dims CUSTOM MATCH's text (sprite 17) and keeps SELECT MATCH's (16) at full colour**. The gate is now that. Seen in one hidden run, both ways: the hint after SIMULATE on the match list, none on the SELECT MATCH step (`port/out/proof/pick_winner/hint_on_match_list.png`, `no_hint_on_select_match_step.png`).
+- **The keyboard.** The hub's MY WWE -> TEAMS page opens the game's on-screen keyboard to rename a team (`port/out/proof/keyboard/hub_teams_keyboard.png`: the field with the name, "LEFT 7", the key grid). `sub_82721620` is not called then: it only builds the menu helper task at start-up (the task holds the keyboard widget, section 25 / 27.1 - the widget is the on-screen keyboard after all, as `keyboard_typing.cpp` treats it).
+- The helper task has small functions round it (found by the task's tag `HMCl`): log-only hooks on eleven of them (`SVR2011_TEST_UNIVERSE_LOG`, registers only, once per caller). When the TEAMS keyboard opened, one call came 33 ms before it: `sub_82721AB8(0, tag, 0x80)` from `0x827310C0` - inside the text-field code (`sub_82730110` is the field's insert, hooked by the lobby chat). So **a text field object opens the keyboard**; the function round `0x827310C0` and whoever calls it from the TEAMS page are the next thing to read.

@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <array>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -79,6 +80,14 @@ std::unordered_map<uint64_t, fs::path> g_files;  // hash -> the first enabled pa
 std::unordered_map<uint64_t, std::shared_ptr<const Replacement>> g_loaded;
 std::unordered_set<uint64_t> g_queued, g_failed;
 std::deque<uint64_t> g_load_queue;
+// run-time overrides (SetOverride): before the packs
+std::unordered_map<uint64_t, fs::path> g_overrides;
+std::unordered_map<uint64_t, uint32_t> g_override_stamps;
+std::atomic<uint32_t> g_override_generation{0};
+// (KeepSize: textures of exactly these sizes - width << 16 | height - are hashed without a pack)
+std::array<std::atomic<uint32_t>, 8> g_keep_sizes{};
+std::atomic<uint32_t> g_keep_count{0};
+bool g_loader_started = false;  // (g_mutex)
 // dumps
 std::unordered_set<uint64_t> g_dumped;
 std::deque<DumpItem> g_dump_queue;
@@ -376,6 +385,13 @@ bool DecodeDds(const std::vector<uint8_t>& d, Replacement& r) {
   return !r.levels.empty();
 }
 
+// (g_mutex held) The file for a hash: its override, else the first enabled pack's.
+const fs::path* FileFor(uint64_t hash) {
+  if (auto it = g_overrides.find(hash); it != g_overrides.end()) return &it->second;
+  if (auto it = g_files.find(hash); it != g_files.end()) return &it->second;
+  return nullptr;
+}
+
 void LoaderThread() {
   rex::thread::set_current_thread_name("texture pack loader");
   LowPriority();
@@ -387,7 +403,12 @@ void LoaderThread() {
       g_load_cv.wait(lock, [] { return !g_load_queue.empty(); });
       hash = g_load_queue.front();
       g_load_queue.pop_front();
-      file = g_files[hash];
+      const fs::path* f = FileFor(hash);
+      if (!f) {  // (its override was cleared meanwhile)
+        g_queued.erase(hash);
+        continue;
+      }
+      file = *f;
     }
     auto r = std::make_shared<Replacement>();
     std::vector<uint8_t> data;
@@ -395,6 +416,7 @@ void LoaderThread() {
     const bool ok = ReadAll(file, data) && (ext == ".dds" ? DecodeDds(data, *r) : DecodePng(data, *r));
     std::lock_guard lock(g_mutex);
     g_queued.erase(hash);
+    if (const fs::path* now = FileFor(hash); !now || *now != file) continue;  // (an override set or cleared meanwhile)
     if (ok) {
       g_loaded[hash] = std::move(r);
     } else {
@@ -689,7 +711,11 @@ void Start() {
     }
     g_dumping = REXCVAR_GET(native_dump_textures);
     g_active = !g_files.empty() || g_dumping;
-    if (!g_files.empty()) std::thread(LoaderThread).detach();
+    if (!g_files.empty()) {
+      std::lock_guard lock(g_mutex);
+      if (!g_loader_started) std::thread(LoaderThread).detach();
+      g_loader_started = true;
+    }
     if (g_dumping) {
       // (textures already in the dump folder aren't written again)
       std::error_code ec;
@@ -708,9 +734,9 @@ void Start() {
 bool Active() { return g_active.load(std::memory_order_relaxed); }
 bool Dumping() { return g_dumping.load(std::memory_order_relaxed); }
 
-Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
+Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out, bool overrides_only) {
   std::lock_guard lock(g_mutex);
-  if (g_files.find(hash) == g_files.end() || g_failed.count(hash)) return Lookup::kNone;
+  if ((overrides_only ? !g_overrides.count(hash) : !FileFor(hash)) || g_failed.count(hash)) return Lookup::kNone;
   if (auto it = g_loaded.find(hash); it != g_loaded.end()) {
     *out = std::move(it->second);
     g_loaded.erase(it);
@@ -721,6 +747,64 @@ Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
     g_load_cv.notify_one();
   }
   return Lookup::kPending;
+}
+
+void KeepSize(uint32_t width, uint32_t height) {
+  Start();
+  if (!width || !height || width > 0xFFFF || height > 0xFFFF) return;
+  const uint32_t size = width << 16 | height;
+  static std::mutex adding;  // (one writer at a time; readers take the count after the slot is filled)
+  std::lock_guard lock(adding);
+  const uint32_t count = g_keep_count.load(std::memory_order_relaxed);
+  for (uint32_t i = 0; i < count; ++i)
+    if (g_keep_sizes[i].load(std::memory_order_relaxed) == size) return;
+  if (count >= g_keep_sizes.size()) return;
+  g_keep_sizes[count].store(size, std::memory_order_relaxed);
+  g_keep_count.store(count + 1, std::memory_order_release);
+}
+
+bool HashFor(uint32_t width, uint32_t height) {
+  if (Active()) return true;
+  const uint32_t count = g_keep_count.load(std::memory_order_acquire);
+  if (!count || width > 0xFFFF || height > 0xFFFF) return false;
+  const uint32_t size = width << 16 | height;
+  for (uint32_t i = 0; i < count; ++i)
+    if (g_keep_sizes[i].load(std::memory_order_relaxed) == size) return true;
+  return false;
+}
+
+namespace {
+// (g_mutex held) After an override changed: what was read for the hash is the old file's.
+void OverrideChanged(uint64_t hash) {
+  g_loaded.erase(hash);
+  g_failed.erase(hash);
+  ++g_override_stamps[hash];
+  g_override_generation.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
+
+void SetOverride(uint64_t hash, const fs::path& file) {
+  Start();
+  std::lock_guard lock(g_mutex);
+  if (auto it = g_overrides.find(hash); it != g_overrides.end() && it->second == file) return;
+  g_overrides[hash] = file;
+  OverrideChanged(hash);
+  if (!g_loader_started) std::thread(LoaderThread).detach();
+  g_loader_started = true;
+}
+
+void ClearOverride(uint64_t hash) {
+  std::lock_guard lock(g_mutex);
+  if (!g_overrides.erase(hash)) return;
+  OverrideChanged(hash);
+}
+
+uint32_t OverrideGeneration() { return g_override_generation.load(std::memory_order_relaxed); }
+
+uint32_t OverrideStamp(uint64_t hash) {
+  std::lock_guard lock(g_mutex);
+  const auto it = g_override_stamps.find(hash);
+  return it == g_override_stamps.end() ? 0 : it->second;
 }
 
 bool WantDump(uint64_t hash) {
