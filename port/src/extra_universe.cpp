@@ -850,7 +850,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
   std::vector<ExtraShow> out;
   static const char* const kStock[4][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}, {"ppv", "PAY-PER-VIEW"}};
   static const int kStockBase[4] = {1, 2, 4, 1};
-  // (the PAY-PER-VIEW entry only with the test switch: its added matches crash the game, see ExtraUniverseFillMatches)
+  // (the PAY-PER-VIEW entry - its MATCHES row only, 7 or 8 - with the test switch: see ExtraUniverseFillMatches)
   static const int stock_shows = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") ? 4 : 3;
   for (int i = 0; i < stock_shows; ++i) {
     ExtraShow s;
@@ -2260,9 +2260,10 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     type = g_plan_ok ? PlanType(day) : StockType(day);
     week = Week(day);
     const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
-    // (the pay-per-view: NOT FILLED. With added cards on its day the game's after-match pass crashed at the first
-    // result - sub_825B1C90 from sub_825B4E38, lr 825B1CCC - in a run that simulated up to the pay-per-view by the
-    // calendar. Test switch SVR2011_TEST_EXTRA_PPV_MATCHES to try it again. EXTRA_UNIVERSE.md 30.4)
+    // (the pay-per-view: only with the test switch SVR2011_TEST_EXTRA_PPV_MATCHES. With 8 its two added cards are
+    // made and get their results when the show is simulated as a whole, but the hub's list on the pay-per-view's
+    // day shows the game's six only - ours cannot be seen, played or picked there. With 9 the game's after-match
+    // pass crashed. EXTRA_UNIVERSE.md 30.4, 30.6, 30.12)
     static const bool ppv_trial = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") != nullptr;
     if (type == 5 && !ppv_trial) return;
     if (type == 5) key = "ppv", regular = 6, added_table = 13;
@@ -2276,7 +2277,11 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (type != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
     if (type != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
   }
-  const int extra = std::min(want - regular, 4);
+  // (8 rows at most: the game's list of a show's matches - sub_825ABCB0, sub_825ABE98 - holds 8, while its count
+  // - sub_825AC908 - is the regular table's size plus every added card in use. A ninth row has no card, and the
+  // after-match pass - sub_825B1C90 - reads it without a check: the pay-per-view's crash, 6 + 4. So 2 there.
+  // The same goes for an added card whose "after" is not below the rows made so far: counted, not listed.)
+  const int extra = std::min({want - regular, 4, 8 - regular});
   if (extra <= 0) return;
   static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
   if (done_day == day) return;
@@ -2331,3 +2336,32 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
 }
 }  // namespace svr2011
+
+// Typing a name with a controller: the hub's left menu must not act on the pad while the game's keyboard is up.
+// Every menu of the hub has an input receiver at +28 (the hub's function table 8201EB10, the receiver's 8201EA88),
+// and the receiver's per-frame read (sub_823D6250) does nothing while its +224 is 0 - the gate the game itself
+// closes on the hub (receiver slot 4, sub_8274B098) when a page takes over, and opens again (slot 5, sub_82349D80:
+// 1, which the read turns into 2 a frame later). sub_82493B98 is the hub's own step (its page-switch state machine
+// at +296), run each frame with the hub in r3: while our keyboard is up the gate is closed here, and opened again
+// when it is gone - only if it was open before. Read from the image's data (EXTRA_UNIVERSE.md 30.10); not run yet.
+REX_EXTERN(__imp__sub_82493B98);
+REX_HOOK_RAW(sub_82493B98) {
+  static uint32_t held = 0;  // (the hub whose gate we closed)
+  const uint32_t hub = ctx.r3.u32;
+  uint8_t* gate = base + hub + 28 + 224;
+  const uint32_t now = uint32_t(gate[0]) << 24 | uint32_t(gate[1]) << 16 | uint32_t(gate[2]) << 8 | gate[3];
+  if (svr2011::ExtraUniverseTyping()) {
+    if (now != 0) {
+      gate[0] = gate[1] = gate[2] = gate[3] = 0;
+      held = hub;
+      REXLOG_INFO("[svr2011] extra universe: typing - the hub's input held (its gate was {})", now);
+    }
+  } else if (held) {
+    if (held == hub && now == 0) {
+      gate[3] = 1;
+      REXLOG_INFO("[svr2011] extra universe: typing - the hub's input back");
+    }
+    held = 0;
+  }
+  __imp__sub_82493B98(ctx, base);
+}

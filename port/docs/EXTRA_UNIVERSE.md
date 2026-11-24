@@ -765,3 +765,64 @@ One hidden run (a new save; RAW 8 and the pay-per-view 9 from the file; SmackDow
 One hidden run (a new save, RAW at 8, the lose test aid): the list's fourth line - one of ours, a TAG TEAM match - was played to its end in RAW's arena (rule 3, four superstars and the referee), the result went through the played path of the result writer as match 4 of the show, the added card is finished with its finishing places and the played flag, and the game went back to the hub. No error.
 - With all four added cards put "after" the same place, the list shows them in the reverse of the order they were made (the last made comes first). Harmless; noted.
 - Not seen: Superstars and a custom show with more matches; 5 and 7; real pad / keyboard.
+- Unexplained: after that played added match its card's title field (+1) read 5, where the port had written 255 (no title). Not followed up; the result writer is the one place known to write to a played card.
+
+### 30.6 The pay-per-view's crash: read, not run (24 November 2026)
+
+From the code alone:
+
+- A show's match count (`sub_825AC908`) is **the regular table's size** (RAW / SmackDown 4, Superstars 3, the pay-per-view 6 - the show record's +4, set by `sub_825ABAD0`) **plus every added card in use** (its +3 not 0; up to 4).
+- A show's match list (`sub_825ABCB0`) is made in a buffer of **8 rows** of 12 bytes (card, index, added or not): the regular cards in order, then each added card in use put in after place "after" - but only when "after" is below the rows made so far and "after" + 1 is below 8; rows pushed past the eighth are lost.
+- "Row i's card" (`sub_825AC5D0` -> `sub_825ABE98`) returns **no card** for a row at or past the list's length, or past 8.
+- The after-match pass's "is every other match played" loop (`sub_825B1C90`) walks the **count** and reads each row's card without a check. With 6 + 4 = 10 the ninth row has no card: the crash seen (lr 825B1CCC, a read near 0).
+- So the weekly shows hold by arithmetic (4 + 4 = 8, 3 + 4 = 7) and the pay-per-view cannot have more than **2** added matches (8 in all) as the game stands. `ExtraUniverseFillMatches` now stops at 8 rows; the pay-per-view stays behind `SVR2011_TEST_EXTRA_PPV_MATCHES` until a run shows it.
+- A second trap of the same kind, not hit: an added card whose "after" is not below the rows made so far is counted but not listed - the same read of no card, on any show. Ours go after place regular - 2, which is always there.
+- **More than 8 rows** (10 a pay-per-view, stage (i)'s 12 / 24) needs the list itself made longer: `sub_825ABCB0` fills a buffer its callers own (96 bytes on their stacks, as in `sub_825ABE98`), with the 8 written into its loops. Every caller would have to be given a longer list, or the three functions (count, list, row's card) replaced by the port's own for a show with more - a job of its own, to be read before it is promised.
+- No sign that the title field's 5 (30.5) has anything to do with it: none of these functions writes to a card.
+
+### 30.7 Typing with a pad: where the reading stands
+
+- The game's keyboard takes the pad through the game's own pad reading - the same reading the hub's left menu gets - so the port's pad hook cannot give one an idle pad and the other the real one. Only keystrokes (a PC keyboard) have a path of their own.
+- Not found by reading: the hub's own input step. The hub pages share a base (`sub_8248A750` makes it, `sub_8248A7F0` ends it; twelve pages), and TEAMS' modes are reached through its function table (`sub_824A4EE0`, no direct caller), so the way from the hub's update down to the left menu goes through tables in the game image, which is not readable here as plain data. `sub_8248AB10` / `sub_8248ABF0` (called first in TEAMS' modes) are the message box and its answer, not a focus switch.
+- What one run with a log could give: the hub root's and the left menu's function tables read from the running game (known, mapped objects), so that the menu's step can be named and held back while the keyboard is up.
+
+### 30.8 The two runs after the reading (24 November 2026)
+
+- **The pay-per-view with 8 matches held.** One hidden run (a new save; RAW 8 and the pay-per-view 8 from the file, SmackDown 6 by the scripted pad; `SVR2011_TEST_EXTRA_PPV_MATCHES`), "simulate up to the selected date" on the month's pay-per-view: on day 111 two added matches were made (one on one, tag team), the result writer wrote **all eight results** (show type 5, matches 0-7) and the game went on into the next month (RAW day 112, 119, SmackDown 116) - no crash, no error. Lines kept: `E:\SvR2011 Work\universe\proof\more_matches\ppv_8_results.txt`. Not seen: the pay-per-view's list on the hub's screen with 8 rows; an added pay-per-view match played; 7.
+- **The typing log did not name the hub's input step.** The run logged the hub root's function table and words in three states - the left menu in charge, inside a page's list, the game's keyboard up. The root (table `8205F030`: `8271DD98`, `827205C8`) is a sprite task: between the states nothing differs in it or in the objects it points at but ticker and help text. Who has the pad is kept somewhere else - in the hub's own object (the one `sub_82486188` builds), which the root does not point at.
+- Next, one run: test aid `SVR2011_TEST_IMAGE_DATA=<file>` writes the image's data (82000000-82150000, mapped pages only) to a file in the kit once. With it the function tables of every hub class can be read off-line (the pages' table at `8201FE50`, their base's at `8201DFB8`, and the rest), so no further run is needed for tables. The file is game content: kit only, never the repository.
+
+### 30.9 The pay-per-view's switch off; the combined run (24 November 2026)
+
+- **In the code now**: the pay-per-view is filled like the weekly shows (8 rows at most: 2 added), its entry is back in EDIT SHOWS' list, and its MATCHES row offers GAME'S OWN / 7 / 8 (a higher number from an older file is shown and used as 8). `SVR2011_TEST_EXTRA_PPV_MATCHES` is gone.
+- **One hidden run** (a new save; only `ppv=pay-per-view,game,8` in the file; twelve shows simulated one by one - the route of the first month test - to the pay-per-view's day; the debug build's hidden shots):
+  - **The image data was written** (336 of 336 pages, 1.3 MB, `E:\SvR2011 Work\universe\image_data.bin` - kit only). Checked: the hub pages' table at `8201FE50` reads as functions, `sub_824A4EE0` at entry 16.
+  - **The pay-per-view's day came with 8 cards**: the game's six (all title matches, kinds 20-26) and ours - one on one and tag team, no title, "after" place 4, so before the game's last card (`proof\more_matches\ppv_8_cards.txt`).
+  - **On screen, the first rows only**: the hub's list on the pay-per-view (BACKLASH TONIGHT), the cursor on the first and the second match, the hint in the button bar (`ppv_8_list_first_rows.png`, `ppv_8_list_row2.png`). The list shows three and a half rows at a time; **the shots ended before the route scrolled on** (the twelve shows took about 70 s longer than planned), so rows 5-8 - ours and the main event in the last place - are **not seen on screen**. The route itself ran to its end (seven steps down, one up) with no crash and no error.
+- A way to the pay-per-view's day that takes a minute, for the next look: none yet - the game wrote no save in that run. The harness waits 240 s for a route's end; this run got past that by giving the route in two parts (the second added to the run's input file after the first's end).
+
+### 30.10 Typing with a pad: the hub's input gate, read from the image data (potential fix, not run)
+
+With the image's data the classes can be followed by their function tables:
+
+- **The hub** is the class with the table `8201EB10` (made by `sub_824958F0`, from `sub_8248C248`; 612 bytes). Its fields: +288 the open page's object, +292 the step of its leave / save-question flow (`sub_82495660`), +296 the step of its page-switch state machine (`sub_82493B98`, the table's entry 16 - the same place as a page's own step, `sub_824A4EE0` on TEAMS), +56 the left menu's item. `sub_82495180` makes the pages.
+- (The class around `sub_82486188`, taken for the hub in section 28, is the WWE SHOP's - `online.cpp` hooks two of its functions.)
+- **Every menu has an input receiver at +28** (the hub's table `8201EA88`, a page's e.g. `8201FDC8`): entry 1 `sub_823D6250` is its read of the pad each frame, entries 2 / 3 (`sub_823D4F18`, `sub_823D4FC0`) hand buttons and directions to the menu's own answers - on the hub entry 10 / 13 down and up, 18 choose, 19 back (`sub_82493660`: the sound, then the hub leaves).
+- **The gate is the receiver's +224**: `sub_823D6250` clears the buttons and returns while it is 0; 1 becomes 2 on the next frame (a frame without input); at 2 it reads. Entry 4 (`sub_8274B098`) writes 0, entry 5 (`sub_82349D80`) writes 1. The hub's page switch calls entry 4 on the hub's receiver and entry 5 on the page's when a page takes over - that is what keeps the left menu still under the game's own TEAMS rename.
+- **In the code**: a hook on the hub's step `sub_82493B98` (the hub in r3, every frame) writes 0 to the hub's gate (hub + 252) while our typing keyboard is up and 1 again when it is gone, only if it had been open. Typing stays behind `SVR2011_TEST_EXTRA_TYPE` until a run with the scripted pad shows: letters picked with the pad go into the field, the hub does not move or leave, B closes only the keyboard, and the menu answers again afterwards.
+
+### 30.11 Typing with a pad: seen (24 November 2026)
+
+One hidden run with the scripted pad only (a new save, three custom shows, `SVR2011_TEST_EXTRA_TYPE`; the debug build's hidden shots): EDIT SHOWS, the first custom show's page, Y.
+- **The keyboard opened and the hub stood still**: "the hub's input held (its gate was 2)". With A, right, A, down, A, right, right, A the pad picked 6, 7, i, p on the key grid; START (the keyboard's ENTER) gave the text back - "67ip" - and the page showed SHOW 67IP. The hub's menu did not move and the hub was not left (`proof\keyboard\pad_typing_keyboard.png`, `pad_typing_name_set.png`, `pad_typing_log.txt`).
+- **Typing twice, and B**: Y again opened the keyboard a second time; one letter, then B: "cancelled", the keyboard closed, the page still open with its name unchanged, the hub still there ("the hub's input back" both times).
+- **The menu answers afterwards**: down / up on the page, B back to the list - the show listed as 67IP, written to its manifest - B back to the left menu, up / down there (`pad_typing_list_after.png`).
+- To put right before players get "Y: RENAME": while the keyboard is up the panel behind it shows the game's own TEAMS list (our page's rows are off and the stock ones show through); the field starts empty, not with the show's name; more than 21 characters and a real pad / PC keyboard / touch are not seen.
+
+### 30.12 The pay-per-view's list on the hub: ours are not in it (24 November 2026)
+
+One hidden run (the route of 30.9 with the list scrolled to its end, 9 s a row, the last row held):
+- The pay-per-view's day came again with its 8 cards (the game's six, ours two, "after" place 4, state 1).
+- **On the hub the list has the game's six matches only.** After seven steps down the cursor stands on the WWE Championship match - the game's last card, the main event - with the Divas and World Heavyweight title matches above it: the game's cards 4, 5 and 6 in a row, **our two not between them** (`proof\more_matches\ppv_8_list_last_rows_ours_missing.png`). The first rows (30.9) were the game's 1-4. So on the pay-per-view our added matches cannot be seen, played or picked on the hub, though they get results when the show is simulated as a whole (30.8).
+- On a weekly show the same cards are listed (30.3). What differs is not read yet. One lead from the code: the show record keeps its added table only when the week it was asked for is the calendar's week of the day (`sub_825ABAD0`'s last lines); the count and "row i's card" ask with the day's own week, the hub's list may ask for the pay-per-view with another one. To read: which caller of `sub_825ABAD0` builds the hub's list and what week it passes for show type 5; and what the hub does at the end of a pay-per-view whose two added cards were never played.
+- **So the pay-per-view is back behind `SVR2011_TEST_EXTRA_PPV_MATCHES`** (filling and its entry in EDIT SHOWS; the row's 7 / 8 limit stays in the code). Not shipped until the list shows them.

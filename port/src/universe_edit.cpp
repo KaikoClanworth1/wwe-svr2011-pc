@@ -35,6 +35,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -311,6 +312,32 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     was = state;
   }
 
+  // Test aid (SVR2011_TEST_IMAGE_DATA=<file>): the game image's data - 82000000 up to its code at 82150000, where
+  // the classes' function tables are - written to a file once, for reading the hub's classes from. Only pages the
+  // runtime says are mapped and readable; the others as zeros. (The hub root's own words were compared between
+  // "left menu in charge", "in a page" and "the keyboard up" in a run: nothing but ticker text differs, so the
+  // root - a sprite task, table 8205F030 - does not hold who has the pad. EXTRA_UNIVERSE.md 30.8)
+  static const char* const image_file = std::getenv("SVR2011_TEST_IMAGE_DATA");
+  static bool image_done = false;
+  if (image_file && !image_done) {
+    image_done = true;
+    constexpr uint32_t kFrom = 0x82000000, kTo = 0x82150000, kPage = 0x1000;
+    std::vector<uint8_t> data(kTo - kFrom, 0);
+    uint32_t pages = 0;
+    for (uint32_t at = kFrom; at < kTo; at += kPage) {
+      auto* heap = g_memory->LookupHeap(at);
+      uint32_t protect = 0;
+      if (!heap || !heap->QueryProtect(at, &protect) || !(protect & rex::memory::kMemoryProtectRead)) continue;
+      std::memcpy(data.data() + (at - kFrom), base + at, kPage);
+      ++pages;
+    }
+    if (std::FILE* f = std::fopen(image_file, "wb")) {
+      std::fwrite(data.data(), 1, data.size(), f);
+      std::fclose(f);
+    }
+    REXLOG_INFO("[svr2011] universe edit: test - image data, {} pages of {} written to {}", pages, (kTo - kFrom) / kPage, image_file);
+  }
+
   // ---- the controller, as the game just read it (XINPUT_STATE, big-endian: buttons at +4, the left stick at +8)
   if (pad_state) {
     uint16_t pad = uint16_t(pad_state[4] << 8 | pad_state[5]);
@@ -442,10 +469,11 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_show.contenders = (g_show.contenders + step + 3) % 3;
         g_page_changed = true;
       } else if (step && field == 4) {
-        // (the game's own number, then one to four more than it: 5-8 a show, 7-10 the pay-per-view)
-        const int low = g_show.stock == "ppv" ? 7 : 5;
-        int at = g_show.matches < low ? 0 : g_show.matches - low + 1;
-        at = (at + step + 5) % 5;
+        // (the game's own number, then more than it up to 8 - the game's list of a show's matches holds 8 rows:
+        // 5-8 a show, 7-8 the pay-per-view)
+        const int low = g_show.stock == "ppv" ? 7 : 5, choices = 8 - low + 2;
+        int at = g_show.matches < low ? 0 : std::min(g_show.matches, 8) - low + 1;
+        at = (at + step + choices) % choices;
         g_show.matches = at ? low + at - 1 : 0;
         g_page_changed = true;
       } else if (step && field == 0) {
@@ -684,7 +712,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
-    rows.push_back({"MATCHES", g_show.matches ? std::to_string(g_show.matches) : std::string("GAME'S OWN")});
+    rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
     static const bool type_on = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;  // (the typing trial: its way in)
     switch ((g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
