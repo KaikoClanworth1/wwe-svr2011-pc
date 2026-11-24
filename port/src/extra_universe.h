@@ -120,12 +120,12 @@ struct ExtraPerson {
 std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base);
 void ExtraUniverseSetDivision(int id, int division);
 
-// ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial). The hub has a small
-// name-input object for its TEAMS page (rename a team); ExtraUniverseTypeStart opens the keyboard through that
-// object's own routine (guest_context: the calling hook's PPCContext, left as it was) - false when the object
-// is not there or a keyboard is up. ExtraUniverseTyped: once the keyboard has closed again, the text it left
-// (at most 21 characters; "" when cancelled or nothing typed) - true once, then the typing is over.
-bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base);
+// ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial behind a test switch).
+// The same three steps the hub's TEAMS page takes to rename a team, from the pad hook (guest_context: the hook's
+// PPCContext, left as it was). ExtraUniverseTypeStart: the text input made (false: not possible now);
+// ExtraUniverseTyped, each frame while ExtraUniverseTyping(): true once it is over, with the text (at most 21
+// characters; "" when cancelled).
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base, const std::string& start_from);
 bool ExtraUniverseTyping();
 bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text);
 

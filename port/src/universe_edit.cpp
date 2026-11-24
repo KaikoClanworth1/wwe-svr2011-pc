@@ -426,10 +426,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
       const int field = first_field + g_page_row;
       // (Y on a custom show: its name, typed with the game's keyboard - a trial)
-      // NOT FOR PLAYERS YET: only with the test switch SVR2011_TEST_EXTRA_TYPE - the object we make lacks the text
-      // field the game's menu code attaches to it, and opening the keyboard through it crashes (EXTRA_UNIVERSE.md 28).
+      // NOT FOR PLAYERS YET: only with the test switch SVR2011_TEST_EXTRA_TYPE, until a run has shown it
+      // (EXTRA_UNIVERSE.md 28: the first way crashed; this is the TEAMS page's own three steps).
       static const bool type_trial = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;
-      if (type_trial && (pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base)) return;
+      if (type_trial && (pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
       if (step && field == 2) {
         g_show.title_matches = (g_show.title_matches + step + 4) % 4;
         g_page_changed = true;

@@ -698,3 +698,13 @@ One more hidden run (a new save): SHEAMUS moved up one place on the page.
 - The number column prints the rank value: 2 SHEAMUS 847, 3 EDGE 833 (`port/out/proof/divisions/rankings_page_fixed_column.png`).
 - **The game's own RANKINGS screen agrees**: RAW -> WWE CHAMPIONSHIP shows CHAMPION JOHN CENA, #1 CONTENDER SHEAMUS, 2 EDGE (`game_rankings_after_move.png`); its list calls in the log have the two in the new order, with the old snapshot figure beside the new value - which is what its "last week" arrows are drawn from.
 - Still not looked at: the title changed on the page (pressed, no picture checked); the mid-card and women's titles; the weekly snapshot and a month change after a swap; real pad / keyboard.
+
+### 28.2 The TEAMS page's own three steps, and the trial rebuilt on them (built, not run)
+
+The hub's TEAMS rename is a small state machine in the page itself (`sub_824A4D78`, its step at +292):
+1. make a text-input object: 108 bytes (`sub_82150000`) built by `sub_82730EC8(obj, 53)`, with the page's heap made current round it (`sub_8269A178(page)`, `sub_8269A478()`, `sub_8269AC60(heap)`), then one word copied into the part the object points to at +20;
+2. when `sub_82356128(obj)` answers ready: `sub_82731E40(obj, -1, 1, the team's name now, buffer, 128, 23, 0)` - the keyboard opens over the buffer;
+3. each frame `sub_8272D4C8(obj)`: 1 = the text is in the buffer (the page stores it with `sub_828C03B8(team, buffer)`), 2 = cancelled; then the object is ended by its first virtual function `(obj, 1)`.
+
+The trial (`ExtraUniverseTypeStart` / `ExtraUniverseTyped`, section 28) now does these steps itself from the pad hook, with a buffer of its own in guest memory, the hub's root object standing in for "the page" when the heap is asked for, and 21 characters. The name-input object and its hooks of 28 / 28.1 are gone. Still only with `SVR2011_TEST_EXTRA_TYPE`.
+- What a run must show: that it opens, that the typed text comes back, that the hub underneath does not also act on the pad while the keyboard is up, and that nothing is left behind after it closes.

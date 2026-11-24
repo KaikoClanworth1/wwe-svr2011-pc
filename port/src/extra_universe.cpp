@@ -1961,108 +1961,114 @@ REX_HOOK_RAW(sub_82721BF0) {
   __imp__sub_82721BF0(ctx, base);
 }
 
-// ---- typing a name (a trial). The hub's name-input object: built by sub_82488B28(this, ..) (from sub_8246DC20),
-// gone in sub_82488BB8; its text is at +80 (65 bytes), and sub_82488C98(this) is its own "open the keyboard"
-// (a field of 21 characters over that text, through the text field object at +160).
-REX_EXTERN(__imp__sub_82488B28);
-REX_EXTERN(__imp__sub_82488BB8);
-REX_EXTERN(__imp__sub_82488C98);
-REX_EXTERN(__imp__sub_8246DC20);  // () -> a new name-input object (272 bytes from the game's heap, built)
-REX_EXTERN(__imp__sub_82488E70);  // (object, 1): its end, and its memory given back
+// ---- typing a name, the way the hub's TEAMS page asks for a team's new name (sub_824A4D78, its three steps):
+//  1. a text-input object: 108 bytes from the game's heap (sub_82150000) built by sub_82730EC8(obj, 53), with the
+//     object's own heap made current round it (sub_8269A178 / sub_8269A478 / sub_8269AC60) and one word set in
+//     the part it points to at +20;
+//  2. once sub_82356128(obj) says it is ready: sub_82731E40(obj, -1, 1, the text to start from, the buffer, its
+//     size, the most characters, 0) - the on-screen keyboard opens;
+//  3. each frame sub_8272D4C8(obj): 1 the text is in the buffer, 2 cancelled; then the object is ended through its
+//     first virtual function (obj, 1).
+// The port does the same from the pad hook, with a buffer of its own. A trial: only with SVR2011_TEST_EXTRA_TYPE.
+REX_EXTERN(__imp__sub_8269A178);
+REX_EXTERN(__imp__sub_8269A478);
+REX_EXTERN(__imp__sub_8269AC60);
+REX_EXTERN(__imp__sub_82150000);
+REX_EXTERN(__imp__sub_82730EC8);
+REX_EXTERN(__imp__sub_82356128);
+REX_EXTERN(__imp__sub_82731E40);
+REX_EXTERN(__imp__sub_8272D4C8);
 namespace svr2011 {
 namespace {
-std::atomic<uint32_t> g_name_input{0};
-std::atomic<int> g_typing{0};  // 0 none, 1 opened by us and not seen open yet, 2 seen open
-std::atomic<uint32_t> g_name_ours{0};  // (the object we made for a typing: ended when the typing is over)
+std::atomic<int> g_typing{0};      // 0 none, 1 the object made (waiting for "ready"), 2 the keyboard asked for
+uint32_t g_type_object = 0;        // (the text-input object; the game thread only)
+uint32_t g_type_room = 0;          // (guest memory: the buffer, 128 bytes, then the text to start from, 64)
 std::chrono::steady_clock::time_point g_typing_at{};
+
+uint32_t Call(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*), std::initializer_list<uint64_t> args) {
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 2048;
+  uint64_t* regs[] = {&ctx.r3.u64, &ctx.r4.u64, &ctx.r5.u64, &ctx.r6.u64, &ctx.r7.u64, &ctx.r8.u64, &ctx.r9.u64, &ctx.r10.u64};
+  size_t i = 0;
+  for (const uint64_t v : args) *regs[i++] = v;
+  fn(ctx, base);
+  const uint32_t result = ctx.r3.u32;
+  ctx = was;
+  return result;
+}
+void EndTyping(PPCContext& ctx, uint8_t* base) {
+  const uint32_t obj = g_type_object;
+  g_type_object = 0;
+  g_typing = 0;
+  if (!obj) return;
+  const PPCContext was = ctx;  // (its first virtual function: the end, and its memory given back)
+  ctx.r1.u64 = was.r1.u64 - 2048;
+  ctx.r3.u64 = obj, ctx.r4.u64 = 1;
+  ctx.ctr.u64 = Rd32(base + Rd32(base + obj));
+  REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
+  ctx = was;
+}
 }  // namespace
 
-bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
-  if (!guest_context || g_typing.load() || GameKeyboardOpen()) return false;
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base, const std::string& start_from) {
+  if (!guest_context || !g_memory || g_typing.load() || GameKeyboardOpen()) return false;
+  const uint32_t root = Rd32(base + 0x82EDE628);  // (the hub's own object: its heap is the one to make ours in)
+  if (!root) return false;
+  if (!g_type_room) g_type_room = g_memory->SystemHeapAlloc(128 + 64);
+  if (!g_type_room) return false;
   PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
-  const PPCContext was = ctx;
-  ctx.r1.u64 = was.r1.u64 - 1024;
-  // (the hub builds its name input only when a team is renamed: one of our own, by the game's own maker)
-  uint32_t obj = g_name_input.load();
-  if (!obj) {
-    __imp__sub_8246DC20(ctx, base);
-    obj = ctx.r3.u32;
-    g_name_ours = obj;
-    g_name_input = obj;
-    if (!obj) {
-      ctx = was;
-      return false;
-    }
+  const uint32_t heap = Call(ctx, base, __imp__sub_8269A178, {root});
+  const uint32_t before = Call(ctx, base, __imp__sub_8269A478, {});
+  Call(ctx, base, __imp__sub_8269AC60, {heap});
+  uint32_t obj = Call(ctx, base, __imp__sub_82150000, {108});
+  if (obj) {
+    obj = Call(ctx, base, __imp__sub_82730EC8, {obj, 53});
+    if (obj) Wr32(base + Rd32(base + obj + 20) + 220, Rd32(base + 0x82E3D8D4));
   }
-  ctx.r3.u64 = obj;
-  __imp__sub_82488C98(ctx, base);
-  ctx = was;
+  Call(ctx, base, __imp__sub_8269AC60, {before});
+  if (!obj) return false;
+  std::memset(base + g_type_room, 0, 128 + 64);
+  std::strncpy(reinterpret_cast<char*>(base + g_type_room + 128), start_from.c_str(), 63);
+  g_type_object = obj;
   g_typing_at = std::chrono::steady_clock::now();
   g_typing = 1;
-  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for through the hub's name input ({:08X})", obj);
+  REXLOG_INFO("[svr2011] extra universe: typing - the text input made ({:08X})", obj);
   return true;
 }
 
 bool ExtraUniverseTyping() { return g_typing.load() != 0; }
 
-namespace {
-// The typing is over: the object we made goes, by the game's own end for it.
-void EndOurs(void* guest_context, uint8_t* base) {
-  const uint32_t ours = g_name_ours.exchange(0);
-  if (!ours || !guest_context) return;
-  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
-  const PPCContext was = ctx;
-  ctx.r1.u64 = was.r1.u64 - 1024;
-  ctx.r3.u64 = ours, ctx.r4.u64 = 1;
-  __imp__sub_82488E70(ctx, base);  // (our hook on the end inside it clears g_name_input)
-  ctx = was;
-}
-}  // namespace
-
 bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text) {
   const int state = g_typing.load();
-  if (!state) return false;
-  const bool open = GameKeyboardOpen();
+  if (!state || !guest_context) return false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const uint32_t obj = g_type_object;
+  text->clear();
   if (state == 1) {
-    if (open) g_typing = 2;
-    else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(3)) {  // (it never came up)
-      g_typing = 0;
-      text->clear();
-      REXLOG_INFO("[svr2011] extra universe: typing - no keyboard came up");
-      EndOurs(guest_context, base);
+    if (Call(ctx, base, __imp__sub_82356128, {obj})) {
+      Call(ctx, base, __imp__sub_82731E40, {obj, uint64_t(int64_t(-1)), 1, g_type_room + 128, g_type_room, 128, 21, 0});
+      g_typing = 2;
+      REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for");
+    } else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(5)) {
+      REXLOG_INFO("[svr2011] extra universe: typing - the text input never got ready");
+      EndTyping(ctx, base);
       return true;
     }
     return false;
   }
-  if (open) return false;
-  g_typing = 0;
-  const uint32_t obj = g_name_input.load();
-  text->clear();
-  if (obj)
-    for (uint32_t i = 0; i < 64; ++i) {
-      const char ch = char(base[obj + 80 + i]);
+  const uint32_t answer = Call(ctx, base, __imp__sub_8272D4C8, {obj});
+  if (answer != 1 && answer != 2) return false;
+  if (answer == 1)
+    for (uint32_t i = 0; i < 127; ++i) {
+      const char ch = char(base[g_type_room + i]);
       if (!ch) break;
       text->push_back(ch);
     }
-  EndOurs(guest_context, base);
-  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard closed with \"{}\"", *text);
+  REXLOG_INFO("[svr2011] extra universe: typing - {} \"{}\"", answer == 1 ? "the text" : "cancelled", *text);
+  EndTyping(ctx, base);
   return true;
 }
 }  // namespace svr2011
-REX_HOOK_RAW(sub_82488B28) {
-  const uint32_t obj = ctx.r3.u32;
-  __imp__sub_82488B28(ctx, base);
-  svr2011::g_name_input = obj;
-  REXLOG_INFO("[svr2011] extra universe: the hub's name input made ({:08X})", obj);
-}
-REX_HOOK_RAW(sub_82488BB8) {
-  if (svr2011::g_name_input.load() == ctx.r3.u32) {
-    svr2011::g_name_input = 0;
-    svr2011::g_typing = 0;
-    REXLOG_INFO("[svr2011] extra universe: the hub's name input gone");
-  }
-  __imp__sub_82488BB8(ctx, base);
-}
 
 // ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_8245A0A8(screen id) makes a menu screen's object by its number (the
 // hub's "name a team" keyboard is screen 1316: the name input of section 28). Logged with the caller and the guest
