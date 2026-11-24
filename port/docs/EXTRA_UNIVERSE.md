@@ -1321,3 +1321,20 @@ Built:
 - **The night's new contender is kept**: the game clears every contender row after a pay-per-view. As the day is left the winner of the night's #1 contender's match is read, and put back in the title's row once the game's pass is over - only if the row is empty then; a log line says what the row held.
 
 Not known until run: whether the game clears the rows in the advance itself or later (then the winner would be cleared after being put back - the log line and the next shows will tell); a plain card in a pay-per-view's regular slot (the weekly title matches are changed cards, these are written ones); the event's week when the brand's show has fewer fitting cards than belts with contenders. Not built yet: the event's typed name (CREATE PAY-PER-VIEW), own belts.
+
+### 37.7 Brand-exclusive pay-per-views: the first launches (24 November 2026)
+
+In `runs\svrtest\game`, two launches as planned, then the page once more after a fix.
+
+**The page** (`proof\ppv\page_first_events.png`, `page_last_events.png`): PAY-PER-VIEW has MATCHES and the twelve events, eight at a time, scrolling with the cursor; BACKLASH set to RAW and the last, WRESTLEMANIA XXVI, to SMACKDOWN; on leaving "pay-per-view brands - both,both,smackdown,raw,both,..." and the same line in the file. First seen with every event named "* TONIGHT": the game's show-name strings for a pay-per-view are a logo mark and that word - the name itself is a picture. The rows now take **the name of the month's arena** (string 0x9C42 + arena, the table of `UNIVERSE.md` 4.7): BACKLASH, EXTREME RULES, THE BASH, NIGHT OF CHAMPIONS, SUMMERSLAM, HELL IN A CELL, BRAGGING RIGHTS, SURVIVOR SERIES, TLC, ROYAL RUMBLE, ELIMINATION CHAMBER, WRESTLEMANIA XXVI (seen; three had "PPV " in front - taken off after, not seen).
+
+**A month by simulation, Backlash RAW's** (a new save, every show simulated; `proof\ppv\month_raw_event.txt`):
+- The rows filled through the month as the game does: WWE 110, Intercontinental 276, United States 261, Divas 292, the tag team pair 131 / 321.
+- **SmackDown, day 109 (the event's week)**: "match 2 - title 4 is defended here this week (the pay-per-view is the other brand's): champion 275 against the number one contender 276". The World Heavyweight and Women's titles had no contender when the show began.
+- **Backlash, day 111**: the two SmackDown title matches off - "match 3 - a #1 contender's match for title 0: 102 against 160" and "match 5 - a match of the brand: 271 against 145". The tag team title's match stayed (its champions RAW's). RAW's four belts were all on the card already, so the left-out-belt step had nothing to do. The night simulated without error; the row for title 0 went to 102 with the contender match's result.
+- **The day after**: "pay-per-view left - title 0's number one contender is 102 (... the row was 512 after the game's pass)" and the rows read 102 512 512 512 ... - **the game clears the rows inside its advance, and the put-back holds.**
+
+Two things the run showed, changed after it (built, not run):
+- "has no number one contender" was logged every frame of the day (1700 lines): once a day now.
+- **A contender made on the weekly show of the event's week itself** (the World Heavyweight row went to 267 during day 109's show, after the show's cards were set): his title match came off the pay-per-view and the row was cleared the day after - a contender lost. Now the other brand's contenders who had no title match on their show that week keep their row over the game's clearing (the same put-back), for the month to come.
+- Not seen: an event set to SmackDown (the Women's title as the left-out belt) or to a custom show; the tag team title with the other brand's champions; a played match on an exclusive night; the kept contender's line.

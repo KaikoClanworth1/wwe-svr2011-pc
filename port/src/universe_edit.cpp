@@ -635,8 +635,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           g_looks = g_show.stock.empty() ? ExtraUniverseLooks(g_show.folder) : std::vector<ExtraLook>();
           if (g_show.stock == "ppv") {
             g_ppv = g_ppv_was = ExtraUniversePpvBrands();
-            for (int m = 0; m < 12; ++m) {  // (the game's own names: strings 27112-27114 months 0-2, 27103-27111 months 3-11)
-              std::string t = guest_context ? GameString(*static_cast<PPCContext*>(guest_context), base, uint32_t(m < 3 ? 27112 + m : 27100 + m)) : std::string();
+            // (an event's name: the game writes it as a picture - its show-name strings are a logo mark and "TONIGHT",
+            // seen - so the name of the month's arena, the event's own: UNIVERSE.md 4.7, string 0x9C42 + arena)
+            static const int kArena[12] = {9, 10, 11, 12, 16, 15, 14, 4, 6, 18, 7, 8};
+            for (int m = 0; m < 12; ++m) {
+              std::string t = guest_context ? GameString(*static_cast<PPCContext*>(guest_context), base, uint32_t(0x9C42 + kArena[m])) : std::string();
+              for (const char ch : t)
+                if (static_cast<unsigned char>(ch) < 0x20 || ch == '*') t.clear();
+              if (t.rfind("PPV ", 0) == 0) t.erase(0, 4);  // (three arenas' names start so: seen)
               g_ppv_name[size_t(m)] = t.empty() ? "MONTH " + std::to_string(m + 1) : t;
             }
           }

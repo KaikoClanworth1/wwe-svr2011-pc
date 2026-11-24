@@ -1588,12 +1588,31 @@ REX_HOOK_RAW(sub_825AFAC8) {
   // the label - is the brand's number one contender for the month to come. The game clears every row after the
   // pay-per-view: the winner is put back once it has. EXTRA_UNIVERSE.md 37)
   int keep_title = -1, keep_id = 0x200;
+  // (and the other brand's number one contenders who had no title match on their weekly show that week - made a
+  // contender after it, or no card fitted: they keep their place for the month to come. A row is two ids.)
+  struct Waiting {
+    int title, a, b;
+  };
+  std::vector<Waiting> waiting;
   if (REXCVAR_GET(extra_universe)) {  // (a tournament's round on the day being left: with a week plan or without)
     std::lock_guard lock(g_mutex);
     if (const uint8_t* now = Block(base)) {
       const uint32_t today = Rd32(now + kDay);
       TournamentResults(base, today);
-      if (today % 28 == 27 && ExtraUniverseEventBrand(today))
+      const int brand = today % 28 == 27 ? ExtraUniverseEventBrand(today) : 0;
+      for (int cls = 0; brand && cls < 4; ++cls) {
+        const int title = g_belts[size_t(2 - brand) * 4 + size_t(cls)];  // (the other brand's belts: 0 RAW, 1 SmackDown)
+        const uint8_t* row = ExtraUniverseContenderRow(base, title);
+        if (!row || title == g_belts[size_t(brand - 1) * 4 + size_t(cls)]) continue;  // (both brands' belt: left to the game)
+        const int a = row[0] << 8 | row[1], b = cls == 1 ? (row[4] << 8 | row[5]) : 0x200;
+        bool fought = false;
+        for (uint32_t i = 0; i < 4; ++i) {
+          UniverseCard card;
+          fought |= ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3 - brand, 3, i), &card) && (card.flags & 1) && card.title == title && card.state == 2;
+        }
+        if (a != 0x200 && !fought) waiting.push_back({title, a, b});
+      }
+      if (brand)
         for (uint32_t i = 0; i < 6; ++i) {
           UniverseCard card;
           if (!ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3, 0, i), &card) || !(card.flags & 2) || card.kind != 10 || card.state != 2 || card.code != 0) continue;
@@ -1603,6 +1622,17 @@ REX_HOOK_RAW(sub_825AFAC8) {
     }
   }
   const auto put_back = [&] {  // (the lock held)
+    for (const Waiting& w : waiting) {
+      uint8_t* row = ExtraUniverseContenderRow(base, w.title);
+      if (!row) continue;
+      const int now = row[0] << 8 | row[1];
+      if (now == 0x200) {
+        row[0] = uint8_t(w.a >> 8), row[1] = uint8_t(w.a);
+        if (w.b != 0x200) row[4] = uint8_t(w.b >> 8), row[5] = uint8_t(w.b);
+      }
+      REXLOG_INFO("[svr2011] extra universe: pay-per-view left - title {}'s number one contender {} had no title match this month: {}", w.title, w.a,
+                  now == 0x200 ? "kept for the month to come" : "the row is filled again, left as it is");
+    }
     uint8_t* q = keep_title < 0 ? nullptr : ExtraUniverseContenderRow(base, keep_title);
     if (!q) return;
     const int now = q[0] << 8 | q[1];
@@ -1613,7 +1643,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
   uint8_t* p = On() ? Block(base) : nullptr;
   if (!p) {
     __imp__sub_825AFAC8(ctx, base);
-    if (keep_title >= 0) {
+    if (keep_title >= 0 || !waiting.empty()) {
       std::lock_guard lock(g_mutex);
       put_back();
     }
@@ -2104,6 +2134,9 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
   if (event) {
     const int first_belt = (type - 1) * 4, other_belt = (event - 1) * 4;
     std::vector<uint32_t> used;
+    static uint32_t told_day = ~0u;  // (what could not be done: said once a day, this runs every frame)
+    const bool tell = told_day != day;
+    told_day = day;
     for (int cls = 0; cls < 4; ++cls) {
       const int title = g_belts[size_t(first_belt + cls)];
       if (title < 0 || title > 13 || holder(title, 0) == 0x200) continue;
@@ -2117,7 +2150,7 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
       const int a = id_at(p + 20776 + uint32_t(row) * 4), b = tag ? id_at(p + 20776 + uint32_t(row + 1) * 4) : 0x200;
       const int c0 = holder(title, 0), c1 = tag ? holder(title, 1) : 0x200;
       if (a == 0x200 || a == c0 || a == c1 || (tag && (b == 0x200 || b == a || b == c0 || b == c1))) {
-        REXLOG_INFO("[svr2011] extra universe: {} day {} - title {} has no number one contender: no title match this week (the pay-per-view is the other brand's)", key, day, title);
+        if (tell) REXLOG_INFO("[svr2011] extra universe: {} day {} - title {} has no number one contender: no title match this week (the pay-per-view is the other brand's)", key, day, title);
         continue;
       }
       // a card of the right shape: the one about this title first, else any that is no title match yet
@@ -2133,7 +2166,7 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
           if (tag ? people == 4 && side0 == 2 : people == 2 && side0 == 1) pick = int(i);
         }
       if (pick < 0) {
-        REXLOG_INFO("[svr2011] extra universe: {} day {} - no match of the show fits title {}'s title match (the pay-per-view is the other brand's)", key, day, title);
+        if (tell) REXLOG_INFO("[svr2011] extra universe: {} day {} - no match of the show fits title {}'s title match (the pay-per-view is the other brand's)", key, day, title);
         continue;
       }
       used.push_back(uint32_t(pick));
