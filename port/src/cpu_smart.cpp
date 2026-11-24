@@ -44,12 +44,17 @@ REXCVAR_DEFINE_INT32(cpu_ai_pins, -1, "Gameplay", "The CPU pins a hurt opponent,
 REXCVAR_DEFINE_INT32(cpu_ai_kickouts, -1, "Gameplay", "The CPU kicks out of pins, 0-10 (-1 AUTO)");
 REXCVAR_DEFINE_INT32(cpu_ai_weapons, -1, "Gameplay", "The CPU fetches weapons, ladders and tables, 0-10 (-1 AUTO)");
 REXCVAR_DEFINE_INT32(cpu_ai_ringout, -1, "Gameplay", "The CPU follows an opponent out of the ring, 0-10 (-1 AUTO)");
+REXCVAR_DEFINE_INT32(cpu_pin_bar, 0, "Gameplay", "Your pin kick-out zone shrinks faster with the damage you have taken, 0-10 (0 the game's own)");
 REXCVAR_DEFINE_INT32(cpu_ai_reads, -1, "Gameplay", "The CPU reverses a kind of attack the opponent repeats, 0-10 (-1 AUTO)");
 
 namespace svr2011 {
 namespace {
 
 constexpr uint32_t kProperty = 0x1000F007;  // the host's SmartTuning (Pack)
+constexpr uint32_t kPinBarProperty = 0x1000F008;  // the host's PIN BAR BY DAMAGE (0-10)
+// The kick-out lever by the pinned CPU's damage (white, yellow, orange, red): how much of "stays down" a lever
+// step takes away. A badly hurt CPU stays down as the game has it (report 0b9b1a).
+constexpr double kKickByDamage[4] = {0.10, 0.08, 0.04, 0.0};
 constexpr uint32_t kGame = 0x82E3DE00, kDifficulty = 10342;
 constexpr uint32_t kMatchFrames = 0x82E3CD0C;
 constexpr double kEarlyKickFrames = 15 * 60;                       // the kick-out lever's early match: lever x 15 s
@@ -82,16 +87,22 @@ SmartTuning Unpack(uint32_t v) {
 }
 
 std::atomic<uint32_t> g_local{0xFFFFFFFFu};  // (packed)
+std::atomic<int> g_pin_bar{0};               // this game's PIN BAR BY DAMAGE
 std::atomic<int> g_level{1};                 // the match's difficulty as the game uses it (the machine hook keeps it)
 
-void Publish() { P2PSetHostProperty(kProperty, g_local.load()); }
+void Publish() {
+  P2PSetHostProperty(kProperty, g_local.load());
+  P2PSetHostProperty(kPinBarProperty, uint32_t(g_pin_bar.load()));
+}
 
 void Load() {
   static const bool done = [] {
     SmartTuning t;
     for (int i = 0; i < kSmartLevers; ++i) Lever(t, i) = std::clamp(rex::cvar::Query<int32_t>(kCvars[i]), -1, 10);
     g_local = Pack(t);
+    g_pin_bar = std::clamp(rex::cvar::Query<int32_t>("cpu_pin_bar"), 0, 10);
     Publish();
+    if (g_pin_bar) REXLOG_INFO("[svr2011] PIN BAR BY DAMAGE: {}", g_pin_bar.load());
     if (t != SmartTuning{})
       REXLOG_INFO("[svr2011] CPU AI: aggression {}, moves {}, finishers {}, pins {}, kick-outs {}, weapons {}, ring-out {}, "
                   "reads {} (-1 AUTO, 0 the game's own)", t.aggression, t.moves, t.finishers, t.pins, t.kickouts, t.weapons,
@@ -389,6 +400,25 @@ SmartTuning EffectiveSmartTuning(int level) {
   return t;
 }
 
+int LocalPinBar() {
+  Load();
+  return g_pin_bar.load();
+}
+int EffectivePinBar() {
+  Load();
+  if (!P2PMatchLobby().in) return g_pin_bar.load();
+  const auto host = P2PSessionProperty(kPinBarProperty);  // (a host without it - an older game: the game's own)
+  return host ? int(std::min<uint32_t>(*host, 10)) : 0;
+}
+void SetPinBar(int v) {
+  Load();
+  g_pin_bar = std::clamp(v, 0, 10);
+  rex::cvar::SetFlagByName("cpu_pin_bar", std::to_string(g_pin_bar.load()));
+  SaveConfigSetting("cpu_pin_bar", std::to_string(g_pin_bar.load()));
+  Publish();
+  REXLOG_INFO("[svr2011] PIN BAR BY DAMAGE set: {}", g_pin_bar.load());
+}
+
 void SetSmartTuning(const SmartTuning& t) {
   Load();
   g_local = Pack(t);
@@ -412,9 +442,9 @@ std::string SmartTuningJson() {
   // host's - which a replay sets as they are: tools/replay_match.ps1)
   const SmartTuning t = LocalSmartTuning(), u = EffectiveSmartTuning(g_level.load());
   return fmt::format("{{\"aggression\": {}, \"moves\": {}, \"finishers\": {}, \"pins\": {}, \"kickouts\": {}, \"weapons\": {}, "
-                     "\"ringout\": {}, \"reads\": {}, \"difficulty\": {}, \"in_use\": [{}, {}, {}, {}, {}, {}, {}, {}]}}",
+                     "\"ringout\": {}, \"reads\": {}, \"difficulty\": {}, \"in_use\": [{}, {}, {}, {}, {}, {}, {}, {}], \"pin_bar\": {}}}",
                      t.aggression, t.moves, t.finishers, t.pins, t.kickouts, t.weapons, t.ringout, t.reads, g_level.load(),
-                     u.aggression, u.moves, u.finishers, u.pins, u.kickouts, u.weapons, u.ringout, u.reads);
+                     u.aggression, u.moves, u.finishers, u.pins, u.kickouts, u.weapons, u.ringout, u.reads, EffectivePinBar());
 }
 
 uint32_t SmartReversalCharge(uint8_t* base, uint32_t self, int kind, uint32_t charge) {
@@ -501,7 +531,7 @@ REX_HOOK_RAW(sub_828526E0) {
 
 // The CPU's kick-out roll (sub_82821398, from the pinned behaviour's start): outcome 0 / 1 kicks out, 2 stays down.
 // Its chances come from sub_82814F20(table, damage 0-3, pins so far 0-2, outcome, level): with the lever, part of
-// "stays down" goes to the late kick-out.
+// "stays down" goes to the late kick-out - the less hurt the CPU, the more of it (kKickByDamage; red: none).
 REX_EXTERN(__imp__sub_82821398);
 REX_HOOK_RAW(sub_82821398) {
   using namespace svr2011;
@@ -526,8 +556,47 @@ REX_HOOK_RAW(sub_82814F20) {
   // (and the early match: "stays down" grows from 0 to that over the lever x 15 s from the bell - no 20-second
   // matches off a meter the game hands out full at the start; the match's own frame count, the same in every game)
   const double early = std::min(1.0, double(R32(base, kMatchFrames)) / (t_kick * kEarlyKickFrames));
-  const int keep = int(std::lround(down * (1.0 - 0.06 * t_kick) * early));
+  const int keep = int(std::lround(down * std::max(0.0, 1.0 - kKickByDamage[damage] * t_kick) * early));
+  if (Log())
+    REXLOG_INFO("[svr2011] smart: kick-out chances, damage {} pin {} level {}: stays down {} -> {} (lever {})", damage,
+                pins, level, down, keep, t_kick);
   ctx.r3.u64 = uint64_t(outcome == 2 ? keep : late + (down - keep));
+}
+
+// The kick-out zone's end for a pinned wrestler (r3 the pinned, or r4 when r3 is null; r5 a table row): the zone's
+// start (sub_82316FB8: 10-100 of the bar's 120 by his total damage) + its width (4-120, from the health his four
+// body parts have left). The game narrows the zone by the parts' health only - five finishers to the head leave it
+// wide (report 0b9b1a). PIN BAR BY DAMAGE narrows the width further by the total damage taken, for a wrestler a
+// person plays (no AI runs for him: the same answer in every game of an online match; the host's value).
+REX_EXTERN(__imp__sub_82316FB8);
+REX_EXTERN(__imp__sub_82317390);
+REX_HOOK_RAW(sub_82317390) {
+  using namespace svr2011;
+  const uint32_t pinned = ctx.r3.u32 ? ctx.r3.u32 : ctx.r4.u32, row = ctx.r5.u32;
+  __imp__sub_82317390(ctx, base);
+  const int lever = EffectivePinBar();
+  if (lever <= 0 || !Ptr(pinned)) return;
+  const uint32_t stats = R32(base, pinned + 2572), control = R32(base, pinned + 2592);
+  if (!Ptr(stats)) return;
+  if (Ptr(control) && R32(base, control + 64)) return;  // (an AI runs for him: the CPU's kick-out is its own roll)
+  const int end = ctx.r3.s32;
+  ctx.r3.u64 = pinned, ctx.r4.u64 = 0, ctx.r5.u64 = row;
+  __imp__sub_82316FB8(ctx, base);
+  const int start = ctx.r3.s32, width = end - start;
+  ctx.r3.s64 = end;
+  if (width <= 4) return;  // (the game's own smallest zone)
+  int left = 0, total = 0;  // (the four body parts: health left +56.., health at the bell +64..)
+  for (uint32_t k = 0; k < 8; k += 2) {
+    left += int16_t(R16(base + stats + 56 + k));
+    total += int16_t(R16(base + stats + 64 + k));
+  }
+  if (total <= 0) return;
+  const double taken = std::clamp(double(total - std::max(left, 0)) / total, 0.0, 1.0);
+  const int narrow = std::max(4, int(std::lround(width * (1.0 - 0.08 * lever * std::min(1.0, 1.5 * taken)))));
+  ctx.r3.s64 = start + narrow;
+  if (Log())
+    REXLOG_INFO("[svr2011] smart: pin bar of person {}: starts {}, width {} -> {} (damage taken {:.2f}, lever {})",
+                PersonOfCharacter(base, pinned), start, width, narrow, taken, lever);
 }
 
 // "Has he a signature / finisher for this situation" (the AI's conditions ask: r3 the AI, r4 the situation, r5 / r6

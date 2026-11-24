@@ -14,7 +14,9 @@ namespace svr2011 {
 //  finishers  - the finisher set-up machines run on every difficulty, the CPU's momentum builds faster, and it
 //               leaves its special moves alone in a match's first 45-60 s;
 //  pins       - a pin after an attack on a hurt opponent more often;
-//  kickouts   - the CPU stays down for the 3 count less often, and hardly at all early in a match (lever x 15 s);
+//  kickouts   - the CPU stays down for the 3 count less often while it is not badly hurt (white: lever x 10 % off
+//               the game's chance, yellow 8 %, orange 4 %, red: the game's own), and hardly at all early in a
+//               match (lever x 15 s);
 //  weapons    - fetching a weapon / a ladder / a table more often;
 //  ringout    - with the opponent outside the ring, going after him instead of waiting for the count;
 //  reads      - a kind of attack the opponent repeats is reversed more.
@@ -47,6 +49,13 @@ std::string SmartTuningJson();
 // The match's difficulty as the game's AI uses it, read now (match_record.cpp, each world update: match.json's
 // "difficulty" and "in_use" are right from the bell on, before any CPU has thought).
 void SmartNoteLevel(const uint8_t* base);
+
+// PIN BAR BY DAMAGE (cpu_pin_bar, 0-10; 0 the game's own): a wrestler a person plays gets a narrower kick-out zone
+// the more damage he has taken (the game's zone x (1 - lever x 8 % x min(1, 1.5 x damage taken / total health)),
+// never under the game's own smallest zone). Online the host's value counts (session property 0x1000F008).
+int LocalPinBar();
+void SetPinBar(int v);
+int EffectivePinBar();
 
 // cpu_difficulty.cpp's hooks: the reversal charge of kind 0-5 (standing strike, standing grapple, ground strike,
 // ground grapple, finisher, foreign object) asked for the CPU's roll object `self` - the charge to use.

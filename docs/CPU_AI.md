@@ -246,7 +246,7 @@ difficulty), `0` the game's own, `1`-`10` stronger; svr2011.toml `cpu_ai_*`:
 | `cpu_ai_moves` | the attack picks evened out: rare branches (strong grapples, combos, pull-back, corner) up | the same |
 | `cpu_ai_finishers` | the finisher set-up machines (`DFxx`: 0 / 0 / 25 / 50 % by difficulty) raised on all four; a CPU's momentum gain x (1 + 0.06 x lever); no signature / finisher in a match's first 60 s - 1.5 s x lever (the early match, below) | the same; `sub_821F4D90`'s hook (stats `+148`); `sub_827FF630` answers no |
 | `cpu_ai_pins` | the pin check after an attack on a hurt opponent (5 %) up to 80 % at 10 | the machine's chances |
-| `cpu_ai_kickouts` | "stays down" x (1 - 0.06 x lever), the rest to the late kick-out; in the match's first lever x 15 s it grows from 0 to that | `sub_82814F20` inside `sub_82821398` |
+| `cpu_ai_kickouts` | "stays down" x (1 - lever x 10 / 8 / 4 / 0 % by the CPU's damage white / yellow / orange / red; until 24 Nov 6 % on every colour), the rest to the late kick-out; in the match's first lever x 15 s it grows from 0 to that | `sub_82814F20` inside `sub_82821398` |
 | `cpu_ai_weapons` | fetch a weapon / ladder / table (5-15 %) up to 50 % | the machine's chances |
 | `cpu_ai_ringout` | with the opponent outside: go after him (10 % in `WalkRO2`) up to 85 % | the machine's chances |
 | `cpu_ai_reads` | a kind of attack used 3+ times in the opponent's last 8: the CPU's reversal charge for it x (1 + 0.05 x lever per repeat past two), at most x 3; finishers always + 3 % x lever | the six charge getters (`cpu_difficulty.cpp`) |
@@ -341,6 +341,35 @@ does not show: more decisions or attacks a minute - the AGGRESSION and MOVE VARI
 steps pass, but the count of actions a minute stayed where it was. LEGEND's special moves fell (2.8 -> 1.3: the early grace and longer matches spread them, and stock LEGEND's 50 %
 set-up chance was there already). NORMAL matches are still a little shorter than stock (5.4 -> 4.2 min). Not measured at all: a human against the new CPU, weapons, ring-out and the
 READS lever's effect on a player (it fired in every match - a repeated kind's reversal charge x 1.1 up to the x 3 cap).
+
+**The pin bar and the kick-out by damage (24 Nov, report 0b9b1a: a player took about five finishers, kicked out of
+ten pins, then pinned the CPU without a special move).** Read in the generated code and the image, not run yet.
+
+*The player's kick-out bar* is the pin object (made by `sub_82317A60`: `+48` the pinner, `+52` the pinned), updated by
+`sub_82318110`. The bar runs 0-120; holding fills `+92` at the rate `+96`, and letting go inside the zone
+`+76`..`+80` kicks out (state `+68` 3), outside it fails (state 2, the fill drains 6 a frame, then another try).
+- zone start `+76` = `sub_82316FB8`: a 19-step table 10, 15, ... 60, 75, 70, 75 ... 100 by the pinned wrestler's total
+  damage (health at the bell `+64..70` minus health left `+56..62` of the stats block, / 19), plus small terms by
+  a rating and the weight classes, 0-100;
+- zone end `+80` = `sub_82317390` = the start + a width: the health left in the four body parts, weighted, / 120
+  each, 4-120 in all.
+So the game's zone moves up the bar with damage, and narrows only by what the body parts have left: finishers to
+one part leave it wide. **PIN BAR BY DAMAGE** (`cpu_pin_bar` 0-10, 0 the game's own; CPU tab, after PIN KICK-OUT;
+the phone app's CPU card): the width x (1 - lever x 8 % x min(1, 1.5 x damage taken / total health)), never under
+4, for a wrestler a person plays (his `+2592` controller's `+64` is 0 - the same in every game of an online
+match). Online the host's value: session property `0x1000F008`. match.json `cpu_ai.pin_bar`; the replay script
+passes it. Test log (`SVR2011_TEST_SMART_LOG`): "smart: pin bar of person".
+
+*The CPU tab's PIN KICK-OUT row is not this bar.* `sub_8221DD88` (15 / 13 / 11 / 9 frames by difficulty) is a
+"pressed within N frames" check with 28 callers and three kinds: x 1.0-0.8 by a damage score, x 1.0-0.8 by a
+count on the character (`+1978`), x 0.9 after three minutes, +-1 by a rating, x 0.8-1.2 by a game slider, floor 2.
+That reads as the timed-press (reversal-style) window, not the pin bar - to confirm in a run before the row's name
+or help changes (the row has shipped since 2.2.0).
+
+*The CPU's kick-out* (AI: KICK-OUTS): the lever now takes "stays down" away by the CPU's damage - white lever x
+10 %, yellow 8 %, orange 4 %, red none (it was 6 % on every colour). At 10: a white CPU always kicks out, a red
+one stays down as the game has it. The early-match rule is unchanged. The tables above were measured with the
+old shape: a new short series is owed.
 
 **Open.** The game's signature machines (`S01Front`...) never
 start - worth a look at their strategy conditions. 

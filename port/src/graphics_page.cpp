@@ -137,6 +137,7 @@ enum Row {
   kTitleBeltWeapon,                                              // CPU (after it: match_types.cpp, suggestion 8fa6bd)
   kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput,   // GAME (the launcher's settings, in game too)
   kAiPreset, kAiAggression, kAiMoves, kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads,  // CPU (cpu_smart.h)
+  kPinBar,                                                       // CPU (after PIN KICK-OUT: cpu_smart.h, report 0b9b1a)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -192,7 +193,7 @@ const std::vector<Row> kTabRowsAll[kTabs] = {{kResolution, kDisplay, kFrameRate,
 #endif
                                              {kRenderScale, kAntiAliasing, kUpscaling, kTextureQuality, kArenaBrightness, kMatFix, kVsStyle, kWide, kCutsceneFps},
                                              {kPreset, kCrowd, kShadows, kLightBeams, kEffects, kDof, kMotionBlur, kSoft, kPrepare},
-                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum, kAiPreset, kAiAggression, kAiMoves,
+                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kPinBar, kCpuMomentum, kAiPreset, kAiAggression, kAiMoves,
                                               kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads, kInfiniteFinishers,
                                               kTitleBeltWeapon},
 // GAME: the PC launcher's other settings (same toml keys and values: svr2011_launcher.c settings_save); the two
@@ -561,6 +562,7 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   bool router_port_ = true;
   svr2011::CpuTuning cpu_;  // (the CPU tab)
   svr2011::SmartTuning ai_;  // (its AI rows: cpu_smart.h)
+  int pin_bar_ = 0;          // (PIN BAR BY DAMAGE: cpu_smart.h)
   int& AiLever(int row) {
     int* const v[] = {&ai_.aggression, &ai_.moves, &ai_.finishers, &ai_.pins, &ai_.kickouts, &ai_.weapons, &ai_.ringout, &ai_.reads};
     return *v[std::clamp(row - int(kAiAggression), 0, 7)];
@@ -678,6 +680,7 @@ void GraphicsPage::Load() {
   router_port_ = rex::cvar::Query<bool>("p2p_port_mapping");
   cpu_ = svr2011::LocalCpuTuning();
   ai_ = svr2011::LocalSmartTuning();
+  pin_bar_ = svr2011::LocalPinBar();
   touch_ = rex::cvar::Query<bool>("touch_controls");
   wide_ = rex::cvar::Query<bool>("native_widescreen");
   dof_ = rex::cvar::Query<bool>("depth_of_field");
@@ -1015,6 +1018,10 @@ void GraphicsPage::Change(int row, int dir) {
       svr2011::SetCpuTuning(cpu_);
       break;
     }
+    case kPinBar:  // (OFF, 1-10)
+      pin_bar_ = (pin_bar_ + (dir ? dir : 1) + 11) % 11;
+      svr2011::SetPinBar(pin_bar_);
+      break;
     case kAiPreset:  // (AUTO -> SMART AI -> ORIGINAL -> AUTO; a hand-made set goes to AUTO first)
       ai_ = ai_ == svr2011::SmartTuning{} ? svr2011::kSmartTop : ai_ == svr2011::kSmartTop ? svr2011::kSmartStock : svr2011::SmartTuning{};
       svr2011::SetSmartTuning(ai_);
@@ -1726,6 +1733,12 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kRouterPort: return router_port_ ? "ON" : "OFF";
       case kCpuPreset:
         return cpu_ == svr2011::CpuTuning{} ? "AUTO" : cpu_ == svr2011::kLegendPlus ? "LEGEND+" : "CUSTOM";
+      case kPinBar: {
+        static char b[16];
+        if (!pin_bar_) return "OFF";
+        std::snprintf(b, sizeof b, "%d", pin_bar_);
+        return b;
+      }
       case kAiPreset:
         return ai_ == svr2011::SmartTuning{} ? "AUTO" : ai_ == svr2011::kSmartTop ? "SMART AI" : ai_ == svr2011::kSmartStock ? "ORIGINAL" : "CUSTOM";
       case kAiAggression:
@@ -1846,6 +1859,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kCpuDamage: return "DAMAGE";
       case kCpuPin: return "PIN KICK-OUT";
       case kCpuMomentum: return "MOMENTUM";
+      case kPinBar: return "PIN BAR BY DAMAGE";
       case kAiPreset: return "CPU AI";
       case kAiAggression: return "AI: AGGRESSION";
       case kAiMoves: return "AI: MOVE VARIETY";
@@ -1921,6 +1935,9 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
         return "The pin kick-out as on that difficulty (LEGEND: the shortest window). AUTO: the match's difficulty.";
       case kCpuMomentum:
         return "Momentum and stamina rates as on that difficulty. AUTO: the match's difficulty.";
+      case kPinBar:
+        return "Your kick-out zone gets narrower the more damage you have taken. OFF: the game's own zone. Online the "
+               "host's setting counts.";
       case kAiPreset:
         return "How the CPU decides. AUTO: smarter on every DIFFICULTY, tougher on the harder ones. SMART AI: every AI "
                "row below at its top. ORIGINAL: the game's own AI. Online the host's settings count.";
@@ -1933,7 +1950,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kAiPins:
         return "The CPU goes for the pin when you are hurt.";
       case kAiKickouts:
-        return "The CPU kicks out of your pins more often, also late in the count.";
+        return "The CPU kicks out of your pins more often while it is not badly hurt, also late in the count.";
       case kAiWeapons:
         return "The CPU fetches weapons, ladders and tables more often where the match allows them.";
       case kAiRingout:

@@ -890,7 +890,36 @@ public class LauncherActivity extends Activity {
         // (src/match_types.cpp: title_belt_weapon)
         toggle(cpu, "Title belt at ringside", "Title matches: a title belt lies by the ringside bell - a weapon to "
             + "pick up (offline matches)", "title_belt_weapon", true);
-        // (the SMART AI rows: once branch cpu-ai is in main)
+        // (src/cpu_smart.cpp: PIN BAR BY DAMAGE, then the SMART AI rows - the same keys and values as the game's page)
+        String[] bar = new String[11], bar_values = new String[11];
+        bar[0] = "Off";
+        bar_values[0] = "0";
+        String[] ai = new String[12], ai_values = new String[12];
+        ai[0] = "Auto";
+        ai_values[0] = "-1";
+        ai[1] = "Off";
+        ai_values[1] = "0";
+        for (int i = 1; i <= 10; i++) {
+            bar[i] = Integer.toString(i);
+            bar_values[i] = Integer.toString(i);
+            ai[i + 1] = Integer.toString(i);
+            ai_values[i + 1] = Integer.toString(i);
+        }
+        choice(cpu, "Pin bar by damage", "Your kick-out zone gets narrower the more damage you have taken (Off: the "
+            + "game's own zone)", "cpu_pin_bar", bar, bar_values, false, "0");
+        String[][] rows = {
+            {"AI: aggression", "The CPU attacks when it can instead of waiting, and taunts less", "cpu_ai_aggression"},
+            {"AI: move variety", "The CPU mixes its attacks: strong grapples, combos, corner and running moves",
+                "cpu_ai_moves"},
+            {"AI: finishers", "The CPU builds momentum faster and sets up its signature and finisher on every "
+                + "difficulty", "cpu_ai_finishers"},
+            {"AI: pins", "The CPU goes for the pin when you are hurt", "cpu_ai_pins"},
+            {"AI: kick-outs", "The CPU kicks out of your pins more often while it is not badly hurt", "cpu_ai_kickouts"},
+            {"AI: weapons", "The CPU fetches weapons, ladders and tables more often", "cpu_ai_weapons"},
+            {"AI: follows you out", "When you are outside the ring the CPU comes after you", "cpu_ai_ringout"},
+            {"AI: reads your moves", "A kind of attack you keep repeating gets reversed more", "cpu_ai_reads"}};
+        for (String[] r : rows)
+            choice(cpu, r[0], r[1] + " (Auto: by difficulty; Off: the game's own)", r[2], ai, ai_values, false, "-1");
     }
 
     // A choice's value now: the render resolution with the scene height the in-game 900P / 1080P set ("2:1080").

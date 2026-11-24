@@ -97,6 +97,7 @@ if ($m.cpu_ai) {
         $v = if ($m.cpu_ai.in_use -and @($m.cpu_ai.in_use).Count -eq 8) { @($m.cpu_ai.in_use)[$i] } else { $m.cpu_ai.($levers[$i]) }
         if ($null -ne $v) { $cpuArgs += "--cpu_ai_$($levers[$i])=$v" }
     }
+    if ($null -ne $m.cpu_ai.pin_bar) { $cpuArgs += "--cpu_pin_bar=$($m.cpu_ai.pin_bar)" }  # (PIN BAR BY DAMAGE in use)
     if ($null -ne $m.cpu_ai.difficulty) { $set.SVR2011_TEST_DIFFICULTY = "$($m.cpu_ai.difficulty)" }
 }
 foreach ($k in $set.Keys) { if ($set[$k]) { Set-Item "Env:$k" $set[$k] } }
