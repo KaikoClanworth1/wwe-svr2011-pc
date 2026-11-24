@@ -139,6 +139,9 @@ struct Stats {
   uint32_t reduced = 0;         // textures with levels left out (texture quality)
   uint32_t hashes = 0, uploads_total = 0;
   double hash_ms = 0, upload_ms = 0, convert_ms = 0;  // convert: of upload_ms
+  // Content hashes at upload (texture packs, dumps, kept sizes - texture_packs.h) and their time (of upload_ms).
+  uint32_t content_hashes = 0;
+  double content_ms = 0;
 };
 // The accumulated performance counters (and resets them).
 Stats TakePerf();

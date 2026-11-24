@@ -320,6 +320,61 @@ static int post(const WCHAR *server, const WCHAR *path, const char *ctype, const
     return ok;
 }
 
+int receipts_blocked(const WCHAR *server, const char *token, int *report, int *suggestion, WCHAR *message,
+                     int message_n)
+{
+    DWORD status = 0;
+    char *answer = NULL, v[16], msg[1200];
+    int ok = 0;
+    *report = *suggestion = 0;
+    if (message_n) message[0] = 0;
+    if (!server || !server[0] || !token || !token[0]) return 0;
+    if (s_guard && s_guard(server, "/api/reports/blocked")) return 0;
+    post(server, L"/api/reports/blocked", "application/json; charset=utf-8", "{}", 2, token, &status, &answer);
+    if (status == 200 && answer) {
+        const char *end = answer + strlen(answer);
+        *report = field(answer, end, "report", v, sizeof v) && !strcmp(v, "true");
+        *suggestion = field(answer, end, "suggestion", v, sizeof v) && !strcmp(v, "true");
+        if (field(answer, end, "message", msg, sizeof msg) && message_n)
+            MultiByteToWideChar(CP_UTF8, 0, msg, -1, message, message_n);
+        ok = 1;
+    }
+    free(answer);
+    return ok;
+}
+
+int report_draft_save(const WCHAR *game_dir, const char *what, const char *before)
+{
+    WCHAR path[MAX_PATH];
+    FILE *f;
+    int ok;
+    receipts_path(game_dir, REPORT_SUGGESTION_DRAFT, path);
+    f = _wfsopen(path, L"wb", _SH_DENYWR);
+    if (!f) return 0;
+    fputs(what ? what : "", f);
+    if (before && before[0]) {
+        fputs("\n\n", f);
+        fputs(before, f);
+    }
+    ok = !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+int report_draft_take(const WCHAR *game_dir, char *out, size_t out_n)
+{
+    WCHAR path[MAX_PATH];
+    char *d;
+    if (out_n) out[0] = 0;
+    receipts_path(game_dir, REPORT_SUGGESTION_DRAFT, path);
+    d = read_file(path);
+    if (!d) return 0;
+    strncpy_s(out, out_n, d + (!strncmp(d, "\xEF\xBB\xBF", 3) ? 3 : 0), _TRUNCATE);
+    free(d);
+    DeleteFileW(path);
+    return 1;
+}
+
 /* The server's "error" (else its HTTP status) as the reason. */
 static void refused(DWORD status, const char *answer, WCHAR *why, int why_n)
 {

@@ -3,7 +3,7 @@
 #
 #   svrtest.ps1 lan --p1 EDGE --p2 KANE [--arena 1] [--rule 3C] [--attire 1,1] [--mods <folder>,...]
 #                   [--pad1 <steps file>] [--pad2 <steps file>] [--clock 600,1200,1800] [--play 30s] [--name lan1] [--arg <game option>]
-#                   [--games 3 [--p3 ..] [--pad3 <steps file>] [--picks3 <steps file>] [--join2-env NAME=VALUE] [--join2-arg <option>]] [--close]
+#                   [--games 3 [--p3 ..] [--pad3 <steps file>] [--picks3 <steps file>] [--join2-env NAME=VALUE] [--join2-arg <option>]] [--close] [--wait <s>]
 #
 # --games 3: a second joiner (join2: its own account EntUp2, user data lan_ud_join2, p2p port 367xx, address 127.0.0.3)
 # joins after the first and picks two to the right; its dumps are compared with the host's too. --close: after the play
@@ -32,7 +32,7 @@ $port = Split-Path $tools -Parent
 . (Join-Path $tools "test_guard.ps1")
 
 $o = @{ p = @{}; arena = ""; rule = ""; attire = ""; mods = "none"; pad1 = ""; pad2 = ""; clock = "600,1200,1800"; play = "30s"; name = "lan"; args = @(); picks1 = ""; picks2 = ""; hostenv = @(); hostargs = @(); joinargs = @(); joinenv = @(); session = ""; rumble = $false; joinexe = ""
-       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false }
+       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0 }
 for ($i = 0; $i -lt $Rest.Count; $i++) {
     $a = $Rest[$i]; $v = if ($i + 1 -lt $Rest.Count) { $Rest[$i + 1] } else { "" }
     switch -regex ($a) {
@@ -46,7 +46,10 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--join2-arg$' { $o.join2args += $v; $i++; continue }
         '^--games$' { $o.games = [int]$v; $i++; continue }  # (3: a second joiner, join2)
         '^--close$' { $o.close = $true; continue }  # (the games close themselves after the play: exit codes and crash files in the result)
-        '^--again$' { $o.again = $true; continue }  # (after the first match ends - the caller's SVR2011_TEST_LOSE ends it - both pick again and play a second one)
+        '^--again$' { $o.again = $true; continue }
+        # (--wait <seconds>: how long the picks may take to start the match (default 180) and, with --again, the first
+        # match to end (default 240) - for long match types; as svrtest.ps1's --wait)
+        '^--wait$' { if ($v -notmatch '^\d+$' -or [int]$v -lt 1) { throw "svrtest lan: --wait <seconds> (a whole number, 1 or more)" }; $o.wait = [int]$v; $i++; continue }  # (after the first match ends - the caller's SVR2011_TEST_LOSE ends it - both pick again and play a second one)
         '^--rumble$' { $o.rumble = $true; continue }  # (ONLINE's ROYAL RUMBLE row instead of MATCH, both games)
         '^--arg$' { $o.args += $v; $i++; continue }  # (a game option for both games, e.g. --arg --big_roster=true)
         '^--(arena|rule|attire|mods|pad1|pad2|pad3|clock|play|name|picks1|picks2|picks3|session)$' { $o[$Matches[1]] = $v; $i++; continue }
@@ -198,7 +201,7 @@ function Send-Picks([int]$nth) {
         if ($o.picks3) { In "join2" @(Get-Content $o.picks3) }
         else { In "join2" @("press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 2000", "press A 200", "wait 4000", "press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 1500", "press A 200", "wait 3000", "press A 200", "wait 3000", "press A 200") }
     }
-    $until = (Get-Date).AddSeconds(180)
+    $until = (Get-Date).AddSeconds($(if ($o.wait) { $o.wait } else { 180 }))
     while ((Get-Date) -lt $until -and -not (Wait-LogN "host" "svr2011\] match starts" $nth 0.1)) {
         if (AnyExited) { throw "a game exited before the match" }
         if (-not $o.picks1) { In "host" @("press A 200") }; if (-not $o.picks2) { In "join" @("press A 200") }
@@ -255,7 +258,8 @@ try {
         # (the first match ends - the caller's SVR2011_TEST_LOSE - the session is deleted and both games come back to
         # the MATCH menu (cursor on PLAYER MATCH); the first match's dumps are kept as m1_*, the second match
         # writes its own; then the host creates a session again, the joiner quick-matches, both pick and play)
-        if (-not (Wait-Log "host" "p2p: lockstep off" 240)) { throw "the first match didn't end" }
+        $endWait = if ($o.wait) { $o.wait } else { 240 }
+        if (-not (Wait-Log "host" "p2p: lockstep off" $endWait)) { throw "the first match didn't end within $endWait s (--wait)" }
         $timings.ended_s = Since
         Start-Sleep 20
         foreach ($side in $sides) { Get-ChildItem (Join-Path $out $side) -Filter "state_clock_*.json" -ErrorAction SilentlyContinue | Rename-Item -NewName { "m1_" + $_.Name } }
@@ -327,7 +331,7 @@ foreach ($side in $sides) {
 $ports = [ordered]@{ server = $sp; host = $hp; join = $jp }
 if ($o.games -ge 3) { $ports.join2 = $j2p }
 $result = [ordered]@{
-    ok = $ok; why = $why; command = "lan $($Rest -join ' ')"; ports = $ports
+    ok = $ok; why = $why; command = "lan $($Rest -join ' ')"; ports = $ports; wait_s = $(if ($o.wait) { $o.wait } else { "default (180 / 240)" })
     timings = $timings; lockstep = $checks
     match = $matchLines
     errors = $errs

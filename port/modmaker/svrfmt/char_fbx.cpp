@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
 #include <filesystem>
@@ -232,6 +233,57 @@ bool ReadCharacter(const Bytes& pac, int attire, Character& ch, std::string& err
 
 }  // namespace
 
+namespace {
+
+// A 0x3C's chain lines (name + 9 numbers; ';' lines are comments): how many lines name each chain.
+std::map<std::string, int> HairChains(const Bytes& t, int& lines) {
+  std::map<std::string, int> named;
+  lines = 0;
+  size_t at = 0;
+  while (at < t.size()) {
+    size_t nl = at;
+    while (nl < t.size() && t[nl] != '\n') ++nl;
+    std::vector<std::string> tok;
+    std::string cur;
+    for (size_t i = at; i < nl; ++i) {
+      const char c = char(t[i]);
+      if (c == ' ' || c == '\t' || c == '\r') {
+        if (!cur.empty()) tok.push_back(cur), cur.clear();
+      } else {
+        cur += c;
+      }
+    }
+    if (!cur.empty()) tok.push_back(cur);
+    at = nl + 1;
+    if (tok.size() < 10 || tok[0][0] == ';') continue;
+    ++lines;
+    ++named[tok[0]];
+  }
+  return named;
+}
+
+// An attire's models: its JBOY children, unpacked.
+size_t ModelBytes(const std::vector<PachEntry>& kids) {
+  size_t bytes = 0;
+  for (const auto& k : kids) {
+    const Bytes d = Unpack(k.data);
+    if (d.size() >= 4 && !std::memcmp(d.data(), "JBOY", 4)) bytes += d.size();
+  }
+  return bytes;
+}
+
+// Moving hair: the 0x3C names a chain.
+bool HairMoves(const std::vector<PachEntry>& kids) {
+  for (const auto& k : kids)
+    if (k.id == 0x3C) {
+      int lines = 0;
+      return !HairChains(Unpack(k.data), lines).empty();
+    }
+  return false;
+}
+
+}  // namespace
+
 std::vector<std::string> CheckHairSettings(const Bytes& pac) {
   std::vector<std::string> out;
   Epac e;
@@ -247,29 +299,8 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
       for (const auto& k : kids)
         if (k.id == 0x3C) text = &k;
       if (!text) continue;
-      const Bytes t = Unpack(text->data);
-      std::map<std::string, int> named;
       int lines = 0;
-      size_t at = 0;
-      while (at < t.size()) {
-        size_t nl = at;
-        while (nl < t.size() && t[nl] != '\n') ++nl;
-        std::vector<std::string> tok;
-        std::string cur;
-        for (size_t i = at; i < nl; ++i) {
-          const char c = char(t[i]);
-          if (c == ' ' || c == '\t' || c == '\r') {
-            if (!cur.empty()) tok.push_back(cur), cur.clear();
-          } else {
-            cur += c;
-          }
-        }
-        if (!cur.empty()) tok.push_back(cur);
-        at = nl + 1;
-        if (tok.size() < 10 || tok[0][0] == ';') continue;  // (a chain line: name + 9 numbers)
-        ++lines;
-        ++named[tok[0]];
-      }
+      const auto named = HairChains(Unpack(text->data), lines);
       const std::string who = "attire " + std::to_string(attire) + " (" + en.name + ")";
       for (const auto& [name, n] : named)
         if (n > 1) out.push_back(who + ": its hair settings name " + name + " " + std::to_string(n) + " times");
@@ -277,18 +308,45 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
         out.push_back(who + ": its hair settings list " + std::to_string(lines) + " chains (the game takes at most " +
                       std::to_string(kHairLinesMax) + ")");
       if (!named.empty()) {  // (moving hair: the models must fit the room the moving hair leaves)
-        size_t bytes = 0;
-        for (const auto& k : kids) {
-          const Bytes d = Unpack(k.data);
-          if (d.size() >= 4 && !std::memcmp(d.data(), "JBOY", 4)) bytes += d.size();
-        }
-        if (bytes > kChainModelBytesMax)
+        const size_t bytes = ModelBytes(kids);
+        if (bytes > HairRoom())
           out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB, more than the game has room for (" +
-                        std::to_string(kChainModelBytesMax / 1024) + " KB)");
+                        std::to_string(HairRoom() / 1024) + " KB)");
         else if (bytes > kChainModelBytesStock)  // (a "needs" line: app.cpp makes it a check, not a must fix)
           out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB - needs 2.1.6 or newer");
       }
     }
+  return out;
+}
+
+size_t HairRoom() {
+  static const size_t room = [] {
+    const char* v = std::getenv("SVR2011_TEST_HAIR_ROOM");
+    const unsigned long long n = v ? std::strtoull(v, nullptr, 10) : 0;
+    return n ? size_t(n) : kChainModelBytesMax;
+  }();
+  return room;
+}
+
+std::vector<std::string> StillHairOverRoom(Bytes& pac, size_t room) {
+  if (!room) room = HairRoom();
+  std::vector<std::string> out;
+  Epac e;
+  if (!EpacRead(pac, e)) return out;
+  int attire = 0;
+  for (auto& g : e.groups)
+    for (auto& en : g.entries) {
+      std::vector<PachEntry> kids;
+      if (!PachRead(Unpack(en.data), kids)) continue;
+      ++attire;
+      if (!HairMoves(kids) || ModelBytes(kids) <= room) continue;
+      kids.erase(std::remove_if(kids.begin(), kids.end(), [](const PachEntry& k) { return k.id == 0x3C || k.id == 0x3D; }),
+                 kids.end());
+      const Bytes p = PachWrite(kids);
+      en.data = IsBpe(en.data) ? BpeEncode(p) : p;
+      out.push_back("attire " + std::to_string(attire) + " (" + en.name + ")");
+    }
+  if (!out.empty()) pac = EpacWrite(e);
   return out;
 }
 

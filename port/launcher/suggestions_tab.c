@@ -23,9 +23,9 @@
 enum { S_INTRO, S_NEW, S_TITLE_L, S_TITLE, S_TEXT_L, S_TEXT, S_PICS, S_PICS_L, S_SEND, S_MINE, S_LIST, S_EMPTY,
        S_DETAIL, S_REFRESH, S_STATUS, S_DISC_L, S_DISC, S_SIGNIN, S_COUNT };
 enum { SUG_MAX_PICS = 3 };
-/* (above the form, and again before Send: ideas are for the game and its tools, not mod requests) */
-#define SUGGEST_ABOUT L"Suggestions are for the game and its tools (the launcher, the Mod Maker, the porters) - not " \
-                      L"requests for mods. Ask mod makers for mods on Discord."
+/* (above the form, and again before Send: game features and what mod makers want to mod - no mod requests; the
+   words are report_english.py's SUGGEST_ABOUT, the server's too) */
+#define SUGGEST_ABOUT REPORT_SUGGEST_ABOUT_W
 
 static HWND s_wnd, s_c[S_COUNT];
 static int s_base;
@@ -39,6 +39,11 @@ static int s_n, s_busy;
 static WCHAR s_pics[SUG_MAX_PICS][MAX_PATH];
 static int s_npics;
 static void (*s_sign_in)(void);
+static int s_blocked, s_blk_busy;   /* the blacklist keeps this account off Suggestions (s_blk_text: its words) */
+static WCHAR s_blk_text[600];
+static int s_draft_note;            /* a report's text was put in the box (DRAFT_NOTE stays until it's sent) */
+#define DRAFT_NOTE L"Your report's text is here: check its title, then Send idea."
+static WCHAR s_kept[220];           /* "Thanks - your idea was sent": kept until the next send or Refresh */
 
 void suggestions_set_sign_in(void (*go)(void)) { s_sign_in = go; }
 
@@ -142,7 +147,7 @@ static void fill(void)
 static void busy(int on)
 {
     s_busy = on;
-    EnableWindow(s_c[S_SEND], !on);
+    EnableWindow(s_c[S_SEND], !on && !s_blocked);
     EnableWindow(s_c[S_REFRESH], !on);
 }
 
@@ -156,6 +161,38 @@ static DWORD WINAPI status_thread(void *arg)
     j->ok = receipts_status_kind(server, token, "suggestion", j->items, &j->n, RECEIPTS_MAX, j->why, 300);
     PostMessageW(s_wnd, WM_APP_SUGGESTIONS, 1, (LPARAM)j);
     return 0;
+}
+
+/* The blacklist's open check (wp 3): receipts_blocked on a thread. */
+typedef struct {
+    int ok, suggestion;
+    WCHAR msg[600];
+} BlockedJob;
+
+static DWORD WINAPI blocked_thread(void *arg)
+{
+    BlockedJob *j = (BlockedJob *)arg;
+    WCHAR server[300];
+    char token[200];
+    int report = 0;
+    s_server(server, 300);
+    s_token(token, sizeof token);
+    j->ok = receipts_blocked(server, token, &report, &j->suggestion, j->msg, 600);
+    PostMessageW(s_wnd, WM_APP_SUGGESTIONS, 3, (LPARAM)j);
+    return 0;
+}
+
+static void ask_blocked(void)
+{
+    BlockedJob *j;
+    HANDLE h;
+    char token[200] = "";
+    if (s_blk_busy || !s_token) return;
+    s_token(token, sizeof token);
+    if (!token[0] || !(j = (BlockedJob *)calloc(1, sizeof *j))) return;
+    s_blk_busy = 1;
+    if ((h = CreateThread(NULL, 0, blocked_thread, j, 0, NULL)) != NULL) CloseHandle(h);
+    else { free(j); s_blk_busy = 0; }
 }
 
 static void ask(void)
@@ -172,7 +209,7 @@ static void ask(void)
     memcpy(j->items, s_items, sizeof s_items);
     j->n = s_n;
     busy(1);
-    status(L"Asking the server\x2026");
+    status(s_kept[0] ? s_kept : L"Asking the server\x2026");   /* (a "Thanks - sent" stays while it asks) */
     if ((h = CreateThread(NULL, 0, status_thread, j, 0, NULL)) != NULL) CloseHandle(h);
     else { free(j); busy(0); }
 }
@@ -213,6 +250,8 @@ static void send_idea(void)
     WCHAR title[130], text[4000];
     HANDLE h;
     if (s_busy) return;
+    if (s_blocked) { status(s_blk_text); return; }   /* (the blacklist) */
+    s_kept[0] = 0;   /* (a new send: the last "Thanks" goes) */
     GetWindowTextW(s_c[S_TITLE], title, 130);
     GetWindowTextW(s_c[S_TEXT], text, 4000);
     if (!title[0]) { status(L"Give your idea a short title first."); SetFocus(s_c[S_TITLE]); return; }
@@ -233,6 +272,12 @@ static void send_idea(void)
         SetFocus(s_c[report_text_is_english(j->title) ? S_TEXT : S_TITLE]);
         free(j);
         status(REPORT_NOT_ENGLISH_SUGGESTION_W);
+        return;
+    }
+    if (report_text_mod_request(j->title) || report_text_mod_request(j->text)) {  /* (no mod / character requests) */
+        SetFocus(s_c[report_text_mod_request(j->title) ? S_TITLE : S_TEXT]);
+        free(j);
+        status(REPORT_MOD_REFUSAL_W);
         return;
     }
     {   /* (2.2.1: the Discord name - the server's rule - and a sign-in) */
@@ -370,6 +415,40 @@ void suggestions_show(const WCHAR *game_dir)
     } else {
         fill();
     }
+    {   /* (a report that read like a suggestion - Report a problem's YES, the game's, the Mod Maker's: its text here) */
+        static char draft[8192], crlf[16384];
+        static WCHAR w[8000];
+        if (report_draft_take(s_game, draft, sizeof draft) && draft[0]) {
+            const char *p;
+            size_t k = 0;
+            for (p = draft; *p && k + 2 < sizeof crlf; p++) {   /* (the box's line ends: \r\n) */
+                if (*p == '\n' && (p == draft || p[-1] != '\r')) crlf[k++] = '\r';
+                crlf[k++] = *p;
+            }
+            crlf[k] = 0;
+            MultiByteToWideChar(CP_UTF8, 0, crlf, -1, w, 8000);
+            SetWindowTextW(s_c[S_TEXT], w);   /* (the whole text: nothing is cut off) */
+            {   /* the title: its first line, clipped at a word to the title's 110 (an ellipsis when clipped) */
+                WCHAR t[112];
+                size_t n = wcscspn(w, L"\r\n");
+                if (n > 110) {
+                    n = 107;
+                    while (n > 40 && w[n] != L' ') n--;
+                    wmemcpy(t, w, n);
+                    t[n] = L'\x2026';
+                    t[n + 1] = 0;
+                } else {
+                    wmemcpy(t, w, n);
+                    t[n] = 0;
+                }
+                SetWindowTextW(s_c[S_TITLE], t);
+            }
+            SetFocus(s_c[S_TITLE]);
+            s_draft_note = 1;
+            status(DRAFT_NOTE);
+        }
+    }
+    ask_blocked();
 }
 
 int suggestions_command(int id, int code)
@@ -378,6 +457,7 @@ int suggestions_command(int id, int code)
     if (k < 0 || k >= S_COUNT) return 0;
     if (code != BN_CLICKED) return 1;
     if (k == S_REFRESH && !s_busy) {
+        s_kept[0] = 0;   /* (Refresh pressed: its own line) */
         s_n = receipts_load_file(s_game, RECEIPTS_SUGGESTIONS, s_items, RECEIPTS_MAX);
         fill();
         ask();
@@ -405,6 +485,18 @@ int suggestions_notify(const NMHDR *nm)
 int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
 {
     if (m != WM_APP_SUGGESTIONS) return 0;
+    if (wp == 3) {   /* (the blacklist's open check) */
+        BlockedJob *j = (BlockedJob *)lp;
+        s_blk_busy = 0;
+        s_blocked = j->ok && j->suggestion;
+        if (s_blocked) {
+            wcscpy_s(s_blk_text, 600, j->msg);
+            status(s_blk_text);
+        }
+        EnableWindow(s_c[S_SEND], !s_busy && !s_blocked);
+        free(j);
+        return 1;
+    }
     busy(0);
     if (wp == 1) {
         Job *j = (Job *)lp;
@@ -419,7 +511,13 @@ int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
                            answered == 1 ? L"has" : L"have");
             else
                 t[0] = 0;
-            status(t);
+            if (s_kept[0] && t[0]) {   /* (the refresh after a send: its "Thanks" kept, the answers' line after it) */
+                WCHAR both[420];
+                swprintf_s(both, 420, L"%s %s", s_kept, t);
+                status(s_blocked ? s_blk_text : both);
+            } else {
+                status(s_blocked ? s_blk_text : s_kept[0] ? s_kept : t[0] || !s_draft_note ? t : DRAFT_NOTE);
+            }
         } else {
             WCHAR t[400];
             swprintf_s(t, 400, L"Couldn't ask the server: %s", j->why);
@@ -430,19 +528,21 @@ int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
     } else if (wp == 2) {
         SendJob *j = (SendJob *)lp;
         if (j->ok) {
+            s_draft_note = 0;
             SetWindowTextW(s_c[S_TITLE], L"");
             SetWindowTextW(s_c[S_TEXT], L"");
             s_npics = 0;
             pics_text();
-            status(j->r.seen_before ? L"Thanks - your idea was sent. Others asked for it too: that helps it." :
-                                      L"Thanks - your idea was sent. Our answer shows below.");
+            /* (kept through the refresh that follows - until the next send or a press of Refresh) */
+            wcscpy_s(s_kept, 220, j->r.seen_before ? L"Thanks - your idea was sent. Others asked for it too: that helps it."
+                                                   : L"Thanks - your idea was sent. Our answer shows below.");
+            status(s_kept);
             s_n = receipts_load_file(s_game, RECEIPTS_SUGGESTIONS, s_items, RECEIPTS_MAX);
             fill();
             ListView_SetItemState(s_c[S_LIST], 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             detail();
             free(j);
             ask();   /* (its state from the server: Received) */
-            SetWindowTextW(s_c[S_STATUS], L"Thanks - your idea was sent. Our answer shows below.");
             return 1;
         } else {
             WCHAR t[400];
@@ -459,7 +559,7 @@ int suggestions_test_state(int *n, WCHAR *line, size_t line_n)
 {
     if (n) *n = s_n;
     if (line && line_n) GetWindowTextW(s_c[S_STATUS], line, (int)line_n);
-    return s_busy;
+    return s_busy || s_blk_busy;
 }
 
 void suggestions_test_send(const char *title, const char *text, const WCHAR *picture)
@@ -489,6 +589,12 @@ void suggestions_test_pick(int row)
     ListView_SetItemState(s_c[S_LIST], row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_EnsureVisible(s_c[S_LIST], row, FALSE);
     detail();
+}
+
+void suggestions_test_box(WCHAR *out, int n, WCHAR *title, int title_n)
+{
+    GetWindowTextW(s_c[S_TEXT], out, n);
+    GetWindowTextW(s_c[S_TITLE], title, title_n);
 }
 
 void suggestions_test_dump(FILE *f)

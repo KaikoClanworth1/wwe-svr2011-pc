@@ -1,0 +1,1954 @@
+﻿// Extra Universe Mode, steps 1 and 2 (extra_universe.h; the design is docs/EXTRA_UNIVERSE.md, the map
+// docs/UNIVERSE.md).
+//
+// The game's calendar is one day counter; sub_825B7788 (day -> show type) alone decides where it stops, and a
+// show's cards are booked into its type's slots for the week when its day arrives (UNIVERSE.md 10.4). So:
+//  - the plan answers sub_825B7788 (the pay-per-view Sunday stays the game's);
+//  - a custom show answers its base show's type, and around sub_825AFAC8 (the advance to the next show) the base
+//    show's cards for that week are taken out before the game books the custom show into the slots, and put back
+//    when the calendar leaves the day;
+//  - the save writer gets the stock view: the base show's cards and the day of the last stock show.
+#include "extra_universe.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <fmt/format.h>
+#include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/memory.h>
+
+#include "arena_mods.h"
+#include "generated/default/svr2011_init.h"
+#include "native/texture_packs.h"
+#include "big_roster.h"
+#include "keyboard_typing.h"
+#include "no_mods.h"
+#include "universe_edit.h"
+
+REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
+                    "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
+                    "and custom shows (off: the stock WWE Universe)");
+
+REX_EXTERN(__imp__sub_825AFAC8);
+
+namespace svr2011 {
+thread_local bool t_in_name = false;  // (inside sub_82443410: the hub's show name)
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr uint32_t kSavePtr = 0x82E407B4, kUniverse = 0x364B4, kDay = 23696, kCard = 88;
+constexpr uint32_t kWeekCards = 4 * kCard;  // (a show's cards of one week: 4, Superstars uses 3)
+constexpr uint32_t kMagic = 0x58554E33;     // "XUN3"
+constexpr uint32_t kBlockSize = 0x5CA0;     // (the Universe block)
+
+struct Entry {
+  int type = -1;      // -1: the game's own show for the day; 0 none; 1 RAW, 2 SmackDown, 4 Superstars
+  std::string show;   // a custom show's name (type = its base show's)
+  std::string token;  // as the plan's line says it: raw, none, a show mod's folder, "<name>,<base>[,<arena>]"
+  int arena = -1;     // a custom show's arena (-1: its base show's)
+  std::string arena_mod;  // an arena mod's folder (Mods/Arenas): its matches play there, on the arena's tile
+  uint32_t text = 0;  // the name as a game string (guest memory)
+  // its pictures: (the stock texture's content hash, the file) - shown in place of that texture on its day
+  std::vector<std::pair<uint64_t, fs::path>> textures;
+  fs::path calendar;  // its tile on the SCHEDULE page's calendar ("" none: its base show's tile)
+  int carrier = -1;   // the stand-in texture that shows it (kCarriers)
+};
+struct Show {
+  std::string name;
+  int base = 0;
+  std::array<uint8_t, 4> has{};                       // (per week of the month)
+  std::array<uint8_t, 4 * kWeekCards> cards{};
+};
+struct Stash {  // the base show's cards while a custom show uses their slots
+  bool valid = false;
+  int type = 0;
+  uint32_t week = 0, day = 0;  // (day: the custom show's)
+  std::array<uint8_t, kWeekCards> cards{};
+};
+
+std::mutex g_mutex;
+rex::memory::Memory* g_memory = nullptr;
+fs::path g_plan_file, g_side_file, g_side_backup;
+std::array<Entry, 7> g_plan;
+bool g_plan_ok = false;
+uint32_t g_plan_generation = 0;   // (goes up with every plan read: what was made for the old one is stale)
+bool g_plan_reload_at_advance = false;  // (the editor changed today's entry: taken at the next advance)
+std::vector<Show> g_shows;
+Stash g_stash;
+// (around a save)
+// A day the plan gives no show, while the save sits on it (the plan changed, or the option was just turned on):
+// it keeps the game's own show until the calendar leaves it.
+uint32_t g_hold_day = 0;
+// The Universe block as the game makes it at start, before any save loads (day 84): RESET UNIVERSE puts it back.
+std::vector<uint8_t> g_default_block;
+bool g_save_loaded = false;
+uint32_t g_last_day = 0;  // (the day last seen: a smaller one is a new Universe)
+// A custom show is booked from another script variant than its base show (the same variant gives nearly the base
+// show's card again): the base type's variant byte holds the custom show's for its day.
+bool g_variant_on = false;
+uint32_t g_variant_at = 0;
+uint8_t g_variant_stock = 0, g_variant_custom = 0;
+bool g_swapped = false;
+uint32_t g_real_day = 0;
+std::array<uint8_t, kWeekCards> g_custom_now{};
+
+uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+void Wr32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
+
+bool On() {
+  return g_plan_ok && REXCVAR_GET(extra_universe);
+}
+
+// ---- the brands' belts (EDIT CHAMPIONSHIPS). The game's table (0x82032268, UNIVERSE.md 5.1): RAW's four, then
+// SmackDown's four, by class - 0 world, 1 tag team, 2 mid-card, 3 women's.
+constexpr int kNoTitle = 255;
+constexpr std::array<int, 8> kStockBelts = {0, 12, 5, 11, 1, 12, 4, 7};
+struct TitleWord {
+  const char* key;
+  const char* name;
+  bool tag;
+};
+constexpr TitleWord kTitleWords[14] = {
+    {"WWE", "WWE", false},                  {"WHC", "WORLD HEAVYWEIGHT", false},   {"WWE_TAG", "WWE TAG TEAM", true},
+    {"WORLD_TAG", "WORLD TAG TEAM", true},  {"IC", "INTERCONTINENTAL", false},     {"US", "UNITED STATES", false},
+    {"CRUISER", "CRUISERWEIGHT", false},    {"WOMENS", "WOMEN'S", false},          {"HARDCORE", "HARDCORE", false},
+    {"ECW", "ECW", false},                  {"WCW", "WCW", false},                 {"DIVAS", "DIVAS", false},
+    {"UNIFIED_TAG", "UNIFIED TAG TEAM", true}, {"MILLION", "MILLION DOLLAR", false},
+};
+std::array<std::atomic<int>, 8> g_belts = {0, 12, 5, 11, 1, 12, 4, 7};
+std::atomic<bool> g_belts_own{false};  // (not the game's own: the hooks answer)
+fs::path g_belts_file;
+
+// (No "none": a slot without a title crashes the booking job when its script asks for that class's title - seen
+// with RAW's tag team slot empty, guest read at lr 825CA568.)
+bool BeltFits(int title, int slot) {
+  if (title < 0 || title > 13) return false;
+  return kTitleWords[title].tag == (slot % 4 == 1);
+}
+// One title in one place; the tag team title alone may be both brands'.
+bool BeltsValid(const std::array<int, 8>& t) {
+  for (int i = 0; i < 8; ++i) {
+    if (!BeltFits(t[size_t(i)], i)) return false;
+    for (int k = 0; k < i; ++k)
+      if (t[size_t(i)] != kNoTitle && t[size_t(i)] == t[size_t(k)] && !(i % 4 == 1 && k % 4 == 1)) return false;
+  }
+  return true;
+}
+void TakeBelts(const std::array<int, 8>& t) {
+  for (size_t i = 0; i < 8; ++i) g_belts[i] = t[i];
+  g_belts_own = t != kStockBelts;
+}
+
+uint8_t* Block(uint8_t* base) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  return save ? base + save + kUniverse : nullptr;
+}
+
+// The game's own table (UNIVERSE.md 4.2).
+int StockType(uint32_t day) {
+  static const int kByDay[7] = {1, 0, 0, 4, 2, 0, 0};
+  const uint32_t dow = day % 7;
+  if (dow == 6) return (day + 1) % 28 == 0 ? 5 : 0;
+  return kByDay[dow];
+}
+
+const Entry* PlanEntry(uint32_t day) {
+  if (StockType(day) == 5) return nullptr;  // (the pay-per-view keeps its Sunday)
+  const Entry& e = g_plan[day % 7];
+  return e.type < 0 ? nullptr : &e;
+}
+int PlanType(uint32_t day) {
+  const Entry* e = PlanEntry(day);
+  return e ? e->type : StockType(day);
+}
+const Entry* CustomAt(uint32_t day) {
+  const Entry* e = PlanEntry(day);
+  return e && !e->show.empty() ? e : nullptr;
+}
+
+// A show type's cards of a week in the block (UNIVERSE.md 3.3): RAW and SmackDown 4 a week, Superstars 3.
+uint8_t* Slots(uint8_t* p, int type, uint32_t week, uint32_t* size) {
+  const uint32_t at = type == 1 ? 16350 : type == 2 ? 14942 : 17758, per = type == 4 ? 3 : 4;
+  *size = per * kCard;
+  return p + at + week * per * kCard;
+}
+uint32_t Week(uint32_t day) { return (day / 7) & 3; }
+
+Show& ShowOf(const Entry& e) {
+  for (Show& s : g_shows)
+    if (s.name == e.show) return s;
+  g_shows.push_back({});
+  g_shows.back().name = e.show;
+  g_shows.back().base = e.type;
+  return g_shows.back();
+}
+
+std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+std::string Trim(const std::string& s) {
+  const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+  return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+int BaseType(const std::string& name) {
+  const std::string n = Lower(Trim(name));
+  return n == "raw" ? 1 : n == "smackdown" ? 2 : n == "superstars" ? 4 : n == "none" ? 0 : -1;
+}
+
+// Show mods: Mods\\Shows\\<folder>\\manifest.txt with type=show, name=, base=raw | smackdown | superstars, and
+// optionally arena=<number>, day=<a weekday, for the launcher's plan page>. Off with a "disabled" file in the
+// folder or Start Without Mods. The plan names one by its folder or its name.
+struct ShowMod {
+  std::string folder, name;
+  int base = 0, arena = -1;
+  std::string arena_mod;
+  std::vector<std::pair<uint64_t, fs::path>> textures;  // textures\<anything>_<hash16>.png / .dds, as texture packs
+  fs::path calendar;  // calendar.png (square), else logo.png: its tile on the SCHEDULE page
+};
+// The calendar tiles of custom shows are drawn with stand-in textures: menuHD's "cale_*" set, which the game has
+// but never shows (it draws "calender_*"). Each custom show in the plan gets one, and its picture replaces that
+// texture by content hash (a run-time override, on for the whole run: the stand-in is seen nowhere else).
+struct Carrier {
+  const char* name;
+  uint64_t hash;
+};
+// (sizes, as the texture cache keeps exact ones only - KeepSize: "cale_dummy" 256x128, "cale_ex" and "cale_Noc"
+// 256x256 - measured; the other five not measured: one of another size would show its own stock picture.)
+const Carrier kCarriers[] = {
+    {"cale_dummy", 0x80ef4d49ffebaa65ull}, {"cale_ex", 0xf790d62fce8b2f48ull},   {"cale_Noc", 0x6da8a149bd32ee64ull},
+    {"cale_TLC", 0x5e4335e5bb5d5f5full},   {"cale_WM", 0xb9b58a1d098570b2ull},   {"cale_back", 0xf52db77a6560ac35ull},
+    {"cale_bash", 0x31d3b27f1c5f0c77ull},  {"cale_brag", 0x39f55bcfd80bca16ull},
+};
+// logo.png / banner.png (or .dds) in a show's folder: the hub panel's logo and background of its base show - the
+// stock textures by content hash (menuHD and menuSD: PPV_rawHD2, PPV_BG_raw; PPV_sdHD2, PPV_BG_SD; PPV_super,
+// PPV_super2, PPV_BG_super), so a mod maker needs no hashes.
+struct BasePictures {
+  int base;
+  std::vector<uint64_t> logo, banner;
+};
+const BasePictures kBasePictures[] = {
+    {1, {0xdb0b5805ad14462cull, 0xa39c8b69628d3f0dull}, {0x65717fca9222a304ull, 0x2911bf3ba4778498ull}},
+    {2, {0xfddcf97fa06aec48ull, 0x1389bd3af81af6ecull}, {0x6dfd3a7989466052ull, 0x923fe2d9fd46f136ull}},
+    {4,
+     {0x33a16d3dd553ea74ull, 0x554b9c6312751332ull, 0x85aeab608f6cc4d5ull, 0x4deac233b4bc8ad8ull, 0xa4b8bcbba70f16daull,
+      0xc95e0d1dadf541cbull},
+     {0x3aaf8f7f209e8e48ull}},
+};
+// (the hub's logos 256x128 and panels 512x128; the calendar's stand-in tiles 256x128 and 256x256 - the last one a
+// size many of the game's own textures have: measured before it went in, EXTRA_UNIVERSE.md 27.2. Test aid
+// SVR2011_TEST_EXTRA_NO_256: without it, for that measure.)
+constexpr uint32_t kPictureSizes[][2] = {{256, 128}, {512, 128}, {256, 256}};
+bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
+// The textures' overrides set now (the show of the current day's).
+std::vector<uint64_t> g_look;
+const Entry* g_look_of = nullptr;
+
+bool HashOfStem(const std::string& stem, uint64_t* hash) {
+  if (stem.size() < 16) return false;
+  uint64_t h = 0;
+  for (size_t i = stem.size() - 16; i < stem.size(); ++i) {
+    const char c = char(std::tolower(static_cast<unsigned char>(stem[i])));
+    if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    h = h << 4 | uint64_t(c <= '9' ? c - '0' : c - 'a' + 10);
+  }
+  *hash = h;
+  return stem.size() == 16 || stem[stem.size() - 17] == '_';
+}
+std::vector<ShowMod> g_show_mods;
+
+void ReadShowMods() {
+  g_show_mods.clear();
+  if (NoMods()) return;  // (Start Without Mods: no_mods.h)
+  fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
+  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) dir = test;  // (test aid: another folder of show mods; ShowsDir too)
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec)) return;
+  std::vector<fs::path> folders;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec) &&
+        fs::exists(e.path() / "manifest.txt", ec))
+      folders.push_back(e.path());
+  std::sort(folders.begin(), folders.end());
+  std::string names;
+  for (const fs::path& f : folders) {
+    std::ifstream in(f / "manifest.txt", std::ios::binary);
+    ShowMod m;
+    m.folder = f.filename().string();
+    std::string line, type;
+    while (std::getline(in, line)) {
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      const std::string key = Lower(Trim(line.substr(0, eq))), value = Trim(line.substr(eq + 1));
+      if (key == "type") type = Lower(value);
+      else if (key == "name") m.name = value.substr(0, 47);
+      else if (key == "base") m.base = BaseType(value);
+      else if (key == "arena" && !value.empty()) m.arena = std::atoi(value.c_str());
+      else if (key == "arena_mod") m.arena_mod = value;
+    }
+    if (type != "show") continue;
+    if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
+    if (m.name.empty() || m.name.find(',') != std::string::npos || m.base <= 0) {
+      REXLOG_WARN("[svr2011] extra universe: Mods/Shows/{}: not a show mod (type=show, name=<no comma>, base=raw | "
+                  "smackdown | superstars)", m.folder);
+      continue;
+    }
+    for (fs::recursive_directory_iterator it(f / "textures", ec), end; !ec && it != end; it.increment(ec)) {
+      if (!it->is_regular_file(ec)) continue;
+      const std::string ext = Lower(it->path().extension().string());
+      uint64_t h = 0;
+      if ((ext == ".png" || ext == ".dds") && HashOfStem(it->path().stem().string(), &h)) m.textures.emplace_back(h, it->path());
+    }
+    for (const BasePictures& b : kBasePictures) {
+      if (b.base != m.base) continue;
+      for (const char* ext : {".png", ".dds"}) {
+        if (const fs::path logo = f / (std::string("logo") + ext); fs::exists(logo, ec))
+          for (uint64_t h : b.logo) m.textures.emplace_back(h, logo);
+        if (const fs::path banner = f / (std::string("banner") + ext); fs::exists(banner, ec))
+          for (uint64_t h : b.banner) m.textures.emplace_back(h, banner);
+      }
+    }
+    for (const char* file : {"calendar.png", "calendar.dds", "logo.png", "logo.dds"})
+      if (m.calendar.empty() && fs::exists(f / file, ec)) m.calendar = f / file;
+    names += fmt::format("{}\"{}\" ({}{})", names.empty() ? "" : ", ", m.name, m.folder,
+                         m.textures.empty() ? "" : fmt::format(", {} pictures", m.textures.size()));
+    g_show_mods.push_back(std::move(m));
+  }
+  if (!g_show_mods.empty()) REXLOG_INFO("[svr2011] extra universe: {} show mod(s): {}", g_show_mods.size(), names);
+}
+const ShowMod* FindShowMod(const std::string& what) {
+  const std::string w = Lower(what);
+  for (const ShowMod& m : g_show_mods)
+    if (Lower(m.folder) == w || Lower(m.name) == w) return &m;
+  return nullptr;
+}
+
+void ReadPlan() {
+  ReadShowMods();
+  g_plan = {};
+  g_plan_ok = false;
+  ++g_plan_generation;
+  std::ifstream in(g_plan_file);
+  if (!in) {
+    REXLOG_INFO("[svr2011] extra universe: on, no plan ({}) - the stock week", g_plan_file.string());
+    return;
+  }
+  static const char* kDays[7] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+  std::string line, text;
+  bool bad = false;
+  while (std::getline(in, line)) {
+    if (line.size() >= 3 && uint8_t(line[0]) == 0xEF && uint8_t(line[1]) == 0xBB && uint8_t(line[2]) == 0xBF) line.erase(0, 3);  // (a UTF-8 mark at the file's start)
+    line = Trim(line);
+    const size_t eq = line.find('=');
+    if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+    const std::string day = Lower(Trim(line.substr(0, eq))).substr(0, 3), what = Trim(line.substr(eq + 1));
+    int d = -1;
+    for (int i = 0; i < 7; ++i)
+      if (day == kDays[i]) d = i;
+    if (d < 0) continue;
+    Entry e;
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+      const size_t c = what.find(',', at);
+      parts.push_back(Trim(what.substr(at, c == std::string::npos ? c : c - at)));
+      if (c == std::string::npos) break;
+      at = c + 1;
+    }
+    if (parts.size() == 1 && BaseType(parts[0]) >= 0) {
+      e.type = BaseType(parts[0]);
+    } else if (parts.size() == 1) {
+      if (const ShowMod* m = FindShowMod(parts[0])) {
+        e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures, e.arena_mod = m->arena_mod, e.calendar = m->calendar;
+      } else {  // (not installed, switched off, Start Without Mods: the day is free)
+        e.type = 0;
+        REXLOG_INFO("[svr2011] extra universe: plan - no show mod \"{}\" (Mods/Shows), {} is free", parts[0], kDays[d]);
+      }
+    } else {
+      e.show = parts[0].substr(0, 47);
+      e.type = BaseType(parts[1]);
+      if (parts.size() > 2 && !parts[2].empty()) e.arena = std::atoi(parts[2].c_str());
+      bad |= e.type <= 0 || e.show.empty() || parts.size() > 3;
+    }
+    e.token = what;
+    g_plan[d] = e;
+  }
+  // each stock show at most once a week: a second one would be booked over the first (UNIVERSE.md 10.4)
+  for (int type : {1, 2, 4}) {
+    int n = 0;
+    for (uint32_t d = 0; d < 7; ++d) {
+      const Entry& e = g_plan[d];
+      const int t = e.type < 0 ? StockType(d) : e.show.empty() ? e.type : 0;
+      n += t == type;
+    }
+    bad |= n > 1;
+  }
+  if (bad) {
+    g_plan = {};
+    REXLOG_WARN("[svr2011] extra universe: the plan is not valid (a base that is not raw / smackdown / superstars, "
+                "or a stock show twice a week) - the stock week");
+    return;
+  }
+  g_plan_ok = true;
+  g_look_of = nullptr;
+  {  // the calendar tiles: a stand-in texture per custom show with a picture
+    int next = 0;
+    for (Entry& e : g_plan) {
+      if (e.show.empty() || e.calendar.empty() || next >= int(std::size(kCarriers))) continue;
+      e.carrier = next++;
+      native::texture_packs::SetOverride(kCarriers[e.carrier].hash, e.calendar);
+    }
+  }
+  for (Entry& e : g_plan)  // (the names as game strings)
+    if (!e.show.empty() && g_memory) {
+      e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
+      if (e.text) std::memcpy(g_memory->TranslateVirtual<char*>(e.text), e.show.c_str(), e.show.size() + 1);
+    }
+  for (int d = 0; d < 7; ++d) {
+    const Entry& e = g_plan[d];
+    const int t = e.type < 0 ? StockType(uint32_t(d)) : e.type;
+    text += fmt::format("{}{}={}{}", d ? " " : "", kDays[d], e.show.empty() ? "" : e.show + "/", t);
+  }
+  REXLOG_INFO("[svr2011] extra universe: plan {} (show types: 1 RAW, 2 SmackDown, 4 Superstars)", text);
+}
+
+uint32_t VariantAt(int type) { return type == 1 ? 12 : type == 2 ? 13 : 14; }  // (UNIVERSE.md 3: P + 12 / 13 / 14)
+void PutVariant(uint8_t* p, const Entry& e, uint32_t day) {
+  g_variant_at = VariantAt(e.type);
+  g_variant_stock = p[g_variant_at];
+  g_variant_custom = uint8_t((g_variant_stock + 1 + day % 7) % 11);  // (11 variants a set; never the stock one)
+  p[g_variant_at] = g_variant_custom;
+  g_variant_on = true;
+}
+void TakeVariant(uint8_t* p) {
+  if (!g_variant_on) return;
+  if (p[g_variant_at] == g_variant_custom) p[g_variant_at] = g_variant_stock;
+  g_variant_on = false;
+}
+// The day went back: a new Universe. The custom shows' cards are the old one's.
+void CheckNewUniverse(uint32_t day) {
+  if (day < g_last_day) {
+    for (Show& s : g_shows) s.has = {}, s.cards = {};
+    g_stash = {};
+    g_variant_on = false;
+    REXLOG_INFO("[svr2011] extra universe: day {} after day {} - a new Universe, the custom shows' cards cleared", day,
+                g_last_day);
+  }
+  g_last_day = day;
+}
+
+// The Universe block as the save file gets it: ties the side file to the save it was written with. The game builds
+// the save before its "overwrite?" question - a NO leaves the old save file with a newer side file, which this
+// tells apart (the side file before it is kept as extra.bak).
+uint32_t BlockHash(const uint8_t* p) {
+  uint32_t h = 2166136261u;
+  for (uint32_t i = 0; i < kBlockSize; ++i) h = (h ^ p[i]) * 16777619u;
+  return h;
+}
+
+// ---- the side file: the custom shows' cards (with each game save)
+void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show, uint32_t hash) {
+  std::vector<uint8_t> out(20 + 48);
+  Wr32(&out[16], hash);
+  std::memcpy(&out[20], on_show.data(), std::min<size_t>(on_show.size(), 47));
+  Wr32(&out[0], kMagic), Wr32(&out[4], real_day), Wr32(&out[8], file_day), Wr32(&out[12], uint32_t(g_shows.size()));
+  for (const Show& s : g_shows) {
+    std::array<uint8_t, 56> head{};
+    std::memcpy(head.data(), s.name.data(), std::min<size_t>(s.name.size(), 47));
+    head[48] = uint8_t(s.base);
+    std::memcpy(&head[49], s.has.data(), 4);
+    out.insert(out.end(), head.begin(), head.end());
+    out.insert(out.end(), s.cards.begin(), s.cards.end());
+  }
+  std::error_code ec;
+  fs::create_directories(g_side_file.parent_path(), ec);
+  const fs::path part = fs::path(g_side_file).concat(".part");
+  if (FILE* f = std::fopen(part.string().c_str(), "wb")) {
+    const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
+    std::fclose(f);
+    if (!ok) return;
+    if (fs::exists(g_side_file, ec)) fs::rename(g_side_file, g_side_backup, ec);
+    fs::rename(part, g_side_file, ec);
+  }
+}
+bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std::string* on_show, uint32_t* hash) {
+  g_shows.clear();
+  std::ifstream in(file, std::ios::binary);
+  std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (d.size() < 68 || Rd32(&d[0]) != kMagic) return false;
+  *hash = Rd32(&d[16]);
+  on_show->assign(reinterpret_cast<const char*>(&d[20]), strnlen(reinterpret_cast<const char*>(&d[20]), 47));
+  *real_day = Rd32(&d[4]), *file_day = Rd32(&d[8]);
+  const uint32_t n = Rd32(&d[12]);
+  const size_t each = 56 + 4 * kWeekCards;
+  if (d.size() < 68 + n * each) return false;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint8_t* p = &d[68 + i * each];
+    Show s;
+    s.name.assign(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), 47));
+    s.base = p[48];
+    std::memcpy(s.has.data(), p + 49, 4);
+    std::memcpy(s.cards.data(), p + 56, s.cards.size());
+    g_shows.push_back(std::move(s));
+  }
+  return true;
+}
+
+}  // namespace
+
+namespace {
+// extra_titles.txt: raw=<world>,<tag team>,<mid-card>,<women's> and smackdown= the same, by the titles' keys.
+void ReadBelts() {
+  std::array<int, 8> t = kStockBelts;
+  std::ifstream in(g_belts_file);
+  std::string line;
+  bool any = false, bad = false;
+  while (std::getline(in, line)) {
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) line.erase(0, 3);
+    line = Trim(line);
+    const size_t eq = line.find('=');
+    if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+    const std::string brand = Lower(Trim(line.substr(0, eq)));
+    const int b = brand == "raw" ? 0 : brand == "smackdown" ? 1 : -1;
+    if (b < 0) continue;
+    std::string what = line.substr(eq + 1);
+    for (int s = 0; s < 4; ++s) {
+      const size_t c = what.find(',');
+      std::string word = Lower(Trim(what.substr(0, c)));
+      what = c == std::string::npos ? std::string() : what.substr(c + 1);
+      int title = -1;
+      for (int k = 0; k < 14; ++k)
+        if (word == Lower(kTitleWords[k].key)) title = k;
+      if (title < 0) bad = true;
+      else t[size_t(b * 4 + s)] = title;
+    }
+    any = true;
+  }
+  if (any && (bad || !BeltsValid(t))) {
+    REXLOG_WARN("[svr2011] extra universe: {} is not usable (a word that is no title, a title twice, or a title in the wrong slot) - the game's own belts",
+                g_belts_file.string());
+    t = kStockBelts;
+  }
+  TakeBelts(t);
+  if (g_belts_own)
+    REXLOG_INFO("[svr2011] extra universe: the brands' belts - RAW {} {} {} {}, SmackDown {} {} {} {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
+}
+}  // namespace
+
+void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
+  g_memory = memory;
+  g_plan_file = saves / ".universe" / "extra_plan.txt";
+  g_side_file = saves / ".universe" / "extra.bin";
+  g_side_backup = saves / ".universe" / "extra.bak";
+  g_belts_file = saves / ".universe" / "extra_titles.txt";
+  if (!REXCVAR_GET(extra_universe)) return;
+  // The sizes of the textures a show's pictures replace get their content hash from the start, plan or no plan
+  // (a show with pictures can be added later in the editor, after the hub's logos were first shown): the hub's
+  // logo 256x128 and panel 512x128, exact sizes only (texture_packs.h). Test aid SVR2011_TEST_EXTRA_KEEP_SIZE=
+  // <w>x<h>[,<w>x<h>...]: more sizes.
+  static const bool no_256 = std::getenv("SVR2011_TEST_EXTRA_NO_256") != nullptr;
+  for (const auto& size : kPictureSizes)
+    if (!(no_256 && size[0] == 256 && size[1] == 256)) native::texture_packs::KeepSize(size[0], size[1]);
+  if (const char* more = std::getenv("SVR2011_TEST_EXTRA_KEEP_SIZE")) {
+    for (const char* at = more; at && *at;) {
+      unsigned w = 0, h = 0;
+      if (std::sscanf(at, "%ux%u", &w, &h) == 2) native::texture_packs::KeepSize(w, h);
+      at = std::strchr(at, ',');
+      if (at) ++at;
+    }
+  }
+  std::lock_guard lock(g_mutex);
+  ReadPlan();
+  ReadBelts();
+}
+
+std::array<int, 8> ExtraUniverseTitles() {
+  std::array<int, 8> out;
+  for (size_t i = 0; i < 8; ++i) out[i] = g_belts[i];
+  return out;
+}
+
+const char* ExtraUniverseTitleName(int title) { return title >= 0 && title <= 13 ? kTitleWords[title].name : "NONE"; }
+
+bool ExtraUniverseTitleFits(int title, int slot) { return BeltFits(title, slot); }
+
+bool ExtraUniverseTitleHeld(uint8_t* base, int title) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save || title < 0 || title > 13) return false;
+  const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;  // (14 titles x 2 u16 ids, 0x200 none)
+  const uint32_t id = uint32_t(h[0]) << 8 | h[1];
+  return id != 0x200;
+}
+
+void ExtraUniverseSetTitles(const std::array<int, 8>& titles) {
+  std::lock_guard lock(g_mutex);
+  if (!BeltsValid(titles)) return;
+  TakeBelts(titles);
+  std::string text = "# Extra Universe Mode - the belts a brand's shows defend (EDIT UNIVERSE -> EDIT CHAMPIONSHIPS in the game):\n"
+                     "# world, tag team, mid-card, women's. A custom show defends its base show's belts.\n";
+  for (int b = 0; b < 2; ++b) {
+    text += b ? "smackdown=" : "raw=";
+    for (int s = 0; s < 4; ++s) {
+      const int t = titles[size_t(b * 4 + s)];
+      text += std::string(s ? "," : "") + (t == kNoTitle ? "NONE" : kTitleWords[t].key);
+    }
+    text += "\n";
+  }
+  std::error_code ec;
+  fs::create_directories(g_belts_file.parent_path(), ec);
+  std::ofstream out(g_belts_file, std::ios::binary | std::ios::trunc);
+  out << text;
+  REXLOG_INFO("[svr2011] extra universe: the brands' belts written by the editor ({})", g_belts_file.string());
+}
+
+bool ExtraUniverseOption() { return REXCVAR_GET(extra_universe); }
+
+int ExtraUniverseShowType(uint32_t day, int stock) {
+  if (!On() || stock == 5) return -1;
+  if (day == g_hold_day && g_hold_day) return -1;
+  return PlanType(day);
+}
+
+void ExtraUniverseLoaded(uint8_t* base) {
+  g_save_loaded = true;
+  if (!On()) return;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p) return;
+  const uint32_t day = Rd32(p + kDay);
+  // (this hook also runs without a new image, e.g. from the Save Data Manager: still on our custom show's day)
+  if (g_stash.valid && g_stash.day == day && CustomAt(day)) return;
+  g_stash = {};
+  g_swapped = false;
+  g_hold_day = 0;
+  if (PlanType(day) == 0 && StockType(day) != 0) {
+    g_hold_day = day;
+    REXLOG_INFO("[svr2011] extra universe: the save is on day {}, a day the plan leaves free - its show stays until the next advance", day);
+  }
+  g_last_day = day;
+  g_variant_on = false;
+  uint32_t real_day = 0, file_day = 0, hash = 0;
+  std::string on_show;
+  const uint32_t have = BlockHash(p);
+  bool found = false;
+  for (const fs::path& f : {g_side_file, g_side_backup}) {
+    if (ReadSide(f, &real_day, &file_day, &on_show, &hash) && file_day == day && hash == have) {
+      found = true;
+      if (f == g_side_backup) REXLOG_INFO("[svr2011] extra universe: the shows' file is not this save's - its backup is");
+      break;
+    }
+  }
+  if (!found) {  // (another save, or a save the game built and the player did not overwrite with)
+    if (!g_shows.empty() || fs::exists(g_side_file))
+      REXLOG_INFO("[svr2011] extra universe: the shows' file is not this save's (day {}) - its cards are left out", day);
+    g_shows.clear();
+    return;
+  }
+  const Entry* e = real_day != file_day ? CustomAt(real_day) : nullptr;
+  if (real_day != file_day && (!e || e->show != on_show)) {
+    // (the plan changed while the save sat on a custom show: it carries on from the last stock show)
+    REXLOG_INFO("[svr2011] extra universe: the save was on \"{}\" (day {}), not in the plan there now - on day {}", on_show,
+                real_day, file_day);
+    return;
+  }
+  if (!e) return;
+  // the save has the stock view (ExtraUniverseForSave): back onto the custom show's day
+  Show& s = ShowOf(*e);
+  const uint32_t week = Week(real_day);
+  uint32_t size = 0;
+  uint8_t* slots = Slots(p, e->type, week, &size);
+  g_stash.valid = true, g_stash.type = e->type, g_stash.week = week, g_stash.day = real_day;
+  std::memcpy(g_stash.cards.data(), slots, size);
+  if (s.has[week]) std::memcpy(slots, &s.cards[week * kWeekCards], size);
+  Wr32(p + kDay, real_day);
+  g_last_day = real_day;
+  PutVariant(p, *e, real_day);
+  REXLOG_INFO("[svr2011] extra universe: save loaded on \"{}\" (day {}, kept in the save as day {})", e->show, real_day,
+              file_day);
+}
+
+void ExtraUniverseForSave(uint8_t* base, bool before) {
+  if (!On()) return;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p) return;
+  if (!before) {
+    if (!g_swapped) return;
+    g_swapped = false;
+    uint32_t size = 0;
+    uint8_t* slots = Slots(p, g_stash.type, g_stash.week, &size);
+    std::memcpy(slots, g_custom_now.data(), size);
+    Wr32(p + kDay, g_real_day);
+    if (g_variant_on) p[g_variant_at] = g_variant_custom;
+    return;
+  }
+  const uint32_t day = Rd32(p + kDay);
+  CheckNewUniverse(day);
+  const Entry* e = CustomAt(day);
+  if (!e || !g_stash.valid || g_stash.day != day) {
+    WriteSide(day, day, "", BlockHash(p));
+    return;
+  }
+  // the file gets the stock view: the base show's cards, and the day of the last stock show (a day the stock
+  // game has a show on - with the option off it carries on from there)
+  uint32_t size = 0;
+  uint8_t* slots = Slots(p, g_stash.type, g_stash.week, &size);
+  std::memcpy(g_custom_now.data(), slots, size);
+  Show& s = ShowOf(*e);
+  std::memcpy(&s.cards[g_stash.week * kWeekCards], slots, size);
+  s.has[g_stash.week] = 1;
+  std::memcpy(slots, g_stash.cards.data(), size);
+  uint32_t file_day = day;
+  while (file_day > 84 && StockType(file_day) == 0) --file_day;
+  Wr32(p + kDay, file_day);
+  g_real_day = day;
+  g_swapped = true;
+  if (g_variant_on) p[g_variant_at] = g_variant_stock;
+  WriteSide(day, file_day, e->show, BlockHash(p));
+}
+
+// ---- the in-game editor (universe_edit.cpp)
+namespace {
+const char* StockToken(uint32_t day) {
+  const int t = StockType(day % 7);  // (a plain weekday: never the pay-per-view's Sunday)
+  return t == 1 ? "raw" : t == 2 ? "smackdown" : t == 4 ? "superstars" : "none";
+}
+}  // namespace
+
+std::array<std::string, 7> ExtraUniversePlanTokens() {
+  std::lock_guard lock(g_mutex);
+  std::array<std::string, 7> out;
+  for (uint32_t d = 0; d < 7; ++d) out[d] = g_plan_ok && g_plan[d].type >= 0 ? g_plan[d].token : StockToken(d);
+  for (uint32_t d = 0; d < 7; ++d)  // (a stock show's line in any case: the plain word)
+    if (g_plan_ok && g_plan[d].type >= 0 && g_plan[d].show.empty()) out[d] = g_plan[d].type == 1 ? "raw" : g_plan[d].type == 2 ? "smackdown" : g_plan[d].type == 4 ? "superstars" : "none";
+  return out;
+}
+
+std::vector<std::string> ExtraUniverseChoices() {
+  std::lock_guard lock(g_mutex);
+  std::vector<std::string> out = {"none", "raw", "smackdown", "superstars"};
+  for (const ShowMod& m : g_show_mods) out.push_back(m.folder);
+  for (const Entry& e : g_plan)  // (a show written into the plan by hand, without a mod)
+    if (g_plan_ok && !e.show.empty() && !FindShowMod(e.token) && std::find(out.begin(), out.end(), e.token) == out.end()) out.push_back(e.token);
+  return out;
+}
+
+std::string ExtraUniverseChoiceName(const std::string& token) {
+  std::lock_guard lock(g_mutex);
+  if (token == "none") return "NO SHOW";
+  if (token == "raw") return "RAW";
+  if (token == "smackdown") return "SMACKDOWN";
+  if (token == "superstars") return "SUPERSTARS";
+  std::string name = token.substr(0, token.find(','));
+  if (const ShowMod* m = FindShowMod(token)) name = m->name;
+  for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+  return name;
+}
+
+namespace {
+// The plan read again after the editor changed something. Today's show stays as it is until the calendar leaves it:
+// its entry is taken at the next advance.
+void RereadPlan(uint8_t* base) {
+  uint8_t* p = Block(base);
+  const uint32_t today = p ? Rd32(p + kDay) : 0;
+  const bool had = g_plan_ok;
+  const Entry keep = g_plan[today % 7];
+  const int type_now = had ? PlanType(today) : StockType(today);
+  ReadPlan();
+  if (p && g_plan_ok && StockType(today) != 5) {
+    Entry& e = g_plan[today % 7];
+    const bool same = had ? e.type == keep.type && e.show == keep.show : (e.type < 0 ? StockType(today) : e.type) == type_now && e.show.empty();
+    if (!same) {
+      if (had) e = keep;
+      else e = Entry{}, e.type = type_now, e.token = StockToken(today);
+      g_plan_reload_at_advance = true;
+    }
+  }
+}
+
+fs::path ShowsDir() {
+  if (const char* test = std::getenv("SVR2011_TEST_EXTRA_SHOWS")) return test;
+  return rex::filesystem::GetExecutableFolder() / "Mods" / "Shows";
+}
+
+// ---- the shows' matches (EDIT SHOWS): Saves\.universe\extra_matches.txt, a line a show -
+// <raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>
+struct MatchSet {
+  int titles = 0, contenders = 0;
+};
+std::map<std::string, MatchSet> g_matches;
+bool g_matches_read = false;
+const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
+const char* const kContenderWord[3] = {"game", "shown", "none"};
+fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
+void ReadMatches() {
+  g_matches_read = true;
+  g_matches.clear();
+  std::ifstream in(MatchesFile());
+  std::string line;
+  while (std::getline(in, line)) {
+    line = Trim(line);
+    const size_t eq = line.find('='), comma = line.find(',', eq == std::string::npos ? 0 : eq);
+    if (line.empty() || line[0] == '#' || eq == std::string::npos || comma == std::string::npos) continue;
+    const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1))), b = Lower(Trim(line.substr(comma + 1)));
+    MatchSet m;
+    for (int i = 0; i < 4; ++i)
+      if (a == kTitleWord[i]) m.titles = i;
+    for (int i = 0; i < 3; ++i)
+      if (b == kContenderWord[i]) m.contenders = i;
+    g_matches[Trim(line.substr(0, eq))] = m;
+  }
+}
+MatchSet MatchesOf(const std::string& key) {
+  if (!g_matches_read) ReadMatches();
+  const auto it = g_matches.find(key);
+  return it == g_matches.end() ? MatchSet{} : it->second;
+}
+void WriteMatches() {
+  std::error_code ec;
+  fs::create_directories(MatchesFile().parent_path(), ec);
+  std::ofstream out(MatchesFile(), std::ios::binary | std::ios::trunc);
+  out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
+         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>. A show left out is as the game makes it.\n";
+  for (const auto& [key, m] : g_matches)
+    if (m.titles || m.contenders) out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3] << "\n";
+}
+}  // namespace
+
+std::vector<ExtraShow> ExtraUniverseShows() {
+  std::lock_guard lock(g_mutex);
+  std::vector<ExtraShow> out;
+  static const char* const kStock[3][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}};
+  static const int kStockBase[3] = {1, 2, 4};
+  for (int i = 0; i < 3; ++i) {
+    ExtraShow s;
+    s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
+    const MatchSet m = MatchesOf(s.stock);
+    s.title_matches = m.titles, s.contenders = m.contenders;
+    out.push_back(s);
+  }
+  for (const ShowMod& m : g_show_mods) {
+    ExtraShow s;
+    s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
+    const MatchSet ms = MatchesOf("show:" + s.folder);
+    s.title_matches = ms.titles, s.contenders = ms.contenders;
+    out.push_back(s);
+  }
+  return out;
+}
+
+const char* ExtraUniverseArenaName(int arena) {
+  static const char* const kArena[19] = {"SMACKDOWN", "RAW", "ECW", "TRIBUTE TO THE TROOPS", "SUMMERSLAM", "BREAKING POINT", "HELL IN A CELL",
+                                         "SURVIVOR SERIES", "TLC", "ROYAL RUMBLE", "ELIMINATION CHAMBER", "WRESTLEMANIA XXVI", "BACKLASH",
+                                         "JUDGMENT DAY", "NIGHT OF CHAMPIONS", "THE BASH", "EXTREME RULES", "SUPERSTARS", "BRAGGING RIGHTS"};
+  return arena >= 0 && arena < 19 ? kArena[arena] : "THE BASE SHOW'S";
+}
+
+std::string ExtraUniverseArenaModName(const std::string& folder) {
+  const fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Arenas" / folder;
+  std::error_code ec;
+  if (folder.empty() || folder.find_first_of("/\\") != std::string::npos || !fs::exists(dir / "manifest.txt", ec) ||
+      fs::exists(dir / "disabled", ec))
+    return folder + " (NOT INSTALLED)";
+  std::ifstream in(dir / "manifest.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) line.erase(0, 3);
+    line = Trim(line);
+    if (Lower(line.substr(0, 5)) == "name=" && !Trim(line.substr(5)).empty()) return Trim(line.substr(5)).substr(0, 40);
+  }
+  return folder;
+}
+
+void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
+  std::lock_guard lock(g_mutex);
+  {  // the show's matches: our own file, for the game's shows too
+    const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
+    const MatchSet was = MatchesOf(key);
+    if (was.titles != show.title_matches || was.contenders != show.contenders) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2)};
+      WriteMatches();
+      REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
+                  kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
+    }
+  }
+  if (show.folder.empty() || show.folder.find_first_of("/\\.") != std::string::npos) return;
+  const fs::path file = ShowsDir() / show.folder / "manifest.txt";
+  // the manifest's other lines stay as they are
+  std::vector<std::string> lines;
+  {
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      const size_t eq = line.find('=');
+      const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
+      if (key != "base" && key != "arena" && key != "arena_mod") lines.push_back(line);
+    }
+  }
+  if (lines.empty()) return;  // (no manifest: not ours to make)
+  lines.push_back(std::string("base=") + (show.base == 2 ? "smackdown" : show.base == 4 ? "superstars" : "raw"));
+  if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
+  if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
+  {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    for (const std::string& l : lines) out << l << "\n";
+  }
+  RereadPlan(base);
+  REXLOG_INFO("[svr2011] extra universe: show mod {} written by the editor (base {}, arena {}, arena mod '{}')", show.folder, show.base,
+              show.arena, show.arena_mod);
+}
+
+std::string ExtraUniverseNewShow(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  if (NoMods()) return {};
+  std::error_code ec;
+  for (int n = 1; n < 100; ++n) {
+    const std::string folder = "my_show_" + std::to_string(n);
+    const fs::path dir = ShowsDir() / folder;
+    if (fs::exists(dir, ec)) continue;
+    fs::create_directories(dir, ec);
+    if (ec) return {};
+    {
+      std::ofstream out(dir / "manifest.txt", std::ios::binary | std::ios::trunc);
+      out << "type=show\nname=MY SHOW " << n << "\nbase=raw\n";
+    }
+    RereadPlan(base);
+    REXLOG_INFO("[svr2011] extra universe: show mod {} made by the editor", folder);
+    return folder;
+  }
+  return {};
+}
+
+void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens) {
+  std::lock_guard lock(g_mutex);
+  static const char* kDays[7] = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+  std::string text = "# Extra Universe Mode - the week plan (EDIT UNIVERSE -> EDIT SCHEDULE in the game, or the launcher).\n"
+                     "# A day left out keeps its stock show.\n";
+  for (uint32_t d = 0; d < 7; ++d)
+    if (tokens[d] != StockToken(d)) text += std::string(kDays[d]) + "=" + tokens[d] + "\n";
+  std::error_code ec;
+  fs::create_directories(g_plan_file.parent_path(), ec);
+  {
+    std::ofstream out(g_plan_file, std::ios::binary | std::ios::trunc);
+    out << text;
+  }
+  RereadPlan(base);
+  REXLOG_INFO("[svr2011] extra universe: the plan written by the editor ({})", g_plan_file.string());
+}
+
+bool ExtraUniverseReset(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p || g_default_block.size() != kBlockSize) return false;
+  const uint32_t was = Rd32(p + kDay);
+  std::memcpy(p, g_default_block.data(), kBlockSize);
+  for (Show& s : g_shows) s.has = {}, s.cards = {};
+  g_stash = {};
+  g_variant_on = false;
+  g_swapped = false;
+  g_last_day = 84;
+  g_plan_reload_at_advance = false;
+  g_hold_day = g_plan_ok && PlanType(84) == 0 ? 84 : 0;  // (the first Monday keeps its RAW when the plan has none there)
+  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the calendar, rankings, rivalries and cards as at the start (it was day {})", was);
+  return true;
+}
+
+uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
+  if (!t_in_name || id < 27100 || id > 27102 || !On()) return 0;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+  return e && id == (e->type == 1 ? 27100u : e->type == 2 ? 27101u : 27102u) ? e->text : 0;
+}
+
+// Test aid SVR2011_TEST_EXTRA_VIEW=<folder>: 25 s after the calendar arrives on a custom show's day, once a day, the
+// save image as the save writer would get it (view_<day>.bin; the side file is written too) - a save file made
+// from it (the kit's img2save.py) is what a game save on that day leaves.
+void ExtraUniverseTestTick(uint8_t* base) {
+  ExtraUniverseMatchesTick(base);
+  // Test aid (SVR2011_TEST_UNIVERSE_LOG): the game's on-screen keyboard opening and closing (keyboard_typing.h: the
+  // game handles its keys each frame while it is open) - beside the lines of sub_82721620's hook, to tell whether
+  // that function is what opens it.
+  if (static const bool kb_log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr; kb_log) {
+    static bool was = false;
+    const bool now = GameKeyboardOpen();
+    if (now != was) {
+      was = now;
+      REXLOG_INFO("[svr2011] universe log: test - the game's on-screen keyboard {}", now ? "opened" : "closed");
+    }
+  }
+  // Test aid SVR2011_TEST_UNIVERSE_CARD7=<value>: RAW's booked, unplayed cards (every week) get that byte at +7 -
+  // to see what the byte does to a played match (EXTRA_UNIVERSE.md 21). Works without the option.
+  if (static const char* c7 = std::getenv("SVR2011_TEST_UNIVERSE_CARD7"); c7) {
+    if (uint8_t* p = Block(base)) {
+      const uint8_t value = uint8_t(std::strtoul(c7, nullptr, 0));
+      for (uint32_t i = 0; i < 16; ++i) {
+        uint8_t* card = p + 16350 + i * kCard;
+        if (card[3] != 1 || card[7] == value) continue;
+        REXLOG_INFO("[svr2011] universe log: test - RAW card {} +7 {:02X} -> {:02X}", i, card[7], value);
+        card[7] = value;
+      }
+    }
+  }
+  // Test aid SVR2011_TEST_UNIVERSE_OWNCARD=<table>:<week>:<index>=<rule>,<title>,<flags>[/<kind>],<id>/<side>,... (several
+  // with ';'; an id "h<title>" is that title's holder): the card, once the game has booked it, is replaced by ours
+  // (ExtraUniverseWriteCard) - to see the game play a card the port wrote. Works without the option.
+  if (static const char* own = std::getenv("SVR2011_TEST_UNIVERSE_OWNCARD"); own) {
+    static std::vector<bool> done;
+    std::string all = own;
+    size_t n = 0;
+    for (size_t at = 0; at < all.size(); ++n) {
+      const size_t end = std::min(all.find(';', at), all.size());
+      const std::string one = all.substr(at, end - at);
+      at = end + 1;
+      if (done.size() <= n) done.resize(n + 1, false);
+      if (done[n]) continue;
+      int table = 0, week = 0, index = 0, used = 0;
+      if (std::sscanf(one.c_str(), "%d:%d:%d=%n", &table, &week, &index, &used) < 3 || !used) continue;
+      uint8_t* card = ExtraUniverseCardAt(base, table, uint32_t(week), uint32_t(index));
+      if (!card || card[3] != 1) continue;  // (not booked yet)
+      UniverseCard c;
+      std::vector<std::string> parts;
+      for (size_t a = size_t(used); a <= one.size();) {
+        const size_t e = std::min(one.find(',', a), one.size());
+        parts.push_back(one.substr(a, e - a));
+        a = e + 1;
+      }
+      if (parts.size() < 4) continue;
+      c.rule = int(std::strtol(parts[0].c_str(), nullptr, 0)), c.title = int(std::strtol(parts[1].c_str(), nullptr, 0));
+      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>])
+      if (const size_t slash = parts[2].find('/'); slash != std::string::npos) c.kind = std::atoi(parts[2].c_str() + slash + 1);
+      const uint32_t save = Rd32(base + kSavePtr);
+      for (size_t i = 3; i < parts.size(); ++i) {
+        UniverseCard::Person person;
+        const std::string& t = parts[i];
+        if (t[0] == 'h') {
+          const uint8_t* h = base + save + 0x7CD70 + uint32_t(std::atoi(t.c_str() + 1)) * 4;
+          person.id = h[0] << 8 | h[1];
+        } else {
+          person.id = int(std::strtol(t.c_str(), nullptr, 0));
+        }
+        if (const size_t slash = t.find('/'); slash != std::string::npos) person.side = std::atoi(t.c_str() + slash + 1);
+        c.people.push_back(person);
+      }
+      done[n] = true;
+      const bool ok = ExtraUniverseWriteCard(card, c);
+      REXLOG_INFO("[svr2011] universe log: test - own card {} at table {} week {} #{}: rule {} title {} flags {:02X}, {} people (first {})",
+                  ok ? "written" : "REFUSED", table, week, index, c.rule, c.title, c.flags, c.people.size(), c.people.empty() ? -1 : c.people[0].id);
+    }
+  }
+  if (g_default_block.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
+    std::lock_guard lock(g_mutex);
+    const uint8_t* p = Block(base);
+    if (p && Rd32(p + kDay) == 84) g_default_block.assign(p, p + kBlockSize);
+  }
+  // Test aid SVR2011_TEST_EXTRA_LAYOUT_DUMP=<folder>: every 4 s while the hub's layout is up, all its sprite groups
+  // (layout_<n>.bin: per group u32 number, u32 count, then count x 256 bytes) - up to 16 files, to read its menus.
+  if (static const char* ldir = std::getenv("SVR2011_TEST_EXTRA_LAYOUT_DUMP"); ldir) {
+    static int n = 0;
+    static auto next = std::chrono::steady_clock::now();
+    const uint32_t root = Rd32(base + 0x82EDE628), layout = root ? Rd32(base + root + 128) : 0;
+    const uint32_t groups = layout ? Rd32(base + layout + 12) : 0;
+    if (groups && n < 16 && std::chrono::steady_clock::now() >= next) {
+      next = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+      if (FILE* f = std::fopen(fmt::format("{}/layout_{}.bin", ldir, n).c_str(), "wb")) {
+        for (uint32_t g = 0; g < 160; ++g) {
+          const uint32_t count = Rd32(base + groups + g * 12), recs = Rd32(base + groups + g * 12 + 4);
+          if (!recs || !count || count > 512 || recs < 0x10000) continue;
+          uint8_t head[8];
+          Wr32(head, g), Wr32(head + 4, count);
+          std::fwrite(head, 1, 8, f);
+          std::fwrite(base + recs, 1, size_t(count) * 256, f);
+        }
+        std::fclose(f);
+        // (the other layouts hanging off the same root: the same kind of object - its first word is the hub layout's)
+        for (uint32_t o = 0; o < 1024; o += 4) {
+          const uint32_t other = Rd32(base + root + o);
+          // (only addresses in the heap the hub layout itself is in, word-aligned: anything else may not be memory)
+          if (other == layout || (other & 3) || (other >> 24) != (layout >> 24) || Rd32(base + other) != Rd32(base + layout)) continue;
+          const uint32_t og = Rd32(base + other + 12);
+          if ((og & 3) || (og >> 26) != (layout >> 26)) continue;
+          if (FILE* f2 = std::fopen(fmt::format("{}/layout_{}_at{}.bin", ldir, n, o).c_str(), "wb")) {
+            for (uint32_t g = 0; g < 160; ++g) {
+              const uint32_t count = Rd32(base + og + g * 12), recs = Rd32(base + og + g * 12 + 4);
+              if (!recs || !count || count > 512 || (recs & 3) || (recs >> 26) != (layout >> 26)) continue;
+              uint8_t head[8];
+              Wr32(head, g), Wr32(head + 4, count);
+              std::fwrite(head, 1, 8, f2);
+              std::fwrite(base + recs, 1, size_t(count) * 256, f2);
+            }
+            std::fclose(f2);
+          }
+        }
+        REXLOG_INFO("[svr2011] extra universe: test - layout dump {} (layout {:08X}, +0 {:08X} +4 {:08X} +8 {:08X})", n, layout,
+                    Rd32(base + layout), Rd32(base + layout + 4), Rd32(base + layout + 8));
+        ++n;
+      }
+    }
+  }
+  // The current day's show's pictures: set as texture overrides while the calendar is on its day, cleared after.
+  if (On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (g_arena_mod_on && (!e || e->arena_mod.empty())) {  // (the show's day is left: its arena mod off the tile)
+      UseArenaMod("", -1);
+      g_arena_mod_on = false;
+    }
+    if (e && e->textures.empty()) e = nullptr;
+    if (e != g_look_of) {
+      for (uint64_t h : g_look) native::texture_packs::ClearOverride(h);
+      g_look.clear();
+      if (e)
+        for (const auto& t : e->textures) {
+          native::texture_packs::SetOverride(t.first, t.second);
+          g_look.push_back(t.first);
+        }
+      g_look_of = e;
+      REXLOG_INFO("[svr2011] extra universe: pictures - {}", e ? fmt::format("\"{}\", {}", e->show, g_look.size()) : "the game's own");
+    }
+  }
+  // Test aid SVR2011_TEST_EXTRA_NEW=<day>: once, when the calendar is on that day, the day counter goes back to 84
+  // as a new Universe leaves it - the next advance or save sees it (CheckNewUniverse).
+  static const char* new_at = std::getenv("SVR2011_TEST_EXTRA_NEW");
+  static bool new_done = false;
+  if (new_at && !new_done && On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (p && Rd32(p + kDay) == uint32_t(std::atoi(new_at))) {
+      new_done = true;
+      if (g_variant_on) p[g_variant_at] = g_variant_stock;
+      Wr32(p + kDay, 84);
+      REXLOG_INFO("[svr2011] extra universe: test - day {} set back to 84", new_at);
+    }
+  }
+  static const char* dir = std::getenv("SVR2011_TEST_EXTRA_VIEW");
+  if (!dir || !On()) return;
+  static uint32_t seen_day = 0, done_day = 0;
+  static auto since = std::chrono::steady_clock::now();
+  uint32_t day = 0;
+  {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (!p) return;
+    day = Rd32(p + kDay);
+    if (!CustomAt(day) || !g_stash.valid || g_stash.day != day) return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (day != seen_day) seen_day = day, since = now;
+  if (day == done_day || now - since < std::chrono::seconds(25)) return;
+  done_day = day;
+  ExtraUniverseForSave(base, true);
+  const std::string file = fmt::format("{}/view_{}.bin", dir, day);
+  if (FILE* f = std::fopen(file.c_str(), "wb")) {
+    std::fwrite(base + 0x82E407C0, 1, 0x812C0, f);
+    std::fclose(f);
+  }
+  ExtraUniverseForSave(base, false);
+  REXLOG_INFO("[svr2011] extra universe: test - the save view of day {} written to {}", day, file);
+}
+
+}  // namespace svr2011
+
+// The advance to the next show (UNIVERSE.md 4.3): the day counter goes up until a day has a show.
+REX_HOOK_RAW(sub_825AFAC8) {
+  using namespace svr2011;
+  uint8_t* p = On() ? Block(base) : nullptr;
+  if (!p) {
+    __imp__sub_825AFAC8(ctx, base);
+    return;
+  }
+  std::unique_lock lock(g_mutex);
+  const uint32_t day = Rd32(p + kDay);
+  CheckNewUniverse(day);
+  TakeVariant(p);  // (the game's own variant for its advance: a pay-per-view day picks the next month's from it)
+  uint32_t next = day + 1;
+  while (PlanType(next) == 0 && next < day + 64) ++next;
+  const Entry* from = CustomAt(day);
+  const Entry* to = CustomAt(next);
+  uint32_t size = 0;
+  if (from) {  // (the custom show's finished cards: kept)
+    Show& s = ShowOf(*from);
+    const uint8_t* slots = Slots(p, from->type, Week(day), &size);
+    std::memcpy(&s.cards[Week(day) * kWeekCards], slots, size);
+    s.has[Week(day)] = 1;
+  }
+  // (two custom shows of one base in one week, back to back: the base show's cards stay out)
+  const bool same = from && to && from->type == to->type && Week(day) == Week(next) && g_stash.valid;
+  Stash coming;
+  if (to && !same) {  // (before the game clears and books the slots)
+    coming.valid = true, coming.type = to->type, coming.week = Week(next), coming.day = next;
+    std::memcpy(coming.cards.data(), Slots(p, to->type, coming.week, &size), size);
+  }
+  lock.unlock();
+  __imp__sub_825AFAC8(ctx, base);
+  lock.lock();
+  p = Block(base);
+  if (!p) return;
+  g_last_day = Rd32(p + kDay);
+  if (to && g_last_day == next) PutVariant(p, *to, next);
+  // (the editor's change to the day just left: the plan read again once this pass is over - it still works on the
+  // old plan's entries)
+  struct Reload {
+    ~Reload() {
+      if (!g_plan_reload_at_advance) return;
+      g_plan_reload_at_advance = false;
+      ReadPlan();
+    }
+  } reload;
+  if (same) {
+    g_stash.day = next;
+    REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" -> day {} \"{}\"", day, from->show, next, to->show);
+    return;
+  }
+  if (from && g_stash.valid) {
+    std::memcpy(Slots(p, g_stash.type, g_stash.week, &size), g_stash.cards.data(), size);
+    REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" left - show type {}'s week {} cards back", day, from->show,
+                g_stash.type, g_stash.week);
+  }
+  g_stash = coming;
+  if (to)
+    REXLOG_INFO("[svr2011] extra universe: day {} \"{}\" - show type {}'s week {} cards kept aside", next, to->show,
+                to->type, coming.week);
+}
+
+// The hub's show name (UNIVERSE.md 4.6): strings 27100 RAW, 27101 SmackDown, 27102 Superstars by show type - a custom
+// show's name in place of its base show's (ExtraUniverseString, from the string lookup's hook).
+REX_EXTERN(__imp__sub_82443410);
+REX_HOOK_RAW(sub_82443410) {
+  svr2011::t_in_name = true;
+  __imp__sub_82443410(ctx, base);
+  svr2011::t_in_name = false;
+}
+
+// (-, the match set-up screen): the show's arena (UNIVERSE.md 4.7) - sub_82734BC8(screen, arena, 0 / 1 pay-per-view).
+REX_EXTERN(__imp__sub_825A6810);
+REX_EXTERN(__imp__sub_82734BC8);
+REX_HOOK_RAW(sub_825A6810) {
+  using namespace svr2011;
+  int arena = -1;
+  std::string arena_mod, show;
+  if (On()) {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (e) arena = e->arena, arena_mod = e->arena_mod, show = e->show;
+    // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
+    if (arena > 29) arena = -1;
+    if (e && !arena_mod.empty()) {
+      // an arena mod plays on a tile: the show's arena number, else its base show's arena
+      const int tile = arena >= 0 ? arena : e->type == 1 ? 1 : e->type == 2 ? 0 : 17;
+      if (UseArenaMod(arena_mod, tile)) {
+        g_arena_mod_on = true;
+        arena = tile;
+      } else {
+        static std::string logged;
+        if (logged != arena_mod) REXLOG_WARN("[svr2011] extra universe: \"{}\" - arena mod {} is not installed (Mods/Arenas)", show, arena_mod);
+        logged = arena_mod;
+      }
+    }
+  }
+  if (arena < 0) {
+    __imp__sub_825A6810(ctx, base);
+    return;
+  }
+  ctx.r3.u64 = ctx.r4.u64;
+  ctx.r4.u64 = uint64_t(arena);
+  ctx.r5.u64 = 0;
+  __imp__sub_82734BC8(ctx, base);
+}
+
+// The hub's SCHEDULE page fills its calendar (sub_824A12A0: on opening it, a month turned, the cursor moved). Each
+// week is a group of 16 sprites (256 bytes each) in the hub's layout: RAW's, Superstars', SmackDown's and the
+// pay-per-view's cell, 4 sprites a cell (dim tile, bright tile, today's mark, the cursor). A sprite: +4 x (33 Monday,
+// 44 a day), +8 y, +40 red green blue, +52 alpha, +196 hidden, +220 its picture object when its texture is set by
+// name ("dummy" sprites: the pay-per-view's tile). So after the game's fill:
+//  - a stock show the plan moved gets its cell's x; one the plan took out is hidden;
+//  - a custom show gets a sprite the fill left hidden (or the unused pay-per-view sprites of weeks 1-3) as its cell:
+//    a copy of the pay-per-view's bright tile at its day, with a picture object of its own set to the show's
+//    stand-in texture (kCarriers) or, without a picture, its base show's tile.
+// Everything changed is put back before the game's next fill. The cursor still moves over the game's cells only.
+// Test aid SVR2011_TEST_EXTRA_SCHED_DUMP=<folder>: the groups' sprites as files.
+REX_EXTERN(__imp__sub_824A12A0);
+REX_EXTERN(__imp__sub_823CBCB8);
+REX_EXTERN(__imp__sub_827023A0);
+namespace svr2011 {
+namespace {
+struct SavedSprite {
+  uint32_t at;
+  std::array<uint8_t, 256> bytes;
+};
+uint32_t g_sched_layout = 0;                // (the layout the saved sprites and picture objects belong to)
+std::vector<SavedSprite> g_sched_saved;
+std::array<uint32_t, 7> g_sched_objects{};  // a picture object per day of the week's custom show
+void Keep(uint8_t* base, uint32_t at) {
+  for (const SavedSprite& s : g_sched_saved)
+    if (s.at == at) return;
+  SavedSprite s;
+  s.at = at;
+  std::memcpy(s.bytes.data(), base + at, 256);
+  g_sched_saved.push_back(s);
+}
+void WrF(uint8_t* p, float v) {
+  uint32_t u;
+  std::memcpy(&u, &v, 4);
+  Wr32(p, u);
+}
+}  // namespace
+}  // namespace svr2011
+REX_HOOK_RAW(sub_824A12A0) {
+  using namespace svr2011;
+  auto rd = [&](uint32_t a) { return Rd32(base + a); };
+  const uint32_t screen = ctx.r3.u32;
+  {
+    const uint32_t root = rd(0x82EDE628), layout = root ? rd(root + 128) : 0;
+    if (layout == g_sched_layout)  // (the game's sprites as they were, for its own fill)
+      for (const SavedSprite& s : g_sched_saved) std::memcpy(base + s.at, s.bytes.data(), 256);
+    g_sched_saved.clear();
+  }
+  __imp__sub_824A12A0(ctx, base);
+  const uint32_t root = rd(0x82EDE628), layout = root ? rd(root + 128) : 0, groups = layout ? rd(layout + 12) : 0;
+  if (!groups) return;
+  static const char* dir = std::getenv("SVR2011_TEST_EXTRA_SCHED_DUMP");
+  if (dir) {
+    static int n = 0;
+    if (n < 3) {
+      for (uint32_t g = 53; g <= 57; ++g)
+        if (const uint32_t records = rd(groups + g * 12 + 4))
+          if (FILE* f = std::fopen(fmt::format("{}/sched{}_group_{}.bin", dir, n, g).c_str(), "wb")) {
+            std::fwrite(base + records, 1, 16 * 256, f);
+            std::fclose(f);
+          }
+      ++n;
+    }
+  }
+  if (!On()) return;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p) return;
+  static uint32_t plan_seen = 0;
+  if (layout != g_sched_layout || plan_seen != g_plan_generation) g_sched_layout = layout, g_sched_objects = {}, plan_seen = g_plan_generation;
+  const uint32_t today = Rd32(p + kDay), shown = (rd(screen + 288) * 12 + rd(screen + 284)) * 28;
+  const uint32_t tile = rd(groups + 57 * 12 + 4) + 13 * 256;  // (the pay-per-view's bright tile: the custom cells' model)
+  const uint32_t model = rd(tile + 220), bank = rd(root + 228);
+  auto picture = [&](int dow, const Entry& e) -> uint32_t {  // the show's picture object (made once a layout)
+    if (g_sched_objects[dow] || !model || !g_memory) return g_sched_objects[dow];
+    const uint32_t obj = g_memory->SystemHeapAlloc(320);
+    if (!obj) return 0;
+    std::memcpy(base + obj, base + model, 320);
+    const char* name = e.carrier >= 0 ? kCarriers[e.carrier].name : e.type == 1 ? "calender_RAW" : e.type == 2 ? "calender_SD" : "calender_super";
+    const uint64_t r1 = ctx.r1.u64;
+    const uint32_t out = uint32_t(r1) - 512, text = uint32_t(r1) - 480;
+    std::memset(base + out, 0, 32);
+    std::strcpy(reinterpret_cast<char*>(base + text), name);
+    ctx.r1.u64 = r1 - 1024;
+    ctx.r3.u64 = out, ctx.r4.u64 = bank, ctx.r5.u64 = text;
+    __imp__sub_823CBCB8(ctx, base);
+    const uint64_t handle = uint64_t(rd(out)) << 32 | rd(out + 4);
+    ctx.r3.u64 = obj, ctx.r4.u64 = handle;
+    __imp__sub_827023A0(ctx, base);
+    ctx.r1.u64 = r1;
+    static int logged = 0;
+    if (logged++ < 8) REXLOG_INFO("[svr2011] extra universe: schedule - \"{}\" shown with {} ({})", e.show, name, handle ? "found" : "not found");
+    return g_sched_objects[dow] = obj;
+  };
+  for (uint32_t week = 0; week < 4; ++week) {
+    const uint32_t recs = rd(groups + (54 + week) * 12 + 4);
+    if (!recs || rd(groups + (54 + week) * 12) < 16) continue;
+    // the stock shows' cells, by the plan
+    struct StockCell {
+      int type;
+      uint32_t first, day;
+    };
+    static const StockCell kCells[] = {{1, 0, 0}, {4, 4, 3}, {2, 8, 4}};
+    for (const auto& c : kCells) {
+      int day = -1;
+      for (uint32_t d = 0; d < 7; ++d) {
+        const Entry& e = g_plan[d];
+        if (e.type < 0 ? StockType(d) == c.type : e.show.empty() && e.type == c.type) day = int(d);
+      }
+      if (day == int(c.day)) continue;
+      for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t at = recs + (c.first + i) * 256;
+        Keep(base, at);
+        if (day < 0) Wr32(base + at + 196, 1);
+        else WrF(base + at + 4, 33.0f + 44.0f * float(day));
+      }
+    }
+    // the custom shows' cells: sprites the fill left unused
+    std::vector<uint32_t> spare;
+    for (uint32_t i = 0; i < 16; ++i) {
+      const uint32_t at = recs + i * 256;
+      const bool empty_ppv = i >= 12 && rd(at + 52) == 0;  // (weeks without the pay-per-view: its sprites, alpha 0)
+      if (rd(at + 196) == 1 || empty_ppv) spare.push_back(at);
+    }
+    for (uint32_t d = 0; d < 7; ++d) {
+      const Entry& e = g_plan[d];
+      if (e.show.empty() || e.type <= 0) continue;
+      if (StockType(shown + week * 7 + d) == 5) continue;  // (the pay-per-view's Sunday)
+      const uint32_t obj = picture(int(d), e);
+      if (spare.empty() || !obj) break;
+      const uint32_t at = spare.back();
+      spare.pop_back();
+      Keep(base, at);
+      const float y = [&] { float f; uint32_t u = rd(recs + 8); std::memcpy(&f, &u, 4); return f; }();
+      std::memcpy(base + at, base + tile, 256);
+      WrF(base + at + 4, 33.0f + 44.0f * float(d));
+      WrF(base + at + 8, y);
+      const float light = shown + week * 7 + d < today ? 0.2157f : 1.0f;  // (a day gone by: dim, as the game's)
+      WrF(base + at + 40, light), WrF(base + at + 44, light), WrF(base + at + 48, light);
+      WrF(base + at + 52, 1.0f);
+      Wr32(base + at + 196, 0);
+      Wr32(base + at + 220, obj);
+    }
+  }
+}
+
+// The brands' belts (UNIVERSE.md 5.1): the two readers of the game's table - sub_825B7560(brand 1 RAW / 2 SmackDown,
+// class) and sub_825B8500(brand 0 / 1, class) - answer from EDIT CHAMPIONSHIPS' table; title_new.cpp's hooks of sub_825B74D0
+// (a title's class) and sub_828BDA98 (one of Universe's titles?) ask BeltClass: the class the table has the title in,
+// 4 "none" for a title in no brand, as the game's own unused titles.
+namespace svr2011 {
+int ExtraUniverseBelt(int brand, uint32_t slot) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe) || brand < 0 || brand > 1 || slot > 3) return -1;
+  return g_belts[size_t(brand) * 4 + slot];
+}
+int ExtraUniverseBeltClass(uint32_t title) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe) || title > 13) return -1;
+  for (size_t i = 0; i < 8; ++i)
+    if (g_belts[i] == int(title)) return int(i % 4);
+  return 4;
+}
+}  // namespace svr2011
+
+namespace svr2011 {
+// Test aid (SVR2011_TEST_UNIVERSE_LOG): each (reader, brand, class, caller) once.
+void BeltLog(int reader, uint32_t brand, uint32_t slot, uint32_t lr, int own) {
+  static const bool on = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (!on) return;
+  static std::mutex m;
+  static std::vector<uint64_t> seen;
+  const uint64_t key = uint64_t(lr) << 32 | uint64_t(reader) << 16 | (brand & 0xFF) << 8 | (slot & 0xFF);
+  std::lock_guard lock(m);
+  if (std::find(seen.begin(), seen.end(), key) != seen.end() || seen.size() > 400) return;
+  seen.push_back(key);
+  REXLOG_INFO("[svr2011] extra universe: test - belt reader {} (brand {}, class {}) from {:08X}: {}", reader, brand, slot, lr,
+              own < 0 ? std::string("the game's") : std::to_string(own));
+}
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825B7560);
+REX_HOOK_RAW(sub_825B7560) {
+  const int own = svr2011::ExtraUniverseBelt(ctx.r3.s32 - 1, ctx.r4.u32);
+  svr2011::BeltLog(1, ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr), own);
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
+  else __imp__sub_825B7560(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_825B8500);
+REX_HOOK_RAW(sub_825B8500) {
+  const int own = ctx.r3.u32 <= 1 ? svr2011::ExtraUniverseBelt(int(ctx.r3.u32), ctx.r4.u32) : -1;
+  svr2011::BeltLog(2, ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr), own);
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
+  else __imp__sub_825B8500(ctx, base);
+}
+
+// The booking's title code (UNIVERSE.md 6.1): (job, code 1-27) -> a title. Its fixed brand codes go through
+// sub_825B7560 (above). The others read the job's own four titles (+12 world: codes 4, 8, 19; +8 tag team: 2, 6, 17;
+// +16 mid-card: 1, 5, 16; +4 women's: 3, 7, 18, 21, 23), which the job holds as the game's own numbers whatever the
+// table says [seen: 5 / 12 / 11 booked with other belts set]; codes 15 and 25 are the tag team title as a plain 12.
+// With EDIT CHAMPIONSHIPS' own belts the game's title becomes the one our table has in its place - the brand by the
+// title itself, for the tag team title (both brands' in the game) by the job's other titles
+// (SmackDown's: 1, 4 or 7 among them).
+namespace svr2011 {
+int ExtraUniverseBookedBelt(uint32_t code, uint32_t title, uint32_t job_world) {
+  if (!g_belts_own || !REXCVAR_GET(extra_universe)) return -1;
+  int cls = -1;
+  for (uint32_t c : {4u, 8u, 19u}) if (code == c) cls = 0;
+  for (uint32_t c : {2u, 6u, 17u, 15u, 25u}) if (code == c) cls = 1;
+  for (uint32_t c : {1u, 5u, 16u}) if (code == c) cls = 2;
+  for (uint32_t c : {3u, 7u, 18u, 21u, 23u}) if (code == c) cls = 3;
+  if (cls < 0) return -1;
+  int brand = -1;
+  if (cls == 1) {
+    if (title != 12) return -1;
+    brand = int(job_world);  // (here: the job's brand, 0 RAW / 1 SmackDown, from its four titles)
+  } else {
+    for (int b = 0; b < 2; ++b)
+      if (uint32_t(kStockBelts[size_t(b * 4 + cls)]) == title) brand = b;
+  }
+  return brand < 0 ? -1 : g_belts[size_t(brand * 4 + cls)].load();
+}
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825C7150);
+REX_HOOK_RAW(sub_825C7150) {
+  const uint32_t job = ctx.r3.u32, code = ctx.r4.u32, lr = uint32_t(ctx.lr);
+  __imp__sub_825C7150(ctx, base);
+  uint32_t world = 0;
+  for (uint32_t at = 4; job && at <= 16; at += 4) {
+    const uint8_t* w = base + job + at;
+    const uint32_t held = uint32_t(w[0]) << 24 | w[1] << 16 | w[2] << 8 | w[3];
+    if (held == 1 || held == 4 || held == 7) world = 1;
+  }
+  const int own = svr2011::ExtraUniverseBookedBelt(code, ctx.r3.u32, world);
+  svr2011::BeltLog(3, code, ctx.r3.u32, lr, own);
+  if (own >= 0) ctx.r3.u64 = uint64_t(own);
+}
+
+namespace svr2011 {
+uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name) {
+  if (!guest_context || !model || !bank || !g_memory || std::strlen(name) > 30) return 0;
+  const uint32_t obj = g_memory->SystemHeapAlloc(320);
+  if (!obj) return 0;
+  std::memcpy(base + obj, base + model, 320);
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  const uint32_t r1 = ctx.r1.u32, out = r1 - 512, text = r1 - 480;
+  std::memset(base + out, 0, 32);
+  std::strcpy(reinterpret_cast<char*>(base + text), name);
+  ctx.r1.u64 = r1 - 1024;
+  ctx.r3.u64 = out, ctx.r4.u64 = bank, ctx.r5.u64 = text;
+  __imp__sub_823CBCB8(ctx, base);
+  const uint64_t handle = uint64_t(Rd32(base + out)) << 32 | Rd32(base + out + 4);
+  ctx.r3.u64 = obj, ctx.r4.u64 = handle;
+  __imp__sub_827023A0(ctx, base);
+  ctx = was;
+  REXLOG_INFO("[svr2011] extra universe: picture \"{}\" {}", name, handle ? "found" : "not found");
+  return obj;
+}
+}  // namespace svr2011
+
+// ---- match cards (UNIVERSE.md 3.3). A card: +0 rule (119 empty), +1 the title it is about, +2 people, +3 state,
+// +4 flags, +6 -1 (not an added match), +7 the script's title code, +11 and +15 124 on every card the game books;
+// then 6 people of 12 bytes: +0 id (0x200 none), +3 side, +4 -1, +5 the finishing place once played.
+namespace svr2011 {
+namespace {
+bool BigRule(int rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // (the 30-id form)
+}  // namespace
+
+bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out) {
+  if (!card || card[0] == 119 || BigRule(card[0])) return false;
+  UniverseCard c;
+  c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.kind = card[5], c.code = card[7];
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint8_t* q = card + 16 + i * 12;
+    const int id = q[0] << 8 | q[1];
+    if (id == 0x200) continue;
+    c.people.push_back({id, int(int8_t(q[3])), q[5]});
+  }
+  *out = std::move(c);
+  return true;
+}
+
+bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in) {
+  if (!card || card[3] == 2 || in.people.empty() || in.people.size() > 6 || BigRule(in.rule) || in.rule < 0 || in.rule >= 119) return false;
+  std::memset(card, 0, kCard);
+  card[0] = uint8_t(in.rule), card[1] = uint8_t(in.title), card[2] = uint8_t(in.people.size()), card[3] = 1;
+  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = 0xFF, card[11] = 124, card[15] = 124;
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint8_t* q = card + 16 + i * 12;
+    const int id = i < in.people.size() ? in.people[i].id : 0x200;
+    q[0] = uint8_t(id >> 8), q[1] = uint8_t(id), q[4] = 0xFF;
+    if (i < in.people.size()) q[3] = uint8_t(in.people[i].side);
+  }
+  return true;
+}
+
+uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index) {
+  uint8_t* p = Block(base);
+  if (!p) return nullptr;
+  if (table == 3) return index < 6 ? p + 18814 + index * kCard : nullptr;
+  if ((table != 1 && table != 2 && table != 4) || week > 3 || index >= (table == 4 ? 3u : 4u)) return nullptr;
+  uint32_t size = 0;
+  return Slots(p, table, week, &size) + index * kCard;
+}
+}  // namespace svr2011
+
+// ---- the shows' matches applied: once the game has booked today's cards, the booked, unplayed ones are changed
+// by the show's settings (EXTRA_UNIVERSE.md 23). Nothing is rewritten at the stock settings or with the option off.
+namespace svr2011 {
+namespace {
+// The contender row(s) of a title (UNIVERSE.md 10.3; the game's own seven titles).
+int ContenderRow(int title) {
+  switch (title) {
+    case 0: return 0;
+    case 1: return 1;
+    case 4: return 2;
+    case 5: return 3;
+    case 7: return 4;
+    case 11: return 5;
+    case 12: return 6;
+    default: return -1;
+  }
+}
+}  // namespace
+
+void ExtraUniverseMatchesTick(uint8_t* base) {
+  if (!REXCVAR_GET(extra_universe)) return;  // (the option alone: a week plan is not needed for this)
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!p || !save) return;
+  const uint32_t day = Rd32(p + kDay);
+  const int type = g_plan_ok ? PlanType(day) : StockType(day);
+  if (type != 1 && type != 2 && type != 4) return;
+  const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
+  const std::string key = custom ? "show:" + custom->token :  // (a show mod: its folder, as EDIT SHOWS keys it)
+                           type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
+  const MatchSet set = MatchesOf(key);
+  if (!set.titles && !set.contenders) return;
+  uint32_t size = 0;
+  uint8_t* cards = Slots(p, type, Week(day), &size);
+  const uint32_t count = size / kCard;
+  // (only when the booking is in: every card booked, none played yet - so each day is done once, at its start)
+  for (uint32_t i = 0; i < count; ++i)
+    if (cards[i * kCard + 3] != 1) return;
+  auto id_at = [](const uint8_t* q) { return int(q[0] << 8 | q[1]); };
+  auto holder = [&](int title, int n) { return id_at(base + save + 0x7CD70 + uint32_t(title) * 4 + uint32_t(n) * 2); };
+  auto big = [](int rule) { return (rule >= 20 && rule <= 24) || rule == 86; };
+  // #1 contender matches: the label on the game's own (shown), or none of them
+  if (set.contenders)
+    for (uint32_t i = 0; i < count; ++i) {
+      uint8_t* c = cards + i * kCard;
+      if (big(c[0]) || (c[4] & 1)) continue;
+      if (set.contenders == 1 && c[5] == 10 && !(c[4] & 2)) {
+        c[4] |= 2;
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a #1 contender's match for title {}: shown as one", key, day, i + 1, c[1]);
+      } else if (set.contenders == 2 && (c[5] == 10 || (c[4] & 2))) {
+        c[4] &= uint8_t(~2), c[5] = 0;
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - no longer a #1 contender's match (title {})", key, day, i + 1, c[1]);
+      }
+    }
+  // a title match: this week's turn (monthly: the month's second week; every 2 weeks: its first and third)
+  const uint32_t week = Week(day);
+  const bool due = set.titles == 3 || (set.titles == 2 && (week == 0 || week == 2)) || (set.titles == 1 && week == 1);
+  if (!due) return;
+  std::vector<uint32_t> fit;  // the cards about a title that has a champion, in a form we can fill
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* c = cards + i * kCard;
+    if (c[4] & 1) return;  // (a title match already: the game's own, or ours from before a reload)
+    const int title = c[1];
+    if (big(c[0]) || title > 13 || holder(title, 0) == 0x200) continue;
+    const bool tag = holder(title, 1) != 0x200;
+    int people = 0, side0 = 0;
+    for (uint32_t s = 0; s < 6; ++s)
+      if (id_at(c + 16 + s * 12) != 0x200) ++people, side0 += c[16 + s * 12 + 3] == 0;
+    if (tag ? people == 4 && side0 == 2 : people == 2 && side0 == 1) fit.push_back(i);
+  }
+  if (fit.empty()) {
+    static uint32_t told = ~0u;
+    if (told != day) {
+      told = day;
+      REXLOG_INFO("[svr2011] extra universe: {} day {} - a title match is due, but no match of the show fits one", key, day);
+    }
+    return;
+  }
+  const uint32_t pick = fit[(day / 7) % fit.size()];  // (a different belt week by week)
+  uint8_t* c = cards + pick * kCard;
+  const int title = c[1];
+  const bool tag = holder(title, 1) != 0x200;
+  const int row = ContenderRow(title);
+  // the champion(s) on side 0; against the month's number one contender(s), else the people the game booked
+  std::vector<int> champions = {holder(title, 0)}, others;
+  if (tag) champions.push_back(holder(title, 1));
+  auto is_champion = [&](int id) { return std::find(champions.begin(), champions.end(), id) != champions.end(); };
+  if (row >= 0) {
+    const int a = id_at(p + 20776 + uint32_t(row) * 4), b = tag ? id_at(p + 20776 + uint32_t(row + 1) * 4) : 0x200;
+    if (a != 0x200 && !is_champion(a) && (!tag || (b != 0x200 && b != a && !is_champion(b)))) {
+      others.push_back(a);
+      if (tag) others.push_back(b);
+    }
+  }
+  const bool contender = !others.empty();
+  if (!contender) {
+    // (the booked people who are not the champions: side 1's first, then side 0's)
+    for (int side = 1; side >= 0 && others.size() < champions.size(); --side)
+      for (uint32_t s = 0; s < 6 && others.size() < champions.size(); ++s) {
+        const uint8_t* q = c + 16 + s * 12;
+        const int id = id_at(q);
+        if (id != 0x200 && q[3] == side && !is_champion(id) && std::find(others.begin(), others.end(), id) == others.end()) others.push_back(id);
+      }
+  }
+  if (others.size() != champions.size()) return;
+  uint32_t c0 = 0, c1 = 0;
+  for (uint32_t s = 0; s < 6; ++s) {
+    uint8_t* q = c + 16 + s * 12;
+    if (id_at(q) == 0x200) continue;
+    const int id = q[3] == 0 ? champions[std::min<size_t>(c0++, champions.size() - 1)] : others[std::min<size_t>(c1++, others.size() - 1)];
+    q[0] = uint8_t(id >> 8), q[1] = uint8_t(id);
+  }
+  c[4] = uint8_t((c[4] & ~2) | 1);
+  if (c[5] == 10) c[5] = 0;  // (not a contender's match any more)
+  REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a title match for title {}: champion {} against {} {}", key, day, pick + 1, title,
+              champions[0], contender ? "the number one contender" : "the booked challenger", others[0]);
+}
+}  // namespace svr2011
+
+// ---- pick the winner. sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9) writes a match's
+// result into its card: the winner's side gets the winning place, the loser's the losing one (slot 6 = none; both 6:
+// a draw; the 30-man form: the winner's index). A simulated match comes through it with the game's own pick; with a
+// side picked in the hub (ExtraUniverseSimPick) the slots are turned so that side wins. The after-match passes
+// (titles, contenders, points) then read the card as usual.
+REX_EXTERN(__imp__sub_825AE520);
+namespace svr2011 {
+namespace {
+std::atomic<int> g_sim_pick{-1};
+std::chrono::steady_clock::time_point g_sim_pick_at{};
+}  // namespace
+void ExtraUniverseSimPick(int side) {
+  if (!REXCVAR_GET(extra_universe)) return;
+  g_sim_pick_at = std::chrono::steady_clock::now();
+  g_sim_pick = side ? 1 : 0;
+  REXLOG_INFO("[svr2011] extra universe: pick the winner - the {} side, for the match simulated next", side ? "right" : "left");
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_825AE520) {
+  using namespace svr2011;
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log)
+    REXLOG_INFO("[svr2011] universe log: test - result writer: show type {}, week {}, match {}, winner slot {}, loser slot {}, r9 {} (from {:08X})",
+                ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, uint32_t(ctx.lr));
+  const int side = g_sim_pick.exchange(-1);
+  if (side >= 0 && std::chrono::steady_clock::now() - g_sim_pick_at < std::chrono::seconds(5) && ctx.r7.u32 < 6 && ctx.r8.u32 < 6) {
+    const uint32_t type = ctx.r4.u32;
+    const uint8_t* card = ExtraUniverseCardAt(base, type == 5 ? 3 : int(type), ctx.r5.u32, ctx.r6.u32);
+    const bool big = card && ((card[0] >= 20 && card[0] <= 24) || card[0] == 86);
+    if (card && !big && card[3] != 2) {
+      auto side_of = [&](uint32_t slot) { return int(card[16 + slot * 12 + 3]); };
+      const uint32_t won = ctx.r7.u32, lost = ctx.r8.u32;
+      if (side_of(won) != side) {
+        uint32_t take = 6;
+        if (side_of(lost) == side) take = lost;
+        for (uint32_t s = 0; s < 6 && take == 6; ++s)
+          if ((card[16 + s * 12] << 8 | card[16 + s * 12 + 1]) != 0x200 && side_of(s) == side) take = s;
+        if (take < 6) {
+          ctx.r7.u64 = take, ctx.r8.u64 = won;
+          REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (slot {} over slot {}; the game had slot {})",
+                      ctx.r6.u32 + 1, side ? "right" : "left", take, won, won);
+        }
+      } else {
+        REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (the game's own result)", ctx.r6.u32 + 1, side ? "right" : "left");
+      }
+    }
+  }
+  __imp__sub_825AE520(ctx, base);
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_82721620(r3, r4, r5, .., r8) makes a task of 1680 bytes (built by
+// sub_82721478) that holds the game's USB-keyboard DEVICE object (class at 0x8274A310: it polls the keystrokes the
+// port's PC typing feeds). It runs once, seconds after start-up, with what look like text lengths (31, 79, 80) -
+// it is not the on-screen keyboard being opened (EXTRA_UNIVERSE.md 27). Logged with the caller and the guest
+// stack's return addresses. Nothing is changed.
+REX_EXTERN(__imp__sub_82721620);
+REX_HOOK_RAW(sub_82721620) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 10 && sp > 0x10000; ++i) {  // (the back chain: each frame's saved link register at -8)
+      const uint32_t up = svr2011::Rd32(base + sp);
+      // (a frame above this one, in the same 64 KB of the stack: its top is the end of mapped memory)
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    auto text = [&](uint32_t at) {
+      std::string t;
+      if ((at >> 24) == 0x82 || (at >> 28) == 0xA || (at >> 28) == 7)
+        for (uint32_t i = 0; i < 24; ++i) {
+          const char ch = char(base[at + i]);
+          if (ch < 0x20 || ch > 0x7E) break;
+          t += ch;
+        }
+      return t;
+    };
+    REXLOG_INFO("[svr2011] universe log: test - name entry opened: r3 {:08X} r4 {:08X} \"{}\" r5 {:08X} \"{}\" r6 {:08X} r7 {:08X} r8 {:08X} from {:08X}; stack{}",
+                ctx.r3.u32, ctx.r4.u32, text(ctx.r4.u32), ctx.r5.u32, text(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_82721620(ctx, base);
+}
+
+// ---- divisions. The game's own rule is sub_828BD9D0(person, title, mode): may the person go after the title (the
+// women's titles for women, the cruiserweight title by weight, the rest open). Universe asks it for a title's
+// contenders (sub_825AF0F0), in sub_825AFFD8 and in the booking job (sub_825C9F98); its other callers are title
+// screens outside Universe. A division is one more "no", for the Universe callers only.
+REX_EXTERN(__imp__sub_828BD9D0);
+namespace svr2011 {
+namespace {
+std::map<int, int> g_divisions;  // id -> 1 world, 2 mid-card
+bool g_divisions_read = false;
+fs::path DivisionsFile() { return g_belts_file.parent_path() / "extra_divisions.txt"; }
+void ReadDivisions() {
+  g_divisions_read = true;
+  g_divisions.clear();
+  std::ifstream in(DivisionsFile());
+  std::string line;
+  while (std::getline(in, line)) {
+    line = Trim(line);
+    const size_t eq = line.find('=');
+    if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+    const std::string v = Lower(Trim(line.substr(eq + 1)));
+    const int id = std::atoi(line.c_str());
+    if (id >= 0 && id < 0x200 && (v == "world" || v == "mid-card")) g_divisions[id] = v == "world" ? 1 : 2;
+  }
+}
+// The class of a title for the divisions: 0 world, 2 mid-card, else another (the belt table when it is ours).
+int DivisionClass(int title) {
+  const int own = ExtraUniverseBeltClass(uint32_t(title));
+  if (own >= 0) return own;
+  return title == 0 || title == 1 ? 0 : title == 4 || title == 5 ? 2 : 4;
+}
+}  // namespace
+
+std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  std::vector<ExtraPerson> out;
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32, kName = 34;  // (the roster: test_match.cpp)
+  for (uint32_t id = 0; id < 0x200; ++id) {
+    const uint32_t index = RosterIndex(base, id);
+    if (index >= 512) continue;
+    const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+    if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id || !r[kName]) continue;
+    ExtraPerson p;
+    p.id = int(id);
+    p.name.assign(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
+    const auto it = g_divisions.find(p.id);
+    p.division = it == g_divisions.end() ? 0 : it->second;
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+
+void ExtraUniverseSetDivision(int id, int division) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  if (division == 1 || division == 2) g_divisions[id] = division;
+  else g_divisions.erase(id);
+  std::error_code ec;
+  fs::create_directories(DivisionsFile().parent_path(), ec);
+  std::ofstream out(DivisionsFile(), std::ios::binary | std::ios::trunc);
+  out << "# Extra Universe Mode - divisions (EDIT UNIVERSE -> EDIT CHAMPIONSHIPS -> DIVISIONS in the game):\n"
+         "# <superstar's id>=<world | mid-card> - the only singles title class the superstar goes after. Left out: both.\n";
+  for (const auto& [who, d] : g_divisions) out << who << "=" << (d == 1 ? "world" : "mid-card") << "\n";
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_828BD9D0) {
+  using namespace svr2011;
+  const uint32_t person = ctx.r3.u32, title = ctx.r4.u32, from = uint32_t(ctx.lr);
+  __imp__sub_828BD9D0(ctx, base);
+  if (!ctx.r3.u32 || from < 0x825A0000 || from >= 0x825D0000 || !REXCVAR_GET(extra_universe)) return;  // (Universe's code only)
+  int division = 0;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_divisions_read) ReadDivisions();
+    const auto it = g_divisions.find(int(person));
+    if (it != g_divisions.end()) division = it->second;
+  }
+  if (!division || title > 13) return;
+  const int cls = DivisionClass(int(title));
+  if ((division == 2 && cls == 0) || (division == 1 && cls == 2)) {
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    static int told = 0;
+    if (log && told < 40) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe log: test - division: person {} ({}) is not for title {} (asked from {:08X})", person,
+                  division == 1 ? "world" : "mid-card", title, from);
+    }
+    ctx.r3.u64 = 0;
+  }
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the small functions round the menu helper task (the one that holds the
+// on-screen keyboard), each logged once per caller with its register arguments - to find which one a screen calls
+// to open the keyboard (the hub's TEAMS page opens it: EXTRA_UNIVERSE.md 27.3). Registers only; nothing is read
+// from memory and nothing is changed.
+namespace svr2011 {
+namespace {
+void HelperCallLog(const char* name, PPCContext& ctx) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (!log) return;
+  static std::mutex m;
+  static std::vector<uint64_t> seen;
+  const uint64_t key = uint64_t(uint32_t(ctx.lr)) << 32 | uint32_t(reinterpret_cast<uintptr_t>(name));
+  {
+    std::lock_guard lock(m);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end() || seen.size() >= 200) return;
+    seen.push_back(key);
+  }
+  REXLOG_INFO("[svr2011] universe log: test - menu helper {} from {:08X}: r3 {:08X} r4 {:08X} r5 {:08X} r6 {:08X} r7 {:08X} (keyboard open: {})", name,
+              uint32_t(ctx.lr), ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, GameKeyboardOpen());
+}
+}  // namespace
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_827216E0);
+REX_HOOK_RAW(sub_827216E0) {
+  svr2011::HelperCallLog("sub_827216E0", ctx);
+  __imp__sub_827216E0(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721748);
+REX_HOOK_RAW(sub_82721748) {
+  svr2011::HelperCallLog("sub_82721748", ctx);
+  __imp__sub_82721748(ctx, base);
+}
+REX_EXTERN(__imp__sub_827217C0);
+REX_HOOK_RAW(sub_827217C0) {
+  svr2011::HelperCallLog("sub_827217C0", ctx);
+  __imp__sub_827217C0(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721830);
+REX_HOOK_RAW(sub_82721830) {
+  svr2011::HelperCallLog("sub_82721830", ctx);
+  __imp__sub_82721830(ctx, base);
+}
+REX_EXTERN(__imp__sub_827218A8);
+REX_HOOK_RAW(sub_827218A8) {
+  svr2011::HelperCallLog("sub_827218A8", ctx);
+  __imp__sub_827218A8(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721940);
+REX_HOOK_RAW(sub_82721940) {
+  svr2011::HelperCallLog("sub_82721940", ctx);
+  __imp__sub_82721940(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721A38);
+REX_HOOK_RAW(sub_82721A38) {
+  svr2011::HelperCallLog("sub_82721A38", ctx);
+  __imp__sub_82721A38(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721AB8);
+REX_HOOK_RAW(sub_82721AB8) {
+  svr2011::HelperCallLog("sub_82721AB8", ctx);
+  __imp__sub_82721AB8(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721B10);
+REX_HOOK_RAW(sub_82721B10) {
+  svr2011::HelperCallLog("sub_82721B10", ctx);
+  __imp__sub_82721B10(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721B80);
+REX_HOOK_RAW(sub_82721B80) {
+  svr2011::HelperCallLog("sub_82721B80", ctx);
+  __imp__sub_82721B80(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721BF0);
+REX_HOOK_RAW(sub_82721BF0) {
+  svr2011::HelperCallLog("sub_82721BF0", ctx);
+  __imp__sub_82721BF0(ctx, base);
+}
