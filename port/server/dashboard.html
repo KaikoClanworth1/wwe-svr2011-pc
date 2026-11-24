@@ -261,6 +261,7 @@ td.acts { text-align: right; white-space: nowrap; }
     <button role="tab" id="tab-names" aria-controls="p-names">Names <span class="count" id="n-names"></span></button>
     <button role="tab" id="tab-reports" aria-controls="p-reports">Reports <span class="count" id="n-reports"></span></button>
     <button role="tab" id="tab-suggestions" aria-controls="p-suggestions">Suggestions <span class="count" id="n-sug"></span></button>
+    <button role="tab" id="tab-blacklist" aria-controls="p-blacklist">Blacklist <span class="count" id="n-bl"></span></button>
     <button role="tab" id="tab-supporters" aria-controls="p-supporters">Supporters <span class="count" id="n-sup"></span></button>
     <button role="tab" id="tab-settings" aria-controls="p-settings">Settings</button>
     <button role="tab" id="tab-logs" aria-controls="p-logs">Logs</button>
@@ -507,6 +508,28 @@ td.acts { text-align: right; white-space: nowrap; }
     <div id="suggestions"><span class="empty">Loading&hellip;</span></div>
   </section>
 
+  <section role="tabpanel" id="p-blacklist" aria-labelledby="tab-blacklist" tabindex="0" hidden>
+    <h2>Blacklist</h2>
+    <p class="intro">Keeps a player off Report a Problem, Suggestions or both. When they open or send that form they see
+      &ldquo;You have been blacklisted from report a problem/suggestions due to &lt;your reason&gt;&rdquo; (only the forms
+      ticked here). The server refuses their sends; matched by the online account, or by the Discord name.
+      A report&rsquo;s or a suggestion&rsquo;s <b>Blacklist&hellip;</b> button fills this in.</p>
+    <div class="scroll"><table><tbody>
+      <tr><td><label for="bl-account">Account</label></td><td><input id="bl-account" placeholder="online account name" autocomplete="off"></td></tr>
+      <tr><td><label for="bl-discord">Discord name</label></td><td><input id="bl-discord" placeholder="(optional)" autocomplete="off"></td></tr>
+      <tr><td>Keep off</td><td><label><input type="checkbox" id="bl-report" checked> Report a Problem</label>
+        <label><input type="checkbox" id="bl-suggestion" checked> Suggestions</label></td></tr>
+      <tr><td><label for="bl-reason">Reason</label></td><td><input id="bl-reason" size="60" maxlength="300" placeholder="the player sees: ... due to &lt;this&gt;"></td></tr>
+      <tr><td></td><td><button class="btn" id="bl-add">Blacklist</button> <span class="note" id="bl-note"></span></td></tr>
+    </tbody></table></div>
+    <h2>Blacklisted</h2>
+    <div class="scroll"><table><thead><tr><th>Account</th><th>Discord</th><th>Kept off</th><th>Reason</th><th>By</th><th>When</th><th></th></tr></thead>
+      <tbody id="bl-list"><tr><td colspan="7" class="empty">Loading&hellip;</td></tr></tbody></table></div>
+    <h2>Audit</h2>
+    <div class="scroll"><table><thead><tr><th>When</th><th>Who</th><th>Did</th><th>Account</th><th>Discord</th><th>Forms</th><th>Reason</th></tr></thead>
+      <tbody id="bl-audit"><tr><td colspan="7" class="empty">Loading&hellip;</td></tr></tbody></table></div>
+  </section>
+
   <section role="tabpanel" id="p-supporters" aria-labelledby="tab-supporters" tabindex="0" hidden>
     <p class="note" id="sup-sources"></p>
     <h2>Add by hand</h2>
@@ -659,6 +682,7 @@ td.acts { text-align: right; white-space: nowrap; }
     else if (name === 'comments') loadComments();
     else if (name === 'names') { loadNames(); loadFlagged(); loadCommentWords(); }
     else if (name === 'reports' || name === 'suggestions') loadReports();
+    else if (name === 'blacklist') loadBlacklist();
     else if (name === 'supporters') loadSupporters();
     else if (name === 'settings') { if (!settingsList.length) settings(); folders(); }
     else if (name === 'logs') log();
@@ -1513,7 +1537,7 @@ td.acts { text-align: right; white-space: nowrap; }
           '<button class="btn" data-sg="' + esc(r.id) + '" data-s="not_planned" title="the player sees: No, not planned">No…</button>' +
           '<button class="btn" data-sg="' + esc(r.id) + '" data-s="fixed" title="the player sees: Done in &lt;version&gt;">Done in…</button>' +
           (r.status ? '<button class="btn" data-sg="' + esc(r.id) + '" data-s="">Reopen</button>' : '') +
-          '<button class="btn danger" data-sgdel="' + esc(r.id) + '">Delete</button></td></tr>';
+          '<button class="btn danger" data-sgdel="' + esc(r.id) + '">Delete</button>' + blButton(r) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '<p class="empty">No suggestions' + (open && sugRows.length ? ' left unanswered' : '') + '.</p>');
   }
   el('suggestions').addEventListener('click', function (e) {
@@ -1589,7 +1613,7 @@ td.acts { text-align: right; white-space: nowrap; }
               '<button class="btn" data-rp="' + esc(r.id) + '" data-s="done">Done</button>' +
               '<button class="btn" data-rp="' + esc(r.id) + '" data-s="duplicate">Duplicate</button>' : '') +
             (r.status ? '<button class="btn" data-rp="' + esc(r.id) + '" data-s="">Reopen</button>' : '') +
-            '</td></tr>' + infoRow(r) + editRow(r) + matchRow(r);
+            blButton(r) + '</td></tr>' + infoRow(r) + editRow(r) + matchRow(r);
         }).join('') + '</tbody></table></div>';
     }).join('') : '<p class="empty">No reports' + (open && reportRows.length ? ' left open' : '') + '.</p>');
     loadEdits();
@@ -1646,6 +1670,69 @@ td.acts { text-align: right; white-space: nowrap; }
     b.disabled = true;
     deleteReports(b.hasAttribute('data-fxall') ? fixedShown().map(function (r) { return r.id; }) : [b.getAttribute('data-fxdel')]);
   });
+  // ---- the reports blacklist (report_blacklist.py): add / change, the list with Unblock, the audit lines
+  var BL_FORMS = {report: 'Report a Problem', suggestion: 'Suggestions'};
+  function blButton(r) {
+    if (!r.account && !r.contact) return '';
+    return '<button class="btn" data-bl-account="' + esc(r.account || '') + '" data-bl-discord="' + esc(r.contact || '') +
+      '" title="keep this player off Report a Problem / Suggestions">Blacklist\u2026</button>';
+  }
+  function blForms(f) { return (f || []).map(function (k) { return BL_FORMS[k] || k; }).join(' + '); }
+  function loadBlacklist() {
+    return api('api/admin/blacklist').then(function (d) {
+      var rows = d.entries || [], audit = d.audit || [];
+      el('n-bl').textContent = rows.length || '';
+      el('bl-list').innerHTML = rows.length ? rows.map(function (e) {
+        return '<tr><td>' + esc(e.account || '') + '</td><td>' + esc(e.discord || '') + '</td><td>' + esc(blForms(e.forms)) +
+          '</td><td>' + esc(e.reason || '') + '</td><td>' + esc(e.by || '') + '</td><td title="' + esc(new Date(e.at * 1000).toISOString()) +
+          '">' + ago(e.at) + '</td><td class="acts"><button class="btn" data-bl-edit="' + esc(e.id) + '">Change</button>' +
+          '<button class="btn danger" data-bl-remove="' + esc(e.id) + '">Unblock</button></td></tr>';
+      }).join('') : '<tr><td colspan="7" class="empty">Nobody is blacklisted.</td></tr>';
+      el('bl-list').blRows = rows;
+      el('bl-audit').innerHTML = audit.length ? audit.map(function (a) {
+        return '<tr><td title="' + esc(new Date(a.at * 1000).toISOString()) + '">' + ago(a.at) + '</td><td>' + esc(a.by || '') +
+          '</td><td>' + esc(a.action === 'unblock' ? 'unblocked' : a.action === 'change' ? 'changed' : 'blacklisted') + '</td><td>' +
+          esc(a.account || '') + '</td><td>' + esc(a.discord || '') + '</td><td>' + esc(blForms(a.forms)) + '</td><td>' +
+          esc(a.reason || '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="7" class="empty">Nothing yet.</td></tr>';
+    }).catch(function (e) { el('bl-list').innerHTML = '<tr><td colspan="7" class="empty">' + esc(e.message) + '</td></tr>'; });
+  }
+  function blFill(account, discord, forms, reason) {
+    el('bl-account').value = account || ''; el('bl-discord').value = discord || '';
+    el('bl-report').checked = !forms || forms.indexOf('report') >= 0;
+    el('bl-suggestion').checked = !forms || forms.indexOf('suggestion') >= 0;
+    el('bl-reason').value = reason || ''; el('bl-note').textContent = '';
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-bl-account]');
+    if (!b) return;
+    blFill(b.getAttribute('data-bl-account'), b.getAttribute('data-bl-discord'));
+    show('blacklist');
+    el('bl-reason').focus();
+  });
+  el('bl-add').addEventListener('click', function () {
+    var forms = ['report', 'suggestion'].filter(function (k) { return el('bl-' + k).checked; });
+    el('bl-add').disabled = true;
+    apiJ('api/admin/blacklist', {account: el('bl-account').value.trim(), discord: el('bl-discord').value.trim(), forms: forms,
+                                 reason: el('bl-reason').value.trim()}).then(function (d) {
+      el('bl-add').disabled = false;
+      el('bl-note').textContent = d.ok ? 'Done.' : (d.error || 'Failed.');
+      if (d.ok) { blFill(); el('bl-note').textContent = 'Done.'; loadBlacklist(); }
+    }).catch(function (e) { el('bl-add').disabled = false; el('bl-note').textContent = e.message; });
+  });
+  el('bl-list').addEventListener('click', function (e) {
+    var ch = e.target.closest('[data-bl-edit]'), rm = e.target.closest('[data-bl-remove]');
+    if (ch) {
+      var x = (el('bl-list').blRows || []).filter(function (r) { return r.id === ch.getAttribute('data-bl-edit'); })[0];
+      if (x) { blFill(x.account, x.discord, x.forms, x.reason); el('bl-reason').focus(); }
+      return;
+    }
+    if (!rm) return;
+    rm.disabled = true;
+    api('api/admin/blacklist/' + encodeURIComponent(rm.getAttribute('data-bl-remove')) + '/remove', {method: 'POST'})
+      .then(loadBlacklist).catch(function () { rm.disabled = false; });
+  });
+
   function loadReports() {
     return api('api/admin/reports').then(function (d) {
       var all = d.reports || [];

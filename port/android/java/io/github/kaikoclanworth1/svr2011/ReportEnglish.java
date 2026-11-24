@@ -9,6 +9,7 @@ import java.util.Set;
 final class ReportEnglish {
     static final String REFUSAL = "Please write your report in English.";
     static final String REFUSAL_SUGGESTION = "Please write your suggestion in English.";
+    static final String SUGGEST_ASK = "Is this message a suggestion? If so, would you like to move over to the suggestions tab?";
 
     private ReportEnglish() {}
 
@@ -127,6 +128,26 @@ final class ReportEnglish {
         {"el", "mesias"},
         {"la", "sombra"},
         {"el", "hijo"}};
+    private static final String[][] SUGGEST = {
+        {"suggest"},
+        {"suggests"},
+        {"suggested"},
+        {"suggesting"},
+        {"suggestion"},
+        {"suggestions"},
+        {"idea"},
+        {"ideas"},
+        {"feature", "request"},
+        {"feature", "requests"},
+        {"would", "be", "cool", "if"},
+        {"would", "be", "cool", "to"},
+        {"please", "add"},
+        {"pls", "add"},
+        {"plz", "add"}};
+    private static final String[][] SUGGEST_NOT = {
+        {"no", "idea"},
+        {"any", "idea"},
+        {"any", "ideas"}};
 
     private static boolean in(int cp, int[][] r) {
         for (int[] x : r) if (cp >= x[0] && cp <= x[1]) return true;
@@ -141,12 +162,9 @@ final class ReportEnglish {
 
     static String refusal(String kind) { return "suggestion".equals(kind) ? REFUSAL_SUGGESTION : REFUSAL; }
 
-    /** Is a player's text English? (empty: yes) */
-    static boolean isEnglish(String text) {
-        if (text == null) return true;
+    /** The text's words (lower case) and their letter counts; counts[0] latin letters, counts[1] other-script. */
+    private static void split(String text, java.util.List<String> words, java.util.List<Integer> lens, int[] counts) {
         int[] cps = text.codePoints().toArray();
-        java.util.List<String> words = new java.util.ArrayList<>();
-        java.util.List<Integer> lens = new java.util.ArrayList<>();
         StringBuilder cur = new StringBuilder();
         int curLen = 0, latin = 0, other = 0;
         for (int i = 0; i < cps.length; i++) {
@@ -174,7 +192,12 @@ final class ReportEnglish {
             words.add(cur.toString());
             lens.add(curLen);
         }
-        if (other > 0 && other * 10 > (latin + other) * 3) return false;
+        counts[0] = latin;
+        counts[1] = other;
+    }
+
+    /** (a trailing 's goes: rio's, it's) */
+    private static void stripS(java.util.List<String> words, java.util.List<Integer> lens) {
         for (int i = 0; i < words.size(); i++) {
             String w = words.get(i);
             if (w.endsWith("'s")) {
@@ -182,6 +205,47 @@ final class ReportEnglish {
                 lens.set(i, lens.get(i) - 2);
             }
         }
+    }
+
+    private static int match(java.util.List<String> words, int i, String[] p) {
+        int j = 0;
+        while (j < p.length && i + j < words.size() && words.get(i + j).equals(p[j])) j++;
+        return j == p.length ? j : 0;
+    }
+
+    /** Does a report's text read like a suggestion (one of SUGGEST, whole words)? -> ask SUGGEST_ASK first. */
+    static boolean looksLikeSuggestion(String text) {
+        if (text == null) return false;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        split(text, words, lens, new int[2]);
+        stripS(words, lens);
+        int i = 0;
+        outer:
+        while (i < words.size()) {
+            for (String[] n : SUGGEST_NOT) {
+                int j = match(words, i, n);
+                if (j > 0) {
+                    i += j;
+                    continue outer;
+                }
+            }
+            for (String[] p : SUGGEST) if (match(words, i, p) > 0) return true;
+            i++;
+        }
+        return false;
+    }
+
+    /** Is a player's text English? (empty: yes) */
+    static boolean isEnglish(String text) {
+        if (text == null) return true;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        int[] counts = new int[2];
+        split(text, words, lens, counts);
+        int latin = counts[0], other = counts[1];
+        if (other > 0 && other * 10 > (latin + other) * 3) return false;
+        stripS(words, lens);
         boolean[] drop = new boolean[words.size()];
         for (int i = 0; i < words.size(); i++) {
             if (drop[i]) continue;

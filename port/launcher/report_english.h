@@ -10,6 +10,8 @@
 #define REPORT_NOT_ENGLISH_SUGGESTION "Please write your suggestion in English."
 #define REPORT_NOT_ENGLISH_W L"Please write your report in English."
 #define REPORT_NOT_ENGLISH_SUGGESTION_W L"Please write your suggestion in English."
+#define REPORT_SUGGEST_ASK "Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
+#define REPORT_SUGGEST_ASK_W L"Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
 
 static const unsigned rep_en_latin[][2] = {{0x41, 0x5A}, {0x61, 0x7A}, {0xC0, 0xD6}, {0xD8, 0xF6}, {0xF8, 0x24F}, {0x1E00, 0x1EFF}};
 static const unsigned rep_en_other[][2] = {{0x370, 0x3FF}, {0x400, 0x52F}, {0x531, 0x58F}, {0x5D0, 0x5EA}, {0x620, 0x64A}, {0x66E, 0x6D3}, {0x6FA, 0x6FF}, {0x710, 0x74F}, {0x780, 0x7B1}, {0x904, 0x939}, {0x958, 0x961}, {0x972, 0x97F}, {0x985, 0xDFF}, {0xE01, 0xE30}, {0xE40, 0xE46}, {0xE81, 0xEDF}, {0xF00, 0x109F}, {0x10A0, 0x10FF}, {0x1100, 0x11FF}, {0x1200, 0x137F}, {0x1780, 0x17B3}, {0x3041, 0x3096}, {0x30A1, 0x30FA}, {0x3105, 0x312F}, {0x3131, 0x318E}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFB50, 0xFDFF}, {0xFE70, 0xFEFC}};
@@ -134,6 +136,29 @@ static const char *const rep_en_names[][4] = {
     {"el", "hijo", 0}
 };
 
+static const char *const rep_sg_words[][5] = {
+    {"suggest", 0},
+    {"suggests", 0},
+    {"suggested", 0},
+    {"suggesting", 0},
+    {"suggestion", 0},
+    {"suggestions", 0},
+    {"idea", 0},
+    {"ideas", 0},
+    {"feature", "request", 0},
+    {"feature", "requests", 0},
+    {"would", "be", "cool", "if", 0},
+    {"would", "be", "cool", "to", 0},
+    {"please", "add", 0},
+    {"pls", "add", 0},
+    {"plz", "add", 0}
+};
+static const char *const rep_sg_not[][3] = {
+    {"no", "idea", 0},
+    {"any", "idea", 0},
+    {"any", "ideas", 0}
+};
+
 static int rep_en_in(unsigned cp, const unsigned (*r)[2], size_t n)
 {
     size_t i;
@@ -188,12 +213,17 @@ static int rep_en_has(const char *const *list, size_t n, const char *w)
 #define REP_EN_LATIN(cp) rep_en_in(cp, rep_en_latin, sizeof rep_en_latin / sizeof *rep_en_latin)
 #define REP_EN_OTHER(cp) rep_en_in(cp, rep_en_other, sizeof rep_en_other / sizeof *rep_en_other)
 
-/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
-static int report_text_is_english(const char *text)
+#define REP_EN_MAXW 2100
+#define REP_EN_WLEN 64
+static char rep_en_w[REP_EN_MAXW][REP_EN_WLEN];  /* (the words of the text checked last: one check at a time) */
+static int rep_en_wcp[REP_EN_MAXW];
+
+/* The text's words (lower case, into rep_en_w / rep_en_wcp: their letters) and its letter counts. -> the words. */
+static int rep_en_split(const char *text, int *latin_out, int *other_out)
 {
-    enum { MAXW = 2100, WLEN = 64 };
-    static char words[MAXW][WLEN];  /* (one check at a time: UI threads) */
-    int wcp[MAXW], nw = 0, len = 0, cps = 0, latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp, MAXW = REP_EN_MAXW, WLEN = REP_EN_WLEN;
+    int nw = 0, len = 0, cps = 0, latin = 0, other = 0;
     const unsigned char *p = (const unsigned char *)(text ? text : "");
     while (*p || len) {
         unsigned cp = *p ? rep_en_next(&p) : 0;
@@ -219,13 +249,32 @@ static int report_text_is_english(const char *text)
         }
         if (!cp) break;
     }
-    if (other && other * 10 > (latin + other) * 3) return 0;
-    for (i = 0; i < nw; i++) {  /* (a trailing 's goes: rio's, it's) */
-        size_t l = strlen(words[i]);
-        if (l > 2 && words[i][l - 2] == '\'' && words[i][l - 1] == 's') { words[i][l - 2] = 0; wcp[i] -= 2; }
+    *latin_out = latin;
+    *other_out = other;
+    return nw;
+}
+
+/* (a trailing 's goes: rio's, it's) */
+static void rep_en_strip_s(int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++) {
+        size_t l = strlen(rep_en_w[i]);
+        if (l > 2 && rep_en_w[i][l - 2] == '\'' && rep_en_w[i][l - 1] == 's') { rep_en_w[i][l - 2] = 0; rep_en_wcp[i] -= 2; }
     }
+}
+
+/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
+static int report_text_is_english(const char *text)
+{
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp;
+    int latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    int nw = rep_en_split(text, &latin, &other);
+    if (other && other * 10 > (latin + other) * 3) return 0;
+    rep_en_strip_s(nw);
     {
-        static int drop[MAXW];
+        static int drop[REP_EN_MAXW];
         size_t m;
         memset(drop, 0, sizeof drop);
         for (i = 0; i < nw; i++) {
@@ -249,4 +298,29 @@ static int report_text_is_english(const char *text)
         }
     }
     return !(best >= (kept <= 3 ? 1 : 2) && best > en);
+}
+
+/* Does a report's text (UTF-8) read like a suggestion (one of rep_sg_words, whole words)? 1 = ask
+   REPORT_SUGGEST_ASK before sending, 0 = no. */
+static int report_text_suggestion(const char *text)
+{
+    int latin, other, nw = rep_en_split(text, &latin, &other), i = 0;
+    size_t m;
+    rep_en_strip_s(nw);
+    while (i < nw) {
+        int skip = 0;
+        for (m = 0; m < sizeof rep_sg_not / sizeof *rep_sg_not && !skip; m++) {
+            int j = 0;
+            while (rep_sg_not[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_not[m][j])) j++;
+            if (!rep_sg_not[m][j]) skip = j;
+        }
+        if (skip) { i += skip; continue; }
+        for (m = 0; m < sizeof rep_sg_words / sizeof *rep_sg_words; m++) {
+            int j = 0;
+            while (rep_sg_words[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_words[m][j])) j++;
+            if (!rep_sg_words[m][j]) return 1;
+        }
+        i++;
+    }
+    return 0;
 }

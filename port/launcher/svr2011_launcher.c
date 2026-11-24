@@ -3796,6 +3796,11 @@ enum { REP_KIND = 300, REP_AGAIN, REP_WHAT, REP_BEFORE, REP_STATUS,
 #define WM_APP_REP_SENT (WM_APP + 70)   /* the report window's own: the send finished (s_rep_result) */
 #define WM_APP_REP_MODS (WM_APP + 71)   /* ... the picked match's mods are hashed and checked (lParam: a RepMatch) */
 #define WM_APP_REP_PROGRESS (WM_APP + 72)   /* ... the upload: wParam percent, lParam MB sent x10 */
+#define WM_APP_REP_BLOCKED (WM_APP + 73)    /* ... the blacklist's open check: wParam 1 = kept off reports */
+static volatile LONG s_rep_blk_busy;      /* (the open check is asking) */
+static int s_rep_blocked;                 /* this account is kept off Report a Problem (s_rep_blk_text says why) */
+static WCHAR s_rep_blk_text[600];
+static int s_rep_to_suggest;              /* the player said YES: the text went to the Suggestions tab */
 #define REP_DY 122                      /* (page 1's rows below the match and save rows) */
 static ReportMatch s_rep_matches[REPORT_MAX_MATCHES];   /* the picker's matches, newest first */
 static int s_rep_nmatches;
@@ -4243,6 +4248,27 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
                 SetFocus(GetDlgItem(w, report_text_is_english(s_rep_what) ? REP_BEFORE : REP_WHAT));
                 return 0;
             }
+            if (s_rep_blocked) {   /* (the blacklist: its words stay in the status line) */
+                rep_status_wide(w, 1);
+                SetDlgItemTextW(w, REP_STATUS, s_rep_blk_text);
+                return 0;
+            }
+            if (report_text_suggestion(s_rep_what) || report_text_suggestion(s_rep_before)) {
+                /* (it reads like a suggestion: YES - the text goes to the Suggestions tab, nothing is lost; NO - sent
+                   as a report) */
+                if (MessageBoxW(w, REPORT_SUGGEST_ASK_W, L"Report a problem", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    if (!report_draft_save(s_game_dir, s_rep_what, s_rep_before)) {
+                        SetDlgItemTextW(w, REP_STATUS, L"The text could not be kept for Suggestions (is the game "
+                                                       L"folder read-only?).");
+                        return 0;
+                    }
+                    rep_drop_zip();
+                    s_rep_to_suggest = 1;
+                    s_rep_done = -1;
+                    DestroyWindow(w);
+                    return 0;
+                }
+            }
             {   /* (2.2.1: the Discord name - the server's rule - and a sign-in) */
                 WCHAR contact[64], why[200];
                 GetDlgItemTextW(w, REP_CONTACT, contact, 64);
@@ -4324,6 +4350,15 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         rep_page3(w);
         return 0;
     }
+    if (m == WM_APP_REP_BLOCKED) {   /* (kept off Report a Problem: the admin's words; Send greyed out) */
+        if (wp && s_rep_page == 1) {
+            s_rep_blocked = 1;
+            rep_status_wide(w, 1);
+            SetDlgItemTextW(w, REP_STATUS, s_rep_blk_text);
+            EnableWindow(GetDlgItem(w, REP_SEND), FALSE);
+        }
+        return 0;
+    }
     if (m == WM_APP_REP_MODS) {   /* (a picked match's mods checked: shown, unless a newer pick is on its way) */
         RepModsJob *j = (RepModsJob *)lp;
         if ((int)wp == s_rep_mods_gen && s_rep_page == 1) {
@@ -4358,6 +4393,44 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
+}
+
+/* The blacklist's open check (report_receipts.c receipts_blocked, a thread): the answer to the window. */
+typedef struct {
+    HWND w;
+    WCHAR server[300];
+    char token[128];
+} RepBlockedJob;
+
+static DWORD WINAPI rep_blocked_thread(LPVOID p)
+{
+    RepBlockedJob *j = (RepBlockedJob *)p;
+    int report = 0, suggestion = 0;
+    WCHAR msg[600];
+    if (receipts_blocked(j->server, j->token, &report, &suggestion, msg, 600) && report)
+        wcscpy_s(s_rep_blk_text, 600, msg);
+    else
+        report = 0;
+    InterlockedExchange(&s_rep_blk_busy, 0);
+    if (IsWindow(j->w)) PostMessageW(j->w, WM_APP_REP_BLOCKED, (WPARAM)report, 0);
+    free(j);
+    return 0;
+}
+
+static void rep_blocked_start(HWND w)
+{
+    RepBlockedJob *j;
+    HANDLE t;
+    s_rep_blocked = 0;
+    s_rep_blk_text[0] = 0;
+    if (!s_online_token[0] || !(j = (RepBlockedJob *)calloc(1, sizeof *j))) return;
+    j->w = w;
+    online_server_text(j->server, 300);
+    strcpy_s(j->token, sizeof j->token, s_online_token);
+    InterlockedExchange(&s_rep_blk_busy, 1);
+    t = CreateThread(NULL, 0, rep_blocked_thread, j, 0, NULL);
+    if (t) CloseHandle(t);
+    else { InterlockedExchange(&s_rep_blk_busy, 0); free(j); }
 }
 
 /* The report window (page 1 or 2). capture_file: drawn off-screen and never
@@ -4395,18 +4468,33 @@ static void report_window(int page, const WCHAR *capture_file)
     s_rep_done = 0;
     rep_page1(w);
     if (page == 2) rep_not_sent(w, L"the server didn't answer (a sample).");
+    rep_blocked_start(w);
     if (capture_file) {
         int k;
         ShowWindow(w, SW_SHOWNOACTIVATE);
         UpdateWindow(w);
-        for (k = 0; k < 20; k++) {
+        for (k = 0; k < 20 || (s_rep_blk_busy && k < 600); k++) {   /* (the open check: 9 s at most) */
             while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             Sleep(15);
         }
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         capture_wnd(w, capture_file);
+        {   /* (tests: what the status line says, and whether Send can be pressed) */
+            WCHAR side[MAX_PATH + 16], st[700];
+            FILE *f;
+            swprintf_s(side, MAX_PATH + 16, L"%s.report.txt", capture_file);
+            GetDlgItemTextW(w, REP_STATUS, st, 700);
+            if (_wfopen_s(&f, side, L"w, ccs=UTF-8") == 0 && f) {
+                fwprintf(f, L"status: %s\nsend: %s\n", st, IsWindowEnabled(GetDlgItem(w, REP_SEND)) ? L"on" : L"off");
+                fclose(f);
+            }
+        }
         DestroyWindow(w);
         return;
     }
@@ -4443,7 +4531,12 @@ static void report_problem(void)
     s_rep_text[0] = 0;
     s_rep_npics = 0;
     ZeroMemory(&s_rep_result, sizeof s_rep_result);
+    s_rep_to_suggest = 0;
     report_window(1, NULL);
+    if (s_rep_to_suggest) {   /* (YES to "Is this message a suggestion?": the tab, the text in its box) */
+        s_rep_to_suggest = 0;
+        show_tab(TAB_SUGGESTIONS);
+    }
 }
 
 /* While big_roster is on, per-mod saves are on too (the indices from 242 up are in no table SaveData.dat holds):
@@ -10420,6 +10513,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 return 1;
             }
         }
+        if (report_text_suggestion(what) || report_text_suggestion(before)) {
+            /* (the window's question: SVR2011_REPORT_SUGGEST_ANSWER=yes / no answers it; none - not sent) */
+            const char *ans = getenv("SVR2011_REPORT_SUGGEST_ANSWER");
+            if (!ans || !ans[0]) {
+                wprintf(L"not sent: asks first - %s\n", REPORT_SUGGEST_ASK_W);
+                return 1;
+            }
+            if (!_stricmp(ans, "yes")) {
+                const int kept = report_draft_save(s_game_dir, what, before);
+                wprintf(L"not sent: moved to Suggestions (%s)\n", kept ? L"the text kept" : L"the text NOT kept");
+                return kept ? 0 : 1;
+            }
+            wprintf(L"asked: a suggestion? no - sent as a report\n");
+        }
         {   /* (2.2.1: the Discord name as the window checks it; token= or the game folder's saved sign-in) */
             WCHAR wc[200], why[200];
             MultiByteToWideChar(CP_UTF8, 0, contact, -1, wc, 200);
@@ -11042,6 +11149,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             swprintf_s(log, MAX_PATH, L"%s.suggestions.txt", capture_file);
             if (!_wfopen_s(&f, log, L"w, ccs=UTF-8") && f) {
                 fwprintf(f, L"suggestions: %d\nstatus: %s\n", n, line);
+                {   /* (the idea's text box: a report's text moved here shows) */
+                    WCHAR box[1000], *c;
+                    suggestions_test_box(box, 1000);
+                    for (c = box; *c; c++)
+                        if (*c == L'\r' || *c == L'\n') *c = L'/';
+                    fwprintf(f, L"box: %s\n", box);
+                }
                 suggestions_test_dump(f);
                 fclose(f);
             }

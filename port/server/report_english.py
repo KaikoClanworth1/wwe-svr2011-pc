@@ -17,7 +17,12 @@ names, game words and numbers pass:
 Measured 23 Nov on 453 reports (817 texts, node + archive): 0 of 444 English reports refused, 8 of 8 Spanish ones.
 
 Every step is spelled out (letter ranges, lower case, words) rather than taken from Unicode tables, so the C and
-Java copies give the same answer on the same text."""
+Java copies give the same answer on the same text.
+
+The suggestion check (the user, 24 Nov 2026) lives here too: a report whose what / before has one of SUGGEST_WORDS
+(whole words, any case; a trailing 's dropped) asks SUGGEST_ASK before it is sent - YES moves the text to the
+Suggestions form, NO sends it as a report. A question, never a refusal; the server doesn't check it. Measured 24 Nov
+on 296 stored reports: it would ask on 6 (3 real suggestions, 1 mixed, 2 bug reports naming a "suggested" fix)."""
 import sys
 
 REFUSAL = "Please write your report in English."
@@ -26,6 +31,12 @@ REFUSAL_SUGGESTION = "Please write your suggestion in English."
 
 def refusal(kind="report"):
     return REFUSAL_SUGGESTION if kind == "suggestion" else REFUSAL
+
+
+SUGGEST_ASK = "Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
+SUGGEST_WORDS = """suggest|suggests|suggested|suggesting|suggestion|suggestions|idea|ideas|feature request|
+feature requests|would be cool if|would be cool to|please add|pls add|plz add""".replace("\n", "").split("|")
+SUGGEST_NOT = "no idea|any idea|any ideas".split("|")  # (never a suggestion: "no idea why it crashes")
 
 
 EN = """the a an i i'm im i've ive i'd id me my mine we our us you your he his him she her it its they their them is are was
@@ -117,6 +128,8 @@ EN_WORDS, OTHER_WORDS = _word_sets()
 _EN = set(EN_WORDS)
 _OTHER = {k: set(v) for k, v in OTHER_WORDS.items()}
 _NAMES = [n.split() for n in NAMES]
+_SUGGEST = [p.split() for p in SUGGEST_WORDS]
+_SUGGEST_NOT = [p.split() for p in SUGGEST_NOT]
 
 
 def words(text):
@@ -173,6 +186,26 @@ def is_english(text):
     return judge(text)[0]
 
 
+def suggestion_word(text):
+    """The first of SUGGEST_WORDS in the text ("" when none): the report forms ask SUGGEST_ASK when there is one."""
+    ws = [w[:-2] if w.endswith("'s") else w for w in words(text)[2]]
+    i = 0
+    while i < len(ws):
+        nope = next((n for n in _SUGGEST_NOT if ws[i:i + len(n)] == n), None)
+        if nope:
+            i += len(nope)
+            continue
+        for p in _SUGGEST:
+            if ws[i:i + len(p)] == p:
+                return " ".join(p)
+        i += 1
+    return ""
+
+
+def looks_like_suggestion(text):
+    return bool(suggestion_word(text))
+
+
 # -- the clients' copies ---------------------------------------------------------------------------------------------
 
 def _c_str(s):
@@ -209,8 +242,9 @@ def c_header():
              "   Maker check before sending; the server refuses what still isn't (old clients). */\n",
              "#pragma once\n#include <stdlib.h>\n#include <string.h>\n\n",
              "#define REPORT_NOT_ENGLISH \"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION \"%s\"\n"
-             "#define REPORT_NOT_ENGLISH_W L\"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION_W L\"%s\"\n\n" % (
+             "#define REPORT_NOT_ENGLISH_W L\"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION_W L\"%s\"\n" % (
                  REFUSAL, REFUSAL_SUGGESTION, REFUSAL, REFUSAL_SUGGESTION),
+             "#define REPORT_SUGGEST_ASK \"%s\"\n#define REPORT_SUGGEST_ASK_W L\"%s\"\n\n" % (SUGGEST_ASK, SUGGEST_ASK),
              ranges("rep_en_latin", LATIN_RANGES), ranges("rep_en_other", OTHER_RANGES),
              "static const unsigned rep_en_apos[] = {%s};\n\n" % ", ".join("0x%X" % a for a in APOSTROPHES),
              arr("rep_en_words", EN_WORDS)]
@@ -224,6 +258,13 @@ def c_header():
     for n in _NAMES:
         names.append("{" + ", ".join(_c_str(w) for w in n) + ", 0}")
     parts.append("static const char *const rep_en_names[][4] = {\n    %s\n};\n\n" % ",\n    ".join(names))
+
+    def phrases(name, ps):
+        n = max(len(p) for p in ps) + 1
+        return "static const char *const %s[][%d] = {\n    %s\n};\n" % (name, n, ",\n    ".join(
+            "{" + ", ".join(_c_str(w) for w in p) + ", 0}" for p in ps))
+    parts.append(phrases("rep_sg_words", _SUGGEST))
+    parts.append(phrases("rep_sg_not", _SUGGEST_NOT) + "\n")
     parts.append(C_CODE % {"num": OTHER_SHARE[0], "den": OTHER_SHARE[1]})
     return "".join(parts).replace("\n", "\r\n")
 
@@ -282,12 +323,17 @@ static int rep_en_has(const char *const *list, size_t n, const char *w)
 #define REP_EN_LATIN(cp) rep_en_in(cp, rep_en_latin, sizeof rep_en_latin / sizeof *rep_en_latin)
 #define REP_EN_OTHER(cp) rep_en_in(cp, rep_en_other, sizeof rep_en_other / sizeof *rep_en_other)
 
-/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
-static int report_text_is_english(const char *text)
+#define REP_EN_MAXW 2100
+#define REP_EN_WLEN 64
+static char rep_en_w[REP_EN_MAXW][REP_EN_WLEN];  /* (the words of the text checked last: one check at a time) */
+static int rep_en_wcp[REP_EN_MAXW];
+
+/* The text's words (lower case, into rep_en_w / rep_en_wcp: their letters) and its letter counts. -> the words. */
+static int rep_en_split(const char *text, int *latin_out, int *other_out)
 {
-    enum { MAXW = 2100, WLEN = 64 };
-    static char words[MAXW][WLEN];  /* (one check at a time: UI threads) */
-    int wcp[MAXW], nw = 0, len = 0, cps = 0, latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp, MAXW = REP_EN_MAXW, WLEN = REP_EN_WLEN;
+    int nw = 0, len = 0, cps = 0, latin = 0, other = 0;
     const unsigned char *p = (const unsigned char *)(text ? text : "");
     while (*p || len) {
         unsigned cp = *p ? rep_en_next(&p) : 0;
@@ -313,13 +359,32 @@ static int report_text_is_english(const char *text)
         }
         if (!cp) break;
     }
-    if (other && other * %(den)d > (latin + other) * %(num)d) return 0;
-    for (i = 0; i < nw; i++) {  /* (a trailing 's goes: rio's, it's) */
-        size_t l = strlen(words[i]);
-        if (l > 2 && words[i][l - 2] == '\'' && words[i][l - 1] == 's') { words[i][l - 2] = 0; wcp[i] -= 2; }
+    *latin_out = latin;
+    *other_out = other;
+    return nw;
+}
+
+/* (a trailing 's goes: rio's, it's) */
+static void rep_en_strip_s(int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++) {
+        size_t l = strlen(rep_en_w[i]);
+        if (l > 2 && rep_en_w[i][l - 2] == '\'' && rep_en_w[i][l - 1] == 's') { rep_en_w[i][l - 2] = 0; rep_en_wcp[i] -= 2; }
     }
+}
+
+/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
+static int report_text_is_english(const char *text)
+{
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp;
+    int latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    int nw = rep_en_split(text, &latin, &other);
+    if (other && other * %(den)d > (latin + other) * %(num)d) return 0;
+    rep_en_strip_s(nw);
     {
-        static int drop[MAXW];
+        static int drop[REP_EN_MAXW];
         size_t m;
         memset(drop, 0, sizeof drop);
         for (i = 0; i < nw; i++) {
@@ -343,6 +408,31 @@ static int report_text_is_english(const char *text)
         }
     }
     return !(best >= (kept <= 3 ? 1 : 2) && best > en);
+}
+
+/* Does a report's text (UTF-8) read like a suggestion (one of rep_sg_words, whole words)? 1 = ask
+   REPORT_SUGGEST_ASK before sending, 0 = no. */
+static int report_text_suggestion(const char *text)
+{
+    int latin, other, nw = rep_en_split(text, &latin, &other), i = 0;
+    size_t m;
+    rep_en_strip_s(nw);
+    while (i < nw) {
+        int skip = 0;
+        for (m = 0; m < sizeof rep_sg_not / sizeof *rep_sg_not && !skip; m++) {
+            int j = 0;
+            while (rep_sg_not[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_not[m][j])) j++;
+            if (!rep_sg_not[m][j]) skip = j;
+        }
+        if (skip) { i += skip; continue; }
+        for (m = 0; m < sizeof rep_sg_words / sizeof *rep_sg_words; m++) {
+            int j = 0;
+            while (rep_sg_words[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_words[m][j])) j++;
+            if (!rep_sg_words[m][j]) return 1;
+        }
+        i++;
+    }
+    return 0;
 }
 """
 
@@ -368,7 +458,9 @@ def java_class():
         "other": ", ".join("{0x%X, 0x%X}" % r for r in OTHER_RANGES),
         "apos": ", ".join("0x%X" % a for a in APOSTROPHES),
         "names": ",\n        ".join("{" + ", ".join('"%s"' % w for w in n) + "}" for n in _NAMES),
-        "num": OTHER_SHARE[0], "den": OTHER_SHARE[1]}).replace("\n", "\r\n")
+        "num": OTHER_SHARE[0], "den": OTHER_SHARE[1], "ask": SUGGEST_ASK,
+        "sg": ",\n        ".join("{" + ", ".join('"%s"' % w for w in p) + "}" for p in _SUGGEST),
+        "sgnot": ",\n        ".join("{" + ", ".join('"%s"' % w for w in p) + "}" for p in _SUGGEST_NOT)}).replace("\n", "\r\n")
 
 
 JAVA = """// WRITTEN BY port/server/report_english.py --write - change that file, not this one.
@@ -382,6 +474,7 @@ import java.util.Set;
 final class ReportEnglish {
     static final String REFUSAL = "%(refusal)s";
     static final String REFUSAL_SUGGESTION = "%(refusal_s)s";
+    static final String SUGGEST_ASK = "%(ask)s";
 
     private ReportEnglish() {}
 
@@ -397,6 +490,10 @@ final class ReportEnglish {
     private static final int[] APOS = {%(apos)s};
     private static final String[][] NAMES = {
         %(names)s};
+    private static final String[][] SUGGEST = {
+        %(sg)s};
+    private static final String[][] SUGGEST_NOT = {
+        %(sgnot)s};
 
     private static boolean in(int cp, int[][] r) {
         for (int[] x : r) if (cp >= x[0] && cp <= x[1]) return true;
@@ -411,12 +508,9 @@ final class ReportEnglish {
 
     static String refusal(String kind) { return "suggestion".equals(kind) ? REFUSAL_SUGGESTION : REFUSAL; }
 
-    /** Is a player's text English? (empty: yes) */
-    static boolean isEnglish(String text) {
-        if (text == null) return true;
+    /** The text's words (lower case) and their letter counts; counts[0] latin letters, counts[1] other-script. */
+    private static void split(String text, java.util.List<String> words, java.util.List<Integer> lens, int[] counts) {
         int[] cps = text.codePoints().toArray();
-        java.util.List<String> words = new java.util.ArrayList<>();
-        java.util.List<Integer> lens = new java.util.ArrayList<>();
         StringBuilder cur = new StringBuilder();
         int curLen = 0, latin = 0, other = 0;
         for (int i = 0; i < cps.length; i++) {
@@ -444,7 +538,12 @@ final class ReportEnglish {
             words.add(cur.toString());
             lens.add(curLen);
         }
-        if (other > 0 && other * %(den)d > (latin + other) * %(num)d) return false;
+        counts[0] = latin;
+        counts[1] = other;
+    }
+
+    /** (a trailing 's goes: rio's, it's) */
+    private static void stripS(java.util.List<String> words, java.util.List<Integer> lens) {
         for (int i = 0; i < words.size(); i++) {
             String w = words.get(i);
             if (w.endsWith("'s")) {
@@ -452,6 +551,47 @@ final class ReportEnglish {
                 lens.set(i, lens.get(i) - 2);
             }
         }
+    }
+
+    private static int match(java.util.List<String> words, int i, String[] p) {
+        int j = 0;
+        while (j < p.length && i + j < words.size() && words.get(i + j).equals(p[j])) j++;
+        return j == p.length ? j : 0;
+    }
+
+    /** Does a report's text read like a suggestion (one of SUGGEST, whole words)? -> ask SUGGEST_ASK first. */
+    static boolean looksLikeSuggestion(String text) {
+        if (text == null) return false;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        split(text, words, lens, new int[2]);
+        stripS(words, lens);
+        int i = 0;
+        outer:
+        while (i < words.size()) {
+            for (String[] n : SUGGEST_NOT) {
+                int j = match(words, i, n);
+                if (j > 0) {
+                    i += j;
+                    continue outer;
+                }
+            }
+            for (String[] p : SUGGEST) if (match(words, i, p) > 0) return true;
+            i++;
+        }
+        return false;
+    }
+
+    /** Is a player's text English? (empty: yes) */
+    static boolean isEnglish(String text) {
+        if (text == null) return true;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        int[] counts = new int[2];
+        split(text, words, lens, counts);
+        int latin = counts[0], other = counts[1];
+        if (other > 0 && other * %(den)d > (latin + other) * %(num)d) return false;
+        stripS(words, lens);
         boolean[] drop = new boolean[words.size()];
         for (int i = 0; i < words.size(); i++) {
             if (drop[i]) continue;

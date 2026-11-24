@@ -30,3 +30,5 @@ int suggestions_test_state(int *n, WCHAR *line, size_t line_n);
 void suggestions_test_send(const char *title, const char *text, const WCHAR *picture);
 void suggestions_test_pick(int row);
 void suggestions_test_dump(FILE *f);
+/* (tests) what the idea's text box holds. */
+void suggestions_test_box(WCHAR *out, int n);

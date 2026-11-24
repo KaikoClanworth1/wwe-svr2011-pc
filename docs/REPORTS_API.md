@@ -96,6 +96,36 @@ names, game words and numbers pass:
 (`py report_english.py --write`); `test_reports.py` checks they match and has the test lists. Measured on 453 reports
 (23 Nov): 0 of 444 English ones refused, 8 of 8 Spanish ones. A text in English and another language passes.
 
+## A report that reads like a suggestion (from 24 Nov 2026)
+
+Client side only - the server doesn't check it. When a report's what or before has one of `SUGGEST_WORDS` in
+`report_english.py` (whole words, any case: suggest / suggests / suggested / suggesting / suggestion(s), idea(s),
+feature request(s), would be cool if / to, please / pls / plz add; never "no idea", "any idea(s)"), every report form
+asks before sending: "Is this message a suggestion? If so, would you like to move over to the suggestions tab?" YES keeps
+the text in `<game>/UserData/suggestion_draft.txt` (what, a blank line, before) and the launcher's Suggestions tab / the
+app's My suggestions put it in their text box (the launcher's own form goes straight to the tab; the game's page and the
+Mod Maker say where it went). NO sends the report. The C and Java copies are written with the English rule's
+(`report_text_suggestion`, `ReportEnglish.looksLikeSuggestion`). Measured on 296 stored reports (24 Nov): asked on 6 -
+3 real suggestions, 1 mixed, 2 bug reports naming a "suggested" fix. The Switch's page doesn't ask (no Suggestions form).
+
+## The blacklist (from 24 Nov 2026)
+
+The dashboard's Blacklist tab keeps a player off Report a Problem, Suggestions or both, with a reason the admin types
+(`report_blacklist.py`; on the core: `report_blacklist.json` and the audit lines `report_blacklist_audit.jsonl`). An
+entry matches the online account (id or name) or the Discord name, any case. The server refuses a blacklisted sender's
+report or suggestion (`403`, code `blacklisted`) and its answers and changes to reports (`403`) with "You have been
+blacklisted from report a problem due to <reason>" ("suggestions" for a suggestion).
+
+`POST /api/reports/blocked` (the account's bearer token, body `{}`) is the forms' open check: `{ok, report, suggestion,
+message}` - only the caller's own account; signed out, nothing. The message names only the forms it's kept off ("report
+a problem and suggestions" for both). The launcher's Report a problem window, its Suggestions tab, the Mod Maker's
+report, the game's page (PC, Android) and the app's forms show it when they open and grey out Send.
+
+Admin routes (`@admin_only`): `GET /api/admin/blacklist` (entries and the last 200 audit lines), `POST
+/api/admin/blacklist` `{account | discord | report: <id>, forms: [report, suggestion], reason}` (a second one for the same
+account changes its entry), `POST /api/admin/blacklist/<entry id>/remove`. Every add, change and unblock writes an audit
+line: who (the dashboard session's name), when, the account and Discord name, the forms and the reason.
+
 ## Who sent a report
 
 `reports.py list` and the dashboard's admin list give each row `who`: the online account, else the contact (with the
