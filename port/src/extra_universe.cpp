@@ -931,25 +931,73 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
               show.arena, show.arena_mod);
 }
 
-std::string ExtraUniverseNewShow(uint8_t* base) {
+std::string ExtraUniverseNewShow(uint8_t* base, const std::string& name) {
   std::lock_guard lock(g_mutex);
-  if (NoMods()) return {};
+  if (NoMods() || name.empty()) return {};
+  // the folder: the name in small letters, digits and _ ; a number added when taken
+  std::string stem;
+  for (const char ch : name) {
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if (std::isalnum(u)) stem.push_back(char(std::tolower(u)));
+    else if (!stem.empty() && stem.back() != '_') stem.push_back('_');
+  }
+  while (!stem.empty() && stem.back() == '_') stem.pop_back();
+  if (stem.empty()) stem = "my_show";
+  // (a line of the manifest ends at a line break, and '=' and ',' have their meaning in the plan's lines)
+  std::string shown;
+  for (const char ch : name) shown.push_back(ch == '\n' || ch == '\r' || ch == ',' ? ' ' : ch);
   std::error_code ec;
   for (int n = 1; n < 100; ++n) {
-    const std::string folder = "my_show_" + std::to_string(n);
+    const std::string folder = n == 1 ? stem : stem + "_" + std::to_string(n);
     const fs::path dir = ShowsDir() / folder;
     if (fs::exists(dir, ec)) continue;
     fs::create_directories(dir, ec);
     if (ec) return {};
     {
       std::ofstream out(dir / "manifest.txt", std::ios::binary | std::ios::trunc);
-      out << "type=show\nname=MY SHOW " << n << "\nbase=raw\n";
+      out << "type=show\nname=" << shown << "\nbase=raw\n";
     }
     RereadPlan(base);
     REXLOG_INFO("[svr2011] extra universe: show mod {} made by the editor", folder);
     return folder;
   }
   return {};
+}
+
+int ExtraUniverseShowDay(const std::string& folder) {
+  const std::array<std::string, 7> tokens = ExtraUniversePlanTokens();
+  for (int d = 0; d < 7; ++d)
+    if (tokens[size_t(d)] == folder) return d;
+  return -1;
+}
+
+void ExtraUniverseSetShowDay(uint8_t* base, const std::string& folder, int day) {
+  std::array<std::string, 7> tokens = ExtraUniversePlanTokens();
+  for (uint32_t d = 0; d < 7; ++d)
+    if (tokens[d] == folder) tokens[d] = StockToken(d);
+  if (day >= 0 && day < 7) tokens[size_t(day)] = folder;
+  ExtraUniverseSetPlan(base, tokens);
+}
+
+bool ExtraUniverseRemoveShow(uint8_t* base, const std::string& folder) {
+  if (folder.empty() || folder[0] == '.' || folder.find_first_of("/\\:") != std::string::npos) return false;
+  ExtraUniverseSetShowDay(base, folder, -1);  // (its day back to the game's own show)
+  std::lock_guard lock(g_mutex);
+  std::error_code ec;
+  const fs::path from = ShowsDir() / folder, aside = ShowsDir() / ".removed";
+  if (!fs::exists(from / "manifest.txt", ec)) return false;
+  fs::create_directories(aside, ec);
+  // (put aside, not erased: a show made in the Mod Maker has its pictures in the folder)
+  fs::path to = aside / folder;
+  for (int n = 2; fs::exists(to, ec) && n < 1000; ++n) to = aside / (folder + "_" + std::to_string(n));
+  fs::rename(from, to, ec);
+  if (ec) {
+    REXLOG_WARN("[svr2011] extra universe: show mod {} could not be put aside ({})", folder, ec.message());
+    return false;
+  }
+  RereadPlan(base);
+  REXLOG_INFO("[svr2011] extra universe: show mod {} deleted in the game (now {})", folder, to.string());
+  return true;
 }
 
 void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& tokens) {

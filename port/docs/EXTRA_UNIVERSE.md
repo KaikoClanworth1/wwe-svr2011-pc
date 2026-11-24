@@ -854,3 +854,48 @@ Two more hidden runs, then the test switches came off:
 - **Typing at the limit.** With the pad, 25 presses of a key: the field stopped at 21 (LEFT 0), START gave back 21 characters. With a PC keyboard (the script's `type`), "Monday Nitro Live Tonight 99" came back as "Monday Nitro Live Ton"; the list shows MONDAY NITRO LIVE TON next to its base show without running into it (`proof\keyboard\pad_typing_21_limit.png`, `pc_keyboard_long_name_in_list.png`).
 - **In the code now**: `SVR2011_TEST_EXTRA_PPV_MATCHES` and `SVR2011_TEST_EXTRA_TYPE` are gone. The pay-per-view is filled up to 8 and has its entry in EDIT SHOWS (MATCHES: GAME'S OWN / 7 / 8). On a custom show's page Y opens the game's keyboard for its name and the help's last line reads "Y: RENAME THE SHOW."
 - Not seen, for the 2.2.7 test pass: the pay-per-view with 7; an added match of any show played by hand on a pay-per-view; a real pad, a real PC keyboard (the script's keys go the same path), touch / Android's own keyboard; other languages' key grids; a name of 21 capitals in the hub's ticker.
+
+## 31. CREATE SHOW - design from the code (nothing built; 24 November 2026)
+
+What is there already:
+- EDIT SHOWS' last row NEW SHOW makes a show at once: a folder `Mods\Shows\my_show_<n>` with a manifest (`name=MY SHOW n`, `base=raw`), reread, and its page opened (`ExtraUniverseNewShow`). On that page: BASE SHOW, ARENA, TITLE MATCHES, #1 CONTENDERS, MATCHES, and now Y for its name. The show is on no day until EDIT SCHEDULE gives it one. Without pictures it looks like its base show (logo, banner, calendar tile) - pictures come from the Mod Maker or the launcher.
+- The left menu's EDIT UNIVERSE is drawn by the port under the game's MY WWE (one closed bar; open: a frame with five rows, in MY WWE's arrangement), reached with "down" from TEAMS. A second heading above it is more of the same drawing and one more step in that up / down chain.
+- Typed names work with a pad and a PC keyboard (21 characters; the starting text is shown selected).
+
+The proposal:
+- **CREATE**: a heading between MY WWE and EDIT UNIVERSE, opened like EDIT UNIVERSE; down from its last row goes on to EDIT UNIVERSE, up from its first back to TEAMS. For now one row, **CREATE SHOW**; the other approved rows are added with their stages.
+- **CREATE SHOW**: A opens the keyboard at once, empty. Cancel: nothing is made. A name: the show is made - its folder from the name (small letters, digits and `_`; a number added if taken), the name as typed in the manifest - and its page opens, the same page as EDIT SHOWS', with one more row on top:
+  - **DAY**: NOT ON THE SCHEDULE / MONDAY ... SUNDAY - the week plan's line for the show, so a new show can be put on air from its own page. A day that has a show: that show leaves the day (as in EDIT SCHEDULE; the pay-per-view keeps its Sunday).
+- B leaves the page; the show is in EDIT SHOWS' list from then on.
+
+For the user to decide:
+1. EDIT SHOWS' NEW SHOW row: taken out (CREATE SHOW is the one place a show is made), or kept as a second way in. Proposed: out.
+2. The DAY row: on the new show's page only, or on every custom show's page in EDIT SHOWS too. Proposed: every custom show's page.
+3. The CREATE heading with one row until the next stages bring theirs. Proposed: yes.
+4. A way to delete a made show in the game (a row or a button with a question), or only in the Mod Maker / by its folder. Proposed: X on the show's page with an "are you sure" - a show on the schedule gives its day back to the stock show.
+5. A show made in the game has no pictures of its own. Proposed: say so on the page ("LOGO, BANNER: MOD MAKER OR LAUNCHER" - the line that is there today).
+
+To read before building: nothing new in the game - it is the port's own menu drawing, the week plan writer (`ExtraUniverseSetPlan`) and the manifest writer. Runs to ask for when built: the heading in the left menu with the scripted pad (up / down through TEAMS, CREATE, EDIT UNIVERSE and back), a show made and named, put on a day, seen on the hub on its day; cancel makes nothing.
+
+## 32. More than 8 matches on a show - what it would take (read, nothing built; 24 November 2026)
+
+Three limits stand in the way, all in the game's own code:
+1. **Four added cards a show.** The save has four added slots for each of RAW, SmackDown, Superstars and the pay-per-view (352 bytes each, back to back, the contender rows right after them) - no room for a fifth. The count (`sub_825AC908`) reads exactly four, the list builder (`sub_825ABCB0`) walks exactly 352 bytes. Good news: the added tables are reached only through the show record (`sub_825ABAD0` puts their address in the record's +12; one more function, `sub_825B6C60`, touches RAW's - to read), so the record can be pointed at a table of the port's own.
+2. **Eight rows in the list.** `sub_825ABCB0` writes into a buffer its caller owns: 8 rows of 12 bytes on the caller's stack, with the 8 compared in five places. Its eight callers: "row i's card" (`sub_825ABE98`, 14 callers of its own - the one everybody else goes through) and seven that keep the list themselves (`sub_825ABF10`, `sub_825AC288`, `sub_825AC9C0`, `sub_825ACD18`, `sub_825ACE50`, `sub_825AE198`, `sub_825AEF60`; 45 to 141 lines each, each with its own "below 8").
+3. **Where the extra cards live.** More than four added cards cannot be in the save, so they need a file of the port's own beside it (as the week plan's side files), written and read with the save, cleared when the game clears its own added slots, and guest memory of the port's own while the game runs.
+
+So the job is: a table of the port's own for a show's added cards; the count, "row i's card" and the list builder answered by the port for a show with more than the game can hold; and each of the seven list keepers either answered by the port too or shown not to matter past row 8. Not read yet: what each of the seven is for (results screen, news, the booking job, the hub's "matches played" count are the likely ones), whether the hub's list screen itself can scroll past 8 rows, the result writer and the after-match pass with a match index of 8 and more, and a show saved half played.
+
+That is a stage of its own - larger than anything in section 30 - and the 8 now in place (5-8 a show, 7-8 the pay-per-view) is what the game's own structures carry. 10 a pay-per-view and stage (i)'s 12 / 24 both need all of the above; there is no cheaper half step to 10.
+
+### 31.1 CREATE SHOW as built (24 November 2026; built, not run)
+
+The user's answers: NEW SHOW out of EDIT SHOWS; the DAY row on every custom show's page; delete with X and a question; the heading ships with the one row; **no line about logo and banner on the page** (what a game-made show looks like is still to be decided by the user).
+
+- **The left menu**: two bars of ours under the game's - CREATE, then EDIT UNIVERSE. Down from TEAMS goes into CREATE (its frame open with the row CREATE SHOW, EDIT UNIVERSE a closed bar under it); down again into EDIT UNIVERSE (CREATE a closed bar above its frame); up the same way back. B leaves either.
+- **CREATE SHOW**: A opens the game's keyboard, empty. Cancelled: nothing made. A name: `ExtraUniverseNewShow(base, name)` makes `Mods\Shows\<folder>` - the folder from the name (small letters and digits, other characters as `_`, a number added when taken), the manifest with the name as typed and `base=raw` - and the show's page opens. B on that page goes back to CREATE.
+- **A custom show's page** (from CREATE SHOW or EDIT SHOWS): SHOW, **DAY**, BASE SHOW, ARENA, TITLE MATCHES, #1 CONTENDERS, MATCHES. DAY: NOT ON THE SCHEDULE / MONDAY ... SUNDAY, written on leaving the page through the week plan (`ExtraUniverseSetShowDay`: the show's old day goes back to the game's own show, the new day's show leaves it). The last help line: "Y: RENAME THE SHOW.   X: DELETE IT."
+- **Delete**: X asks "DELETE <NAME>?" - A: DELETE, B: CANCEL. `ExtraUniverseRemoveShow`: the show off the week plan, its folder **moved to `Mods\Shows\.removed\`**, not erased (a show from the Mod Maker has its pictures in the folder; folders starting with a dot are not read as shows). Its line in the match settings file stays and does nothing.
+- **EDIT SHOWS' list** ends with the last show; its help says where a new one is made.
+- For the routes of the kit: the left menu has one more step - TEAMS, CREATE SHOW, EDIT SCHEDULE, EDIT SHOWS ... - so a route that counted eight steps down to EDIT SHOWS needs nine.
+- To see in a run: the two bars closed and each open (the one-row frame is the five-row frame squeezed - its look is a guess until seen); a show made and named, given a day, B, the week plan and the list; the hub on that day; cancel makes nothing; delete and its day back; a name that is all signs (folder `my_show`).

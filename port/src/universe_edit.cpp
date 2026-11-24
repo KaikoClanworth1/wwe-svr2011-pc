@@ -56,11 +56,19 @@ constexpr uint32_t kRec = 256;
 constexpr int kRows = 5;
 const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
+// CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
+constexpr int kCreateRows = 1;
+const char* const kCreateTitle = "CREATE";
+const char* const kCreateText[kCreateRows] = {"CREATE SHOW"};
 
 rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
 bool g_wait_release = false;
 int g_row = 0;
+int g_menu = 0;             // (the heading the cursor is in: 0 CREATE, 1 EDIT UNIVERSE)
+bool g_creating = false;    // (CREATE SHOW: the keyboard is up for the new show's name)
+bool g_from_create = false; // (the show's page was opened by CREATE SHOW: B goes back there)
+int g_show_day = -1, g_show_day_was = -1;  // (a custom show's DAY row: -1 not on the schedule, 0 Monday .. 6 Sunday)
 // a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 2 EDIT CHAMPIONSHIPS, 4 RESET UNIVERSE (the
 // question); -1 none
 std::array<int, 8> g_belts{};  // (EDIT CHAMPIONSHIPS: the brands' belts being edited)
@@ -109,7 +117,7 @@ struct Copy {
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
 enum { kMenu, kFrame, kHead, kList, kBar, kCopies };
-Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 26}, {15 + 2}};
+Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 26}, {15 + 2}};
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
 void Release(uint8_t* base, Copy& c) {
@@ -159,6 +167,8 @@ uint32_t Text(const char* s) {
 }
 uint32_t g_title_text = 0;
 std::array<uint32_t, kRows> g_row_text{};
+uint32_t g_create_title_text = 0;
+std::array<uint32_t, kCreateRows> g_create_text{};
 constexpr uint32_t kPoolText = 96;
 std::array<uint32_t, 25> g_pool{};  // (the page's title; eleven labels, eleven values, two help lines)
 uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
@@ -350,7 +360,25 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (ExtraUniverseTyping()) {
       std::string typed;
       if (ExtraUniverseTyped(guest_context, base, &typed)) {
-        if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) g_show.name = typed, g_page_changed = true;
+        if (g_creating) {  // (CREATE SHOW: a name - the show is made and its page opened; cancelled - nothing)
+          g_creating = false;
+          if (!typed.empty()) {
+            const std::string made = ExtraUniverseNewShow(base, typed);
+            g_shows = ExtraUniverseShows();
+            for (const ExtraShow& show : g_shows)
+              if (!made.empty() && show.folder == made) {
+                g_show = show;
+                g_show_arena_mods.clear();
+                g_show_day = g_show_day_was = -1;
+                g_page = 10, g_page_row = 0, g_page_changed = false, g_from_create = true;
+              }
+            REXLOG_INFO("[svr2011] universe edit: CREATE SHOW \"{}\" - {}", typed, made.empty() ? "not possible" : made);
+          } else {
+            REXLOG_INFO("[svr2011] universe edit: CREATE SHOW - cancelled, nothing made");
+          }
+        } else if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) {
+          g_show.name = typed, g_page_changed = true;
+        }
         g_wait_release = true;
         // (the press that closed the keyboard - B, START - is still down: the hub under it must not get it too.
         // Seen: a cancel with B also took the hub back to the main menu.)
@@ -390,17 +418,29 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (!g_active) {
       if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
         g_active = true;
-        g_row = 0, g_page = -1;
+        g_menu = 0, g_row = 0, g_page = -1;
         REXLOG_INFO("[svr2011] universe edit: opened");
       }
     } else if (g_page < 0) {
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_row = std::min(g_row + 1, kRows - 1);
+      // (the two headings in a row: TEAMS - CREATE's rows - EDIT UNIVERSE's rows)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) {
+        if (g_row + 1 < (g_menu == 0 ? kCreateRows : kRows)) ++g_row;
+        else if (g_menu == 0) g_menu = 1, g_row = 0;
+      }
       if (act & X_INPUT_GAMEPAD_DPAD_UP) {
-        if (g_row == 0) g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
-        else --g_row;
+        if (g_row > 0) --g_row;
+        else if (g_menu == 1) g_menu = 0, g_row = kCreateRows - 1;
+        else g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
       }
       if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
-      if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
+      if (g_active && g_menu == 0 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // CREATE SHOW: its name first, typed with the game's keyboard; the show is made when the name comes back
+        if (ExtraUniverseTypeStart(guest_context, base, std::string())) {
+          g_creating = true;
+          REXLOG_INFO("[svr2011] universe edit: CREATE SHOW chosen");
+          return;
+        }
+      } else if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
         REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
         if (g_row == 4) g_page = 4;  // RESET UNIVERSE: asks first
         if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
@@ -425,23 +465,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_wait_release = true;
       }
     } else if (g_page == 1) {
-      // EDIT SHOWS, the list: up / down a show, A its rows (NEW SHOW: makes one and opens it), B back
+      // EDIT SHOWS, the list: up / down a show, A its rows, B back (a show is made in CREATE -> CREATE SHOW)
       const int count = int(g_shows.size());
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_list_row = std::min(g_list_row + 1, count);
+      g_list_row = std::clamp(g_list_row, 0, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_list_row = std::min(g_list_row + 1, std::max(0, count - 1));
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_list_row = std::max(g_list_row - 1, 0);
       if (pressed & X_INPUT_GAMEPAD_A) {
-        if (g_list_row == count) {
-          const std::string made = ExtraUniverseNewShow(base);
-          g_shows = ExtraUniverseShows();
-          for (int i = 0; i < int(g_shows.size()); ++i)
-            if (!made.empty() && g_shows[size_t(i)].folder == made) g_list_row = i;
-          REXLOG_INFO("[svr2011] universe edit: NEW SHOW {}", made.empty() ? "not possible" : made);
-        }
         if (g_list_row < int(g_shows.size())) {
           g_show = g_shows[size_t(g_list_row)];
           g_show_arena_mods.clear();
           if (!g_show.arena_mod.empty()) g_show_arena_mods.push_back(g_show.arena_mod);
-          g_page = 10, g_page_row = 0, g_page_changed = false;
+          g_show_day = g_show_day_was = g_show.stock.empty() ? ExtraUniverseShowDay(g_show.folder) : -1;
+          g_page = 10, g_page_row = 0, g_page_changed = false, g_from_create = false;
         }
         g_wait_release = true;
       } else if (pressed & X_INPUT_GAMEPAD_B) {
@@ -452,15 +487,24 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // EDIT SHOWS, a show: up / down its rows (BASE SHOW and ARENA: a custom show's only; TITLE MATCHES,
       // #1 CONTENDER MATCHES), left / right the choice, B or A back to the list (written when it changed)
       // (the rows: a custom show's five, a stock show's three, the pay-per-view's one - MATCHES)
-      const int first_field = g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2, fields = 5 - first_field;
+      // (a custom show has one more row on top, DAY - field -1: the week plan's day it is on)
+      const bool custom = g_show.stock.empty();
+      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = 5 - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
       const int field = first_field + g_page_row;
+      if (custom && (pressed & X_INPUT_GAMEPAD_X)) {  // (X: the show deleted - asked first, page 11)
+        g_page = 11;
+        g_wait_release = true;
+        goto pad_done;
+      }
       // (Y on a custom show: its name, typed with the game's keyboard - the TEAMS page's own three steps, the hub's
       // input held meanwhile; pad, PC keyboard, 21 characters seen: EXTRA_UNIVERSE.md 28, 30.10-30.16)
       if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
-      if (step && field == 2) {
+      if (step && field == -1) {
+        g_show_day = (g_show_day + 1 + step + 8) % 8 - 1;  // (not on the schedule, Monday .. Sunday)
+      } else if (step && field == 2) {
         g_show.title_matches = (g_show.title_matches + step + 4) % 4;
         g_page_changed = true;
       } else if (step && field == 3) {
@@ -490,9 +534,24 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }
       if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
         if (g_page_changed) ExtraUniverseSetShow(base, g_show);
-        REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({})", g_show.stock.empty() ? g_show.folder : g_show.stock, g_page_changed ? "written" : "no change");
+        if (custom && g_show_day != g_show_day_was) ExtraUniverseSetShowDay(base, g_show.folder, g_show_day);
+        REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({}{})", g_show.stock.empty() ? g_show.folder : g_show.stock, g_page_changed ? "written" : "no change",
+                    custom && g_show_day != g_show_day_was ? fmt::format(", day {} -> {}", g_show_day_was, g_show_day) : std::string());
         g_shows = ExtraUniverseShows();
-        g_page = 1;
+        g_page = g_from_create ? -1 : 1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 11) {
+      // a custom show's "delete?": A does it (the show off the schedule, its folder put aside), B back to its page
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        const bool done = ExtraUniverseRemoveShow(base, g_show.folder);
+        REXLOG_INFO("[svr2011] universe edit: show {} {}", g_show.folder, done ? "deleted" : "not deleted");
+        g_shows = ExtraUniverseShows();
+        g_list_row = std::clamp(g_list_row, 0, std::max(0, int(g_shows.size()) - 1));
+        g_page = done ? (g_from_create ? -1 : 1) : 10;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 10;
         g_wait_release = true;
       }
     } else if (g_page == 21) {
@@ -629,6 +688,8 @@ pad_done:
   if (!g_title_text) {
     g_title_text = Text(kTitle);
     for (int i = 0; i < kRows; ++i) g_row_text[size_t(i)] = Text(kRowText[i]);
+    g_create_title_text = Text(kCreateTitle);
+    for (int i = 0; i < kCreateRows; ++i) g_create_text[size_t(i)] = Text(kCreateText[i]);
   }
 
   // ---- the left menu: our sprites after the game's, in a copy of the arrangement on screen
@@ -640,8 +701,10 @@ pad_done:
     if (!g_active) {
       // closed: a bar and its text under the game's menu
       const float y = (open == 1 || open == 3) ? 90.0f : 132.0f;  // (all closed: MY WWE ends at 88; one open: at 130)
-      Add(base, c, wwe + 0 * kRec, y);  // (a closed item's bar)
-      AddText(base, c, wwe + 11 * kRec, y, g_title_text, RdF(base + wwe + 11 * kRec + 200));
+      Add(base, c, wwe + 0 * kRec, y);  // (a closed item's bar: CREATE, then EDIT UNIVERSE)
+      AddText(base, c, wwe + 11 * kRec, y, g_create_title_text, RdF(base + wwe + 11 * kRec + 200));
+      Add(base, c, wwe + 0 * kRec, y + 18.0f);
+      AddText(base, c, wwe + 11 * kRec, y + 18.0f, g_title_text, RdF(base + wwe + 11 * kRec + 200));
     } else {
       // open (the arrangement is MY WWE's): its frame, rows and their texts hidden, its bar drawn closed
       const float lit = g_page < 0 ? 1.0f : 0.47f;  // (the cursor in the panel: the menu dimmed, as the game's)
@@ -654,17 +717,27 @@ pad_done:
         const uint32_t t = AddText(base, c, wwe + 15 * kRec, 72.0f, rd(wwe + 15 * kRec + 216), lit);
         std::memcpy(base + t + 40, base + wwe + 11 * kRec + 40, 16);
       }
-      const float top = 90.0f;
+      // (the heading the cursor is in drawn open - a frame with its rows; the other one as a closed bar: CREATE
+      // above the frame, EDIT UNIVERSE under it)
+      const int n = g_menu == 0 ? kCreateRows : kRows;
+      auto closed = [&](float y, uint32_t text) {
+        Add(base, c, wwe + 0 * kRec, y);
+        const uint32_t t = AddText(base, c, wwe + 15 * kRec, y, text, lit);
+        std::memcpy(base + t + 40, base + wwe + 11 * kRec + 40, 16);
+      };
+      if (g_menu == 1) closed(90.0f, g_create_title_text);
+      const float top = g_menu == 1 ? 108.0f : 90.0f;
       Add(base, c, wwe + 4 * kRec, top);                               // the frame: top
-      const uint32_t middle = Add(base, c, wwe + 5 * kRec, top + 8);    // middle, stretched to five rows
-      WrF(base + middle + 24, 42.0f + 18.0f * float(kRows - 2));
-      Add(base, c, wwe + 6 * kRec, top + 50 + 18.0f * float(kRows - 2));  // bottom
-      AddText(base, c, wwe + 15 * kRec, top + 1, g_title_text, lit);
-      for (int i = 0; i < kRows; ++i) {
+      const uint32_t middle = Add(base, c, wwe + 5 * kRec, top + 8);    // middle, stretched to the rows
+      WrF(base + middle + 24, 42.0f + 18.0f * float(n - 2));
+      Add(base, c, wwe + 6 * kRec, top + 50 + 18.0f * float(n - 2));  // bottom
+      AddText(base, c, wwe + 15 * kRec, top + 1, g_menu == 0 ? g_create_title_text : g_title_text, lit);
+      for (int i = 0; i < n; ++i) {
         const float y = top + 17 + 18.0f * float(i);
         Add(base, c, wwe + (i == g_row ? 9u : 7u) * kRec, y);  // (the selected row's bar, or a row's)
-        AddText(base, c, wwe + 16 * kRec, y, g_row_text[size_t(i)], lit);
+        AddText(base, c, wwe + 16 * kRec, y, g_menu == 0 ? g_create_text[size_t(i)] : g_row_text[size_t(i)], lit);
       }
+      if (g_menu == 0) closed(top + 42.0f + 18.0f * float(n - 1), g_title_text);
     }
     End(base, c);
   }
@@ -678,6 +751,9 @@ pad_done:
   const uint32_t list_set = rd(pgroups + 10 * 12 + 4);  // group 10: "teamlist_set" -> group 11
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
+  // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
+  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : 9;
+  const char* const page_title = prow == 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -695,15 +771,24 @@ pad_done:
     if (of != folder) of = folder, name = ExtraUniverseArenaModName(folder);
     return name;
   };
-  if (g_row == 0) {
+  if (prow == 9) {
+    rows.push_back({"CREATE SHOW", ""});
+    help = {"A NEW SHOW OF YOUR OWN.", "ITS NAME FIRST, THEN ITS DAY AND BASE SHOW."};
+  } else if (prow == 1 && g_page == 11) {
+    rows.push_back({"DELETE " + upper(g_show.name) + "?", ""});
+    rows.push_back({"A: DELETE", ""});
+    rows.push_back({"B: CANCEL", ""});
+    help = {"THE SHOW LEAVES THE GAME.", "ITS DAY GOES BACK TO THE GAME'S OWN SHOW."};
+  } else if (prow == 0) {
     const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
     for (int d = 0; d < 7; ++d) rows.push_back({kDay[d], ExtraUniverseChoiceName(tokens[size_t(d)])});
     help = {"ONE SHOW A DAY. PAY-PER-VIEW SUNDAYS STAY.", "TODAY'S SHOW CHANGES AFTER THE NEXT EVENT."};
-  } else if (g_row == 1 && g_page == 10) {
+  } else if (prow == 1 && g_page == 10) {
     static const char* const kTitles[4] = {"PPV ONLY", "MONTHLY", "EVERY 2 WEEKS", "EVERY WEEK"};
     static const char* const kContenders[3] = {"GAME'S OWN", "SHOWN", "NONE"};
     rows.push_back({"SHOW", upper(g_show.name)});
     if (g_show.stock.empty()) {
+      rows.push_back({"DAY", g_show_day < 0 ? "NOT ON THE SCHEDULE" : kDay[g_show_day]});
       rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
       rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(arena_mod_name(g_show.arena_mod))});
     }
@@ -712,19 +797,20 @@ pad_done:
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
     rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
-    switch ((g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
+    switch ((g_show.stock.empty() ? -1 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
-      case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."}; break;
+      case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
+      case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
       default: help = {"SHOWN: THE GAME'S OWN GET THEIR LABEL.", "NONE: THE SHOW MAKES NO #1 CONTENDER."}; break;
     }
-    if (g_show.stock.empty()) {  // (a custom show: Y types its name)
+    if (g_show.stock.empty()) {  // (a custom show: Y types its name, X deletes it - asked first)
       if (help.size() > 1) help.pop_back();
-      help.push_back("Y: RENAME THE SHOW.");
+      help.push_back("Y: RENAME THE SHOW.   X: DELETE IT.");
     }
     bar_row = 1 + g_page_row;
-  } else if (g_row == 1) {
+  } else if (prow == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
     const int count = int(shows.size());
     // (a window of the list that keeps the cursor's row on the screen)
@@ -733,10 +819,9 @@ pad_done:
       const int b = shows[size_t(i)].base;
       rows.push_back({upper(shows[size_t(i)].name), !shows[size_t(i)].stock.empty() ? "" : b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW"});
     }
-    if (g_page == 1) bar_row = g_list_row < count ? g_list_row - first : int(rows.size());
-    rows.push_back({"NEW SHOW", ""});
-    help = {"THE GAME'S SHOWS, THEN YOURS AND THEIR BASE SHOW."};
-  } else if (g_row == 2 && g_page == 21) {
+    if (g_page == 1) bar_row = g_list_row - first;
+    help = {"THE GAME'S SHOWS, THEN YOURS AND THEIR BASE SHOW.", "A NEW ONE: CREATE - CREATE SHOW."};
+  } else if (prow == 2 && g_page == 21) {
     rows.push_back({"TITLE", ExtraUniverseTitleName(g_rank_title)});
     const int count = int(g_ranks.size()), lines = kListRows - 1;
     const int first = std::clamp(g_rank_row - 1 - (lines - 1), 0, std::max(0, count - lines));
@@ -746,7 +831,7 @@ pad_done:
     }
     bar_row = g_rank_row == 0 ? 0 : 1 + (g_rank_row - 1 - first);
     help = {g_rank_row == 0 ? "LEFT / RIGHT: THE TITLE." : "RIGHT: UP ONE PLACE. LEFT: DOWN ONE."};
-  } else if (g_row == 2 && g_page == 20) {
+  } else if (prow == 2 && g_page == 20) {
     static const char* const kDivision[3] = {"BOTH", "WORLD", "MID-CARD"};
     const int count = int(g_people.size());
     const int first = std::clamp(g_person_row - (kListRows - 1), 0, std::max(0, count - kListRows));
@@ -754,14 +839,14 @@ pad_done:
       rows.push_back({upper(g_people[size_t(i)].name), kDivision[g_people[size_t(i)].division % 3]});
     bar_row = g_person_row - first;
     help = {"THE SINGLES TITLE A SUPERSTAR GOES AFTER.", "BOTH: AS THE GAME DECIDES."};
-  } else if (g_row == 2) {
+  } else if (prow == 2) {
     static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
     for (int i = 0; i < 8; ++i) rows.push_back({kSlot[i], ExtraUniverseTitleName(belts[size_t(i)])});
     rows.push_back({"DIVISIONS", ""});
     rows.push_back({"RANKINGS", ""});
     help = {"ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};  // (ten rows: one line of help)
-  } else if (g_row == 4) {
+  } else if (prow == 4) {
     rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
     if (g_page == 4) rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});
     help = {"RANKINGS, ALLIES, ENEMIES, MATCHES START AGAIN.", "CHAMPIONS AND YOUR WEEK PLAN STAY."};
@@ -812,7 +897,7 @@ pad_done:
     if (Begin(base, c, rd(frame + 8 * kRec + 192), 3)) {
       Wr32(base + c.buffer + 1 * kRec + 196, 1);
       Wr32(base + c.buffer + 2 * kRec + 196, 1);
-      AddText(base, c, c.at + 2 * kRec, RdF(base + c.at + 2 * kRec + 8), PoolText(base, 0, g_page == 20 ? "DIVISIONS" : g_page == 21 ? "RANKINGS" : kRowText[g_row]), 1.0f);
+      AddText(base, c, c.at + 2 * kRec, RdF(base + c.at + 2 * kRec + 8), PoolText(base, 0, g_page == 20 ? "DIVISIONS" : g_page == 21 ? "RANKINGS" : page_title), 1.0f);
       End(base, c);
     }
   }
