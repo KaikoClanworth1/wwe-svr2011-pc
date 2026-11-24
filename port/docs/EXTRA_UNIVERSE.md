@@ -1244,3 +1244,12 @@ Chain D in `game2`, with the right leaving steps (B, B, LEFT, A, LEFT, A) and a 
 
 Also seen: a finished tournament's help reads "X: TAKE IT OFF THE LIST" (`finished_take_off_help.png`). The question after X was not in the shots (they ended before it).
 - Still to run: the three launches again with the fix (the older file back must read "the copy kept from the save before"). Not seen: cancel, the take-off question, a played tournament match.
+
+### 36.10 The older-save check with the fix (24 November 2026)
+
+The same three launches in `game2`, this time with a stock week plan (`mon=raw`) so that the shows' side file is written with each save as well:
+1. **First save** (day 87): tournaments' copy "save 87 817C854E"; side file day 87, the same hash; no "one before" yet - the second build of the same save replaced its own copy, both files.
+2. **Loaded, played to the final, saved** (day 94): copy "save 94 06735D14", **the one before "save 87 817C854E"**; side file day 94 / 06735D14, **the one before day 87 / 817C854E**. (Without the fix both read the day-94 save.)
+3. **The older file back, loaded**: "tournaments - 2 with this save (day 87, the copy kept from the save before)" - the bracket of that save back: Keep at its final's pair, not yet fought, where the newer save had it won.
+- The side file's part of the fix stands on its own: it touches only `WriteSide` and needs nothing of the tournaments.
+- Not seen: the take-off question (X was pressed, the shots show the bracket page before and after, not the question), cancel, a played tournament match.
