@@ -2055,7 +2055,7 @@ class Service:
                             headers={"Cache-Control": "public, max-age=86400", "ETag": etag})
 
     async def api_mod_upload(self, request):
-        """multipart: name, version, types (entrance,superstar,arena,moveset), tags, description; svrmod (the file);
+        """multipart: name, version, types (entrance,superstar,arena,moveset,show), tags, description; svrmod (the file);
         img0-img3 (1024 x 768 JPEG). Every one but tags and description is needed."""
         account = self.account(request)
         if not account:
