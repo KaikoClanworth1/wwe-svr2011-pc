@@ -200,6 +200,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     }
   }
   for (Copy& c : g_copies) Release(base, c);
+  ExtraUniverseFillMatches(guest_context, base);  // (more matches a show: once the day's cards are booked)
 
   // Test aid SVR2011_TEST_UNIVERSE_FIND_STRING=<text>: once, the string ids (0-40000) whose text
   // holds it - to find a label's id.
@@ -420,7 +421,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     } else if (g_page == 10) {
       // EDIT SHOWS, a show: up / down its rows (BASE SHOW and ARENA: a custom show's only; TITLE MATCHES,
       // #1 CONTENDER MATCHES), left / right the choice, B or A back to the list (written when it changed)
-      const int first_field = g_show.stock.empty() ? 0 : 2, fields = 4 - first_field;
+      // (the rows: a custom show's five, a stock show's three, the pay-per-view's one - MATCHES)
+      const int first_field = g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2, fields = 5 - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -435,6 +437,13 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page_changed = true;
       } else if (step && field == 3) {
         g_show.contenders = (g_show.contenders + step + 3) % 3;
+        g_page_changed = true;
+      } else if (step && field == 4) {
+        // (the game's own number, then one to four more than it: 5-8 a show, 7-10 the pay-per-view)
+        const int low = g_show.stock == "ppv" ? 7 : 5;
+        int at = g_show.matches < low ? 0 : g_show.matches - low + 1;
+        at = (at + step + 5) % 5;
+        g_show.matches = at ? low + at - 1 : 0;
         g_page_changed = true;
       } else if (step && field == 0) {
         static const int kBase[3] = {1, 2, 4};
@@ -668,13 +677,22 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       rows.push_back({"BASE SHOW", g_show.base == 2 ? "SMACKDOWN" : g_show.base == 4 ? "SUPERSTARS" : "RAW"});
       rows.push_back({"ARENA", g_show.arena_mod.empty() ? std::string(ExtraUniverseArenaName(g_show.arena)) : upper(arena_mod_name(g_show.arena_mod))});
     }
-    rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
-    rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
-    switch ((g_show.stock.empty() ? 0 : 2) + g_page_row) {  // (the help: the cursor's row)
+    if (g_show.stock != "ppv") {
+      rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
+      rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
+    }
+    rows.push_back({"MATCHES", g_show.matches ? std::to_string(g_show.matches) : std::string("GAME'S OWN")});
+    static const bool type_on = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;  // (the typing trial: its way in)
+    switch ((g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
+      case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
       default: help = {"SHOWN: THE GAME'S OWN GET THEIR LABEL.", "NONE: THE SHOW MAKES NO #1 CONTENDER."}; break;
+    }
+    if (type_on && g_show.stock.empty()) {  // (a custom show: Y types its name)
+      if (help.size() > 1) help.pop_back();
+      help.push_back("Y: RENAME THE SHOW.");
     }
     bar_row = 1 + g_page_row;
   } else if (g_row == 1) {

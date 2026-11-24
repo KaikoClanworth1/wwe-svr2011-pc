@@ -793,9 +793,9 @@ fs::path ShowsDir() {
 }
 
 // ---- the shows' matches (EDIT SHOWS): Saves\.universe\extra_matches.txt, a line a show -
-// <raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>
+// <raw | smackdown | superstars | ppv | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches>]
 struct MatchSet {
-  int titles = 0, contenders = 0;
+  int titles = 0, contenders = 0, matches = 0;
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
@@ -815,8 +815,13 @@ void ReadMatches() {
     MatchSet m;
     for (int i = 0; i < 4; ++i)
       if (a == kTitleWord[i]) m.titles = i;
+    std::string b2 = b;
+    if (const size_t c2 = b.find(','); c2 != std::string::npos) {
+      b2 = Trim(b.substr(0, c2));
+      m.matches = std::clamp(std::atoi(b.c_str() + c2 + 1), 0, 10);
+    }
     for (int i = 0; i < 3; ++i)
-      if (b == kContenderWord[i]) m.contenders = i;
+      if (b2 == kContenderWord[i]) m.contenders = i;
     g_matches[Trim(line.substr(0, eq))] = m;
   }
 }
@@ -830,29 +835,33 @@ void WriteMatches() {
   fs::create_directories(MatchesFile().parent_path(), ec);
   std::ofstream out(MatchesFile(), std::ios::binary | std::ios::trunc);
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
-         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>. A show left out is as the game makes it.\n";
+         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
   for (const auto& [key, m] : g_matches)
-    if (m.titles || m.contenders) out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3] << "\n";
+    if (m.titles || m.contenders || m.matches) {
+      out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
+      if (m.matches) out << "," << m.matches;
+      out << "\n";
+    }
 }
 }  // namespace
 
 std::vector<ExtraShow> ExtraUniverseShows() {
   std::lock_guard lock(g_mutex);
   std::vector<ExtraShow> out;
-  static const char* const kStock[3][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}};
-  static const int kStockBase[3] = {1, 2, 4};
-  for (int i = 0; i < 3; ++i) {
+  static const char* const kStock[4][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}, {"ppv", "PAY-PER-VIEW"}};
+  static const int kStockBase[4] = {1, 2, 4, 1};
+  for (int i = 0; i < 4; ++i) {
     ExtraShow s;
     s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
     const MatchSet m = MatchesOf(s.stock);
-    s.title_matches = m.titles, s.contenders = m.contenders;
+    s.title_matches = m.titles, s.contenders = m.contenders, s.matches = m.matches;
     out.push_back(s);
   }
   for (const ShowMod& m : g_show_mods) {
     ExtraShow s;
     s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
     const MatchSet ms = MatchesOf("show:" + s.folder);
-    s.title_matches = ms.titles, s.contenders = ms.contenders;
+    s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
     out.push_back(s);
   }
   return out;
@@ -886,8 +895,8 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   {  // the show's matches: our own file, for the game's shows too
     const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
     const MatchSet was = MatchesOf(key);
-    if (was.titles != show.title_matches || was.contenders != show.contenders) {
-      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2)};
+    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10)};
       WriteMatches();
       REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
                   kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
@@ -2226,5 +2235,89 @@ bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const 
   REXLOG_INFO("[svr2011] extra universe: rankings - title {}: {} ({}) above {} ({}) now, points {} / {}", title, lower.name, lower.id, upper.name, upper.id,
               high, low);
   return true;
+}
+}  // namespace svr2011
+
+// ---- more matches a show (EXTRA_UNIVERSE.md 30). Every show type has four "added match" cards the game never
+// fills, and its match list takes them in after the place each one names. Ours go in before the show's last
+// regular card, so the game's main event stays the last line.
+namespace svr2011 {
+void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
+  if (!guest_context || !REXCVAR_GET(extra_universe)) return;
+  std::vector<int> titles;  // (the brand's world and mid-card titles: their rankings are the people to take)
+  int type = 0, regular = 0, added_table = 0, want = 0;
+  uint32_t week = 0, day = 0;
+  std::string key;
+  {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (!p) return;
+    day = Rd32(p + kDay);
+    type = g_plan_ok ? PlanType(day) : StockType(day);
+    week = Week(day);
+    const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
+    if (type == 5) key = "ppv", regular = 6, added_table = 13;
+    else if (type == 1 || type == 2 || type == 4) {
+      key = custom ? "show:" + custom->token : type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
+      regular = type == 4 ? 3 : 4, added_table = type == 1 ? 11 : type == 2 ? 12 : 14;
+    } else {
+      return;
+    }
+    want = MatchesOf(key).matches;
+    if (type != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
+    if (type != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
+  }
+  const int extra = std::min(want - regular, 4);
+  if (extra <= 0) return;
+  static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
+  if (done_day == day) return;
+  const int table = type == 5 ? 3 : type;
+  std::vector<int> on_card;
+  for (int i = 0; i < regular; ++i) {
+    const uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+    if (!c || c[3] != 1) return;  // (not booked yet, or a match of the show already played: nothing added now)
+    UniverseCard card;
+    if (ExtraUniverseReadCard(c, &card))
+      for (const auto& person : card.people) on_card.push_back(person.id);
+  }
+  uint8_t* first = ExtraUniverseCardAt(base, added_table, 0, 0);
+  if (!first || first[3] != 0) {  // (filled already - this day, before a reload)
+    done_day = day;
+    return;
+  }
+  done_day = day;
+  // the people: the titles' rankings merged line by line, each superstar once, nobody who is on the card
+  std::vector<std::vector<ExtraRank>> lists;
+  for (const int title : titles) lists.push_back(ExtraUniverseRanking(guest_context, base, title));
+  std::vector<int> pool;
+  for (size_t line = 0; line < 50; ++line)
+    for (const auto& list : lists)
+      if (line < list.size()) {
+        const int id = list[line].id;
+        if (std::find(on_card.begin(), on_card.end(), id) == on_card.end() && std::find(pool.begin(), pool.end(), id) == pool.end()) pool.push_back(id);
+      }
+  static const int tag_rule = [] {  // (the game's plain TAG TEAM rule; test aid SVR2011_TEST_EXTRA_TAG_RULE)
+    const char* e = std::getenv("SVR2011_TEST_EXTRA_TAG_RULE");
+    return e ? std::atoi(e) : 13;
+  }();
+  size_t next = 0;
+  int made = 0;
+  for (int k = 0; k < extra; ++k) {
+    const bool tag = (k % 2) == 1;
+    const size_t need = tag ? 4 : 2;
+    if (next + need > pool.size()) break;
+    UniverseCard card;
+    card.rule = tag ? tag_rule : 0;
+    card.title = 255, card.flags = 0, card.kind = tag ? 2 : 1;
+    card.after = regular - 2;  // (before the show's last regular card: every one of ours, in the order made)
+    for (size_t i = 0; i < need; ++i) card.people.push_back({pool[next + i], int(i % 2), 0});
+    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k));
+    if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
+    next += need;
+    ++made;
+    REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", pool[next - need],
+                tag ? fmt::format(" & {} against {} & {}", pool[next - 2], pool[next - 3], pool[next - 1]) : fmt::format(" against {}", pool[next - 1]));
+  }
+  if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
 }
 }  // namespace svr2011

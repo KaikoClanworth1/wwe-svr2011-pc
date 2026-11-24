@@ -54,11 +54,13 @@ bool ExtraUniverseReset(uint8_t* base);
 struct ExtraShow {
   std::string folder, name, arena_mod;
   int base = 1, arena = -1;
-  // One of the game's own three shows ("raw", "smackdown", "superstars"; then no folder): only its matches can be set.
+  // One of the game's own shows ("raw", "smackdown", "superstars", "ppv" the pay-per-view; then no folder): only its
+  // matches can be set (the pay-per-view: only their number).
   std::string stock;
   // The show's matches (Saves\.universe\extra_matches.txt; 0 = the game's own, nothing rewritten):
   int title_matches = 0;  // 0 pay-per-view only, 1 monthly, 2 every 2 weeks, 3 every week
   int contenders = 0;     // 0 the game's own, 1 shown (the "#1 CONTENDER'S MATCH" label on them), 2 none
+  int matches = 0;        // 0 the game's own number; else the show's matches (5-8; the pay-per-view 7-10)
 };
 std::vector<ExtraShow> ExtraUniverseShows();
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
@@ -143,6 +145,12 @@ struct ExtraRank {
 };
 std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title);
 bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower);
+
+// More matches (ExtraShow::matches): once the game has booked today's show, the show's unused "added match" cards
+// are filled - the brand's superstars who are not on the card yet, from the game's rankings down, a one-on-one
+// match, then a tag team match every other one, no titles; put in before the show's last match (the game calls
+// the last one the main event). From the pad hook (guest_context: its PPCContext, left as it was).
+void ExtraUniverseFillMatches(void* guest_context, uint8_t* base);
 
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
