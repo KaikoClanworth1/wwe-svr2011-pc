@@ -1113,3 +1113,34 @@ Two hidden launches on one new save, each with the same played match: DX's two m
 - Not seen: the TAG TEAMS row on the screen (the setting came from the file) and the page's scroll with eleven rows; an extra tag match taking a team ("(a team)" in the log); a team growing while LAST is on.
 - Seen beside it, the game's own and not looked into: on entering the hub team 2 gets a third member (219) and loses him again at the next advance, "outside a match" - with LAST off as well as on.
 - **The row seen** (a short hidden launch, the cursor put on EDIT CHAMPIONSHIPS by the test aid): ten steps down - the page scrolls by one, RAW WORLD off the top, TAG TEAMS the last row with `< AS THE GAME DECIDES >` and its help line under it; right - `< LAST >`, "tag teams - last (written by the editor)", the settings file's line `tag-teams=last` (`proof\teams\tag_teams_row_as_the_game_decides.png`, `tag_teams_row_last.png`).
+
+## 36. Items 6 and 5, tournaments with qualifying matches - a design from what is built (nothing built; 24 November 2026)
+
+The game has nothing of the kind in Universe; a tournament is the port's own, made of pieces that are there now:
+- **cards of our own** on a show's day (the four added slots a show has: section 22, 30; made the moment the day's matches are first counted, 30.13);
+- **the results read back**: a finished card holds each person's finishing place, played or simulated (22, 30.5);
+- **a final that means something to the game**: a card of kind 10 makes its winner the title's #1 contender by the game's own after-match pass (22.2);
+- **typed names** and the CREATE heading (31), **the rankings** as the source of entrants (29), a file beside the save for its state.
+
+**The proposal**
+- **CREATE -> CREATE TOURNAMENT**: its name (typed), SHOW (a weekly show, stock or custom), PRIZE (#1 contender for one of the show's singles titles), SIZE (4 or 8), QUALIFYING (off / on), and it starts with the show's next day.
+- **Entrants**: the top of the prize title's ranking on that show (the champion left out) - 4 or 8. With QUALIFYING on, the week before round one is a qualifying night: each place in the bracket is fought for by two superstars (the top 8 or 16 of the ranking, 1st against the last and so on), the winners enter.
+- **Rounds**: one round a week on the tournament's show, as that night's added matches (4, 2, 1; a qualifying night of 4, or two nights of 4 for a bracket of 8). The final is the kind-10 card: its winner is the #1 contender, as after one of the game's own contender matches.
+- **Advancing**: when the calendar leaves the show's day the port reads the round's cards - winners go on; a match that was not played or simulated is decided for the higher seed.
+- **The bracket**: a page under CREATE (the row reads TOURNAMENT once one is running): the rounds, who is through, who is out, the next night. Cancel there.
+- **State**: a file beside the save (`extra_tournament.txt`), with the day it belongs to; a save loaded from before the last round takes the bracket back to what that day had (rounds are kept by day).
+
+**Limits to say now**
+- A show has four added slots a night: on a tournament night the tournament's matches take them, and the MATCHES row's extras give way that night. A round of 8 first-round matches needs two nights.
+- A tournament match is headed MATCH #n in the hub's list like any added match; the game has no "TOURNAMENT" heading and what else that heading can carry is not read. The bracket page and the ticker are where it shows.
+- One tournament at a time for a show (the proposal: one at a time in all, to start with).
+- A vacant title as the prize: the game never crowns a champion for a vacant belt by itself (19), and whether a title match on a vacant title crowns its winner is not known - to read; until then the prize is the #1 contender's place.
+- The pay-per-view as the final's night would need one of its two added slots and the month to fit - a later step.
+
+**For the user**
+1. Sizes 4 and 8 - and 16 (four nights and more)? Proposed: 4 and 8.
+2. The prize: #1 contender for a title - enough to start with, or is a title on the line (a vacant belt's tournament) the point? Proposed: #1 contender first; a vacant belt's tournament once it is read whether the game can crown.
+3. Entrants from the top of the ranking, or picked one by one on the page? Proposed: the ranking, with a way to swap one out later.
+4. Qualifying as described (a night of one-off matches for the bracket's places)? 
+5. One tournament at a time?
+6. The final on the weekly show (proposed), or held for the month's pay-per-view?
