@@ -22,6 +22,9 @@ void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem* i
 // guest_context: the hook's PPCContext (for the top picture, made by the game's own functions).
 void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context);
 
+// The Universe hub's menu is on the screen (as of the last pad reading).
+bool UniverseEditHubUp();
+
 // The game sees an idle controller: the cursor is in EDIT UNIVERSE, or about to step into it.
 bool UniverseEditHoldsInput();
 

@@ -28,6 +28,7 @@
 #include "universe_edit.h"
 
 #include "extra_universe.h"
+#include "menu_hooks.h"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
 #include <rex/cvar.h>
 #include <rex/input/input_system.h>
 #include <rex/logging.h>
@@ -100,8 +102,8 @@ struct Copy {
   uint32_t used = 0;                    // (sprites in the copy now)
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
-enum { kMenu, kFrame, kHead, kList, kCopies };
-Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 26}};
+enum { kMenu, kFrame, kHead, kList, kBar, kCopies };
+Copy g_copies[kCopies] = {{24 + 16}, {13 + 2}, {3 + 2}, {51 + 26}, {15 + 2}};
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
 void Release(uint8_t* base, Copy& c) {
@@ -165,6 +167,8 @@ uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
 
 void InstallUniverseEdit(rex::memory::Memory* memory, rex::input::InputSystem*) { g_memory = memory; }
 
+bool UniverseEditHubUp() { return g_layout != 0; }
+
 bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tick, as the game reads it)
 
 void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
@@ -192,10 +196,60 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   }
   for (Copy& c : g_copies) Release(base, c);
 
+  // Test aid SVR2011_TEST_UNIVERSE_FIND_STRING=<text>: once, the string ids (0-40000) whose text
+  // holds it - to find a label's id.
+  if (static const char* find = std::getenv("SVR2011_TEST_UNIVERSE_FIND_STRING"); find && guest_context) {
+    static bool done = false;
+    if (!done) {
+      done = true;
+      std::string want = find;
+      for (char& ch : want) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+      for (uint32_t id = 0; id <= 40000; ++id) {
+        std::string t = GameString(*static_cast<PPCContext*>(guest_context), base, id);
+        std::string u = t;
+        for (char& ch : u) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        if (!t.empty() && u.find(want) != std::string::npos) REXLOG_INFO("[svr2011] universe edit: test - string {} = \"{}\"", id, t);
+      }
+    }
+  }
   int open = -1;  // the game's open item: 0 MATCHES ... 4 MY WWE
   for (int i = 0; i < 5; ++i)
     if (rd(flags + uint32_t(i) * kRec + 196) == 0) open = open < 0 ? i : 5;
   if (open < 0 || open > 4) return;  // (none, or two: between screens)
+  // Pick the winner's hint in the button bar, while MATCHES is open: a text of our own after the game's prompts.
+  // The bar is group 84 of the layout at the root's +52; its prompts are drawn by the game through the group's
+  // "font000_button" sprite (no string of its own) - ours is a copy of that sprite with a string, further right.
+  if (open == 0 && !g_active) {
+    const uint32_t bar = rd(root + 52), bgroups = bar && rd(bar) == rd(layout) ? rd(bar + 12) : 0;
+    const uint32_t recs = bgroups && rd(bgroups + 84 * 12) == 15 ? rd(bgroups + 84 * 12 + 4) : 0;
+    static uint32_t bar_set = 0, bar_set_of = 0;  // (the group's set record: the one whose sprites are the group's)
+    if (recs && bar_set_of != recs && std::memcmp(base + recs + 8 * kRec + 96, "font000_button", 15) == 0) {
+      bar_set_of = recs, bar_set = 0;
+      for (uint32_t g = 0; g < 160 && !bar_set; ++g) {
+        const uint32_t count = rd(bgroups + g * 12), at = rd(bgroups + g * 12 + 4);
+        if (!at || !count || count > 512 || (at & 3) || (at >> 26) != (bar >> 26)) continue;
+        for (uint32_t i = 0; i < count && !bar_set; ++i) {
+          const uint32_t set = rd(at + i * kRec + 192);
+          if (set && !(set & 3) && (set >> 26) == (bar >> 26) && rd(set + 112) == recs && rd(set + 76) == 15) bar_set = set;
+        }
+      }
+      REXLOG_INFO("[svr2011] universe edit: the button bar's set {}", bar_set ? "found" : "not found - no pick the winner hint");
+    }
+    Copy& c = g_copies[kBar];
+    if (recs && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+      // (the bar's text sprite is right-aligned: its x is where the text ends - test aid SVR2011_TEST_EDIT_HINT_X)
+      static const float hint_x = [] {
+        const char* e = std::getenv("SVR2011_TEST_EDIT_HINT_X");
+        return e ? float(std::atof(e)) : 405.0f;
+      }();
+      static uint32_t hint = 0;
+      if (!hint) hint = Text("LB/RB + X: PICK WINNER");
+      const uint32_t from = c.at + 8 * kRec;
+      const uint32_t t = AddText(base, c, from, RdF(base + from + 8), hint, 1.0f);
+      WrF(base + t + 4, hint_x);
+      End(base, c);
+    }
+  }
   uint32_t nw = 0;
   const uint32_t wwe = group(10, &nw);
   if (!wwe || nw < 18) return;

@@ -579,3 +579,12 @@ The user's item 7. In the hub's match list, **LB or RB held as SIMULATE (X) is p
 - How: `sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9)` writes a match's result into its card (the winner's side the winning place, the loser's the losing one). A simulated match comes through it with the game's pick; our hook turns the two slots when the picked side is not the winner's (`ExtraUniverseSimPick`, good for 5 seconds, one match). The after-match passes read the card as usual, so titles, contenders and points follow the picked result.
 - Seen (one hidden run, a new save, RAW, scripted pad): four matches simulated with LB, RB, RB, LB - three results turned (a tag team match among them), one was already the picked side's; each card's finishing places agree with the pick.
 - Not seen: a picked title match changing the holder (it goes through the same card, as in section 22); a match with three sides or more (the pick is left or right only); the 30-man form (left alone); a real pad or keyboard; and nothing on the screen tells the player about LB / RB yet - the hub's button bar is not mapped.
+
+### 24.1 The hint in the hub's button bar (24 November 2026)
+
+The user's choice: the control stays LB / RB + X, and the button bar says so. While MATCHES is open the bar shows "LB/RB + X: PICK WINNER" after the game's own prompts (`port/out/proof/pick_winner/button_bar_hint.png`, hidden run).
+
+- The bar is group 84 of the layout at the hub root's +52: the buttons' pictures ("smartmenu_a" ...), and one text sprite "font000_button" that has no string of its own - the game draws its prompts through it. Ours is a copy of that sprite with a string, added to the group's set (found by the set record whose sprites are the group's). **That sprite is right-aligned: its x is where the text ends** (405 for ours; test aid `SVR2011_TEST_EDIT_HINT_X`).
+- What did not work, for the next reader: the label "SIMULATE" is string 487, but the bar never asks the string function for it while the hub is up, so overriding the string changes nothing; the sprite and its set hold no string to append to.
+- Test aid `SVR2011_TEST_UNIVERSE_FIND_STRING=<text>`: logs the string ids (0-40000) whose text holds it.
+- Known limits: the hint is shown whenever MATCHES is the open item, also on its SELECT MATCH / CUSTOM MATCH step (the game's own bar already shows SIMULATE there); seen on Direct3D 12 at 16:9 only - other aspect ratios and Android's touch bar are not checked; a keyboard player sees "LB/RB" (the pad's names), not their keys.

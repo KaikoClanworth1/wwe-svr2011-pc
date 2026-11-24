@@ -35,6 +35,7 @@
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
 #include "no_mods.h"
+#include "universe_edit.h"
 
 REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
                     "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
