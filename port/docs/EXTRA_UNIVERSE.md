@@ -956,3 +956,13 @@ For the user:
 1. Is that the meaning - a custom show's matches move its own order only, and its title matches take their challenger from its own order? (The other reading, "the base show's ranking but only the superstars who appear on this show", needs shows with rosters of their own, which is not on the list.)
 2. A row on the show's page: RANKINGS - BASE SHOW'S / ITS OWN, the first as the start. Yes?
 3. A show switched to ITS OWN starts from a copy of its base show's order at that moment, or with everybody level?
+
+### 33.1 LOOK, part (a) as built (24 November 2026; built, not run)
+
+The user's answers: (a) show mods' pictures and Paint Tool images first; (b) the stock shows' looks after Rendering has reviewed the renderer change; no pay-per-view logos; a Paint Tool image gives the logo and the tile, the banner stays the base show's.
+
+- **The manifest's line** `look=` - nothing or `own`, `show:<folder>`, `paint:<slot 1-200>`. A show's own `logo` / `banner` / `calendar` files are found as before and never written over; the look decides which pictures go onto its base show's textures: its own, the other show mod's three, or a Paint Tool image's two with its own banner (the base show's when it has none). A look that is gone - the mod removed, the slot emptied - reads as its own.
+- **A Paint Tool image**: slot 1-20 from `Saves\00PaintTool.pt`, 21-200 from the pages' files in `Saves\.paint`; the slot's 256x256 picture as the launcher reads it. Written into `Saves\.universe\looks\` as `paint_<slot>_tile.png` (256x256, as it is) and `paint_<slot>_logo.png` (256x128: the picture at half size in the middle, see-through at the sides) - exactly the hashed sizes; rewritten only when the picture changed.
+- **The row**: LOOK, the last row of a custom show's page - ITS OWN, each other show mod that has pictures (by name), PAINT TOOL <n> for each used slot; written with the page.
+- **Not built**: the preview in the page's top strip (the look is seen on the hub on the show's day and on the SCHEDULE page); part (b).
+- To see in a run: a show given another show mod's look and a Paint Tool image's - the hub's logo on its day, the SCHEDULE tile; the manifest line; ITS OWN again; a test save's Paint Tool file with a used slot (the kit's has to be checked for one first).

@@ -51,8 +51,16 @@ bool ExtraUniverseReset(uint8_t* base);
 // arena number (0-18), -1 the base show's own; arena_mod: an arena mod's folder, used before the number.
 //   SetShow: writes base= / arena= / arena_mod= into the mod's manifest.txt and takes the plan again (today's show
 //   stays until the next advance). NewShow: a new show mod "MY SHOW <n>" on RAW's base; its folder, or "".
+// A look a custom show can take (EDIT SHOWS' LOOK row): the manifest's token and the name shown.
+struct ExtraLook {
+  std::string token, name;
+};
+// The looks to pick from for a show: ITS OWN, the other show mods that have pictures, the used Paint Tool images.
+std::vector<ExtraLook> ExtraUniverseLooks(const std::string& folder);
+
 struct ExtraShow {
   std::string folder, name, arena_mod;
+  std::string look = "own";  // (a custom show's look: own, show:<folder>, paint:<slot>)
   int base = 1, arena = -1;
   // One of the game's own shows ("raw", "smackdown", "superstars", "ppv" the pay-per-view; then no folder): only its
   // matches can be set (the pay-per-view: only their number).
