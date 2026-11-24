@@ -1186,3 +1186,16 @@ Two short hidden launches (a new save; the United States title made vacant by `S
 - **Launch 2, played through by simulating - a fault.** RAW's list had its four matches and the two semi-finals, all six simulated; but **no round was read** when the day was left, and a week later the same two semi-finals were put on the card again. The reading sat in the advance's hook behind the test "a week plan is in use", and this save has none. Put right: the results are read first thing in that hook, plan or no plan.
 - **The file tied to the save**, as Main asked before any merge: with each game save the brackets go into a copy named for that save (the day in the file and the Universe block's hash - `extra_tournaments.sav`), the copy before it kept (`.bak`, for the game's "overwrite? - no"). A save loaded takes its copy's brackets, or the kept one's. A save neither copy knows keeps only the tournaments that have not moved since its day; what is ahead of it is taken off (the load hook also runs without a load, so "unknown" must not wipe a bracket made today).
 - Not yet seen after these changes: anything - the next launches are the play-through again, then the second round (a vacant title's final, the swap, the qualifying night, 8, a custom show, two at once, an older save loaded).
+
+### 36.5 The tournament played through (24 November 2026)
+
+One hidden launch on the build of 36.4 (a new save without a week plan; the bracket of launch 1 in the file, made "before today"; everything simulated): `proof\tournament\play_through_log.txt`, 0 errors.
+- **RAW, day 84**: the two semi-finals put on the card (Edge - Batista, Sheamus - Orton), the list's six matches simulated. Leaving the day: "110 beat 160", "279 beat 161".
+- Superstars and SmackDown simulated; **RAW, day 91**: "110 against 279 - the final, for the #1 contender's place". The hub heads that row **#1 CONTENDER'S MATCH** - the game's own heading for a card of that kind (`final_as_contenders_match.png`).
+- The final simulated; leaving the day: "110 beat 279", **"tournament King of the Ring won by 110"**; the file's line ends with the winner.
+- The title's #1 contender row holds 110 after the final. It held 110 already - Edge had won the game's own contender match that week - so this launch does not show the row change by our final; that a kind-10 card of ours sets the row was shown in 22.2.
+- Not seen yet: the bracket page during and after (THROUGH / OUT, WINNER); the save-tied copies; and the second round of runs.
+
+### 36.6 What else waits behind "a week plan is in use"
+
+Asked by Main after 36.4's fault. Every other use of that test in the port (`On()`: the option and a valid plan) guards something that only exists through a plan - a custom show on a day: its show type, its cards' swap at arrival / leaving / save / load, its own rankings' swap, its name in the game's strings, its arena and pictures. What works for a player without a plan asks for the option alone: the shows' match settings (the title-match rewrite, put right earlier), the added matches, pick the winner, divisions, the rankings page, the brands' belts, tag teams that last, and - since 36.4 - the tournaments. Nothing else found on the wrong side.
