@@ -691,3 +691,10 @@ EDIT CHAMPIONSHIPS' tenth row RANKINGS opens the page: TITLE (left / right: the 
 - A fault that shot showed, fixed after the run and **not re-shot**: the number column printed the record's second number - the rating at the last weekly snapshot - so a moved superstar showed the old figure (2 SHEAMUS 833 above 3 EDGE 847). It prints the rank value now, the number the list is ordered by.
 - Not seen: the title changed on the page (pressed in the route, not looked at); the game's own RANKINGS screen after a move (it asks the same function, so it should agree); the mid-card and women's titles; what Monday's weekly snapshot and a month change make of swapped points; real pad / keyboard.
 - **The keyboard, one step on**: with a log on the game's "ask for a text" call, the hub's TEAMS rename came through `sub_82731E40` (one of that call's eight callers; return address `82731F24`), called from hub code at `824A4E60`, with its own object. That is the path to read for typed names - not the name-input object of section 28.
+
+### 29.3 Edit Rankings, second run: the column, and the game's own screen
+
+One more hidden run (a new save): SHEAMUS moved up one place on the page.
+- The number column prints the rank value: 2 SHEAMUS 847, 3 EDGE 833 (`port/out/proof/divisions/rankings_page_fixed_column.png`).
+- **The game's own RANKINGS screen agrees**: RAW -> WWE CHAMPIONSHIP shows CHAMPION JOHN CENA, #1 CONTENDER SHEAMUS, 2 EDGE (`game_rankings_after_move.png`); its list calls in the log have the two in the new order, with the old snapshot figure beside the new value - which is what its "last week" arrows are drawn from.
+- Still not looked at: the title changed on the page (pressed, no picture checked); the mid-card and women's titles; the weekly snapshot and a month change after a swap; real pad / keyboard.
