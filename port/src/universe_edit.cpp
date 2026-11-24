@@ -457,11 +457,9 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
       const int field = first_field + g_page_row;
-      // (Y on a custom show: its name, typed with the game's keyboard - a trial)
-      // NOT FOR PLAYERS YET: only with the test switch SVR2011_TEST_EXTRA_TYPE, until a run has shown it
-      // (EXTRA_UNIVERSE.md 28: the first way crashed; this is the TEAMS page's own three steps).
-      static const bool type_trial = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;
-      if (type_trial && (pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
+      // (Y on a custom show: its name, typed with the game's keyboard - the TEAMS page's own three steps, the hub's
+      // input held meanwhile; pad, PC keyboard, 21 characters seen: EXTRA_UNIVERSE.md 28, 30.10-30.16)
+      if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
       if (step && field == 2) {
         g_show.title_matches = (g_show.title_matches + step + 4) % 4;
         g_page_changed = true;
@@ -714,7 +712,6 @@ pad_done:
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
     rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
-    static const bool type_on = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;  // (the typing trial: its way in)
     switch ((g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES.", "NAME, LOGO, BANNER: MOD MAKER OR LAUNCHER."}; break;
@@ -722,7 +719,7 @@ pad_done:
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
       default: help = {"SHOWN: THE GAME'S OWN GET THEIR LABEL.", "NONE: THE SHOW MAKES NO #1 CONTENDER."}; break;
     }
-    if (type_on && g_show.stock.empty()) {  // (a custom show: Y types its name)
+    if (g_show.stock.empty()) {  // (a custom show: Y types its name)
       if (help.size() > 1) help.pop_back();
       help.push_back("Y: RENAME THE SHOW.");
     }
