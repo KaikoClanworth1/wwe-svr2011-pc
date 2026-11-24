@@ -82,6 +82,24 @@ $set = @{
     SVR2011_TEST_FRAME_SHOT_EVERY = "$($ShotEvery * 60)"
 }
 if ($UserData) { $set.SVR2011_USER_DATA = $UserData }
+# The CPUs as the recording's match had them (match.json "cpu_tab", "cpu_ai"; recordings without them: this game's
+# settings): the CPU tab's five values, the eight AI levers as they were in use ("in_use": AUTO already resolved by
+# the difficulty, online the host's; older recordings: the page's values), and the difficulty.
+$cpuArgs = @()
+if ($m.cpu_tab) {
+    foreach ($k in "reversal_chance", "reversal_rates", "damage_level", "pin_level", "momentum_level") {
+        if ($null -ne $m.cpu_tab.$k) { $cpuArgs += "--cpu_$k=$($m.cpu_tab.$k)" }
+    }
+}
+if ($m.cpu_ai) {
+    $levers = "aggression", "moves", "finishers", "pins", "kickouts", "weapons", "ringout", "reads"
+    for ($i = 0; $i -lt $levers.Count; $i++) {
+        $v = if ($m.cpu_ai.in_use -and @($m.cpu_ai.in_use).Count -eq 8) { @($m.cpu_ai.in_use)[$i] } else { $m.cpu_ai.($levers[$i]) }
+        if ($null -ne $v) { $cpuArgs += "--cpu_ai_$($levers[$i])=$v" }
+    }
+    if ($null -ne $m.cpu_ai.pin_bar) { $cpuArgs += "--cpu_pin_bar=$($m.cpu_ai.pin_bar)" }  # (PIN BAR BY DAMAGE in use)
+    if ($null -ne $m.cpu_ai.difficulty) { $set.SVR2011_TEST_DIFFICULTY = "$($m.cpu_ai.difficulty)" }
+}
 foreach ($k in $set.Keys) { if ($set[$k]) { Set-Item "Env:$k" $set[$k] } }
 "replay: $($wrestlers.name -join ' vs ') - rule $($m.rule.name), arena $($m.arena.name); $($m.frames) frames, seed $seed"
 "  SVR2011_TEST_MATCH=$($set.SVR2011_TEST_MATCH)"
@@ -94,7 +112,7 @@ try {
         $log = Join-Path $runs "$stem.try$try.log"
         Remove-Item $log -ErrorAction SilentlyContinue
         $gameArgs = @("--log_file=`"$log`"", "--audio_mute=true", "--fullscreen=false", "--monitor=2", "--mnk_mode=false",
-                      "--p2p_port=$P2pPort")
+                      "--p2p_port=$P2pPort") + $cpuArgs
         Get-ChildItem $shotDir -Filter *.ppm -ErrorAction SilentlyContinue | Remove-Item
         if ($try -gt 1) { Assert-NoPlayerGame }  # (the game-load guard before every start)
         Use-SvrTestServer -GameDir $GameDir -GameArgs $gameArgs | Out-Null
@@ -102,7 +120,8 @@ try {
         Set-SvrTestPriority $p
         try {
             # (the route to the match, the match until the recording's frames are played - and room for slow loads)
-            $limit = [DateTime]::Now.AddSeconds(240 + [int]($m.frames / 30))
+            # (a recording cut short - a crash, a stopped game - has "frames": 0 in its match.json: room for a long match then)
+            $limit = [DateTime]::Now.AddSeconds(240 + [int]($(if ($m.frames) { $m.frames } else { 36000 }) / 30))
             $line = $null; $checked = $false
             while (-not $p.HasExited -and [DateTime]::Now -lt $limit) {
                 Start-Sleep 2
