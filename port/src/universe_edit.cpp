@@ -419,6 +419,29 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
     }
 
+    // Test aid SVR2011_TEST_EDIT_GOTO=<create | schedule | shows | championships | rankings>: once, when the game's
+    // cursor comes onto TEAMS (the row ours hang under), the cursor is put on that row of ours (rankings: the
+    // RANKINGS page opened) - a route presses down until the log says so ("pressuntil DOWN universe edit: test -
+    // gone to") instead of counting steps: the count to TEAMS is not the same in every state of the hub.
+    static const char* const go_to = std::getenv("SVR2011_TEST_EDIT_GOTO");
+    static bool went = false;
+    if (go_to && !went && !g_active && at_teams && guest_context) {
+      went = true;
+      const std::string where = go_to;
+      g_active = true, g_page = -1;
+      g_menu = where == "create" ? 0 : 1;
+      g_row = where == "shows" ? 1 : where == "championships" || where == "rankings" ? 2 : 0;
+      if (where == "rankings") {
+        g_belts = ExtraUniverseTitles();
+        g_page_changed = false, g_page_row = 9;
+        g_rank_title = g_belts[0], g_rank_row = 1;
+        g_rank_sets = ExtraUniverseRankSets(), g_rank_set = 0;
+        g_ranks = ExtraUniverseRanking(guest_context, base, g_rank_title);
+        g_page = 21;
+      }
+      g_wait_release = true;
+      REXLOG_INFO("[svr2011] universe edit: test - gone to \"{}\" (heading {}, row {}, page {})", where, g_menu, g_row, g_page);
+    }
     if (!g_active) {
       if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
         g_active = true;
