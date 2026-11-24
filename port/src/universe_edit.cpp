@@ -258,13 +258,27 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         REXLOG_INFO("[svr2011] universe edit: test - bar pictures (a, b, x: +0..+60, +192..+220){}", hex);
       }
     }
-    // (only on the match list, where the bar offers X - SIMULATE: MATCHES' own two rows, group 6's SELECT MATCH and
-    // CUSTOM MATCH, then have neither selected bar - sprites 9 and 10 - shown. The bar's own button records do not
-    // differ between the two steps.)
+    // (only on the match list, where the bar offers X - SIMULATE. MATCHES' own two rows are the hub's group 6: their
+    // texts are sprites 16 SELECT MATCH and 17 CUSTOM MATCH. In the list the game dims CUSTOM MATCH's text and
+    // keeps SELECT MATCH's at full colour - seen in the log; the rows' bars and the button bar's own records do
+    // not differ between the two steps.)
     uint32_t n6 = 0;
     const uint32_t g6 = group(6, &n6);
-    const bool on_list = g6 && n6 == 20 && std::memcmp(base + g6 + 9 * kRec + 96, "UNIVmenytex04_01", 17) == 0 &&
-                         rd(g6 + 9 * kRec + 196) != 0 && rd(g6 + 10 * kRec + 196) != 0;
+    const bool on_list = g6 && n6 == 20 && std::memcmp(base + g6 + 16 * kRec + 96, "font000_01", 11) == 0 &&
+                         RdF(base + g6 + 16 * kRec + 200) > 0.9f && RdF(base + g6 + 17 * kRec + 200) < 0.9f;
+    if (bar_log && g6 && n6 == 20) {  // (test aid: MATCHES' rows, bars and texts when they change - list or not)
+      static std::string was;
+      static int lines = 0;
+      std::string now;
+      for (const uint32_t i : {7u, 8u, 9u, 10u, 16u, 17u})
+        now += fmt::format(" | {}: hidden {} rgba {:.2f} {:.2f} {:.2f} {:.2f} text {:.2f}", i, rd(g6 + i * kRec + 196), RdF(base + g6 + i * kRec + 40),
+                           RdF(base + g6 + i * kRec + 44), RdF(base + g6 + i * kRec + 48), RdF(base + g6 + i * kRec + 52), RdF(base + g6 + i * kRec + 200));
+      if (now != was && lines < 16) {
+        ++lines;
+        was = now;
+        REXLOG_INFO("[svr2011] universe edit: test - MATCHES rows{}", now);
+      }
+    }
     if (on_list && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
       // (the bar's text sprite is right-aligned: its x is where the text ends - test aid SVR2011_TEST_EDIT_HINT_X)
       static const float hint_x = [] {

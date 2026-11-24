@@ -35,6 +35,7 @@
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
 #include "big_roster.h"
+#include "keyboard_typing.h"
 #include "no_mods.h"
 #include "universe_edit.h"
 
@@ -980,6 +981,17 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
 // from it (the kit's img2save.py) is what a game save on that day leaves.
 void ExtraUniverseTestTick(uint8_t* base) {
   ExtraUniverseMatchesTick(base);
+  // Test aid (SVR2011_TEST_UNIVERSE_LOG): the game's on-screen keyboard opening and closing (keyboard_typing.h: the
+  // game handles its keys each frame while it is open) - beside the lines of sub_82721620's hook, to tell whether
+  // that function is what opens it.
+  if (static const bool kb_log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr; kb_log) {
+    static bool was = false;
+    const bool now = GameKeyboardOpen();
+    if (now != was) {
+      was = now;
+      REXLOG_INFO("[svr2011] universe log: test - the game's on-screen keyboard {}", now ? "opened" : "closed");
+    }
+  }
   // Test aid SVR2011_TEST_UNIVERSE_CARD7=<value>: RAW's booked, unplayed cards (every week) get that byte at +7 -
   // to see what the byte does to a played match (EXTRA_UNIVERSE.md 21). Works without the option.
   if (static const char* c7 = std::getenv("SVR2011_TEST_UNIVERSE_CARD7"); c7) {
@@ -1861,4 +1873,82 @@ REX_HOOK_RAW(sub_828BD9D0) {
     }
     ctx.r3.u64 = 0;
   }
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the small functions round the menu helper task (the one that holds the
+// on-screen keyboard), each logged once per caller with its register arguments - to find which one a screen calls
+// to open the keyboard (the hub's TEAMS page opens it: EXTRA_UNIVERSE.md 27.3). Registers only; nothing is read
+// from memory and nothing is changed.
+namespace svr2011 {
+namespace {
+void HelperCallLog(const char* name, PPCContext& ctx) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (!log) return;
+  static std::mutex m;
+  static std::vector<uint64_t> seen;
+  const uint64_t key = uint64_t(uint32_t(ctx.lr)) << 32 | uint32_t(reinterpret_cast<uintptr_t>(name));
+  {
+    std::lock_guard lock(m);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end() || seen.size() >= 200) return;
+    seen.push_back(key);
+  }
+  REXLOG_INFO("[svr2011] universe log: test - menu helper {} from {:08X}: r3 {:08X} r4 {:08X} r5 {:08X} r6 {:08X} r7 {:08X} (keyboard open: {})", name,
+              uint32_t(ctx.lr), ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, GameKeyboardOpen());
+}
+}  // namespace
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_827216E0);
+REX_HOOK_RAW(sub_827216E0) {
+  svr2011::HelperCallLog("sub_827216E0", ctx);
+  __imp__sub_827216E0(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721748);
+REX_HOOK_RAW(sub_82721748) {
+  svr2011::HelperCallLog("sub_82721748", ctx);
+  __imp__sub_82721748(ctx, base);
+}
+REX_EXTERN(__imp__sub_827217C0);
+REX_HOOK_RAW(sub_827217C0) {
+  svr2011::HelperCallLog("sub_827217C0", ctx);
+  __imp__sub_827217C0(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721830);
+REX_HOOK_RAW(sub_82721830) {
+  svr2011::HelperCallLog("sub_82721830", ctx);
+  __imp__sub_82721830(ctx, base);
+}
+REX_EXTERN(__imp__sub_827218A8);
+REX_HOOK_RAW(sub_827218A8) {
+  svr2011::HelperCallLog("sub_827218A8", ctx);
+  __imp__sub_827218A8(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721940);
+REX_HOOK_RAW(sub_82721940) {
+  svr2011::HelperCallLog("sub_82721940", ctx);
+  __imp__sub_82721940(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721A38);
+REX_HOOK_RAW(sub_82721A38) {
+  svr2011::HelperCallLog("sub_82721A38", ctx);
+  __imp__sub_82721A38(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721AB8);
+REX_HOOK_RAW(sub_82721AB8) {
+  svr2011::HelperCallLog("sub_82721AB8", ctx);
+  __imp__sub_82721AB8(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721B10);
+REX_HOOK_RAW(sub_82721B10) {
+  svr2011::HelperCallLog("sub_82721B10", ctx);
+  __imp__sub_82721B10(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721B80);
+REX_HOOK_RAW(sub_82721B80) {
+  svr2011::HelperCallLog("sub_82721B80", ctx);
+  __imp__sub_82721B80(ctx, base);
+}
+REX_EXTERN(__imp__sub_82721BF0);
+REX_HOOK_RAW(sub_82721BF0) {
+  svr2011::HelperCallLog("sub_82721BF0", ctx);
+  __imp__sub_82721BF0(ctx, base);
 }
