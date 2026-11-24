@@ -2,6 +2,7 @@
 
 #include "report_flow.h"
 #include "report_urls.h"
+#include "report_english.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@ const WCHAR *report_flow_check(const ReportAnswers *a)
     while (*p == ' ' || *p == '\r' || *p == '\n' || *p == '\t') p++;
     if (!*p) return L"Please say what happened first.";
     if (report_text_has_url(a->what) || report_text_has_url(a->before)) return REPORT_NO_URLS_W;
+    if (!report_text_is_english(a->what) || !report_text_is_english(a->before)) return REPORT_NOT_ENGLISH_W;
     {   /* (the Discord name: the server's rule, before the zip is made) */
         static WCHAR why[200];
         WCHAR w[200];
