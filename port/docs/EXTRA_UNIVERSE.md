@@ -966,3 +966,9 @@ The user's answers: (a) show mods' pictures and Paint Tool images first; (b) the
 - **The row**: LOOK, the last row of a custom show's page - ITS OWN, each other show mod that has pictures (by name), PAINT TOOL <n> for each used slot; written with the page.
 - **Not built**: the preview in the page's top strip (the look is seen on the hub on the show's day and on the SCHEDULE page); part (b).
 - To see in a run: a show given another show mod's look and a Paint Tool image's - the hub's logo on its day, the SCHEDULE tile; the manifest line; ITS OWN again; a test save's Paint Tool file with a used slot (the kit's has to be checked for one first).
+
+### 31.3 CREATE SHOW: delete seen (24 November 2026)
+
+One hidden run that stayed inside our own menus (the build with LOOK's row in it; CREATE SHOW's code as in 31.1): a show made and put on Tuesday; EDIT SHOWS, its page, X - "DELETE NITRO?  A: DELETE  B: CANCEL" with its two help lines (`proof\create\delete_question.png`); B - the page again, nothing deleted; X, A - "show nitro deleted": the plan written without its Tuesday line, its folder in `.removed\nitro`, the list without it and the cursor on the last show (`list_after_delete.png`, `schedule_after_delete.png`, `delete_log.txt`). 0 errors.
+- The second run before it had missed delete as the first did: after the game's "next show" the cursor is in the match list, and the route took it for the left menu. Routes that go on after "next show" start from the list.
+- Not seen: a show deleted on its own day (the calendar standing on it); the show's name on the hub's ticker on its day; X on a show from the Mod Maker with pictures (the same path, the folder moved whole).
