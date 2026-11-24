@@ -8,6 +8,7 @@
  * under the list ("Sure - we plan to add this: ...", "No, not planned: ...", "Done in 2.2.0: ..."). */
 #include "suggestions_tab.h"
 #include "report_urls.h"
+#include "report_english.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -226,6 +227,12 @@ static void send_idea(void)
         SetFocus(s_c[report_text_has_url(j->title) ? S_TITLE : S_TEXT]);
         free(j);
         status(SUGGEST_NO_URLS_W);
+        return;
+    }
+    if (!report_text_is_english(j->title) || !report_text_is_english(j->text)) {  /* (English only) */
+        SetFocus(s_c[report_text_is_english(j->title) ? S_TEXT : S_TITLE]);
+        free(j);
+        status(REPORT_NOT_ENGLISH_SUGGESTION_W);
         return;
     }
     {   /* (2.2.1: the Discord name - the server's rule - and a sign-in) */

@@ -134,6 +134,7 @@ enum Row {
   kLightBeams,                                                   // ADV. GRAPHICS (after SHADOW QUALITY)
   kInfiniteFinishers,                                            // CPU (last: infinite_finishers.cpp)
   kTitleBeltWeapon,                                              // CPU (after it: match_types.cpp, suggestion 8fa6bd)
+  kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput,   // GAME (the launcher's settings, in game too)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -177,8 +178,8 @@ bool PresetFits(const Preset& p) {
 #endif
 }
 constexpr int kNumFrameRates = 2;
-enum Tab { kDisplayTab, kGraphicsTab, kAdvancedTab, kCpuTab, kTabs };
-const char* kTabNames[kTabs] = {"DISPLAY", "GRAPHICS", "ADV. GRAPHICS", "CPU"};
+enum Tab { kDisplayTab, kGraphicsTab, kAdvancedTab, kCpuTab, kGameTab, kTabs };
+const char* kTabNames[kTabs] = {"DISPLAY", "GRAPHICS", "ADV. GRAPHICS", "CPU", "GAME"};
 #if defined(__ANDROID__)
 // (the phone: the window is the screen - no window size or mode)
 // (no RENDERER row: the phone draws natively on Vulkan, its only graphics API)
@@ -189,7 +190,14 @@ const std::vector<Row> kTabRowsAll[kTabs] = {{kResolution, kDisplay, kFrameRate,
 #endif
                                              {kRenderScale, kAntiAliasing, kUpscaling, kTextureQuality, kArenaBrightness, kMatFix, kVsStyle, kWide, kCutsceneFps},
                                              {kPreset, kCrowd, kShadows, kLightBeams, kEffects, kDof, kMotionBlur, kSoft, kPrepare},
-                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum, kInfiniteFinishers, kTitleBeltWeapon}};
+                                             {kCpuPreset, kCpuReversal, kCpuRates, kCpuDamage, kCpuPin, kCpuMomentum, kInfiniteFinishers, kTitleBeltWeapon},
+// GAME: the PC launcher's other settings (same toml keys and values: svr2011_launcher.c settings_save); the two
+// APIs are Windows only (XInput, XAudio2).
+#if defined(_WIN32)
+                                             {kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput}};
+#else
+                                             {kUnlockAll, kFastLoads, kMute}};
+#endif
 // SHADOWS: only with the renderer's native_shadows setting.
 bool HasShadows() {
   static const bool has = !rex::cvar::GetFlagByName("native_shadows").empty();
@@ -525,6 +533,11 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   bool beams_ = true;  // LIGHT BEAMS (native_light_beams)
   bool infinite_finishers_ = false;  // INFINITE FINISHERS (infinite_finishers)
   bool title_belt_weapon_ = true;    // TITLE BELT AT RINGSIDE (title_belt_weapon)
+  // GAME: EVERYTHING UNLOCKED (unlock_everything, read at the start), FASTER LOADING SCREENS (fast_loads), MUTE
+  // (audio_mute: every buffer), CONTROLLER API (input_backend: 0 XInput, 1 SDL) and AUDIO OUTPUT (audio_backend:
+  // 0 XAudio2, 1 SDL) - those two chosen when the game starts.
+  bool unlock_all_ = true, unlock_all_at_start_ = true, fast_loads_ = false, mute_ = false;
+  int pad_api_ = 0, pad_api_at_start_ = 0, audio_api_ = 0, audio_api_at_start_ = 0;
   bool caw_no_limits_ = true;  // CAW LIMITS: OFF (the port's) / STOCK (caw_limits.cpp)
   int fast_start_ = 0;  // FAST START (fast_start.h): bit 0 skip_intros, bit 1 skip_training
   bool prepare_ = true;  // the known pipelines built ahead in the menus
@@ -661,6 +674,16 @@ void GraphicsPage::Load() {
   beams_ = !HasLightBeams() || rex::cvar::Query<bool>("native_light_beams");
   infinite_finishers_ = rex::cvar::Query<bool>("infinite_finishers");
   title_belt_weapon_ = rex::cvar::Query<bool>("title_belt_weapon");
+  {
+    unlock_all_ = rex::cvar::Query<bool>("unlock_everything");
+    fast_loads_ = rex::cvar::Query<bool>("fast_loads");
+    mute_ = rex::cvar::Query<bool>("audio_mute");
+    pad_api_ = rex::cvar::Query<std::string>("input_backend") == "sdl" ? 1 : 0;
+    audio_api_ = rex::cvar::Query<std::string>("audio_backend") == "sdl" ? 1 : 0;
+    static const bool unlock_at = unlock_all_;  // (what this run started with)
+    static const int pad_at = pad_api_, audio_at = audio_api_;
+    unlock_all_at_start_ = unlock_at, pad_api_at_start_ = pad_at, audio_api_at_start_ = audio_at;
+  }
   blur_ = rex::cvar::Query<bool>("motion_blur");
   soft_ = rex::cvar::Query<bool>("soft_filter");
   replays_ = rex::cvar::Query<bool>("replays");
@@ -869,6 +892,39 @@ void GraphicsPage::Change(int row, int dir) {
       title_belt_weapon_ = !title_belt_weapon_;
       rex::cvar::SetFlagByName("title_belt_weapon", title_belt_weapon_ ? "true" : "false");
       SaveSetting("title_belt_weapon", title_belt_weapon_ ? "true" : "false");
+      break;
+    // GAME: as the launcher writes them. The cvars are set now (the next start reads them from the toml);
+    // EVERYTHING UNLOCKED and the two APIs take effect at the next start, the others at once.
+    case kUnlockAll:
+      unlock_all_ = !unlock_all_;
+      rex::cvar::SetFlagByName("unlock_everything", unlock_all_ ? "true" : "false");
+      SaveSetting("unlock_everything", unlock_all_ ? "true" : "false");
+      REXLOG_INFO("[svr2011] options: EVERYTHING UNLOCKED {} ({})", unlock_all_ ? "ON" : "OFF",
+                  unlock_all_ == unlock_all_at_start_ ? "as this start" : "at the next start");
+      break;
+    case kFastLoads:
+      fast_loads_ = !fast_loads_;
+      rex::cvar::SetFlagByName("fast_loads", fast_loads_ ? "true" : "false");
+      SaveSetting("fast_loads", fast_loads_ ? "true" : "false");
+      REXLOG_INFO("[svr2011] options: FASTER LOADING SCREENS {}", fast_loads_ ? "ON" : "OFF");
+      break;
+    case kMute:
+      mute_ = !mute_;
+      rex::cvar::SetFlagByName("audio_mute", mute_ ? "true" : "false");
+      SaveSetting("audio_mute", mute_ ? "true" : "false");
+      REXLOG_INFO("[svr2011] options: MUTE {}", mute_ ? "ON" : "OFF");
+      break;
+    case kControllerApi:
+      pad_api_ = 1 - pad_api_;
+      SaveSetting("input_backend", pad_api_ ? "\"sdl\"" : "\"xinput\"");
+      REXLOG_INFO("[svr2011] options: CONTROLLER API {} ({})", pad_api_ ? "SDL" : "XINPUT",
+                  pad_api_ == pad_api_at_start_ ? "as this start" : "at the next start");
+      break;
+    case kAudioOutput:
+      audio_api_ = 1 - audio_api_;
+      SaveSetting("audio_backend", audio_api_ ? "\"sdl\"" : "\"xaudio2\"");
+      REXLOG_INFO("[svr2011] options: AUDIO OUTPUT {} ({})", audio_api_ ? "SDL" : "XAUDIO2",
+                  audio_api_ == audio_api_at_start_ ? "as this start" : "at the next start");
       break;
     case kLightBeams:
       beams_ = !beams_;
@@ -1667,6 +1723,11 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kLightBeams: return beams_ ? "ON" : "OFF";
       case kInfiniteFinishers: return infinite_finishers_ ? "ON" : "OFF";
       case kTitleBeltWeapon: return title_belt_weapon_ ? "ON" : "OFF";
+      case kUnlockAll: return unlock_all_ ? "ON" : "OFF";
+      case kFastLoads: return fast_loads_ ? "ON" : "OFF";
+      case kMute: return mute_ ? "ON" : "OFF";
+      case kControllerApi: return pad_api_ ? "SDL (OTHER GAMEPADS)" : "XINPUT (XBOX CONTROLLERS)";
+      case kAudioOutput: return audio_api_ ? "SDL" : "XAUDIO2";
       case kMotionBlur: return blur_ ? "ON" : "OFF";
       case kSoft: return soft_ ? "ON (XBOX 360)" : "OFF";
       case kReplays: return replays_ ? "ON" : "OFF";
@@ -1746,6 +1807,11 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kLightBeams: return "LIGHT BEAMS";
       case kInfiniteFinishers: return "INFINITE FINISHERS";
       case kTitleBeltWeapon: return "TITLE BELT AT RINGSIDE";
+      case kUnlockAll: return "EVERYTHING UNLOCKED";
+      case kFastLoads: return "FASTER LOADING SCREENS";
+      case kMute: return "MUTE";
+      case kControllerApi: return "CONTROLLER API";
+      case kAudioOutput: return "AUDIO OUTPUT";
       case kMotionBlur: return "MOTION BLUR";
       case kSoft: return "SOFT FILTER";
       case kReplays: return "REPLAYS";
@@ -1816,6 +1882,20 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kLightBeams:
         return "The arena's spotlight beams, lamp flares, sign glow and camera flashes. OFF: a quarter fewer draws "
                "in a match - faster on weak phones, the arena looks flatter.";
+      case kUnlockAll:
+        return unlock_all_ == unlock_all_at_start_
+                   ? "ON: every locked superstar, arena and item open from the start (DLC stays). OFF: unlock them "
+                     "by playing. Next start."
+                   : "Takes effect the next time the game starts.";
+      case kFastLoads: return "The game runs faster while a loading screen is up (its animation plays faster).";
+      case kMute: return "No sound at all: music, commentary and effects.";
+      case kControllerApi:
+        return pad_api_ == pad_api_at_start_
+                   ? "XINPUT: Xbox controllers (and PlayStation ones). SDL: other gamepads. Next start."
+                   : "Takes effect the next time the game starts.";
+      case kAudioOutput:
+        return audio_api_ == audio_api_at_start_ ? "XAUDIO2 is recommended; SDL if the sound stutters or is missing. Next start."
+                                                 : "Takes effect the next time the game starts.";
       case kMotionBlur: return "Blur and trails on fast moves and replays.";
       case kSoft: return "The game's 720p smoothing filter: blurs wide shots at higher resolutions.";
       case kReplays: return "Instant replays after finishers and the highlights at the end of a match.";
