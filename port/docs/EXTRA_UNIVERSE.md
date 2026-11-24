@@ -675,3 +675,11 @@ The user's item 2 (and 11: each show its own rankings, after this).
 - So the trial is **off for players**: Y only works with the test switch `SVR2011_TEST_EXTRA_TYPE`. Nothing typed in the game ships yet.
 - Two ways on, both reading first: (a) let the hub start its own rename flow (the menu code then builds and wires everything) and take the text at the point where the game would write the team's name, skipping that write; (b) find what the menu code puts at +176 / +180 and do the same. (a) uses more of the game's own path and is the one to try first: find the TEAMS page's "rename" step and the function that stores a team's name.
 - The capitals fix for a custom show's name is in the same build; not caught in a shot yet (the ticker was on its match lines in the shots looked at).
+
+### 29.1 The ranking list's records, from a log of the game's own calls; capitals seen
+
+One hidden run (a new save, "Halloween Havoc" on Monday), the hub's RANKINGS opened:
+- The rankings screen asks `sub_825B0888(this, title, out, 50)` once a title (0, 5, 12, 11 on RAW's page) and gets **the number of records back** (28, 28, 7, 8). A record is 9 words: five ids (`0x200` none; one for a singles title, the team's for a tag team title), the number of ids, the rank value (1000 for a champion, 2000 for tag team champions), and the points twice (now and at the last snapshot - equal in a new save).
+- The list comes **champion first, then by the rank value downward** - so "move up one place" is "one point more than the one above", as section 29 has it, and the champion's line is not movable.
+- The screen-maker `sub_8245A0A8` was not called once in this run (hub, rankings, the superstar select): it is not how those screens are made, so the name keyboard's screen (1316) is asked for some other way - still to read.
+- **Capitals**: the ticker wrote the show's name as HALLOWEEN HAVOC (`port/out/proof/capitals/ticker_name_in_capitals.png`; the stored name is "Halloween Havoc"). The banner bar is the show's own picture, no text. A match screen with the show's name was not reached in this run (the route stopped at the superstar select).

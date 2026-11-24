@@ -2063,3 +2063,45 @@ REX_HOOK_RAW(sub_82488BB8) {
   }
   __imp__sub_82488BB8(ctx, base);
 }
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_8245A0A8(screen id) makes a menu screen's object by its number (the
+// hub's "name a team" keyboard is screen 1316: the name input of section 28). Logged with the caller and the guest
+// stack's return addresses (the walk stays inside the stack), to learn how the TEAMS page asks for that screen.
+// Nothing is changed.
+REX_EXTERN(__imp__sub_8245A0A8);
+REX_HOOK_RAW(sub_8245A0A8) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 12 && sp > 0x10000; ++i) {
+      const uint32_t up = svr2011::Rd32(base + sp);
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    REXLOG_INFO("[svr2011] universe log: test - screen {} made (from {:08X}; stack{})", ctx.r3.s32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_8245A0A8(ctx, base);
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the game's ranking list of a title, sub_825B0888(this, title, out,
+// max), as the rankings screen asks for it - the title, what it returns and the first records it wrote (36 bytes a
+// person, read from the buffer the game just filled). For Edit Rankings (EXTRA_UNIVERSE.md 29). Nothing is changed.
+REX_EXTERN(__imp__sub_825B0888);
+REX_HOOK_RAW(sub_825B0888) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  const uint32_t title = ctx.r4.u32, out = ctx.r5.u32, max = ctx.r6.u32, from = uint32_t(ctx.lr);
+  __imp__sub_825B0888(ctx, base);
+  static int lines = 0;
+  if (!log || lines >= 24 || !out) return;
+  ++lines;
+  std::string text;
+  const uint32_t count = std::min<uint32_t>({ctx.r3.u32, max, 6u});
+  for (uint32_t i = 0; i < count; ++i) {
+    text += " |";
+    for (uint32_t k = 0; k < 36; k += 4) text += fmt::format(" {:X}", svr2011::Rd32(base + out + i * 36 + k));
+  }
+  REXLOG_INFO("[svr2011] universe log: test - ranking list of title {} (max {}, from {:08X}): returned {}; first records (9 words each){}", title, max, from,
+              ctx.r3.u32, text);
+}
