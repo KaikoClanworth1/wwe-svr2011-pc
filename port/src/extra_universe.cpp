@@ -416,7 +416,14 @@ void ReadPlan() {
   for (Entry& e : g_plan)  // (the names as game strings)
     if (!e.show.empty() && g_memory) {
       e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
-      if (e.text) std::memcpy(g_memory->TranslateVirtual<char*>(e.text), e.show.c_str(), e.show.size() + 1);
+      if (e.text) {
+        // (in capitals, as the game's own show names are: the hub's ticker font has capitals only - "NXT Test"
+        // came out as "NXT T*S*". The stored name stays as typed.)
+        char* to = g_memory->TranslateVirtual<char*>(e.text);
+        std::memcpy(to, e.show.c_str(), e.show.size() + 1);
+        for (char* ch = to; *ch; ++ch)
+          if (*ch >= 'a' && *ch <= 'z') *ch = char(*ch - 'a' + 'A');
+      }
     }
   for (int d = 0; d < 7; ++d) {
     const Entry& e = g_plan[d];
@@ -897,10 +904,11 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
       const size_t eq = line.find('=');
       const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
-      if (key != "base" && key != "arena" && key != "arena_mod") lines.push_back(line);
+      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name") lines.push_back(line);
     }
   }
   if (lines.empty()) return;  // (no manifest: not ours to make)
+  lines.push_back("name=" + show.name);
   lines.push_back(std::string("base=") + (show.base == 2 ? "smackdown" : show.base == 4 ? "superstars" : "raw"));
   if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
   if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
@@ -1952,3 +1960,250 @@ REX_HOOK_RAW(sub_82721BF0) {
   svr2011::HelperCallLog("sub_82721BF0", ctx);
   __imp__sub_82721BF0(ctx, base);
 }
+
+// ---- typing a name (a trial). The hub's name-input object: built by sub_82488B28(this, ..) (from sub_8246DC20),
+// gone in sub_82488BB8; its text is at +80 (65 bytes), and sub_82488C98(this) is its own "open the keyboard"
+// (a field of 21 characters over that text, through the text field object at +160).
+REX_EXTERN(__imp__sub_82488B28);
+REX_EXTERN(__imp__sub_82488BB8);
+REX_EXTERN(__imp__sub_82488C98);
+REX_EXTERN(__imp__sub_8246DC20);  // () -> a new name-input object (272 bytes from the game's heap, built)
+REX_EXTERN(__imp__sub_82488E70);  // (object, 1): its end, and its memory given back
+namespace svr2011 {
+namespace {
+std::atomic<uint32_t> g_name_input{0};
+std::atomic<int> g_typing{0};  // 0 none, 1 opened by us and not seen open yet, 2 seen open
+std::atomic<uint32_t> g_name_ours{0};  // (the object we made for a typing: ended when the typing is over)
+std::chrono::steady_clock::time_point g_typing_at{};
+}  // namespace
+
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
+  if (!guest_context || g_typing.load() || GameKeyboardOpen()) return false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  // (the hub builds its name input only when a team is renamed: one of our own, by the game's own maker)
+  uint32_t obj = g_name_input.load();
+  if (!obj) {
+    __imp__sub_8246DC20(ctx, base);
+    obj = ctx.r3.u32;
+    g_name_ours = obj;
+    g_name_input = obj;
+    if (!obj) {
+      ctx = was;
+      return false;
+    }
+  }
+  ctx.r3.u64 = obj;
+  __imp__sub_82488C98(ctx, base);
+  ctx = was;
+  g_typing_at = std::chrono::steady_clock::now();
+  g_typing = 1;
+  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for through the hub's name input ({:08X})", obj);
+  return true;
+}
+
+bool ExtraUniverseTyping() { return g_typing.load() != 0; }
+
+namespace {
+// The typing is over: the object we made goes, by the game's own end for it.
+void EndOurs(void* guest_context, uint8_t* base) {
+  const uint32_t ours = g_name_ours.exchange(0);
+  if (!ours || !guest_context) return;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = ours, ctx.r4.u64 = 1;
+  __imp__sub_82488E70(ctx, base);  // (our hook on the end inside it clears g_name_input)
+  ctx = was;
+}
+}  // namespace
+
+bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text) {
+  const int state = g_typing.load();
+  if (!state) return false;
+  const bool open = GameKeyboardOpen();
+  if (state == 1) {
+    if (open) g_typing = 2;
+    else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(3)) {  // (it never came up)
+      g_typing = 0;
+      text->clear();
+      REXLOG_INFO("[svr2011] extra universe: typing - no keyboard came up");
+      EndOurs(guest_context, base);
+      return true;
+    }
+    return false;
+  }
+  if (open) return false;
+  g_typing = 0;
+  const uint32_t obj = g_name_input.load();
+  text->clear();
+  if (obj)
+    for (uint32_t i = 0; i < 64; ++i) {
+      const char ch = char(base[obj + 80 + i]);
+      if (!ch) break;
+      text->push_back(ch);
+    }
+  EndOurs(guest_context, base);
+  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard closed with \"{}\"", *text);
+  return true;
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_82488B28) {
+  const uint32_t obj = ctx.r3.u32;
+  __imp__sub_82488B28(ctx, base);
+  svr2011::g_name_input = obj;
+  REXLOG_INFO("[svr2011] extra universe: the hub's name input made ({:08X})", obj);
+}
+REX_HOOK_RAW(sub_82488BB8) {
+  if (svr2011::g_name_input.load() == ctx.r3.u32) {
+    svr2011::g_name_input = 0;
+    svr2011::g_typing = 0;
+    REXLOG_INFO("[svr2011] extra universe: the hub's name input gone");
+  }
+  __imp__sub_82488BB8(ctx, base);
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_8245A0A8(screen id) makes a menu screen's object by its number (the
+// hub's "name a team" keyboard is screen 1316: the name input of section 28). Logged with the caller and the guest
+// stack's return addresses (the walk stays inside the stack), to learn how the TEAMS page asks for that screen.
+// Nothing is changed.
+REX_EXTERN(__imp__sub_8245A0A8);
+REX_HOOK_RAW(sub_8245A0A8) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 12 && sp > 0x10000; ++i) {
+      const uint32_t up = svr2011::Rd32(base + sp);
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    REXLOG_INFO("[svr2011] universe log: test - screen {} made (from {:08X}; stack{})", ctx.r3.s32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_8245A0A8(ctx, base);
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): the game's ranking list of a title, sub_825B0888(this, title, out,
+// max), as the rankings screen asks for it - the title, what it returns and the first records it wrote (36 bytes a
+// person, read from the buffer the game just filled). For Edit Rankings (EXTRA_UNIVERSE.md 29). Nothing is changed.
+REX_EXTERN(__imp__sub_825B0888);
+REX_HOOK_RAW(sub_825B0888) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  const uint32_t title = ctx.r4.u32, out = ctx.r5.u32, max = ctx.r6.u32, from = uint32_t(ctx.lr);
+  __imp__sub_825B0888(ctx, base);
+  static int lines = 0;
+  if (!log || lines >= 24 || !out) return;
+  ++lines;
+  std::string text;
+  const uint32_t count = std::min<uint32_t>({ctx.r3.u32, max, 6u});
+  for (uint32_t i = 0; i < count; ++i) {
+    text += " |";
+    for (uint32_t k = 0; k < 36; k += 4) text += fmt::format(" {:X}", svr2011::Rd32(base + out + i * 36 + k));
+  }
+  REXLOG_INFO("[svr2011] universe log: test - ranking list of title {} (max {}, from {:08X}): returned {}; first records (9 words each){}", title, max, from,
+              ctx.r3.u32, text);
+}
+
+// ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_827319B0, the game's "ask for a text" call (it opens the on-screen
+// keyboard through the text field), logged with its object, the caller and the guest stack's return addresses (the
+// walk stays inside the stack) - to see which of its eight callers the hub's TEAMS rename is. Nothing is changed.
+REX_EXTERN(__imp__sub_827319B0);
+REX_HOOK_RAW(sub_827319B0) {
+  static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+  if (log) {
+    std::string stack;
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 12 && sp > 0x10000; ++i) {
+      const uint32_t up = svr2011::Rd32(base + sp);
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
+      stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
+      sp = up;
+    }
+    REXLOG_INFO("[svr2011] universe log: test - a text asked for: object {:08X}, from {:08X}; stack{}", ctx.r3.u32, uint32_t(ctx.lr), stack);
+  }
+  __imp__sub_827319B0(ctx, base);
+}
+
+// ---- rankings. sub_825B0888(this, title, out, max) fills the title's ranking - a record of 36 bytes a line: five
+// ids (0x200 none), how many, the rank value, the points now and at the last snapshot - and returns the number of
+// lines; `this` is only used for this + 4 = the Universe block. sub_825B7660(id) is a superstar's place (-1 none);
+// a place's entry is 24 bytes from the block's +16, with the points for class 0 world at +0, 1 tag at +4, 2
+// mid-card at +2, 3 women's at +6 (UNIVERSE.md 3.1).
+REX_EXTERN(__imp__sub_825B7660);
+namespace svr2011 {
+namespace {
+std::string RosterNameOf(uint8_t* base, uint32_t id) {
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32, kName = 34;  // (the roster: test_match.cpp)
+  const uint32_t index = RosterIndex(base, id);
+  if (index >= 512) return {};
+  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id) return {};
+  return std::string(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
+}
+int PlaceOf(PPCContext& ctx, uint8_t* base, int id) {
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = uint32_t(id);
+  __imp__sub_825B7660(ctx, base);
+  const int place = ctx.r3.s32;
+  ctx = was;
+  return place;
+}
+}  // namespace
+
+std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title) {
+  std::vector<ExtraRank> out;
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save || !g_memory || title < 0 || title > 13) return out;
+  constexpr uint32_t kMax = 50, kRecord = 36;
+  static uint32_t room = 0;  // (guest memory: a stand-in `this` of 8 bytes, then the records)
+  if (!room) room = g_memory->SystemHeapAlloc(8 + (kMax + 2) * kRecord);
+  if (!room) return out;
+  Wr32(base + room, 0);
+  Wr32(base + room + 4, save + kUniverse);
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = room, ctx.r4.u64 = uint32_t(title), ctx.r5.u64 = room + 8, ctx.r6.u64 = kMax;
+  __imp__sub_825B0888(ctx, base);
+  const uint32_t count = std::min<uint32_t>(ctx.r3.u32, kMax);
+  ctx = was;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* r = base + room + 8 + i * kRecord;
+    if (Rd32(r + 20) != 1) continue;  // (a team's line: singles titles only here)
+    ExtraRank one;
+    one.id = int(Rd32(r)), one.value = int(Rd32(r + 24)), one.points = int(Rd32(r + 28));
+    one.name = RosterNameOf(base, uint32_t(one.id));
+    if (one.name.empty()) one.name = fmt::format("#{}", one.id);
+    out.push_back(std::move(one));
+  }
+  return out;
+}
+
+bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save || upper.value >= 1000 || lower.value >= 1000) return false;  // (not the champion)
+  const int cls = DivisionClass(title);
+  if (cls != 0 && cls != 2 && !(title == 7 || title == 11)) return false;
+  const uint32_t at = cls == 0 ? 0u : cls == 2 ? 2u : 6u;  // (world, mid-card, women's)
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const int pu = PlaceOf(ctx, base, upper.id), pl = PlaceOf(ctx, base, lower.id);
+  if (pu < 0 || pl < 0 || pu >= 150 || pl >= 150) return false;
+  uint8_t* eu = base + save + kUniverse + 16 + uint32_t(pu) * 24 + at;
+  uint8_t* el = base + save + kUniverse + 16 + uint32_t(pl) * 24 + at;
+  int high = eu[0] << 8 | eu[1], low = el[0] << 8 | el[1];
+  if (high < low) std::swap(high, low);
+  if (high == low) {  // (a tie: one point apart, inside 1-998)
+    if (high < 998) ++high;
+    else --low;
+  }
+  // the lower one of the two gets the higher points, the upper one the lower
+  el[0] = uint8_t(high >> 8), el[1] = uint8_t(high);
+  eu[0] = uint8_t(low >> 8), eu[1] = uint8_t(low);
+  REXLOG_INFO("[svr2011] extra universe: rankings - title {}: {} ({}) above {} ({}) now, points {} / {}", title, lower.name, lower.id, upper.name, upper.id,
+              high, low);
+  return true;
+}
+}  // namespace svr2011
