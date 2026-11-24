@@ -57,7 +57,8 @@ constexpr uint32_t kPinBarProperty = 0x1000F008;  // the host's PIN BAR BY DAMAG
 constexpr double kKickByDamage[4] = {0.10, 0.08, 0.04, 0.0};
 constexpr uint32_t kGame = 0x82E3DE00, kDifficulty = 10342;
 constexpr uint32_t kMatchFrames = 0x82E3CD0C;
-constexpr double kEarlyKickFrames = 15 * 60;                       // the kick-out lever's early match: lever x 15 s
+constexpr double kEarlyKickFrames = 15 * 60;                       // the kick-out lever's early match: lever x 15 s,
+constexpr double kEarlyKickFloor = 60 * 60;                        // a minute at least; the chance grows as time squared
 constexpr int kGraceFrames = 60 * 60, kGraceLeverFrames = 90;      // no special moves for 60 s - the lever x 1.5 s
 constexpr const char* kCvars[kSmartLevers] = {"cpu_ai_aggression", "cpu_ai_moves",   "cpu_ai_finishers", "cpu_ai_pins",
                                               "cpu_ai_kickouts",   "cpu_ai_weapons", "cpu_ai_ringout",   "cpu_ai_reads"};
@@ -555,7 +556,11 @@ REX_HOOK_RAW(sub_82814F20) {
   const int late = base[row + 4], down = base[row + 8];
   // (and the early match: "stays down" grows from 0 to that over the lever x 15 s from the bell - no 20-second
   // matches off a meter the game hands out full at the start; the match's own frame count, the same in every game)
-  const double early = std::min(1.0, double(R32(base, kMatchFrames)) / (t_kick * kEarlyKickFrames));
+  // (24 Nov, the user: the early match protects a red CPU too - a minute at least on every difficulty, and the
+  // chance grows as the square of the time, so in the first minute even a red CPU usually kicks out: HARD's lever 7
+  // at 41 s gave 39 % of the table, now 15 %)
+  const double part = std::min(1.0, double(R32(base, kMatchFrames)) / std::max(kEarlyKickFloor, t_kick * kEarlyKickFrames));
+  const double early = part * part;
   const int keep = int(std::lround(down * std::max(0.0, 1.0 - kKickByDamage[damage] * t_kick) * early));
   if (Log())
     REXLOG_INFO("[svr2011] smart: kick-out chances, damage {} pin {} level {}: stays down {} -> {} (lever {})", damage,

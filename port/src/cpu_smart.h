@@ -16,7 +16,7 @@ namespace svr2011 {
 //  pins       - a pin after an attack on a hurt opponent more often;
 //  kickouts   - the CPU stays down for the 3 count less often while it is not badly hurt (white: lever x 10 % off
 //               the game's chance, yellow 8 %, orange 4 %, red: the game's own), and hardly at all early in a
-//               match (lever x 15 s);
+//               match, whatever its damage (the first minute, or lever x 15 s when that is longer);
 //  weapons    - fetching a weapon / a ladder / a table more often;
 //  ringout    - with the opponent outside the ring, going after him instead of waiting for the count;
 //  reads      - a kind of attack the opponent repeats is reversed more.
