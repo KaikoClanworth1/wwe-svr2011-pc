@@ -2248,6 +2248,13 @@ bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const 
 namespace svr2011 {
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (!guest_context || !REXCVAR_GET(extra_universe)) return;
+  // (one at a time: asked from the pad hook's tick and from the game's own "how many matches" - below - which the
+  // ranking lists asked for here may run again)
+  static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  if (busy.test_and_set()) return;
+  struct Free {
+    ~Free() { busy.clear(); }
+  } free_busy;
   std::vector<int> titles;  // (the brand's world and mid-card titles: their rankings are the people to take)
   int type = 0, regular = 0, added_table = 0, want = 0;
   uint32_t week = 0, day = 0;
@@ -2364,4 +2371,19 @@ REX_HOOK_RAW(sub_82493B98) {
     held = 0;
   }
   __imp__sub_82493B98(ctx, base);
+}
+
+// A show's match count (sub_825AC908: every list of a show's matches starts with it). The hub builds its match list
+// the moment the calendar arrives on a day - with the list open, before the pad hook's next tick - and showed the
+// game's own matches only when ours were made a tick later (seen on the pay-per-view, EXTRA_UNIVERSE.md 30.12). So
+// the day's added matches are made here too, before the count is taken. The registers are put back: the ranking
+// lists are asked from the game with this context.
+REX_EXTERN(__imp__sub_825AC908);
+REX_HOOK_RAW(sub_825AC908) {
+  if (REXCVAR_GET(extra_universe)) {
+    const PPCContext saved = ctx;
+    svr2011::ExtraUniverseFillMatches(&ctx, base);
+    ctx = saved;
+  }
+  __imp__sub_825AC908(ctx, base);
 }

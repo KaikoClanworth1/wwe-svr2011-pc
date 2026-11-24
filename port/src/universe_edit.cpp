@@ -357,7 +357,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         std::memset(pad_state + 4, 0, 12);
       }
       g_pad_was = pad;
-      return;
+      goto pad_done;  // (the page stays drawn behind the keyboard: without it the game's own TEAMS list showed)
     }
     const bool take = g_active || g_wait_release || (at_teams && (pad & X_INPUT_GAMEPAD_DPAD_DOWN));
     const auto now = std::chrono::steady_clock::now();
@@ -626,6 +626,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }
     }
   }
+pad_done:
 
   if (!g_title_text) {
     g_title_text = Text(kTitle);
