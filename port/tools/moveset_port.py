@@ -305,6 +305,10 @@ def port_moveset(c):
                 for f in os.listdir(m):
                     shutil.copyfile(os.path.join(m, f), os.path.join(pack, 'motions', f))
             open(os.path.join(pack, 'pack.txt'), 'w', newline='\n').write('\n'.join(lines) + '\n')
+            try:   # (report 74b75f: the banks every wrestler reads through the game's 20 MB file cache)
+                c.rep['warnings'] += ['moveset: ' + w for w in MP.bank_room(c.pac11, pack, '%s %d' % (c.gid, c.cid))]
+            except (OSError, ValueError):
+                pass
     moves_txt = ['0x%03X=%d' % (k * 2, v) for k, v in enumerate(area) if v != base[k]]
     return {'moves_txt': moves_txt, 'rows': rows, 'pack': pack}
 
