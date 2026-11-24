@@ -1003,3 +1003,38 @@ One hidden run (a new save, a throwaway copy of three show mods): a show made, i
 - **Where it belongs in the port**: the side file (`Saves\.universe\extra.bin`) already holds each custom show's cards, is tied to the save by a hash of the Universe block, keeps a backup for the "overwrite? - no" case, and is swapped at arrival / leaving (`g_swapped`, around `PutVariant`). A show's points and the brand's set-aside points go into the same records - a new version of the file's format, the old one read as "no points" - so the points get the same care without a second mechanism. RESET UNIVERSE already drops the file's state.
 - The row on the show's page (RANKINGS: BASE SHOW'S / ITS OWN) is one more value in the show's manifest or settings line; EDIT CHAMPIONSHIPS' RANKINGS page gets its SHOW row.
 - Build order: the file's new format with reading of the old; the swap beside the cards'; the row; the page's SHOW row; then runs - a custom show's match moving only its own order, the base show's order as it was on the next day, a save and a load in between, an old side file.
+
+### 34.3 Item 11 as built: a show's own rankings (24 November 2026; built, not run)
+
+- **`sub_825AECE8`** (the one writer read last): it gives a created superstar their starting points in the four classes from their ratings (person below 50; called from the creation menus). So a superstar created later gets their start in the set that is in the save at that moment.
+- **The row**: RANKINGS, the last row of a custom show's page - BASE SHOW'S / ITS OWN (the settings file's line for the show gets the word `own-rankings`).
+- **The swap** (`PointsArrive` / `PointsKeep` / `PointsLeave`, extra_universe.cpp): on the advance to the show's day its numbers go into the save's place entries and the base show's are kept aside; on the advance away the show's are kept and the base show's go back; around a save the file gets the base show's (the "stock view", as with the cards) and the show's set goes into the side file - after the shows' records, under its own mark, so a build without it still reads the file; a save loaded on the show's day gets the set put in again. A new Universe and RESET UNIVERSE drop the sets.
+- **One thing decided in the building, to be confirmed**: the answer was "ITS OWN starts from a copy of the base show's order". As built, **a superstar belongs to the show's set from the first time their points change on the show's day**; until then their numbers are the base show's as they are that day. So the show's order starts as the base show's, a superstar's matches on the show move only the show's order from then on - and a superstar who has never been on the show keeps following the base show instead of standing still at the day the row was switched. The reason: the swap has no way to tell a brand's people apart at its moments, and a frozen copy of everybody would have shown the other brand's rankings as they were weeks ago on every day of the custom show. A frozen copy for the base brand's people only is possible (the person's brand is a byte of their roster record, the title's brand a table) and is the alternative if the user wants the answer to the letter.
+- **Not built**: the SHOW row on EDIT CHAMPIONSHIPS' RANKINGS page (to look at a show's order on another day); the arrows' limit of 34 stands.
+- To see in runs: a custom show with ITS OWN on its day - "its own rankings in"; its matches simulated; the advance - "out (N superstars...)" with N above 0; the base show's ranking as it was before the show; back on the show a week later - the show's order as it left it; a save on the show's day and a load; an old side file read.
+
+### 34.4 A show's own rankings: the first run (24 November 2026)
+
+The user: as built is right - a superstar joins the show's own order with their first points change there.
+
+One hidden run (a new save; NXT on Tuesday and `show:nxt=...,own-rankings` from the files; 58-60 frames a second): RAW's four matches simulated, the advance - **"NXT - its own rankings in (0 superstars with points of its own)"** with its cards kept aside; NXT's four matches simulated; the advance - **"NXT - its own rankings out (9 superstars with points of its own), the base show's back"**, the cards back, the calendar on Thursday's Superstars. 0 errors (`proof\rankings\own_rankings_log.txt`).
+- So the swap runs at both ends and the show's matches leave their mark in its set only.
+- Not seen: the numbers themselves (RAW's order before and after NXT's day on the rankings screen; NXT's order on its next day); a save on the show's day and a load; an old side file; a superstar created while a show's set is in.
+
+### 34.5 For the guide (section 11, test routes): the script's log waits
+
+What the runs of this day taught about `until <text>` in a route:
+- It sees log lines **from its own start on**. A line written before the step begins is missed, and the step then waits out its 180 s and goes on.
+- A line the game writes **while a press is still being held** is written before the next step starts: a result's line after `press X 300`, the day's change after `press A 300`. A wait for it, put directly after the press, misses it every time.
+- It does catch what comes a moment after the press is let go: a page opening, the keyboard coming up, the hub being built after the menu choice.
+- So: plain waits after presses whose effect is immediate (the timings proven in earlier runs), `until` only for things that take longer than the press; and `--wait` on the run long enough that one missed `until` cannot end it.
+- After the game's "next show" the cursor is in the match list, not the left menu.
+- A route that ends in a state check (`where`) still needs that state reached: three runs here ended beside the menus because one step was counted wrong before a sure point. Stay inside one menu where the steps can be counted, and do not put a second aim behind a first one in the same run.
+
+### 34.6 A show's own rankings: save, load, an older side file (24 November 2026)
+
+Three hidden launches on one test save (NXT on Tuesday with ITS OWN; 0 errors each; `proof\rankings\`):
+1. **A save on the show's day.** RAW simulated, the advance ("its own rankings in (0 ...)"), two of NXT's matches simulated, the hub left with the game's save. The save file was written, and the side file beside it grew to 4486 bytes: its header, NXT's cards record, and after it the rankings mark with NXT's set (`save_on_show_day_log.txt`).
+2. **The load.** The game started again on that save: "save loaded on NXT (day 85, kept in the save as day 84)" and **"its own rankings in (5 superstars with points of its own)"** - the set came back from the side file onto the base show's numbers the save holds (`load_on_show_day_log.txt`). The route then meant to play NXT's other two matches and advance; it simulated one (the list's cursor stands on the first unplayed match after a load, the route had counted from the top), so the "out" after a load is not seen.
+3. **An older side file.** The same save with both side files cut back to their first 1532 bytes - the format before the rankings: loaded on NXT's day as before, "its own rankings in (0 ...)", no error (`old_side_file_log.txt`). The show's set is gone, as it must be; nothing else is.
+- Still not seen: the numbers on the rankings screens; the "out" after a load; the game's "overwrite? - no" with a rankings set in the newer side file (the cards' backup path, shared); a created superstar while a show's set is in.

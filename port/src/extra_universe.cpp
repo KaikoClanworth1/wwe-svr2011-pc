@@ -54,6 +54,7 @@ namespace fs = std::filesystem;
 constexpr uint32_t kSavePtr = 0x82E407B4, kUniverse = 0x364B4, kDay = 23696, kCard = 88;
 constexpr uint32_t kWeekCards = 4 * kCard;  // (a show's cards of one week: 4, Superstars uses 3)
 constexpr uint32_t kMagic = 0x58554E33;     // "XUN3"
+constexpr uint32_t kPointsMagic = 0x58505431;  // "XPT1": the shows' own rankings, after the shows in the side file
 constexpr uint32_t kBlockSize = 0x5CA0;     // (the Universe block)
 
 struct Entry {
@@ -113,6 +114,72 @@ void Wr32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >>
 bool On() {
   return g_plan_ok && REXCVAR_GET(extra_universe);
 }
+
+// ---- a show's own rankings (the user's item 11; EXTRA_UNIVERSE.md 34). A superstar's ranking points are four
+// 16-bit numbers at the start of their place entry (P + 16 + place * 24: world, mid-card, tag team, women's class);
+// 322 places. A custom show with RANKINGS: ITS OWN has a set of its own: while the calendar is on its day its
+// numbers are in the save, the base show's set aside - as its cards. A place belongs to the show's set from the
+// first time its numbers change on the show's day ("touched"); until then it reads as the base show's, so the
+// set starts as the base show's order and superstars who never appear on the show keep following it.
+constexpr uint32_t kPlaces = 322, kPlaceSize = 24, kPlacePoints = 8;
+using Points = std::array<uint8_t, kPlaces * kPlacePoints>;
+struct PointSet {
+  Points values{};
+  std::array<uint8_t, kPlaces> touched{};
+};
+std::map<std::string, PointSet> g_point_sets;  // (by the show's name, as the cards' records)
+struct PointStash {  // while a show's set is in the save
+  bool valid = false;
+  std::string show;
+  Points base{};  // (the base show's numbers, to go back)
+  Points in{};    // (what was put in: a place that differs later was touched)
+};
+PointStash g_point_stash;
+Points g_points_now{};  // (around a save: the show's numbers while the file gets the base show's)
+bool g_points_swapped = false;
+Points ReadPoints(const uint8_t* p) {
+  Points out;
+  for (uint32_t i = 0; i < kPlaces; ++i) std::memcpy(&out[i * kPlacePoints], p + 16 + i * kPlaceSize, kPlacePoints);
+  return out;
+}
+void WritePoints(uint8_t* p, const Points& in) {
+  for (uint32_t i = 0; i < kPlaces; ++i) std::memcpy(p + 16 + i * kPlaceSize, &in[i * kPlacePoints], kPlacePoints);
+}
+// The show's set into the save (arriving on its day, or a save loaded on it).
+void PointsArrive(uint8_t* p, const std::string& show) {
+  const PointSet& set = g_point_sets[show];
+  g_point_stash.valid = true, g_point_stash.show = show;
+  g_point_stash.base = ReadPoints(p);
+  g_point_stash.in = g_point_stash.base;
+  uint32_t own = 0;
+  for (uint32_t i = 0; i < kPlaces; ++i)
+    if (set.touched[i]) std::memcpy(&g_point_stash.in[i * kPlacePoints], &set.values[i * kPlacePoints], kPlacePoints), ++own;
+  WritePoints(p, g_point_stash.in);
+  REXLOG_INFO("[svr2011] extra universe: \"{}\" - its own rankings in ({} superstars with points of its own)", show, own);
+}
+// What the show's day changed goes into its set (the save still has the show's numbers).
+void PointsKeep(const uint8_t* p) {
+  if (!g_point_stash.valid) return;
+  PointSet& set = g_point_sets[g_point_stash.show];
+  const Points now = ReadPoints(p);
+  for (uint32_t i = 0; i < kPlaces; ++i) {
+    const uint8_t* n = &now[i * kPlacePoints];
+    if (std::memcmp(n, &g_point_stash.in[i * kPlacePoints], kPlacePoints) != 0) set.touched[i] = 1;
+    if (set.touched[i]) std::memcpy(&set.values[i * kPlacePoints], n, kPlacePoints);
+  }
+}
+// Leaving the show's day: its set kept, the base show's numbers back.
+void PointsLeave(uint8_t* p) {
+  if (!g_point_stash.valid) return;
+  PointsKeep(p);
+  WritePoints(p, g_point_stash.base);
+  uint32_t own = 0;
+  for (const uint8_t t : g_point_sets[g_point_stash.show].touched) own += t;
+  REXLOG_INFO("[svr2011] extra universe: \"{}\" - its own rankings out ({} superstars with points of its own), the base show's back",
+              g_point_stash.show, own);
+  g_point_stash = {};
+}
+bool ShowOwnRankings(const std::string& token);  // (the show's RANKINGS row: defined with the shows' settings)
 
 // ---- the brands' belts (EDIT CHAMPIONSHIPS). The game's table (0x82032268, UNIVERSE.md 5.1): RAW's four, then
 // SmackDown's four, by class - 0 world, 1 tag team, 2 mid-card, 3 women's.
@@ -542,6 +609,7 @@ void CheckNewUniverse(uint32_t day) {
   if (day < g_last_day) {
     for (Show& s : g_shows) s.has = {}, s.cards = {};
     g_stash = {};
+    g_point_sets.clear(), g_point_stash = {}, g_points_swapped = false;
     g_variant_on = false;
     REXLOG_INFO("[svr2011] extra universe: day {} after day {} - a new Universe, the custom shows' cards cleared", day,
                 g_last_day);
@@ -572,6 +640,18 @@ void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show,
     out.insert(out.end(), head.begin(), head.end());
     out.insert(out.end(), s.cards.begin(), s.cards.end());
   }
+  if (!g_point_sets.empty()) {  // (the shows' own rankings: after the shows - a build without them reads past)
+    std::array<uint8_t, 8> head{};
+    Wr32(&head[0], kPointsMagic), Wr32(&head[4], uint32_t(g_point_sets.size()));
+    out.insert(out.end(), head.begin(), head.end());
+    for (const auto& [name, set] : g_point_sets) {
+      std::array<uint8_t, 48> n{};
+      std::memcpy(n.data(), name.data(), std::min<size_t>(name.size(), 47));
+      out.insert(out.end(), n.begin(), n.end());
+      out.insert(out.end(), set.values.begin(), set.values.end());
+      out.insert(out.end(), set.touched.begin(), set.touched.end());
+    }
+  }
   std::error_code ec;
   fs::create_directories(g_side_file.parent_path(), ec);
   const fs::path part = fs::path(g_side_file).concat(".part");
@@ -585,6 +665,7 @@ void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show,
 }
 bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std::string* on_show, uint32_t* hash) {
   g_shows.clear();
+  g_point_sets.clear();
   std::ifstream in(file, std::ios::binary);
   std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   if (d.size() < 68 || Rd32(&d[0]) != kMagic) return false;
@@ -602,6 +683,20 @@ bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std:
     std::memcpy(s.has.data(), p + 49, 4);
     std::memcpy(s.cards.data(), p + 56, s.cards.size());
     g_shows.push_back(std::move(s));
+  }
+  // the shows' own rankings, when the file has them
+  size_t at = 68 + n * each;
+  constexpr size_t kSetSize = 48 + kPlaces * kPlacePoints + kPlaces;
+  if (d.size() >= at + 8 && Rd32(&d[at]) == kPointsMagic) {
+    const uint32_t sets = Rd32(&d[at + 4]);
+    at += 8;
+    for (uint32_t i = 0; i < sets && d.size() >= at + kSetSize; ++i, at += kSetSize) {
+      const char* name = reinterpret_cast<const char*>(&d[at]);
+      PointSet set;
+      std::memcpy(set.values.data(), &d[at + 48], set.values.size());
+      std::memcpy(set.touched.data(), &d[at + 48 + set.values.size()], set.touched.size());
+      g_point_sets[std::string(name, strnlen(name, 47))] = set;
+    }
   }
   return true;
 }
@@ -732,6 +827,7 @@ void ExtraUniverseLoaded(uint8_t* base) {
   if (g_stash.valid && g_stash.day == day && CustomAt(day)) return;
   g_stash = {};
   g_swapped = false;
+  g_point_stash = {}, g_points_swapped = false;
   g_hold_day = 0;
   if (PlanType(day) == 0 && StockType(day) != 0) {
     g_hold_day = day;
@@ -754,6 +850,7 @@ void ExtraUniverseLoaded(uint8_t* base) {
     if (!g_shows.empty() || fs::exists(g_side_file))
       REXLOG_INFO("[svr2011] extra universe: the shows' file is not this save's (day {}) - its cards are left out", day);
     g_shows.clear();
+    g_point_sets.clear();
     return;
   }
   const Entry* e = real_day != file_day ? CustomAt(real_day) : nullptr;
@@ -775,6 +872,7 @@ void ExtraUniverseLoaded(uint8_t* base) {
   Wr32(p + kDay, real_day);
   g_last_day = real_day;
   PutVariant(p, *e, real_day);
+  if (ShowOwnRankings(e->token)) PointsArrive(p, e->show);  // (the save has the base show's numbers)
   REXLOG_INFO("[svr2011] extra universe: save loaded on \"{}\" (day {}, kept in the save as day {})", e->show, real_day,
               file_day);
 }
@@ -792,6 +890,7 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
     std::memcpy(slots, g_custom_now.data(), size);
     Wr32(p + kDay, g_real_day);
     if (g_variant_on) p[g_variant_at] = g_variant_custom;
+    if (g_points_swapped) WritePoints(p, g_points_now), g_points_swapped = false;
     return;
   }
   const uint32_t day = Rd32(p + kDay);
@@ -816,6 +915,12 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
   g_real_day = day;
   g_swapped = true;
   if (g_variant_on) p[g_variant_at] = g_variant_stock;
+  if (g_point_stash.valid) {  // (the file gets the base show's rankings; the show's set goes into the side file)
+    PointsKeep(p);
+    g_points_now = ReadPoints(p);
+    WritePoints(p, g_point_stash.base);
+    g_points_swapped = true;
+  }
   WriteSide(day, file_day, e->show, BlockHash(p));
 }
 
@@ -887,6 +992,7 @@ fs::path ShowsDir() {
 // <raw | smackdown | superstars | ppv | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches>]
 struct MatchSet {
   int titles = 0, contenders = 0, matches = 0;
+  int own_rankings = 0;  // (a custom show: 1 = its own set of ranking points; the line's last word "own-rankings")
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
@@ -902,8 +1008,11 @@ void ReadMatches() {
     line = Trim(line);
     const size_t eq = line.find('='), comma = line.find(',', eq == std::string::npos ? 0 : eq);
     if (line.empty() || line[0] == '#' || eq == std::string::npos || comma == std::string::npos) continue;
-    const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1))), b = Lower(Trim(line.substr(comma + 1)));
+    const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1)));
+    std::string rest = Lower(Trim(line.substr(comma + 1)));
     MatchSet m;
+    if (const size_t own = rest.find(",own-rankings"); own != std::string::npos) m.own_rankings = 1, rest.erase(own);
+    const std::string b = rest;
     for (int i = 0; i < 4; ++i)
       if (a == kTitleWord[i]) m.titles = i;
     std::string b2 = b;
@@ -921,6 +1030,7 @@ MatchSet MatchesOf(const std::string& key) {
   const auto it = g_matches.find(key);
   return it == g_matches.end() ? MatchSet{} : it->second;
 }
+bool ShowOwnRankings(const std::string& token) { return MatchesOf("show:" + token).own_rankings != 0; }
 void WriteMatches() {
   std::error_code ec;
   fs::create_directories(MatchesFile().parent_path(), ec);
@@ -928,9 +1038,10 @@ void WriteMatches() {
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
          "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
   for (const auto& [key, m] : g_matches)
-    if (m.titles || m.contenders || m.matches) {
+    if (m.titles || m.contenders || m.matches || m.own_rankings) {
       out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
       if (m.matches) out << "," << m.matches;
+      if (m.own_rankings) out << ",own-rankings";
       out << "\n";
     }
 }
@@ -955,6 +1066,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
     s.look = m.look.empty() ? "own" : m.look;
     const MatchSet ms = MatchesOf("show:" + s.folder);
     s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
+    s.own_rankings = ms.own_rankings != 0;
     out.push_back(s);
   }
   return out;
@@ -1001,8 +1113,9 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   {  // the show's matches: our own file, for the game's shows too
     const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
     const MatchSet was = MatchesOf(key);
-    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches) {
-      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10)};
+    const int own = show.stock.empty() && show.own_rankings ? 1 : 0;
+    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches || was.own_rankings != own) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10), own};
       WriteMatches();
       REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
                   kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
@@ -1131,6 +1244,7 @@ bool ExtraUniverseReset(uint8_t* base) {
   std::memcpy(p, g_default_block.data(), kBlockSize);
   for (Show& s : g_shows) s.has = {}, s.cards = {};
   g_stash = {};
+  g_point_sets.clear(), g_point_stash = {}, g_points_swapped = false;
   g_variant_on = false;
   g_swapped = false;
   g_last_day = 84;
@@ -1377,6 +1491,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
     coming.valid = true, coming.type = to->type, coming.week = Week(next), coming.day = next;
     std::memcpy(coming.cards.data(), Slots(p, to->type, coming.week, &size), size);
   }
+  PointsLeave(p);  // (a show's own rankings: out before the game's own pass over the day)
   lock.unlock();
   __imp__sub_825AFAC8(ctx, base);
   lock.lock();
@@ -1384,6 +1499,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
   if (!p) return;
   g_last_day = Rd32(p + kDay);
   if (to && g_last_day == next) PutVariant(p, *to, next);
+  if (to && g_last_day == next && ShowOwnRankings(to->token)) PointsArrive(p, to->show);
   // (the editor's change to the day just left: the plan read again once this pass is over - it still works on the
   // old plan's entries)
   struct Reload {
