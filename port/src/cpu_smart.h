@@ -29,7 +29,7 @@ inline constexpr int kSmartLevers = 8;
 inline constexpr SmartTuning kSmartAuto[4] = {
     {3, 5, 4, 3, 2, 3, 5, 2},
     {5, 6, 6, 5, 4, 4, 7, 4},
-    {7, 8, 8, 7, 5, 6, 8, 7},
+    {7, 8, 8, 7, 7, 6, 8, 7},
     {9, 9, 10, 9, 8, 8, 9, 10},
 };
 // The page's presets: the game's own AI, and everything at the top (SMART AI).

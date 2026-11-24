@@ -5,7 +5,7 @@
 //  - the CPU's reversal chance: each CPU's reversal roll (sub_82835200) takes the action when a 0-99 roll is under
 //    PROB x the move's value / 100; PROB comes from the misc.pac text file (PROB_EASY.. 30 / 55 / 80 / 100) when the
 //    roll's object is made (sub_82835150 -> its +8). Set here after that: any 0-200.
-//  - damage (sub_821F32C8: a level's scale 0.75 / 1 / 1 / 1.2 on a move's damage fields), the pin kick-out window
+//  - damage (sub_821F32C8: a level's scale 0.75 / 1 / 1 / 1.2 on a move's damage fields), the reversal window
 //    (sub_8221DD88: 15 / 13 / 11 / 9) and the momentum / stamina rates (sub_821F4D90, sub_821F4FA0, sub_821F5FC0):
 //    each reads the byte while it runs - for the call, the byte holds the level chosen here, then its own again.
 // Online the host's values count for everyone (session property 0x1000F006), so every game makes the same rolls.
@@ -42,7 +42,7 @@ REXCVAR_DEFINE_INT32(cpu_reversal_rates, -1, "Gameplay",
 REXCVAR_DEFINE_INT32(cpu_damage_level, -1, "Gameplay",
                      "Damage as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO: the match's difficulty)");
 REXCVAR_DEFINE_INT32(cpu_pin_level, -1, "Gameplay",
-                     "The pin kick-out window as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
+                     "How long a reversal press counts, as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
 REXCVAR_DEFINE_INT32(cpu_momentum_level, -1, "Gameplay",
                      "Momentum and stamina rates as on this difficulty: 0 EASY - 3 LEGEND (-1 AUTO)");
 
@@ -247,7 +247,9 @@ REX_HOOK_RAW(sub_82815918) { Rates<44>(ctx, base, __imp__sub_82815918); }
 REX_EXTERN(__imp__sub_82815990);
 REX_HOOK_RAW(sub_82815990) { Rates<48>(ctx, base, __imp__sub_82815990); }
 
-// Damage, the pin kick-out window, momentum / stamina: as on the chosen level.
+// Damage, the reversal window, momentum / stamina: as on the chosen level. (The window, sub_8221DD88, was taken
+// for the pin kick-out's until 24 Nov 2026 - report 0b9b1a, docs/CPU_AI.md: it is the "pressed within N frames"
+// check of the reversals, never called during a pin. The key keeps its name, cpu_pin_level.)
 REX_EXTERN(__imp__sub_821F32C8);
 REX_HOOK_RAW(sub_821F32C8) {
   const uint32_t move = ctx.r4.u32;  // (the attack: its +4 holds four 5-bit damage fields)

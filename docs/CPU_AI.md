@@ -252,7 +252,7 @@ difficulty), `0` the game's own, `1`-`10` stronger; svr2011.toml `cpu_ai_*`:
 | `cpu_ai_reads` | a kind of attack used 3+ times in the opponent's last 8: the CPU's reversal charge for it x (1 + 0.05 x lever per repeat past two), at most x 3; finishers always + 3 % x lever | the six charge getters (`cpu_difficulty.cpp`) |
 
 AUTO (`kSmartAuto`), by difficulty - aggression, moves, finishers, pins, kick-outs, weapons, ring-out, reads:
-EASY 3 5 4 3 2 3 5 2; NORMAL 5 6 6 5 4 4 7 4; HARD 7 8 8 7 5 6 8 7; LEGEND 9 9 10 9 8 8 9 10. (Kick-outs were 0 and 2
+EASY 3 5 4 3 2 3 5 2; NORMAL 5 6 6 5 4 4 7 4; HARD 7 8 8 7 7 6 8 7 (kick-outs 5 until 24 Nov); LEGEND 9 9 10 9 8 8 9 10. (Kick-outs were 0 and 2
 on EASY and NORMAL at first: more finishers against a low kick-out made those matches shorter - raised on 22 Nov.)
 
 **Which machines.** 92 of AIE/S999's machines by the name id of their entry state: 72 attack machines, 7 finisher
@@ -386,6 +386,10 @@ The new shape, 3 CPU-vs-CPU matches each (Cena v Orton, AUTO, hidden; old shape 
 
 HARD matches are shorter again (stock 3.2 min): a red CPU now stays down as the game has it. LEGEND is where it
 was; two of its three matches ended without a pin. Three matches a cell: a direction, not a size.
+
+HARD's AUTO kick-out value went from 5 to 7 for that (user, 24 Nov). Three more HARD matches with 7: 0.7, 7.4 and
+4.3 min (mean 4.1; kick-outs 2 of 4). The 0.7 is one match lost at 41 s: a CPU already at red damage, pinned inside
+the early-match time, stayed down on a 19 % chance. Without it the mean is 5.9 - three matches cannot tell 5 from 7.
 
 **Open.** The game's signature machines (`S01Front`...) never
 start - worth a look at their strategy conditions. 

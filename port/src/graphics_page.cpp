@@ -138,7 +138,7 @@ enum Row {
   kTitleBeltWeapon,                                              // CPU (after it: match_types.cpp, suggestion 8fa6bd)
   kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput,   // GAME (the launcher's settings, in game too)
   kAiPreset, kAiAggression, kAiMoves, kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads,  // CPU (cpu_smart.h)
-  kPinBar,                                                       // CPU (after PIN KICK-OUT: cpu_smart.h, report 0b9b1a)
+  kPinBar,                                                       // CPU (after REVERSAL WINDOW: cpu_smart.h, report 0b9b1a)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -1858,7 +1858,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kCpuReversal: return "CPU REVERSAL CHANCE";
       case kCpuRates: return "CPU REVERSAL RATES";
       case kCpuDamage: return "DAMAGE";
-      case kCpuPin: return "PIN KICK-OUT";
+      case kCpuPin: return "REVERSAL WINDOW";  // (was PIN KICK-OUT)
       case kCpuMomentum: return "MOMENTUM";
       case kPinBar: return "PIN BAR BY DAMAGE";
       case kAiPreset: return "CPU AI";
@@ -1933,7 +1933,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kCpuDamage:
         return "Damage as on that difficulty (EASY less, LEGEND more). AUTO: the match's difficulty.";
       case kCpuPin:
-        return "The pin kick-out as on that difficulty (LEGEND: the shortest window). AUTO: the match's difficulty.";
+        return "How long a reversal press counts, as on that difficulty (LEGEND: the shortest). AUTO: the match's difficulty.";
       case kCpuMomentum:
         return "Momentum and stamina rates as on that difficulty. AUTO: the match's difficulty.";
       case kPinBar:

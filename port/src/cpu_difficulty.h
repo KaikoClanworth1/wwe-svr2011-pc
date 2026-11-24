@@ -9,7 +9,8 @@ namespace svr2011 {
 //  rates    - the game's A.I. REVERSAL BALANCING sliders for every kind, 0-10 (x 10: the slider's value; the
 //             game's default 50 = 5, its maximum 100 = 10);
 //  damage   - the damage scale of a level (EASY 0.75, NORMAL / HARD 1.0, LEGEND 1.2), level 0-3;
-//  pin      - the pin kick-out window of a level (EASY 15, NORMAL 13, HARD 11, LEGEND 9), level 0-3;
+//  pin      - the reversal window of a level: how many frames a reversal press counts (EASY 15, NORMAL 13,
+//             HARD 11, LEGEND 9), level 0-3. Not the pin: the name is from before 24 Nov 2026 (key cpu_pin_level);
 //  momentum - the momentum / stamina rates of a level, level 0-3.
 // The levels apply where the game uses its difficulty (single-player matches); the reversal chance and rates in
 // every match - online the host's.

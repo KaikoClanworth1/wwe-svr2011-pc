@@ -899,7 +899,7 @@ public class LauncherActivity extends Activity {
         String[] levels = {"Auto", "Easy", "Normal", "Hard", "Legend"};
         String[] level_values = {"-1", "0", "1", "2", "3"};
         choice(cpu, "Damage", "Damage as on this difficulty", "cpu_damage_level", levels, level_values, false, "-1");
-        choice(cpu, "Pin kick-out", "The pin kick-out window as on this difficulty", "cpu_pin_level", levels,
+        choice(cpu, "Reversal window", "How long a reversal press counts, as on this difficulty", "cpu_pin_level", levels,
             level_values, false, "-1");
         choice(cpu, "Momentum", "Momentum and stamina rates as on this difficulty", "cpu_momentum_level", levels,
             level_values, false, "-1");
