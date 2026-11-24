@@ -347,6 +347,65 @@ def urls(url, r1):
     check("an answer with a url -> 400 (%s)" % d.get("error"), st == 400 and d.get("error") == no)
 
 
+# English only (report_english.py): made-up texts, not players'.
+ENGLISH = ["", "ok", "1v1", "main menu", "black screen", "crashed during match", "Texture replace option",
+           "Mod Maker support more format import like OBJ XPS MMD DAE", "CAW crash RTWM week 12",
+           "DLC superstars missing after update 2.2.6", "Hell in a Cell door wont open",
+           "Alberto Del Rio's entrance crashes the game", "La Parka mod has no face texture", "Sin Cara finisher freezes",
+           "Rey Mysterio 619 not working", "Los Guerreros tag team entrance", "Café arena mod, Señor Benjamin",
+           "game freezes at the loading screen when I pick Edge vs Kane", "don’t know why it froze",
+           "M O D D E D  SvR 2011", "the game crashed.\nEl juego se cerró.\nIt happens every time I play a match."]
+NOT_ENGLISH = ["se cerro", "el juego se cierra cuando entro al menu de creacion", "Error en editar movimientos",
+               "No puedo jugar online, se queda cargando", "o jogo fecha quando eu entro na partida",
+               "le jeu plante quand je lance un combat", "il gioco si blocca dopo la entrata del lottatore",
+               "das Spiel stürzt ab wenn ich ein Match starte", "game nya keluar sendiri setelah pertandingan",
+               "hindi gumagana ang laro pag naglalaro ako online", "bhai game crash ho raha hai match ke baad",
+               "игра вылетает после матча", "اللعبة تتوقف بعد المباراة", "比赛结束后游戏崩溃", "เกมค้างหลังจากจบแมตช์",
+               "ゲームがクラッシュします", "EL JUEGO SE CIERRA"]
+
+
+def english_rule():
+    """The rule on made-up texts (offline), and the clients' copies written from report_english.py."""
+    import report_english
+    check("is_english: English, names, game words pass (refused: %s)" % [t for t in ENGLISH if not reports.is_english(t)],
+          all(reports.is_english(t) for t in ENGLISH))
+    check("is_english: other languages and scripts refused (passed: %s)" % [t for t in NOT_ENGLISH if reports.is_english(t)],
+          not any(reports.is_english(t) for t in NOT_ENGLISH))
+    for rel, text in ((report_english.C_PATH, report_english.c_header()),
+                      (report_english.JAVA_PATH, report_english.java_class())):
+        try:
+            with open(report_english._here(rel), encoding="utf-8", newline="") as f:
+                same = f.read() == text
+        except OSError:
+            same = False
+        check("%s is as report_english.py writes it (else: py report_english.py --write)" % os.path.basename(rel), same)
+
+
+def english(url, r1):
+    """English only: the sends, the suggestions, the edits and the answers (the server is the gate: old clients)."""
+    no, no_s = "Please write your report in English.", "Please write your suggestion in English."
+    for field in ("what", "before"):
+        st, d = post(url, meta(**{field: "el juego se cierra cuando entro al menu"}), ip="203.0.113.81")
+        check("a report in Spanish in %s -> 400 and our words (%s)" % (field, d.get("error")), st == 400 and d.get("error") == no)
+    st, d = post(url, meta(what="игра вылетает после матча"), ip="203.0.113.81")
+    check("a report in Russian -> 400 (%s)" % d.get("error"), st == 400 and d.get("error") == no)
+    st, d = post(url, meta(kind="suggestion", problem="Nuevo modo de juego para crear luchadores",
+                           what="Add a create-a-weapon mode, please."), ip="203.0.113.81")
+    check("a suggestion with a Spanish title -> 400, says suggestion (%s)" % d.get("error"), st == 400 and d.get("error") == no_s)
+    st, d = post(url, meta(what="Sin Cara's entrance crashes the game", before="Picked La Parka, Del Rio. Café arena."),
+                 ip="203.0.113.81")
+    check("a report in English with Spanish names -> taken (%s)" % (d.get("id") or d.get("error")), st == 200 and d.get("id"))
+    st, d = post(url, meta(problem="El juego se cierra", what="It closed when I pressed Play."), ip="203.0.113.81")
+    check("a report's picked problem isn't checked (only the text) -> taken (%s)" % (d.get("id") or d.get("error")),
+          st == 200 and d.get("id"))
+    st, d = edit(url, r1["id"], r1["secret"], what="el juego se cierra otra vez", ip="203.0.113.82")
+    check("an edit in Spanish -> 400 (%s)" % d.get("error"), st == 400 and d.get("error") == no)
+    st, d = edit(url, r1["id"], r1["secret"], before="o jogo fecha quando eu entro na partida", ip="203.0.113.82")
+    check("an edit's before in Portuguese -> 400 (%s)" % d.get("error"), st == 400 and d.get("error") == no)
+    st, d = reply(url, r1["id"], r1["secret"], "No puedo jugar online, se queda cargando", ip="203.0.113.83")
+    check("an answer in Spanish -> 400 (%s)" % d.get("error"), st == 400 and d.get("error") == no)
+
+
 def who(url, node_data):
     """Who sent it: the online account, else the contact (the sender's last change too), else anonymous."""
     def row(rid):
@@ -548,6 +607,8 @@ def main():
     receipts(url, a.node_data, r1, r2, ver)
     edits(url, a.node_data, r1, r2)
     urls(url, r1)
+    english_rule()
+    english(url, r1)
     who(url, a.node_data)
     anthology(url, a.node_data)
     check("index.jsonl: a line for each accepted report (%d)" % len(mine), len(mine) == 12)

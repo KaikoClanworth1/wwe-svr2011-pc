@@ -1756,6 +1756,9 @@ void ModelCheckProblems(const std::wstring& pac, const std::string& who, std::ve
       out.push_back(Error(who + "'s models are too big for moving hair - " + h + ": the game crashes or hangs when the match loads.",
                           "Port the superstar again with this Mod Maker (it leaves the blood overlays out then), or remove the "
                           "blood overlays (entries 0x7530 - 0x7532) in the pac editor."));
+    else if (h.find("needs 2.1.6") != std::string::npos)  // (c682e2: over the stock room, fine since 2.1.6)
+      out.push_back(Warning(who + "'s models are big for moving hair - " + h + " (older games crash or hang when the match "
+                            "loads).", ""));
     else
       out.push_back(Warning(who + "'s hair settings are damaged - " + h + " (a converter defect of 14 Oct).",
                             "Port the superstar again with this Mod Maker: it writes each hair chain once."));
@@ -3550,6 +3553,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else if (!wcscmp(argv[i], L"--port-fullpreview")) port_page::TestFullPreview();  // with --port-test on an entrance: its result in the Full preview
     else if (!wcscmp(argv[i], L"--port-test") && more) port_page::TestStart(Utf8(argv[++i])), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-clear")) port_page::TestClear(), g_page = PageId::kPort;
+    else if (!wcscmp(argv[i], L"--port-clear-work")) port_page::TestClearWork(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-trim")) port_page::TestTrim(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-as-attire") && more) port_page::TestAsAttire(Utf8(argv[++i]));  // with --port-test on a superstar
     else if (!wcscmp(argv[i], L"--icons") && more) icons_page::TestTab(_wtoi(argv[++i])), g_page = PageId::kIcons;

@@ -1685,22 +1685,43 @@ td.acts { text-align: right; white-space: nowrap; }
       esc(f.what || f.name || f.kind || '') + '</td><td class="num">' + (f.size != null ? bytes(f.size) : '') + '</td><td>' +
       (f.packed ? '<span class="tag">xz</span>' : '') + '</td><td>' + (f.mtime ? ago(f.mtime) : '') + '</td><td class="acts">' + (act || '') + '</td></tr>';
   }
+  // (a job on the server: POST starts it, GET every 2 s until it's done - a long one never meets a proxy timeout)
+  var auditTimer = null;
   function audit() {
+    clearTimeout(auditTimer);
     el('audit-note').textContent = 'Running…';
-    return api('api/admin/blobs/audit').then(function (d) {
-      el('audit-note').textContent = d.files + ' files, ' + bytes(d.bytes) + ' (' + d.packed + ' packed) · ' + d.referenced +
-        ' referenced · ' + d.orphans.length + ' orphans (' + bytes(d.orphan_bytes) + ') · ' + d.missing.length + ' missing';
-      var head = '<thead><tr><th>Blob</th><th>What</th><th class="num">Size</th><th></th><th>File date</th><th></th></tr></thead>';
-      el('audit').innerHTML =
-        '<h2>Orphans</h2><div class="scroll"><table>' + head + '<tbody>' + (d.orphans.length ? d.orphans.map(function (f) {
-          return auditRow(f, '<button class="btn danger" data-blob="' + f.sha + '">Delete</button>');
-        }).join('') : '<tr><td colspan="6" class="empty">No orphans.</td></tr>') + '</tbody></table></div>' +
-        '<h2>Hidden mods</h2><div class="scroll"><table>' + head + '<tbody>' + (d.hidden_mods.length ?
-          d.hidden_mods.map(function (f) { return auditRow(f); }).join('') :
-          '<tr><td colspan="6" class="empty">No hidden mods.</td></tr>') + '</tbody></table></div>' +
-        (d.missing.length ? '<h2>Missing (referred to, no file)</h2><div class="scroll"><table>' + head + '<tbody>' +
-          d.missing.map(function (f) { return auditRow(f); }).join('') + '</tbody></table></div>' : '');
-    }).catch(function (e) { el('audit-note').textContent = 'Audit failed: ' + e.message; });
+    el('audit-run').disabled = true;
+    return api('api/admin/blobs/audit', {method: 'POST'}).then(auditPoll)
+      .catch(function (e) { el('audit-run').disabled = false; el('audit-note').textContent = 'Audit failed: ' + e.message; });
+  }
+  function auditPoll(d) {
+    if (d.state === 'running') {
+      el('audit-note').textContent = 'Running… ' + Math.round(d.seconds || 0) + ' s';
+      auditTimer = setTimeout(function () {
+        api('api/admin/blobs/audit').then(auditPoll).catch(function (e) {
+          el('audit-run').disabled = false; el('audit-note').textContent = 'Audit failed: ' + e.message;
+        });
+      }, 2000);
+      return;
+    }
+    el('audit-run').disabled = false;
+    if (d.state === 'failed') { el('audit-note').textContent = 'Audit failed: ' + (d.error || 'unknown'); return; }
+    if (d.state !== 'done') { el('audit-note').textContent = ''; return; }
+    showAudit(d);
+  }
+  function showAudit(d) {
+    el('audit-note').textContent = d.files + ' files, ' + bytes(d.bytes) + ' (' + d.packed + ' packed) · ' + d.referenced +
+      ' referenced · ' + d.orphans.length + ' orphans (' + bytes(d.orphan_bytes) + ') · ' + d.missing.length + ' missing';
+    var head = '<thead><tr><th>Blob</th><th>What</th><th class="num">Size</th><th></th><th>File date</th><th></th></tr></thead>';
+    el('audit').innerHTML =
+      '<h2>Orphans</h2><div class="scroll"><table>' + head + '<tbody>' + (d.orphans.length ? d.orphans.map(function (f) {
+        return auditRow(f, '<button class="btn danger" data-blob="' + f.sha + '">Delete</button>');
+      }).join('') : '<tr><td colspan="6" class="empty">No orphans.</td></tr>') + '</tbody></table></div>' +
+      '<h2>Hidden mods</h2><div class="scroll"><table>' + head + '<tbody>' + (d.hidden_mods.length ?
+        d.hidden_mods.map(function (f) { return auditRow(f); }).join('') :
+        '<tr><td colspan="6" class="empty">No hidden mods.</td></tr>') + '</tbody></table></div>' +
+      (d.missing.length ? '<h2>Missing (referred to, no file)</h2><div class="scroll"><table>' + head + '<tbody>' +
+        d.missing.map(function (f) { return auditRow(f); }).join('') + '</tbody></table></div>' : '');
   }
   el('audit-run').addEventListener('click', audit);
   document.addEventListener('click', function (e) {

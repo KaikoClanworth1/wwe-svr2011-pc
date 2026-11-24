@@ -9,6 +9,7 @@
  * in all (POST /api/reports/edit). Reports the game sent with "add pictures later" say "Add your pictures". */
 #include "reports_tab.h"
 #include "report_urls.h"
+#include "report_english.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -265,6 +266,12 @@ static void send_answer(void)
         SetFocus(s_c[R_ANSWER]);
         return;
     }
+    if (!report_text_is_english(j->text)) {  /* (English only: answers and changes too) */
+        free(j);
+        status(REPORT_NOT_ENGLISH_W);
+        SetFocus(s_c[R_ANSWER]);
+        return;
+    }
     memcpy(j->pics, s_pics, sizeof s_pics);
     j->npics = s_npics;
     s_busy = 1;
@@ -488,6 +495,14 @@ void reports_test_pick(int row)
     ListView_SetItemState(s_c[R_LIST], row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_EnsureVisible(s_c[R_LIST], row, FALSE);
     detail();
+}
+
+void reports_test_answer(const char *utf8)
+{
+    WCHAR w[4096];
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 4096);
+    SetWindowTextW(s_c[R_ANSWER], w);
+    send_answer();
 }
 
 void reports_test_edit(void)

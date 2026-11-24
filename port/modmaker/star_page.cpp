@@ -1120,6 +1120,39 @@ const std::vector<StockTron>& StockTrons() {
   return v;
 }
 
+// An attire's own theme and titantron (attire<N>_music= / attire<N>_titantron=): the game's own, so the mod carries
+// no file and both games of an online match have them; "the superstar's" leaves the attire on his usual ones.
+std::string StockTronName(int id);
+void AttireStockPickers(int a) {
+  const std::string theme = g_star.attire_music[a] > 0 ? StockThemeName(g_star.attire_music[a]) : "its theme: the superstar's";
+  ImGui::SetNextItemWidth(170 * g_scale);
+  if (ImGui::BeginCombo("##am", theme.c_str(), ImGuiComboFlags_HeightLarge)) {
+    if (ImGui::Selectable("its theme: the superstar's", g_star.attire_music[a] <= 0)) g_star.attire_music[a] = -1, Touch();
+    for (const StockTheme& t : StockThemes()) {
+      ImGui::PushID(t.music);
+      if (ImGui::Selectable(t.names.c_str(), g_star.attire_music[a] == t.music)) g_star.attire_music[a] = t.music, Touch();
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("This attire's entrance theme: one of the game's own.");
+  ImGui::SameLine();
+  const std::string tron =
+      g_star.attire_titantron[a] > 0 ? StockTronName(g_star.attire_titantron[a]) : "its titantron: the superstar's";
+  ImGui::SetNextItemWidth(170 * g_scale);
+  if (ImGui::BeginCombo("##at", tron.c_str(), ImGuiComboFlags_HeightLarge)) {
+    if (ImGui::Selectable("its titantron: the superstar's", g_star.attire_titantron[a] <= 0)) g_star.attire_titantron[a] = -1, Touch();
+    for (const StockTron& t : StockTrons()) {
+      const std::string label = t.names.empty() ? "titantron " + std::to_string(t.id) : t.names;
+      ImGui::PushID(t.id);
+      if (ImGui::Selectable(label.c_str(), g_star.attire_titantron[a] == t.id)) g_star.attire_titantron[a] = t.id, Touch();
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("This attire's entrance movie: one of the game's own titantrons.");
+}
+
 std::string StockTronName(int id) {
   for (const StockTron& t : StockTrons())
     if (t.id == id) return t.names.empty() ? "titantron " + std::to_string(id) : t.names;
@@ -1288,9 +1321,14 @@ bool PrepareJob(Job& j) {
   if (const std::string g = DbText(g_star.victory_gain, -20.0f, 6.0f); !g.empty() && !g_star.victory_song.empty()) j.manifest += "victory_gain=" + g + "\n";
   if (g_star.song.empty() && g_star.music > 0) j.manifest += "music=" + std::to_string(g_star.music) + "\n";
   if (g_star.movie.empty() && g_star.titantron > 0) j.manifest += "titantron=" + std::to_string(g_star.titantron) + "\n";
-  for (int a = 1; a < 4; ++a)
+  for (int a = 1; a < 4; ++a) {
     if (g_star.attire_entrance[a] > 0)
       j.manifest += "attire" + std::to_string(a + 1) + "_entrance=" + std::to_string(g_star.attire_entrance[a]) + "\n";
+    if (g_star.attire_music[a] > 0)
+      j.manifest += "attire" + std::to_string(a + 1) + "_music=" + std::to_string(g_star.attire_music[a]) + "\n";
+    if (g_star.attire_titantron[a] > 0)
+      j.manifest += "attire" + std::to_string(a + 1) + "_titantron=" + std::to_string(g_star.attire_titantron[a]) + "\n";
+  }
   if (g_star.announcer[0]) j.manifest += std::string("announcer=") + g_star.announcer + "\n";
   if (g_star.pose >= 0) j.manifest += "pose=" + std::to_string(g_star.pose) + "\n";
   if (g_star.hometown_city[0])
@@ -2442,8 +2480,11 @@ void RemoveAttire(int s) {
     g_star.attires[k] = g_star.attires[k + 1];
     std::memcpy(g_star.attire_names[k], g_star.attire_names[k + 1], sizeof g_star.attire_names[k]);
     g_star.attire_entrance[k] = g_star.attire_entrance[k + 1];
+    g_star.attire_music[k] = g_star.attire_music[k + 1];
+    g_star.attire_titantron[k] = g_star.attire_titantron[k + 1];
   }
   g_star.attires[3].clear(), g_star.attire_names[3][0] = 0, g_star.attire_entrance[3] = -1;
+  g_star.attire_music[3] = -1, g_star.attire_titantron[3] = -1;
   std::map<int, std::string> gear;  // (entrance gear per attire: "from<k>" names an attire too)
   for (auto [a, op] : g_star.gear) {
     if (a == s) continue;
@@ -3270,6 +3311,8 @@ void Problems(std::vector<Problem>& p) {
                         std::swap(g_star.attires[a - 1], g_star.attires[a]);
                         std::swap(g_star.attire_names[a - 1], g_star.attire_names[a]);
                         std::swap(g_star.attire_entrance[a - 1], g_star.attire_entrance[a]);
+                        std::swap(g_star.attire_music[a - 1], g_star.attire_music[a]);
+                        std::swap(g_star.attire_titantron[a - 1], g_star.attire_titantron[a]);
                         Touch();
                       }, "moved up one outfit"));
   }
@@ -3833,6 +3876,8 @@ void Draw() {
       ImGui::PushID(a);
       if (EntrancePicker("##ae", g_star.attire_entrance[a], "its entrance: the superstar's", 200)) Touch();
       ImGui::SameLine();
+      AttireStockPickers(a);
+      ImGui::SameLine();
       const bool remove = ImGui::SmallButton("Remove attire");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Takes attire %d out of the mod (its model%s, name and entrance); the attires after it move up one.",
@@ -4008,7 +4053,8 @@ std::string StateText() {
     for (int k = 0; k < 7; ++k) s += std::to_string(g_star.ratings[k]) + ",";
   for (int a = 1; a < 4; ++a)
     s += "\nattire" + std::to_string(a + 1) + "=" + Utf8(g_star.attires[a]) + "|" + g_star.attire_names[a] + "|" +
-         std::to_string(g_star.attire_entrance[a]);
+         std::to_string(g_star.attire_entrance[a]) + "|" + std::to_string(g_star.attire_music[a]) + "|" +
+         std::to_string(g_star.attire_titantron[a]);
   s += "\nmoveset=" + MovesetText() + "\ncae=" + Utf8(g_star.cae) + "\nthreads=" + g_star.threads;
   s += "\nentrance=" + std::to_string(g_star.entrance) + "\nvictory=" + std::to_string(g_star.victory) + "\npose=" + std::to_string(g_star.pose) + "\nannouncer=" + g_star.announcer + "\nhometown=" + g_star.hometown_city + "," + g_star.hometown_state + "\nmoves=" + Utf8(g_star.moves) +
        "\npack=" + Utf8(g_star.pack) + "\nabil=" + std::to_string(g_star.own_abilities);
@@ -4144,6 +4190,8 @@ void WriteProject(ProjectOut& out) {
     out.File("attire" + std::to_string(a + 1), g_star.attires[a], "star/attire" + std::to_string(a + 1));
     out.Key("attire" + std::to_string(a + 1) + "_name", g_star.attire_names[a]);
     if (g_star.attire_entrance[a] > 0) out.Key("attire" + std::to_string(a + 1) + "_entrance", g_star.attire_entrance[a]);
+    if (g_star.attire_music[a] > 0) out.Key("attire" + std::to_string(a + 1) + "_music", g_star.attire_music[a]);
+    if (g_star.attire_titantron[a] > 0) out.Key("attire" + std::to_string(a + 1) + "_titantron", g_star.attire_titantron[a]);
   }
   if (!g_star.attire_cuts.empty() && g_star.attire_cuts_model == g_star.model) {  // (attires removed from the model)
     std::string cuts;
@@ -4226,6 +4274,10 @@ bool Read(const ProjectIn& in, bool mod) {
     for (const auto& [star, motion] : kStarPoses)
       if (star == g_star.pose) { g_star.pose = motion; break; }
   for (int a = 1; a < 4; ++a) g_star.attire_entrance[a] = in.GetInt(("attire" + std::to_string(a + 1) + "_entrance").c_str(), -1);
+  for (int a = 1; a < 4; ++a) {
+    g_star.attire_music[a] = in.GetInt(("attire" + std::to_string(a + 1) + "_music").c_str(), -1);
+    g_star.attire_titantron[a] = in.GetInt(("attire" + std::to_string(a + 1) + "_titantron").c_str(), -1);
+  }
   std::snprintf(g_star.announcer, sizeof g_star.announcer, "%s", in.Get("announcer").c_str());
   {
     const std::string h = in.Get("hometown");

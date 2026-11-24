@@ -396,6 +396,7 @@ REX_HOOK_RAW(sub_827235D8) {
       REXLOG_INFO("[svr2011] superstar threads: {} - slots saved ({})", m.folder, IsEmpty(s) ? "all empty" : "edited");
     }
   }
+  svr2011::AttireSaveWatch();  // (CREATE AN ENTRANCE's edit of attire 2-4: out of the profile before the image is built)
   svr2011::OnlineTempForSave(base, true);  // (the fetched mods of this run: not in the save)
   svr2011::PerModSavesForSave(base, true);  // (per_mod_saves: the mods' data in their own files)
   svr2011::NewTitlesBeforeSave(base);  // (cards on a new title: title_new.h)

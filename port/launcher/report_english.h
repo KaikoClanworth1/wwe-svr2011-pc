@@ -1,0 +1,252 @@
+/* WRITTEN BY port/server/report_english.py --write - change that file, not this one.
+   Reports in English only (23 Nov 2026): report_text_is_english(utf8) is reports.is_english - the same
+   rule, lists and steps (see report_english.py). The launcher, the game (report_page.cpp) and the Mod
+   Maker check before sending; the server refuses what still isn't (old clients). */
+#pragma once
+#include <stdlib.h>
+#include <string.h>
+
+#define REPORT_NOT_ENGLISH "Please write your report in English."
+#define REPORT_NOT_ENGLISH_SUGGESTION "Please write your suggestion in English."
+#define REPORT_NOT_ENGLISH_W L"Please write your report in English."
+#define REPORT_NOT_ENGLISH_SUGGESTION_W L"Please write your suggestion in English."
+
+static const unsigned rep_en_latin[][2] = {{0x41, 0x5A}, {0x61, 0x7A}, {0xC0, 0xD6}, {0xD8, 0xF6}, {0xF8, 0x24F}, {0x1E00, 0x1EFF}};
+static const unsigned rep_en_other[][2] = {{0x370, 0x3FF}, {0x400, 0x52F}, {0x531, 0x58F}, {0x5D0, 0x5EA}, {0x620, 0x64A}, {0x66E, 0x6D3}, {0x6FA, 0x6FF}, {0x710, 0x74F}, {0x780, 0x7B1}, {0x904, 0x939}, {0x958, 0x961}, {0x972, 0x97F}, {0x985, 0xDFF}, {0xE01, 0xE30}, {0xE40, 0xE46}, {0xE81, 0xEDF}, {0xF00, 0x109F}, {0x10A0, 0x10FF}, {0x1100, 0x11FF}, {0x1200, 0x137F}, {0x1780, 0x17B3}, {0x3041, 0x3096}, {0x30A1, 0x30FA}, {0x3105, 0x312F}, {0x3131, 0x318E}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFB50, 0xFDFF}, {0xFE70, 0xFEFC}};
+static const unsigned rep_en_apos[] = {0x2019, 0x2018, 0x60, 0xB4};
+
+static const char *const rep_en_words[] = {
+    "a", "about", "after", "again", "all", "already", "also", "am", "an", "and", "any", "are", "as", "at", "be",
+    "because", "been", "before", "being", "black", "both", "bug", "bugs", "but", "by", "came", "can", "can't",
+    "cannot", "cant", "come", "comes", "could", "crash", "crashed", "crashes", "crashing", "did", "didn't", "didnt",
+    "do", "does", "doesn't", "don't", "done", "dont", "down", "during", "each", "error", "errors", "even", "every",
+    "first", "fix", "fixed", "for", "freeze", "freezes", "from", "froze", "frozen", "game", "games", "get", "gets",
+    "getting", "give", "go", "goes", "going", "gone", "got", "had", "happen", "happened", "happening", "happens",
+    "has", "have", "having", "he", "her", "here", "him", "his", "how", "i", "i'd", "i'm", "i've", "id", "if", "im",
+    "in", "into", "is", "isn't", "isnt", "issue", "it", "its", "ive", "just", "keep", "kept", "know", "let", "like",
+    "load", "loaded", "loading", "loads", "look", "looks", "made", "main", "make", "makes", "making", "match",
+    "matches", "may", "me", "might", "mine", "more", "most", "must", "my", "need", "needs", "new", "no", "not", "now",
+    "of", "off", "old", "on", "one", "only", "onto", "or", "other", "our", "out", "over", "play", "played", "playing",
+    "plays", "please", "problem", "put", "same", "saw", "screen", "see", "seen", "shall", "she", "should", "show",
+    "showed", "shows", "since", "so", "some", "sorry", "start", "started", "stays", "still", "stop", "stopped",
+    "stops", "stuck", "take", "takes", "than", "thank", "thanks", "that", "the", "their", "them", "then", "there",
+    "these", "they", "think", "this", "those", "to", "too", "took", "tried", "try", "trying", "two", "under", "until",
+    "up", "us", "use", "used", "using", "very", "want", "wants", "was", "wasn't", "wasnt", "we", "went", "were",
+    "what", "when", "where", "which", "while", "who", "whom", "why", "will", "with", "without", "won't", "wont",
+    "work", "worked", "working", "works", "would", "yes", "yet", "you", "your",
+};
+static const char *const rep_en_de[] = {
+    "ab", "aber", "auch", "bildschirm", "das", "dein", "dem", "den", "der", "des", "die", "dies", "diese", "du",
+    "ein", "eine", "einem", "einen", "einer", "er", "es", "f\xc3\xbc""r", "habe", "haben", "hat", "h\xc3\xa4""ngt",
+    "ich", "ihr", "immer", "ist", "ja", "kampf", "l\xc3\xa4""dt", "mein", "meine", "mit", "nach", "nicht", "nie",
+    "noch", "nur", "oder", "ohne", "schon", "schwarz", "sein", "sie", "sind", "spiel", "spiele", "spielen",
+    "st\xc3\xbc""rzt", "und", "vor", "war", "waren", "weil", "wenn", "wie", "wir",
+};
+static const char *const rep_en_es[] = {
+    "agregar", "agreguen", "al", "antes", "aparece", "aparecen", "arreglar", "arreglen", "ataca", "a\xc3\xb1""adir",
+    "carga", "cargando", "cerro", "cerr\xc3\xb3""", "cierra", "como", "con", "congela", "crashea", "creado", "crear",
+    "cuando", "cuerdas", "de", "del", "despu\xc3\xa9""s", "editar", "el", "ella", "ellos", "en", "entrada", "era",
+    "errores", "es", "ese", "eso", "esta", "estaba", "estan", "este", "esto", "est\xc3\xa1""", "est\xc3\xa1""n",
+    "favor", "fue", "funciona", "funcionan", "gracias", "hace", "hacer", "hay", "hice", "hola", "juego", "juegos",
+    "jugando", "jugar", "la", "las", "le", "les", "lo", "los", "lucha", "luchador", "luchadores", "luego", "mas",
+    "men\xc3\xba""", "mi", "mis", "movimiento", "movimientos", "muy", "m\xc3\xa1""s", "negra", "nos", "nunca", "o",
+    "pantalla", "para", "partida", "pega", "pelea", "pero", "personaje", "personajes", "pongan", "por", "porque",
+    "puede", "puedo", "que", "queda", "quedan", "quiero", "sale", "salen", "se", "ser", "si", "siempre", "sin",
+    "solo", "son", "su", "sus", "s\xc3\xad""", "s\xc3\xb3""lo", "tambi\xc3\xa9""n", "te", "tengo", "tiene", "traba",
+    "trabado", "tu", "un", "una", "unas", "unos", "y", "ya", "yo", "\xc3\xa9""l",
+};
+static const char *const rep_en_fr[] = {
+    "apr\xc3\xa8""s", "au", "aussi", "aux", "avant", "avec", "avoir", "ce", "ces", "cette", "chargement", "combat",
+    "comme", "dans", "de", "des", "du", "d\xc3\xa9""j\xc3\xa0""", "elle", "elles", "en", "est", "et", "il", "ils",
+    "jamais", "je", "jeu", "jeux", "jouer", "la", "le", "les", "leur", "ma", "mais", "mes", "mon", "ne", "noir",
+    "nous", "ou", "par", "parce", "partie", "pas", "plante", "plus", "pour", "puis", "quand", "que", "qui", "sa",
+    "sans", "ses", "seulement", "son", "sont", "ta", "ton", "toujours", "tr\xc3\xa8""s", "tu", "un", "une", "vous",
+    "\xc3\xa9""cran", "\xc3\xa9""tait", "\xc3\xa9""t\xc3\xa9""", "\xc3\xaa""tre",
+};
+static const char *const rep_en_hi[] = {
+    "aap", "accha", "aur", "bana", "banao", "bhai", "bhi", "chal", "chalta", "diya", "hai", "hain", "ho", "hota",
+    "hoti", "jab", "ka", "kaise", "kar", "karna", "karo", "ke", "ki", "kiya", "ko", "kuch", "kya", "kyu", "kyun",
+    "mein", "mera", "meri", "mujhe", "nahi", "nahin", "phir", "raha", "rahe", "rahi", "sab", "tab", "theek", "tum",
+    "wo", "woh", "ye", "yeh",
+};
+static const char *const rep_en_id[] = {
+    "ada", "aku", "atau", "belum", "bisa", "bukan", "dan", "dari", "dengan", "di", "dia", "hanya", "hitam", "ini",
+    "itu", "juga", "kami", "kamu", "karena", "ke", "keluar", "ketika", "kita", "layar", "macet", "mau", "mereka",
+    "mohon", "nya", "pertandingan", "saat", "saya", "sebelum", "selalu", "sendiri", "setelah", "sudah", "tambahkan",
+    "tanpa", "tapi", "tidak", "tolong", "untuk", "ya", "yang",
+};
+static const char *const rep_en_it[] = {
+    "anche", "avere", "blocca", "caricamento", "che", "con", "dei", "del", "della", "delle", "di", "dopo", "e", "era",
+    "essere", "giocare", "giochi", "gioco", "gli", "ha", "ho", "il", "la", "le", "lei", "lo", "loro", "lotta", "lui",
+    "ma", "mai", "mi", "mia", "mio", "nero", "non", "o", "partita", "per", "perch\xc3\xa9""", "prima", "quando",
+    "quello", "questo", "schermo", "sempre", "senza", "si", "solo", "sono", "stato", "suo", "s\xc3\xac""", "ti",
+    "tuo", "un", "una", "uno", "\xc3\xa8""",
+};
+static const char *const rep_en_pt[] = {
+    "antes", "aparece", "carregando", "com", "como", "da", "das", "de", "depois", "dos", "e", "ela", "ele", "eles",
+    "em", "era", "erro", "esse", "estava", "este", "est\xc3\xa1""", "fazer", "fecha", "fechou", "foi", "h\xc3\xa1""",
+    "isso", "isto", "jogando", "jogar", "jogo", "jogos", "j\xc3\xa1""", "luta", "lutador", "mais", "mas", "meu",
+    "minha", "muito", "na", "nas", "nos", "nunca", "n\xc3\xa3""o", "o", "os", "ou", "para", "partida", "pode", "por",
+    "porque", "posso", "preta", "quando", "que", "quero", "se", "sem", "sempre", "ser", "seu", "sim", "sua",
+    "s\xc3\xa3""o", "s\xc3\xb3""", "tamb\xc3\xa9""m", "te", "tela", "tem", "trava", "travou", "um", "uma", "umas",
+    "uns", "voc\xc3\xaa""", "\xc3\xa9""",
+};
+static const char *const rep_en_tl[] = {
+    "ako", "ang", "ay", "ba", "dahil", "din", "hindi", "ikaw", "ito", "iyan", "iyon", "kami", "kapag", "kasi", "kung",
+    "lang", "laro", "mga", "na", "naglalaro", "naman", "ng", "nga", "o", "oo", "para", "pero", "po", "rin", "sa",
+    "sila", "siya", "tayo", "yung",
+};
+static const char *const *const rep_en_langs[] = {rep_en_de, rep_en_es, rep_en_fr, rep_en_hi, rep_en_id, rep_en_it, rep_en_pt, rep_en_tl};
+static const size_t rep_en_lang_n[] = {sizeof rep_en_de / sizeof *rep_en_de, sizeof rep_en_es / sizeof *rep_en_es, sizeof rep_en_fr / sizeof *rep_en_fr, sizeof rep_en_hi / sizeof *rep_en_hi, sizeof rep_en_id / sizeof *rep_en_id, sizeof rep_en_it / sizeof *rep_en_it, sizeof rep_en_pt / sizeof *rep_en_pt, sizeof rep_en_tl / sizeof *rep_en_tl};
+static const char *const rep_en_names[][4] = {
+    {"sin", "cara", 0},
+    {"rey", "mysterio", 0},
+    {"alberto", "del", "rio", 0},
+    {"del", "rio", 0},
+    {"la", "parka", 0},
+    {"el", "generico", 0},
+    {"los", "guerreros", 0},
+    {"chavo", "guerrero", 0},
+    {"eddie", "guerrero", 0},
+    {"vickie", "guerrero", 0},
+    {"hijo", "del", 0},
+    {"la", "resistance", 0},
+    {"el", "torito", 0},
+    {"la", "luchadora", 0},
+    {"los", "matadores", 0},
+    {"el", "patron", 0},
+    {"la", "familia", 0},
+    {"dos", "caras", 0},
+    {"ultimo", "dragon", 0},
+    {"el", "santo", 0},
+    {"mil", "mascaras", 0},
+    {"rumble", "roses", 0},
+    {"royal", "rumble", 0},
+    {"the", "miz", 0},
+    {"santino", "marella", 0},
+    {"vladimir", "kozlov", 0},
+    {"drew", "mcintyre", 0},
+    {"el", "dandy", 0},
+    {"los", "conquistadores", 0},
+    {"la", "bestia", 0},
+    {"el", "mesias", 0},
+    {"la", "sombra", 0},
+    {"el", "hijo", 0}
+};
+
+static int rep_en_in(unsigned cp, const unsigned (*r)[2], size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (cp >= r[i][0] && cp <= r[i][1]) return 1;
+    return 0;
+}
+
+static unsigned rep_en_lower(unsigned cp)
+{
+    if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7)) return cp + 0x20;
+    if (cp >= 0x100 && cp <= 0x17F && cp % 2 == 0 && cp != 0x130 && cp != 0x138) return cp + 1;
+    return cp;
+}
+
+/* One UTF-8 code point at *p (a bad byte: itself), *p moved past it. */
+static unsigned rep_en_next(const unsigned char **p)
+{
+    const unsigned char *s = *p;
+    unsigned cp = s[0];
+    int n = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0, i;
+    if (n) {
+        cp &= 0x3F >> n;
+        for (i = 1; i <= n; i++) {
+            if ((s[i] & 0xC0) != 0x80) { *p = s + 1; return s[0]; }
+            cp = (cp << 6) | (s[i] & 0x3F);
+        }
+    }
+    *p = s + n + 1;
+    return cp;
+}
+
+static int rep_en_put(char *out, int len, unsigned cp)
+{
+    if (cp < 0x80) { out[len] = (char)cp; return len + 1; }
+    if (cp < 0x800) { out[len] = (char)(0xC0 | cp >> 6); out[len + 1] = (char)(0x80 | (cp & 0x3F)); return len + 2; }
+    if (cp < 0x10000) {
+        out[len] = (char)(0xE0 | cp >> 12); out[len + 1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[len + 2] = (char)(0x80 | (cp & 0x3F)); return len + 3;
+    }
+    out[len] = (char)(0xF0 | cp >> 18); out[len + 1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[len + 2] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[len + 3] = (char)(0x80 | (cp & 0x3F)); return len + 4;
+}
+
+static int rep_en_cmp(const void *a, const void *b) { return strcmp((const char *)a, *(const char *const *)b); }
+
+static int rep_en_has(const char *const *list, size_t n, const char *w)
+{
+    return bsearch(w, list, n, sizeof *list, rep_en_cmp) != NULL;
+}
+
+#define REP_EN_LATIN(cp) rep_en_in(cp, rep_en_latin, sizeof rep_en_latin / sizeof *rep_en_latin)
+#define REP_EN_OTHER(cp) rep_en_in(cp, rep_en_other, sizeof rep_en_other / sizeof *rep_en_other)
+
+/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
+static int report_text_is_english(const char *text)
+{
+    enum { MAXW = 2100, WLEN = 64 };
+    static char words[MAXW][WLEN];  /* (one check at a time: UI threads) */
+    int wcp[MAXW], nw = 0, len = 0, cps = 0, latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    const unsigned char *p = (const unsigned char *)(text ? text : "");
+    while (*p || len) {
+        unsigned cp = *p ? rep_en_next(&p) : 0;
+        size_t a;
+        for (a = 0; a < sizeof rep_en_apos / sizeof *rep_en_apos; a++)
+            if (cp == rep_en_apos[a]) cp = 0x27;
+        if (cp && (REP_EN_LATIN(cp) || REP_EN_OTHER(cp))) {
+            if (REP_EN_LATIN(cp)) { latin++; cp = rep_en_lower(cp); } else other++;
+            if (nw < MAXW && len < WLEN - 5) { len = rep_en_put(words[nw], len, cp); cps++; }
+            continue;
+        }
+        if (cp == 0x27 && len) {  /* (inside a word only: a letter must follow) */
+            const unsigned char *q = p;
+            unsigned nx = *q ? rep_en_next(&q) : 0;
+            if (nx && (REP_EN_LATIN(nx) || REP_EN_OTHER(nx))) {
+                if (nw < MAXW && len < WLEN - 5) { len = rep_en_put(words[nw], len, cp); cps++; }
+                continue;
+            }
+        }
+        if (len) {
+            if (nw < MAXW) { words[nw][len] = 0; wcp[nw] = cps; nw++; }
+            len = 0; cps = 0;
+        }
+        if (!cp) break;
+    }
+    if (other && other * 10 > (latin + other) * 3) return 0;
+    for (i = 0; i < nw; i++) {  /* (a trailing 's goes: rio's, it's) */
+        size_t l = strlen(words[i]);
+        if (l > 2 && words[i][l - 2] == '\'' && words[i][l - 1] == 's') { words[i][l - 2] = 0; wcp[i] -= 2; }
+    }
+    {
+        static int drop[MAXW];
+        size_t m;
+        memset(drop, 0, sizeof drop);
+        for (i = 0; i < nw; i++) {
+            if (drop[i]) continue;
+            for (m = 0; m < sizeof rep_en_names / sizeof *rep_en_names; m++) {
+                int j = 0;
+                while (rep_en_names[m][j] && i + j < nw && !strcmp(words[i + j], rep_en_names[m][j])) j++;
+                if (!rep_en_names[m][j]) { for (k = 0; k < j; k++) drop[i + k] = 1; break; }
+            }
+        }
+        for (i = 0; i < nw; i++) {
+            if (drop[i]) continue;
+            kept++;
+            if (rep_en_has(rep_en_words, sizeof rep_en_words / sizeof *rep_en_words, words[i])) en++;
+        }
+        for (m = 0; m < sizeof rep_en_langs / sizeof *rep_en_langs; m++) {
+            int hits = 0;
+            for (i = 0; i < nw; i++)
+                if (!drop[i] && wcp[i] > 1 && rep_en_has(rep_en_langs[m], rep_en_lang_n[m], words[i])) hits++;
+            if (hits > best) best = hits;
+        }
+    }
+    return !(best >= (kept <= 3 ? 1 : 2) && best > en);
+}
