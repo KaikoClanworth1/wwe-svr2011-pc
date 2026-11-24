@@ -1230,3 +1230,17 @@ Chain C, in `runs\svrtest\game2`:
 3. **The save - why it was never written.** Shots of the leaving steps show the game's two questions: "Are you sure you want to save ...?" (`save_question.png`) and then, a save being there already, "Are you sure you want to overwrite ...? All previous progress ... will be lost." (`overwrite_question_no_first.png`) - **both with NO under the cursor.** The route answered the first with LEFT, A and the second with A alone: NO, and the game went on to "continue without saving?". So: the route's fault, not the game's and not ours. The right steps: B, B, LEFT, A, LEFT, A.
    - It also shows the order the design counted on (36.4): the game builds the save - our copy is written - **before** the overwrite question. A player who answers NO there has our copy one save ahead of the file; the copy kept from the save before is the file's. Twice NO in a row and neither copy is the file's: then only the tournaments that have not moved since the file's day stay (the day + 1 stamp of 36.7).
 - Still to run: save, a newer save, the older file back, with the right steps. Not seen: cancel on the page, the take-off question, a played tournament match.
+
+### 36.9 The older-save check: run, and a fault it found (24 November 2026)
+
+Chain D in `game2`, with the right leaving steps (B, B, LEFT, A, LEFT, A) and a finished tournament riding along:
+1. **A save after the first round**: the game's save file written; our copy "save 87 1CE105E5".
+2. **That save loaded, played on to the final, saved again**: "tournaments - 2 with this save (day 87)" on loading; the final "won by 161"; the second save written.
+3. **The older file put back and loaded - OFF PLAN**: "tournaments - 1 taken off: they belong to a later day than this save's (day 87)" - the fallback, not the kept copy. Nothing wrong was shown (the save's day has no bracket from after it), but the bracket of that save was gone, not brought back.
+
+**The cause** is in the files after the second save: `.sav` and `.bak` both read "save 94 CFE0399F". The game builds a save **twice** when it overwrites - once before its "overwrite?" question, once as it writes - and each time the copy there was moved to "the one before". So the second build pushed the first build's copy (the same save) over the older save's. **The shows' side file (`extra.bin` / `extra.bak`, in main since the cards) keeps its copies the same way and has the same fault.**
+
+**Potential fix, built, not run**: a copy is kept as "the one before" only when it belongs to another save (day and block hash differ); the same save built again replaces its own copy. Both files.
+
+Also seen: a finished tournament's help reads "X: TAKE IT OFF THE LIST" (`finished_take_off_help.png`). The question after X was not in the shots (they ended before it).
+- Still to run: the three launches again with the fix (the older file back must read "the copy kept from the save before"). Not seen: cancel, the take-off question, a played tournament match.

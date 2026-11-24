@@ -668,7 +668,16 @@ void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show,
     const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
     std::fclose(f);
     if (!ok) return;
-    if (fs::exists(g_side_file, ec)) fs::rename(g_side_file, g_side_backup, ec);
+    // (the game builds a save twice when it overwrites - before its question and as it writes: the file of the same
+    // save is replaced, not kept as the one before, or the one before would be lost)
+    bool same = false;
+    if (FILE* was = std::fopen(g_side_file.string().c_str(), "rb")) {
+      uint8_t h[20]{};
+      same = std::fread(h, 1, 20, was) == 20 && Rd32(&h[8]) == file_day && Rd32(&h[16]) == hash;
+      std::fclose(was);
+    }
+    if (same) fs::remove(g_side_file, ec);
+    else if (fs::exists(g_side_file, ec)) fs::rename(g_side_file, g_side_backup, ec);
     fs::rename(part, g_side_file, ec);
   }
 }
@@ -2699,8 +2708,21 @@ void TournamentsSaved(uint32_t day, uint32_t hash) {
   if (!g_tournaments_read) ReadTournaments();
   std::error_code ec;
   if (g_tournaments.empty() && !fs::exists(TournamentsSave(), ec)) return;  // (no tournament ever: no files)
-  if (fs::exists(TournamentsSave(), ec)) fs::rename(TournamentsSave(), TournamentsSaveBefore(), ec);
-  WriteTournamentsTo(TournamentsSave(), fmt::format("save {} {:08X}", day, hash));
+  // (a save built again - the game does, before its "overwrite?" question and as it writes - replaces its own copy:
+  // only another save's copy is kept as the one before)
+  const std::string head = fmt::format("save {} {:08X}", day, hash);
+  std::string was;
+  if (fs::exists(TournamentsSave(), ec)) {
+    std::ifstream in(TournamentsSave());
+    for (std::string line; std::getline(in, line);)
+      if (Trim(line).rfind("save ", 0) == 0) {
+        was = Trim(line);
+        break;
+      }
+    in.close();
+    if (was != head) fs::rename(TournamentsSave(), TournamentsSaveBefore(), ec);
+  }
+  WriteTournamentsTo(TournamentsSave(), head);
 }
 void TournamentsLoaded(uint32_t day, uint32_t hash) {
   if (!g_tournaments_read) ReadTournaments();
