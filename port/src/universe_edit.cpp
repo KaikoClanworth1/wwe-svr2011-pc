@@ -82,7 +82,9 @@ std::vector<ExtraPerson> g_people;    // (EDIT CHAMPIONSHIPS -> DIVISIONS, page 
 int g_person_row = 0;
 std::vector<ExtraRank> g_ranks;       // (EDIT CHAMPIONSHIPS -> RANKINGS, page 21: a singles title's ranking)
 int g_rank_title = 0;                 // (the title looked at)
-int g_rank_row = 0;                   // (0 the TITLE row, then the ranking's lines)
+int g_rank_row = 0;                   // (0 the SHOW row, 1 the TITLE row, then the ranking's lines)
+std::vector<std::string> g_rank_sets; // (the SHOW row: whose order - ExtraUniverseRankSets)
+int g_rank_set = 0;
 constexpr int kListRows = 9;          // (shows on the screen at a time; then NEW SHOW)
 int g_page = -1;
 int g_page_row = 0;
@@ -417,6 +419,29 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
     }
 
+    // Test aid SVR2011_TEST_EDIT_GOTO=<create | schedule | shows | championships | rankings>: once, when the game's
+    // cursor comes onto TEAMS (the row ours hang under), the cursor is put on that row of ours (rankings: the
+    // RANKINGS page opened) - a route presses down until the log says so ("pressuntil DOWN universe edit: test -
+    // gone to") instead of counting steps: the count to TEAMS is not the same in every state of the hub.
+    static const char* const go_to = std::getenv("SVR2011_TEST_EDIT_GOTO");
+    static bool went = false;
+    if (go_to && !went && !g_active && at_teams && guest_context) {
+      went = true;
+      const std::string where = go_to;
+      g_active = true, g_page = -1;
+      g_menu = where == "create" ? 0 : 1;
+      g_row = where == "shows" ? 1 : where == "championships" || where == "rankings" ? 2 : 0;
+      if (where == "rankings") {
+        g_belts = ExtraUniverseTitles();
+        g_page_changed = false, g_page_row = 9;
+        g_rank_title = g_belts[0], g_rank_row = 1;
+        g_rank_sets = ExtraUniverseRankSets(), g_rank_set = 0;
+        g_ranks = ExtraUniverseRanking(guest_context, base, g_rank_title);
+        g_page = 21;
+      }
+      g_wait_release = true;
+      REXLOG_INFO("[svr2011] universe edit: test - gone to \"{}\" (heading {}, row {}, page {})", where, g_menu, g_row, g_page);
+    }
     if (!g_active) {
       if (at_teams && (pressed & X_INPUT_GAMEPAD_DPAD_DOWN)) {
         g_active = true;
@@ -568,13 +593,19 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_wait_release = true;
       }
     } else if (g_page == 21) {
-      // RANKINGS: the TITLE row (left / right: the singles titles of the belt table), then the title's ranking -
-      // right: the superstar up one place, left: down one (never past the champion). B back to the belts.
+      // RANKINGS: the SHOW row (whose order: the day's show, the base shows', a show with its own), the TITLE row
+      // (left / right: the singles titles of the belt table), then the title's ranking - right: the superstar up one
+      // place, left: down one (never past the champion; only in the order the save has now). B back to the belts.
       const int count = int(g_ranks.size());
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_rank_row = std::min(g_rank_row + 1, count);
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_rank_row = std::min(g_rank_row + 1, count + 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_rank_row = std::max(g_rank_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      const std::string rank_set = g_rank_set < int(g_rank_sets.size()) ? g_rank_sets[size_t(g_rank_set)] : std::string();
       if (step && g_rank_row == 0) {
+        const int sets = std::max(1, int(g_rank_sets.size()));
+        g_rank_set = (g_rank_set + step + sets) % sets;
+        g_ranks = ExtraUniverseRankingOf(guest_context, base, g_rank_title, g_rank_set < int(g_rank_sets.size()) ? g_rank_sets[size_t(g_rank_set)] : std::string());
+      } else if (step && g_rank_row == 1) {
         static const int kSingles[6] = {0, 2, 3, 4, 6, 7};  // (the table's world, mid-card and women's slots)
         int at = 0;
         for (int i = 0; i < 6; ++i)
@@ -584,9 +615,9 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           if (g_belts[size_t(kSingles[at])] != g_rank_title) break;
         }
         g_rank_title = g_belts[size_t(kSingles[at])];
-        g_ranks = ExtraUniverseRanking(guest_context, base, g_rank_title);
-      } else if (step && g_rank_row >= 1 && g_rank_row <= count) {
-        const int i = g_rank_row - 1, other = step > 0 ? i - 1 : i + 1;  // (right: up the list)
+        g_ranks = ExtraUniverseRankingOf(guest_context, base, g_rank_title, rank_set);
+      } else if (step && rank_set.empty() && g_rank_row >= 2 && g_rank_row <= count + 1) {
+        const int i = g_rank_row - 2, other = step > 0 ? i - 1 : i + 1;  // (right: up the list)
         if (other >= 0 && other < count) {
           const ExtraRank moved = g_ranks[size_t(i)];
           const ExtraRank& upper = g_ranks[size_t(std::min(i, other))];
@@ -594,7 +625,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           if (ExtraUniverseRankSwap(guest_context, base, g_rank_title, upper, lower)) {
             g_ranks = ExtraUniverseRanking(guest_context, base, g_rank_title);
             for (int k = 0; k < int(g_ranks.size()); ++k)
-              if (g_ranks[size_t(k)].id == moved.id) g_rank_row = k + 1;
+              if (g_ranks[size_t(k)].id == moved.id) g_rank_row = k + 2;
           }
         }
       }
@@ -628,7 +659,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         if (pressed & X_INPUT_GAMEPAD_A) {
           if (g_page_changed) ExtraUniverseSetTitles(g_belts);
           g_page_changed = false;
-          g_rank_title = g_belts[0], g_rank_row = 0;
+          g_rank_title = g_belts[0], g_rank_row = 1;
+          g_rank_sets = ExtraUniverseRankSets(), g_rank_set = 0;
           g_ranks = ExtraUniverseRanking(guest_context, base, g_rank_title);
           g_page = 21;
           g_wait_release = true;
@@ -844,15 +876,19 @@ pad_done:
     if (g_page == 1) bar_row = g_list_row - first;
     help = {"THE GAME'S SHOWS, THEN YOURS AND THEIR BASE SHOW.", "A NEW ONE: CREATE - CREATE SHOW."};
   } else if (prow == 2 && g_page == 21) {
+    const std::string set = g_rank_set < int(g_rank_sets.size()) ? g_rank_sets[size_t(g_rank_set)] : std::string();
+    rows.push_back({"SHOW", set.empty() ? std::string("THE DAY'S SHOW") : set == "*base" ? std::string("THE BASE SHOWS") : upper(set)});
     rows.push_back({"TITLE", ExtraUniverseTitleName(g_rank_title)});
-    const int count = int(g_ranks.size()), lines = kListRows - 1;
-    const int first = std::clamp(g_rank_row - 1 - (lines - 1), 0, std::max(0, count - lines));
+    const int count = int(g_ranks.size()), lines = kListRows - 2;
+    const int first = std::clamp(g_rank_row - 2 - (lines - 1), 0, std::max(0, count - lines));
     for (int i = first; i < count && i < first + lines; ++i) {
       const ExtraRank& r = g_ranks[size_t(i)];
       rows.push_back({std::to_string(i + 1) + " " + upper(r.name), r.value >= 1000 ? std::string("CHAMPION") : std::to_string(r.value)});  // (the rank value: the points now)
     }
-    bar_row = g_rank_row == 0 ? 0 : 1 + (g_rank_row - 1 - first);
-    help = {g_rank_row == 0 ? "LEFT / RIGHT: THE TITLE." : "RIGHT: UP ONE PLACE. LEFT: DOWN ONE."};
+    bar_row = g_rank_row <= 1 ? g_rank_row : 2 + (g_rank_row - 2 - first);
+    help = {g_rank_row == 0 ? "WHOSE ORDER: THE DAY'S SHOW, OR A SHOW WITH ITS OWN."
+            : g_rank_row == 1 ? "LEFT / RIGHT: THE TITLE."
+            : set.empty() ? "RIGHT: UP ONE PLACE. LEFT: DOWN ONE." : "TO MOVE A SUPERSTAR: ON THE SHOW'S OWN DAY."};
   } else if (prow == 2 && g_page == 20) {
     static const char* const kDivision[3] = {"BOTH", "WORLD", "MID-CARD"};
     const int count = int(g_people.size());
@@ -875,7 +911,7 @@ pad_done:
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
-  const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row == 0);  // (left / right changes the cursor's value)
+  const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {

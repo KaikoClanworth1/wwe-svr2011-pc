@@ -1038,3 +1038,21 @@ Three hidden launches on one test save (NXT on Tuesday with ITS OWN; 0 errors ea
 2. **The load.** The game started again on that save: "save loaded on NXT (day 85, kept in the save as day 84)" and **"its own rankings in (5 superstars with points of its own)"** - the set came back from the side file onto the base show's numbers the save holds (`load_on_show_day_log.txt`). The route then meant to play NXT's other two matches and advance; it simulated one (the list's cursor stands on the first unplayed match after a load, the route had counted from the top), so the "out" after a load is not seen.
 3. **An older side file.** The same save with both side files cut back to their first 1532 bytes - the format before the rankings: loaded on NXT's day as before, "its own rankings in (0 ...)", no error (`old_side_file_log.txt`). The show's set is gone, as it must be; nothing else is.
 - Still not seen: the numbers on the rankings screens; the "out" after a load; the game's "overwrite? - no" with a rankings set in the newer side file (the cards' backup path, shared); a created superstar while a show's set is in.
+
+### 34.7 The RANKINGS page's SHOW row (24 November 2026; built, not run)
+
+EDIT CHAMPIONSHIPS -> RANKINGS now has a first row SHOW above TITLE: THE DAY'S SHOW (the order the save has now - the only one in which a superstar can be moved), THE BASE SHOWS (offered while a show's own set is in the save: the order set aside), and each show that has a set of its own and is not the day's.
+- A list for a set that is not in the save: the set is put into the place entries for the length of the game's own list call (`ExtraUniverseRankingOf`) and taken out again, so the game itself orders it - divisions, champion on top and all - exactly as it would on that show's day. A base-brand superstar the show has not touched reads with the base show's number, as on the show's day.
+- The cursor opens on TITLE as before; up goes to SHOW. On another show's order left / right on a superstar does nothing and the help says why.
+- To see: on a show's own day SHOW offers THE BASE SHOWS and the two orders differ after the show's matches; on another day the show's name is offered and gives the order it had; moving a superstar still works on THE DAY'S SHOW.
+
+### 34.8 The SHOW row seen; the numbers on screen (24 November 2026)
+
+Three hidden launches (NXT on Tuesday with ITS OWN): the state made as in 34.6 (RAW simulated, two of NXT's matches, the save); then the save loaded and the RANKINGS page looked at.
+- **The page** (`proof\rankings\rankings_the_days_show_nxt.png`, `rankings_the_base_shows.png`), the WWE title, on NXT's day after two of its matches:
+  - SHOW < THE DAY'S SHOW > - 1 JOHN CENA CHAMPION, 2 EDGE 999, 3 RANDY ORTON 826, 4 BATISTA 823, **5 CHRIS JERICHO 809, 6 SHEAMUS 809**, 7 TRIPLE H 806;
+  - SHOW < THE BASE SHOWS > - the same down to 4, then **5 SHEAMUS 821, 6 CHRIS JERICHO 809**, 7 TRIPLE H 806.
+  So a superstar who lost on NXT stands lower in NXT's order, and RAW's order, set aside, still has him where RAW left him - the numbers the log-only runs did not show.
+- The second launch missed the page (the left menu took one more step to TEAMS on a save loaded on a custom show's day than on a new save, so the route's count opened EDIT SHOWS); the third used a new test aid instead of counting.
+- **Test aid `SVR2011_TEST_EDIT_GOTO=<create | schedule | shows | championships | rankings>`**: once, when the game's cursor comes onto TEAMS, the cursor is put on that row of ours (rankings: the page opened). A route uses `pressuntil DOWN universe edit: test - gone to` and starts from a sure place. For the guide's notes (34.5): the count of steps to TEAMS is not the same in every state of the hub - do not count them.
+- Not seen: a show's name in the SHOW row on another day (the set of a show that is not the day's); the title changed with another show's order showing; a move tried on another show's order (the help line says it is not possible there).
