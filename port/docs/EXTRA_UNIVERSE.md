@@ -765,3 +765,23 @@ One hidden run (a new save; RAW 8 and the pay-per-view 9 from the file; SmackDow
 One hidden run (a new save, RAW at 8, the lose test aid): the list's fourth line - one of ours, a TAG TEAM match - was played to its end in RAW's arena (rule 3, four superstars and the referee), the result went through the played path of the result writer as match 4 of the show, the added card is finished with its finishing places and the played flag, and the game went back to the hub. No error.
 - With all four added cards put "after" the same place, the list shows them in the reverse of the order they were made (the last made comes first). Harmless; noted.
 - Not seen: Superstars and a custom show with more matches; 5 and 7; real pad / keyboard.
+- Unexplained: after that played added match its card's title field (+1) read 5, where the port had written 255 (no title). Not followed up; the result writer is the one place known to write to a played card.
+
+### 30.6 The pay-per-view's crash: read, not run (24 November 2026)
+
+From the code alone:
+
+- A show's match count (`sub_825AC908`) is **the regular table's size** (RAW / SmackDown 4, Superstars 3, the pay-per-view 6 - the show record's +4, set by `sub_825ABAD0`) **plus every added card in use** (its +3 not 0; up to 4).
+- A show's match list (`sub_825ABCB0`) is made in a buffer of **8 rows** of 12 bytes (card, index, added or not): the regular cards in order, then each added card in use put in after place "after" - but only when "after" is below the rows made so far and "after" + 1 is below 8; rows pushed past the eighth are lost.
+- "Row i's card" (`sub_825AC5D0` -> `sub_825ABE98`) returns **no card** for a row at or past the list's length, or past 8.
+- The after-match pass's "is every other match played" loop (`sub_825B1C90`) walks the **count** and reads each row's card without a check. With 6 + 4 = 10 the ninth row has no card: the crash seen (lr 825B1CCC, a read near 0).
+- So the weekly shows hold by arithmetic (4 + 4 = 8, 3 + 4 = 7) and the pay-per-view cannot have more than **2** added matches (8 in all) as the game stands. `ExtraUniverseFillMatches` now stops at 8 rows; the pay-per-view stays behind `SVR2011_TEST_EXTRA_PPV_MATCHES` until a run shows it.
+- A second trap of the same kind, not hit: an added card whose "after" is not below the rows made so far is counted but not listed - the same read of no card, on any show. Ours go after place regular - 2, which is always there.
+- **More than 8 rows** (10 a pay-per-view, stage (i)'s 12 / 24) needs the list itself made longer: `sub_825ABCB0` fills a buffer its callers own (96 bytes on their stacks, as in `sub_825ABE98`), with the 8 written into its loops. Every caller would have to be given a longer list, or the three functions (count, list, row's card) replaced by the port's own for a show with more - a job of its own, to be read before it is promised.
+- No sign that the title field's 5 (30.5) has anything to do with it: none of these functions writes to a card.
+
+### 30.7 Typing with a pad: where the reading stands
+
+- The game's keyboard takes the pad through the game's own pad reading - the same reading the hub's left menu gets - so the port's pad hook cannot give one an idle pad and the other the real one. Only keystrokes (a PC keyboard) have a path of their own.
+- Not found by reading: the hub's own input step. The hub pages share a base (`sub_8248A750` makes it, `sub_8248A7F0` ends it; twelve pages), and TEAMS' modes are reached through its function table (`sub_824A4EE0`, no direct caller), so the way from the hub's update down to the left menu goes through tables in the game image, which is not readable here as plain data. `sub_8248AB10` / `sub_8248ABF0` (called first in TEAMS' modes) are the message box and its answer, not a focus switch.
+- What one run with a log could give: the hub root's and the left menu's function tables read from the running game (known, mapped objects), so that the menu's step can be named and held back while the keyboard is up.

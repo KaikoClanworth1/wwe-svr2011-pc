@@ -2276,7 +2276,11 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (type != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
     if (type != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
   }
-  const int extra = std::min(want - regular, 4);
+  // (8 rows at most: the game's list of a show's matches - sub_825ABCB0, sub_825ABE98 - holds 8, while its count
+  // - sub_825AC908 - is the regular table's size plus every added card in use. A ninth row has no card, and the
+  // after-match pass - sub_825B1C90 - reads it without a check: the pay-per-view's crash, 6 + 4. So 2 there.
+  // The same goes for an added card whose "after" is not below the rows made so far: counted, not listed.)
+  const int extra = std::min({want - regular, 4, 8 - regular});
   if (extra <= 0) return;
   static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
   if (done_day == day) return;
