@@ -139,6 +139,7 @@ enum Row {
   kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput,   // GAME (the launcher's settings, in game too)
   kAiPreset, kAiAggression, kAiMoves, kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads,  // CPU (cpu_smart.h)
   kPinBar,                                                       // CPU (after REVERSAL WINDOW: cpu_smart.h, report 0b9b1a)
+  kExtraUniverse,                                                // GAME (after FASTER LOADING SCREENS: extra_universe.h)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -200,10 +201,12 @@ const std::vector<Row> kTabRowsAll[kTabs] = {{kResolution, kDisplay, kFrameRate,
 // GAME: the PC launcher's other settings (same toml keys and values: svr2011_launcher.c settings_save); the two
 // APIs are Windows only (XInput, XAudio2).
 #if defined(_WIN32)
-                                             {kUnlockAll, kFastLoads, kMute, kControllerApi, kAudioOutput}};
+                                             {kUnlockAll, kFastLoads, kExtraUniverse, kMute, kControllerApi, kAudioOutput}};
 #else
-                                             {kUnlockAll, kFastLoads, kMute}};
+                                             {kUnlockAll, kFastLoads, kExtraUniverse, kMute}};
 #endif
+// EXTRA UNIVERSE MODE as chosen on the page in this run (-1: not changed; the cvar keeps the start's value).
+int g_extra_universe_saved = -1;
 // SHADOWS: only with the renderer's native_shadows setting.
 bool HasShadows() {
   static const bool has = !rex::cvar::GetFlagByName("native_shadows").empty();
@@ -543,6 +546,9 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   // (audio_mute: every buffer), CONTROLLER API (input_backend: 0 XInput, 1 SDL) and AUDIO OUTPUT (audio_backend:
   // 0 XAudio2, 1 SDL) - those two chosen when the game starts.
   bool unlock_all_ = true, unlock_all_at_start_ = true, fast_loads_ = false, mute_ = false;
+  // EXTRA UNIVERSE MODE (extra_universe): saved only - the mode's hooks are set up when the game starts, so the
+  // cvar is not changed in a running game (half the mode on would be worse than either).
+  bool extra_universe_ = false, extra_universe_at_start_ = false;
   int pad_api_ = 0, pad_api_at_start_ = 0, audio_api_ = 0, audio_api_at_start_ = 0;
   bool caw_no_limits_ = true;  // CAW LIMITS: OFF (the port's) / STOCK (caw_limits.cpp)
   int fast_start_ = 0;  // FAST START (fast_start.h): bit 0 skip_intros, bit 1 skip_training
@@ -697,6 +703,10 @@ void GraphicsPage::Load() {
     static const bool unlock_at = unlock_all_;  // (what this run started with)
     static const int pad_at = pad_api_, audio_at = audio_api_;
     unlock_all_at_start_ = unlock_at, pad_api_at_start_ = pad_at, audio_api_at_start_ = audio_at;
+    // (the cvar stays as this start had it: the saved choice lives in g_extra_universe_saved until the next start)
+    static const bool universe_at = rex::cvar::Query<bool>("extra_universe");
+    extra_universe_at_start_ = universe_at;
+    extra_universe_ = g_extra_universe_saved < 0 ? universe_at : g_extra_universe_saved != 0;
   }
   blur_ = rex::cvar::Query<bool>("motion_blur");
   soft_ = rex::cvar::Query<bool>("soft_filter");
@@ -921,6 +931,13 @@ void GraphicsPage::Change(int row, int dir) {
       rex::cvar::SetFlagByName("fast_loads", fast_loads_ ? "true" : "false");
       SaveSetting("fast_loads", fast_loads_ ? "true" : "false");
       REXLOG_INFO("[svr2011] options: FASTER LOADING SCREENS {}", fast_loads_ ? "ON" : "OFF");
+      break;
+    case kExtraUniverse:  // (saved for the next start only: see extra_universe_)
+      extra_universe_ = !extra_universe_;
+      g_extra_universe_saved = extra_universe_ ? 1 : 0;
+      SaveSetting("extra_universe", extra_universe_ ? "true" : "false");
+      REXLOG_INFO("[svr2011] options: EXTRA UNIVERSE MODE {} ({})", extra_universe_ ? "ON" : "OFF",
+                  extra_universe_ == extra_universe_at_start_ ? "as this start" : "at the next start");
       break;
     case kMute:
       mute_ = !mute_;
@@ -1785,6 +1802,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kTitleBeltWeapon: return title_belt_weapon_ ? "ON" : "OFF";
       case kUnlockAll: return unlock_all_ ? "ON" : "OFF";
       case kFastLoads: return fast_loads_ ? "ON" : "OFF";
+      case kExtraUniverse: return extra_universe_ ? "ON" : "OFF";
       case kMute: return mute_ ? "ON" : "OFF";
       case kControllerApi: return pad_api_ ? "SDL (OTHER GAMEPADS)" : "XINPUT (XBOX CONTROLLERS)";
       case kAudioOutput: return audio_api_ ? "SDL" : "XAUDIO2";
@@ -1879,6 +1897,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kTitleBeltWeapon: return "TITLE BELT AT RINGSIDE";
       case kUnlockAll: return "EVERYTHING UNLOCKED";
       case kFastLoads: return "FASTER LOADING SCREENS";
+      case kExtraUniverse: return "EXTRA UNIVERSE MODE";
       case kMute: return "MUTE";
       case kControllerApi: return "CONTROLLER API";
       case kAudioOutput: return "AUDIO OUTPUT";
@@ -1981,6 +2000,11 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
                      "by playing. Next start."
                    : "Takes effect the next time the game starts.";
       case kFastLoads: return "The game runs faster while a loading screen is up (its animation plays faster).";
+      case kExtraUniverse:
+        return extra_universe_ == extra_universe_at_start_
+                   ? "ON: your own WWE Universe week - stock shows on other days and custom shows (EDIT UNIVERSE). "
+                     "OFF: the stock week. Next start."
+                   : "Takes effect the next time the game starts.";
       case kMute: return "No sound at all: music, commentary and effects.";
       case kControllerApi:
         return pad_api_ == pad_api_at_start_
