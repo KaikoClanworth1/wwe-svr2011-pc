@@ -570,7 +570,12 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     } else if (g_page == 31) {
       // TOURNAMENTS: row 0 the tournament (left / right: another), then this stage's people - left / right on one,
       // before the first night: another superstar of the title's ranking in the place. X: cancel it (asked). B back.
+      {  // (the brackets move by themselves - a night put on the cards, a round read: looked at again twice a second)
+        static std::chrono::steady_clock::time_point again{};
+        if (now >= again) g_tours = ExtraUniverseTournaments(base), again = now + std::chrono::milliseconds(500);
+      }
       const int count = int(g_tours.size());
+      g_tour_at = std::clamp(g_tour_at, 0, std::max(0, count - 1));
       const ExtraTournament* t = g_tour_at < count ? &g_tours[size_t(g_tour_at)] : nullptr;
       const int people = t ? int(t->alive.size()) : 0;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_tour_row = std::min(g_tour_row + 1, people);
@@ -922,7 +927,7 @@ pad_done:
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
   const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : (g_page == 31 || g_page == 32) ? 31 : 9;
-  const char* const page_title = prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
+  const char* const page_title = prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -966,7 +971,7 @@ pad_done:
       case 3: help = {"THE WINNER: #1 CONTENDER, OR CHAMPION OF A", "TITLE THAT HAS NONE."}; break;
       case 4: help = {"4 OR 8 SUPERSTARS IN THE BRACKET."}; break;
       case 5: help = {"A NIGHT OF MATCHES FOR THE BRACKET'S PLACES:", "TWICE AS MANY SUPERSTARS TAKE PART."}; break;
-      default: help = {"A: IT STARTS WITH THE SHOW'S NEXT NIGHT."}; break;
+      default: help = {"A: IT STARTS WITH THE SHOW'S NEXT NIGHT", "(NOT TONIGHT'S: ITS PEOPLE CAN STILL BE CHANGED)."}; break;
     }
   } else if (prow == 31 && g_page == 32) {
     rows.push_back({"CANCEL " + (g_tour_at < int(g_tours.size()) ? upper(g_tours[size_t(g_tour_at)].name) : std::string()) + "?", ""});

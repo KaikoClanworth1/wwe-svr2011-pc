@@ -187,6 +187,8 @@ void PointsLeave(uint8_t* p) {
 bool ShowOwnRankings(const std::string& token);  // (the show's RANKINGS row: defined with the shows' settings)
 void TournamentResults(uint8_t* base, uint32_t day);  // (a tournament's round read back as its show's day is left)
 void ClearTournaments();                               // (RESET UNIVERSE: the brackets go with the calendar)
+void TournamentsSaved(uint32_t day, uint32_t hash);    // (the game saves: the brackets as of this save)
+void TournamentsLoaded(uint32_t day, uint32_t hash);   // (a save loaded: the brackets that belong to it)
 
 // ---- the brands' belts (EDIT CHAMPIONSHIPS). The game's table (0x82032268, UNIVERSE.md 5.1): RAW's four, then
 // SmackDown's four, by class - 0 world, 1 tag team, 2 mid-card, 3 women's.
@@ -825,6 +827,10 @@ int ExtraUniverseShowType(uint32_t day, int stock) {
 
 void ExtraUniverseLoaded(uint8_t* base) {
   g_save_loaded = true;
+  if (REXCVAR_GET(extra_universe)) {  // (the brackets of this save: before anything of ours changes the block)
+    std::lock_guard lock(g_mutex);
+    if (const uint8_t* p = Block(base)) TournamentsLoaded(Rd32(p + kDay), BlockHash(p));
+  }
   if (!On()) return;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
@@ -885,7 +891,13 @@ void ExtraUniverseLoaded(uint8_t* base) {
 }
 
 void ExtraUniverseForSave(uint8_t* base, bool before) {
-  if (!On()) return;
+  if (!On()) {  // (no week plan: nothing of the shows' to do, but the brackets go with this save too)
+    if (before && REXCVAR_GET(extra_universe)) {
+      std::lock_guard lock(g_mutex);
+      if (const uint8_t* p = Block(base)) TournamentsSaved(Rd32(p + kDay), BlockHash(p));
+    }
+    return;
+  }
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
   if (!p) return;
@@ -905,6 +917,7 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
   const Entry* e = CustomAt(day);
   if (!e || !g_stash.valid || g_stash.day != day) {
     WriteSide(day, day, "", BlockHash(p));
+    TournamentsSaved(Rd32(p + kDay), BlockHash(p));
     return;
   }
   // the file gets the stock view: the base show's cards, and the day of the last stock show (a day the stock
@@ -929,6 +942,7 @@ void ExtraUniverseForSave(uint8_t* base, bool before) {
     g_points_swapped = true;
   }
   WriteSide(day, file_day, e->show, BlockHash(p));
+  TournamentsSaved(Rd32(p + kDay), BlockHash(p));  // (the block as the file gets it: what a load will see)
 }
 
 // ---- the in-game editor (universe_edit.cpp)
@@ -1496,6 +1510,10 @@ void ExtraUniverseTestTick(uint8_t* base) {
 // The advance to the next show (UNIVERSE.md 4.3): the day counter goes up until a day has a show.
 REX_HOOK_RAW(sub_825AFAC8) {
   using namespace svr2011;
+  if (REXCVAR_GET(extra_universe)) {  // (a tournament's round on the day being left: with a week plan or without)
+    std::lock_guard lock(g_mutex);
+    if (const uint8_t* now = Block(base)) TournamentResults(base, Rd32(now + kDay));
+  }
   uint8_t* p = On() ? Block(base) : nullptr;
   if (!p) {
     __imp__sub_825AFAC8(ctx, base);
@@ -1523,7 +1541,6 @@ REX_HOOK_RAW(sub_825AFAC8) {
     coming.valid = true, coming.type = to->type, coming.week = Week(next), coming.day = next;
     std::memcpy(coming.cards.data(), Slots(p, to->type, coming.week, &size), size);
   }
-  TournamentResults(base, day);  // (a tournament's round on this day: its results, before the game clears the cards)
   PointsLeave(p);  // (a show's own rankings: out before the game's own pass over the day)
   lock.unlock();
   __imp__sub_825AFAC8(ctx, base);
@@ -2602,6 +2619,8 @@ struct Tournament {
   uint32_t placed_day = 0;    // (the day its matches are on the cards now; 0 none)
   int placed_table = 0, placed = 0;  // (the added table and how many pairs from `pos`)
   int winner = -1;            // (the tournament's)
+  uint32_t made_day = 0;      // (no night on the day it was made: its people can still be changed that day)
+  uint32_t changed_day = 0;   // (the last day a night was put on the cards or its results were read)
 };
 std::vector<Tournament> g_tournaments;
 bool g_tournaments_read = false;
@@ -2621,13 +2640,17 @@ std::vector<int> IdsOf(const std::string& text) {
   }
   return out;
 }
-void ReadTournaments() {
-  g_tournaments_read = true;
+// (file: the live list, or a save's copy - whose first line is "save <day> <hash>": given back through `head`)
+void ReadTournamentsFrom(const fs::path& file, std::string* head) {
   g_tournaments.clear();
-  std::ifstream in(TournamentsFile());
+  std::ifstream in(file);
   std::string line;
   while (std::getline(in, line)) {
     line = Trim(line);
+    if (head && line.rfind("save ", 0) == 0) {
+      *head = line;
+      continue;
+    }
     if (line.empty() || line[0] == '#') continue;
     std::vector<std::string> f;
     for (size_t at = 0;;) {
@@ -2644,19 +2667,69 @@ void ReadTournaments() {
     t.alive = IdsOf(f[8]), t.winners = IdsOf(f[9]);
     t.placed_day = uint32_t(std::strtoul(f[10].c_str(), nullptr, 10)), t.placed_table = std::atoi(f[11].c_str()), t.placed = std::atoi(f[12].c_str());
     t.winner = std::atoi(f[13].c_str());
+    if (f.size() >= 16) t.made_day = uint32_t(std::strtoul(f[14].c_str(), nullptr, 10)), t.changed_day = uint32_t(std::strtoul(f[15].c_str(), nullptr, 10));
     if (t.name.empty() || t.title < 0 || t.title > 13 || (t.alive.size() % 2 && t.winner < 0)) continue;
     g_tournaments.push_back(std::move(t));
   }
 }
-void WriteTournaments() {
+void ReadTournaments() {
+  g_tournaments_read = true;
+  ReadTournamentsFrom(TournamentsFile(), nullptr);
+}
+void WriteTournamentsTo(const fs::path& file, const std::string& head) {
   std::error_code ec;
-  fs::create_directories(TournamentsFile().parent_path(), ec);
-  std::ofstream out(TournamentsFile(), std::ios::binary | std::ios::trunc);
+  fs::create_directories(file.parent_path(), ec);
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
   out << "# Extra Universe Mode - tournaments (CREATE -> CREATE TOURNAMENT in the game). A line a tournament:\n"
-         "# name|show|title|prize (0 #1 contender, 1 the belt)|size|qualifying|stage|next pair|this stage's people|through so far|day on the cards|table|pairs|winner\n";
+         "# name|show|title|prize (0 #1 contender, 1 the belt)|size|qualifying|stage|next pair|this stage's people|through so far|day on the cards|table|pairs|winner|made on day|last change on day\n";
+  if (!head.empty()) out << head << "\n";
   for (const Tournament& t : g_tournaments)
     out << t.name << "|" << t.show << "|" << t.title << "|" << t.prize << "|" << t.size << "|" << (t.qualifying ? 1 : 0) << "|" << t.stage << "|"
-        << t.pos << "|" << Ids(t.alive) << "|" << Ids(t.winners) << "|" << t.placed_day << "|" << t.placed_table << "|" << t.placed << "|" << t.winner << "\n";
+        << t.pos << "|" << Ids(t.alive) << "|" << Ids(t.winners) << "|" << t.placed_day << "|" << t.placed_table << "|" << t.placed << "|" << t.winner
+        << "|" << t.made_day << "|" << t.changed_day << "\n";
+}
+void WriteTournaments() { WriteTournamentsTo(TournamentsFile(), std::string()); }
+// With each game save the brackets as they stand go into a copy named for that save - the day in the file and the
+// Universe block's hash, as the shows' side file - and the copy before it is kept (the game builds a save before
+// its "overwrite?" question). A save loaded: its copy's brackets, or the kept one's; a save that is neither keeps
+// only the tournaments that have not moved since the day it is on (extra_tournaments.txt is the live list).
+fs::path TournamentsSave() { return g_belts_file.parent_path() / "extra_tournaments.sav"; }
+fs::path TournamentsSaveBefore() { return g_belts_file.parent_path() / "extra_tournaments.bak"; }
+void TournamentsSaved(uint32_t day, uint32_t hash) {
+  if (!g_tournaments_read) ReadTournaments();
+  std::error_code ec;
+  if (g_tournaments.empty() && !fs::exists(TournamentsSave(), ec)) return;  // (no tournament ever: no files)
+  if (fs::exists(TournamentsSave(), ec)) fs::rename(TournamentsSave(), TournamentsSaveBefore(), ec);
+  WriteTournamentsTo(TournamentsSave(), fmt::format("save {} {:08X}", day, hash));
+}
+void TournamentsLoaded(uint32_t day, uint32_t hash) {
+  if (!g_tournaments_read) ReadTournaments();
+  const std::vector<Tournament> live = g_tournaments;
+  const std::string want = fmt::format("save {} {:08X}", day, hash);
+  std::error_code ec;
+  for (const fs::path& file : {TournamentsSave(), TournamentsSaveBefore()}) {
+    std::string head;
+    if (!fs::exists(file, ec)) continue;
+    ReadTournamentsFrom(file, &head);
+    if (head == want) {
+      WriteTournaments();
+      REXLOG_INFO("[svr2011] extra universe: tournaments - {} with this save (day {}{})", g_tournaments.size(), day,
+                  file == TournamentsSaveBefore() ? ", the copy kept from the save before" : "");
+      return;
+    }
+  }
+  // (not a save the copies know - a new game, a save from elsewhere, or this hook run without a load: what has not
+  // moved since the save's day stays, what is ahead of it goes)
+  g_tournaments.clear();
+  size_t dropped = 0;
+  for (const Tournament& t : live) {
+    if (t.made_day > day || t.changed_day > day) ++dropped;
+    else g_tournaments.push_back(t);
+  }
+  if (dropped) {
+    WriteTournaments();
+    REXLOG_INFO("[svr2011] extra universe: tournaments - {} taken off: they belong to a later day than this save's (day {})", dropped, day);
+  }
 }
 Tournament* RunningOn(const std::string& show) {
   if (!g_tournaments_read) ReadTournaments();
@@ -2677,6 +2750,7 @@ bool TournamentNight(uint8_t* base, const std::string& key, int table, uint32_t 
   Tournament* t = RunningOn(key);
   if (!t) return false;
   if (t->placed_day == day) return true;
+  if (t->made_day == day) return false;  // (made today: it starts with the show's next night - the extras as usual)
   for (int i = 0; i < regular; ++i) {
     const uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
     if (!c || c[3] != 1) return true;  // (not booked yet, or the show already under way: not tonight)
@@ -2702,6 +2776,7 @@ bool TournamentNight(uint8_t* base, const std::string& key, int table, uint32_t 
                 final ? (t->prize == 1 ? " - the final, for the vacant title" : " - the final, for the #1 contender's place") : "");
   }
   t->placed_day = day, t->placed_table = added_table, t->placed = made;
+  t->changed_day = day;
   WriteTournaments();
   return true;
 }
@@ -2733,6 +2808,7 @@ void TournamentResults(uint8_t* base, uint32_t day) {
     }
     t.pos += t.placed;
     t.placed_day = 0, t.placed = 0;
+    t.changed_day = day;
     if (t.pos * 2 >= int(t.alive.size())) {  // (the stage is over)
       if (t.winners.size() == 1) {
         t.winner = t.winners[0];
@@ -2785,6 +2861,7 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
   Tournament t;
   t.name = name, t.show = show, t.title = title, t.prize = prize, t.size = size == 8 ? 8 : 4, t.qualifying = qualifying;
   t.alive = Seeded(people);
+  if (const uint8_t* p = Block(base)) t.made_day = t.changed_day = Rd32(p + kDay);
   g_tournaments.push_back(t);
   WriteTournaments();
   REXLOG_INFO("[svr2011] extra universe: tournament \"{}\" made - {}, title {}, {} people{}, prize {}: {}", name, show, title, people.size(),
