@@ -109,6 +109,17 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
 void ExtraUniverseMatchesTick(uint8_t* base);
 
+// ---- divisions (EDIT CHAMPIONSHIPS -> DIVISIONS; Saves\.universe\extra_divisions.txt): which singles title a
+// superstar goes after in Universe - 0 both (the game's own), 1 the world title only, 2 the mid-card title only.
+struct ExtraPerson {
+  int id = 0;
+  std::string name;
+  int division = 0;
+};
+// The roster's people with a name, in the roster's order.
+std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base);
+void ExtraUniverseSetDivision(int id, int division);
+
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
 void ExtraUniverseSimPick(int side);

@@ -606,3 +606,21 @@ The user's item 1: per brand, who goes after the world title and who after the s
 - So a division is one more "no" there, for callers in the Universe code only: a person set to MID-CARD is refused for a title of the world class, one set to WORLD for a title of the mid-card class (the class from the belt table, section 19). BOTH is the game's own.
 - The page: the Universe's people (the save's places) by brand with a value each - BOTH / WORLD / MID-CARD; women and the tag team classes have one title each and no choice. Names from the roster records. Stored in `Saves\.universe\extra_divisions.txt`, a line a person.
 - To check in runs: that the rankings screen and the points per class (which do not ask this function) still read sensibly - the rankings screen lists by points, so a mid-carder may still show in the world ranking until Edit Rankings (stage e) deals with it; that a champion set to the other division keeps the belt until beaten.
+
+## 27. Rendering's review of the texture overrides; Edit Divisions as built (24 November 2026)
+
+**The review's fixes** (textures.cpp, texture_packs.*):
+- An override set, changed or cleared always takes a new slot for the texture (frames in flight sampled a resource not filled yet). One slot per change.
+- `KeepHashes(area)` is gone: `KeepSize(width, height)` keeps a short list of exact sizes and `HashFor` checks it. Registered at install whenever the option is on (before, only when the plan at start had a show with pictures - a show added later in the editor came after the hub's logos were first uploaded, unhashed).
+- Pad pictures' sizes look in the overrides only; no lock on uploads while no override was ever set; the sampler tests the replaced count.
+- **Sizes measured** (texture hash log, hidden runs): RAW's, SmackDown's and Superstars' hub logos 256x128 and panels 512x128 - the two sizes in the list. The calendar's stand-in tiles are not one size: `cale_dummy` 256x128, `cale_ex` and `cale_Noc` 256x256 (a size 30 of the hub's own textures have; the other five not measured). So **one calendar stand-in for now**: the first custom show with a `calendar.png` shows it, a second one gets its base show's tile. More when the sizes are settled with Rendering. The menuSD variants of the logos are not measured (no run at that picture size).
+- There is no loading-picture override in the code.
+- Seen after the fixes: a SmackDown-based custom show on its day - its logo and banner on the hub, its calendar tile on the SCHEDULE page (`port/out/proof/review_fixes/`).
+
+**Edit Divisions** (stage (d), the user's item 1): EDIT CHAMPIONSHIPS' last row DIVISIONS opens a second page - the roster's names (the roster's order, 175 in the test save) with BOTH / WORLD / MID-CARD each, left / right changes it, written at once to `Saves\.universe\extra_divisions.txt` (`<id>=<world | mid-card>`). The rule: section 26's hook on `sub_828BD9D0` for callers in the Universe code.
+- Seen (hidden runs): the page by scripted pad (`port/out/proof/divisions/`), the file written; a simulated Monday with five people set - the contender list asked 40 times and was refused for the wrong class each time, and RAW's main event (the WWE title's contender match) was booked with two other people than in every earlier run of that save.
+- Not seen / limits: only the contender list's caller (`825AF1CC`) showed in the log - the booking job's own call and `sub_825AFFD8` did not come up in one Monday; a plain match "about" a title (not a contender or title match) still had a person of the other division; the list is not by brand and lists women too (the setting does nothing for them); a champion set to the other division; the rankings screen (stage e); real pad / keyboard.
+
+**The button bar's hint** (24.1): it should show only while the bar offers SIMULATE, and still shows on MATCHES' SELECT MATCH step where the bar has no X. The bar's button pictures' records do not differ between the two (logged); what the game uses to show X is not found yet.
+
+**The name-entry task** (25): `sub_82721620` is called once at start-up (from `8271AAD0`, small numbers as arguments), so it makes a long-lived task that has the keyboard inside it, not "the keyboard being opened". Opening is a method of that task - still to find.

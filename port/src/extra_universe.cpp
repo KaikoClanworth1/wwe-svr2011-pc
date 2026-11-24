@@ -34,6 +34,7 @@
 #include "arena_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
+#include "big_roster.h"
 #include "no_mods.h"
 #include "universe_edit.h"
 
@@ -226,11 +227,16 @@ struct Carrier {
   const char* name;
   uint64_t hash;
 };
+// (24 November: the texture cache hashes exact sizes only - KeepSize. "cale_dummy" is 256x128, a size already kept;
+// "cale_ex" and "cale_Noc" were measured at 256x256, a size many of the game's own textures have, and the other
+// five are not measured. So one stand-in for now: a second custom show with a calendar picture gets its base
+// show's tile. More stand-ins when their sizes are settled with Rendering.)
 const Carrier kCarriers[] = {
-    {"cale_dummy", 0x80ef4d49ffebaa65ull}, {"cale_ex", 0xf790d62fce8b2f48ull},   {"cale_Noc", 0x6da8a149bd32ee64ull},
-    {"cale_TLC", 0x5e4335e5bb5d5f5full},   {"cale_WM", 0xb9b58a1d098570b2ull},   {"cale_back", 0xf52db77a6560ac35ull},
-    {"cale_bash", 0x31d3b27f1c5f0c77ull},  {"cale_brag", 0x39f55bcfd80bca16ull},
+    {"cale_dummy", 0x80ef4d49ffebaa65ull},
 };
+// (not in use, see above: {"cale_ex", 0xf790d62fce8b2f48ull}, {"cale_Noc", 0x6da8a149bd32ee64ull},
+//  {"cale_TLC", 0x5e4335e5bb5d5f5full}, {"cale_WM", 0xb9b58a1d098570b2ull}, {"cale_back", 0xf52db77a6560ac35ull},
+//  {"cale_bash", 0x31d3b27f1c5f0c77ull}, {"cale_brag", 0x39f55bcfd80bca16ull})
 // logo.png / banner.png (or .dds) in a show's folder: the hub panel's logo and background of its base show - the
 // stock textures by content hash (menuHD and menuSD: PPV_rawHD2, PPV_BG_raw; PPV_sdHD2, PPV_BG_SD; PPV_super,
 // PPV_super2, PPV_BG_super), so a mod maker needs no hashes.
@@ -246,6 +252,7 @@ const BasePictures kBasePictures[] = {
       0xc95e0d1dadf541cbull},
      {0x3aaf8f7f209e8e48ull}},
 };
+constexpr uint32_t kPictureSizes[][2] = {{256, 128}, {512, 128}};
 bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
 // The textures' overrides set now (the show of the current day's).
 std::vector<uint64_t> g_look;
@@ -397,17 +404,11 @@ void ReadPlan() {
   }
   g_plan_ok = true;
   g_look_of = nullptr;
-  for (const Entry& e : g_plan)  // (a show with pictures: textures get their content hash from the start)
-    if (!e.textures.empty()) {
-      native::texture_packs::KeepHashes(512 * 512);  // (the hub's logos and panels are 256x128 and 512x128)
-      break;
-    }
   {  // the calendar tiles: a stand-in texture per custom show with a picture
     int next = 0;
     for (Entry& e : g_plan) {
       if (e.show.empty() || e.calendar.empty() || next >= int(std::size(kCarriers))) continue;
       e.carrier = next++;
-      native::texture_packs::KeepHashes(512 * 512);
       native::texture_packs::SetOverride(kCarriers[e.carrier].hash, e.calendar);
     }
   }
@@ -554,6 +555,19 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   g_side_backup = saves / ".universe" / "extra.bak";
   g_belts_file = saves / ".universe" / "extra_titles.txt";
   if (!REXCVAR_GET(extra_universe)) return;
+  // The sizes of the textures a show's pictures replace get their content hash from the start, plan or no plan
+  // (a show with pictures can be added later in the editor, after the hub's logos were first shown): the hub's
+  // logo 256x128 and panel 512x128, exact sizes only (texture_packs.h). Test aid SVR2011_TEST_EXTRA_KEEP_SIZE=
+  // <w>x<h>[,<w>x<h>...]: more sizes.
+  for (const auto& size : kPictureSizes) native::texture_packs::KeepSize(size[0], size[1]);
+  if (const char* more = std::getenv("SVR2011_TEST_EXTRA_KEEP_SIZE")) {
+    for (const char* at = more; at && *at;) {
+      unsigned w = 0, h = 0;
+      if (std::sscanf(at, "%ux%u", &w, &h) == 2) native::texture_packs::KeepSize(w, h);
+      at = std::strchr(at, ',');
+      if (at) ++at;
+    }
+  }
   std::lock_guard lock(g_mutex);
   ReadPlan();
   ReadBelts();
@@ -1734,7 +1748,8 @@ REX_HOOK_RAW(sub_82721620) {
     uint32_t sp = ctx.r1.u32;
     for (int i = 0; i < 10 && sp > 0x10000; ++i) {  // (the back chain: each frame's saved link register at -8)
       const uint32_t up = svr2011::Rd32(base + sp);
-      if (up <= sp || up - sp > 0x4000) break;
+      // (a frame above this one, in the same 64 KB of the stack: its top is the end of mapped memory)
+      if (up <= sp || up - sp > 0x4000 || (up >> 16) != (ctx.r1.u32 >> 16) || (up & 0xFFFF) > 0xFFF0) break;
       stack += fmt::format(" {:08X}", svr2011::Rd32(base + up - 8));
       sp = up;
     }
@@ -1752,4 +1767,95 @@ REX_HOOK_RAW(sub_82721620) {
                 ctx.r3.u32, ctx.r4.u32, text(ctx.r4.u32), ctx.r5.u32, text(ctx.r5.u32), ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, uint32_t(ctx.lr), stack);
   }
   __imp__sub_82721620(ctx, base);
+}
+
+// ---- divisions. The game's own rule is sub_828BD9D0(person, title, mode): may the person go after the title (the
+// women's titles for women, the cruiserweight title by weight, the rest open). Universe asks it for a title's
+// contenders (sub_825AF0F0), in sub_825AFFD8 and in the booking job (sub_825C9F98); its other callers are title
+// screens outside Universe. A division is one more "no", for the Universe callers only.
+REX_EXTERN(__imp__sub_828BD9D0);
+namespace svr2011 {
+namespace {
+std::map<int, int> g_divisions;  // id -> 1 world, 2 mid-card
+bool g_divisions_read = false;
+fs::path DivisionsFile() { return g_belts_file.parent_path() / "extra_divisions.txt"; }
+void ReadDivisions() {
+  g_divisions_read = true;
+  g_divisions.clear();
+  std::ifstream in(DivisionsFile());
+  std::string line;
+  while (std::getline(in, line)) {
+    line = Trim(line);
+    const size_t eq = line.find('=');
+    if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+    const std::string v = Lower(Trim(line.substr(eq + 1)));
+    const int id = std::atoi(line.c_str());
+    if (id >= 0 && id < 0x200 && (v == "world" || v == "mid-card")) g_divisions[id] = v == "world" ? 1 : 2;
+  }
+}
+// The class of a title for the divisions: 0 world, 2 mid-card, else another (the belt table when it is ours).
+int DivisionClass(int title) {
+  const int own = ExtraUniverseBeltClass(uint32_t(title));
+  if (own >= 0) return own;
+  return title == 0 || title == 1 ? 0 : title == 4 || title == 5 ? 2 : 4;
+}
+}  // namespace
+
+std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  std::vector<ExtraPerson> out;
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32, kName = 34;  // (the roster: test_match.cpp)
+  for (uint32_t id = 0; id < 0x200; ++id) {
+    const uint32_t index = RosterIndex(base, id);
+    if (index >= 512) continue;
+    const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+    if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id || !r[kName]) continue;
+    ExtraPerson p;
+    p.id = int(id);
+    p.name.assign(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
+    const auto it = g_divisions.find(p.id);
+    p.division = it == g_divisions.end() ? 0 : it->second;
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+
+void ExtraUniverseSetDivision(int id, int division) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  if (division == 1 || division == 2) g_divisions[id] = division;
+  else g_divisions.erase(id);
+  std::error_code ec;
+  fs::create_directories(DivisionsFile().parent_path(), ec);
+  std::ofstream out(DivisionsFile(), std::ios::binary | std::ios::trunc);
+  out << "# Extra Universe Mode - divisions (EDIT UNIVERSE -> EDIT CHAMPIONSHIPS -> DIVISIONS in the game):\n"
+         "# <superstar's id>=<world | mid-card> - the only singles title class the superstar goes after. Left out: both.\n";
+  for (const auto& [who, d] : g_divisions) out << who << "=" << (d == 1 ? "world" : "mid-card") << "\n";
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_828BD9D0) {
+  using namespace svr2011;
+  const uint32_t person = ctx.r3.u32, title = ctx.r4.u32, from = uint32_t(ctx.lr);
+  __imp__sub_828BD9D0(ctx, base);
+  if (!ctx.r3.u32 || from < 0x825A0000 || from >= 0x825D0000 || !REXCVAR_GET(extra_universe)) return;  // (Universe's code only)
+  int division = 0;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_divisions_read) ReadDivisions();
+    const auto it = g_divisions.find(int(person));
+    if (it != g_divisions.end()) division = it->second;
+  }
+  if (!division || title > 13) return;
+  const int cls = DivisionClass(int(title));
+  if ((division == 2 && cls == 0) || (division == 1 && cls == 2)) {
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    static int told = 0;
+    if (log && told < 40) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe log: test - division: person {} ({}) is not for title {} (asked from {:08X})", person,
+                  division == 1 ? "world" : "mid-card", title, from);
+    }
+    ctx.r3.u64 = 0;
+  }
 }

@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <array>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -83,7 +84,9 @@ std::deque<uint64_t> g_load_queue;
 std::unordered_map<uint64_t, fs::path> g_overrides;
 std::unordered_map<uint64_t, uint32_t> g_override_stamps;
 std::atomic<uint32_t> g_override_generation{0};
-std::atomic<uint32_t> g_keep_pixels{0};  // (KeepHashes: textures up to this size are hashed without a pack)
+// (KeepSize: textures of exactly these sizes - width << 16 | height - are hashed without a pack)
+std::array<std::atomic<uint32_t>, 8> g_keep_sizes{};
+std::atomic<uint32_t> g_keep_count{0};
 bool g_loader_started = false;  // (g_mutex)
 // dumps
 std::unordered_set<uint64_t> g_dumped;
@@ -731,9 +734,9 @@ void Start() {
 bool Active() { return g_active.load(std::memory_order_relaxed); }
 bool Dumping() { return g_dumping.load(std::memory_order_relaxed); }
 
-Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
+Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out, bool overrides_only) {
   std::lock_guard lock(g_mutex);
-  if (!FileFor(hash) || g_failed.count(hash)) return Lookup::kNone;
+  if ((overrides_only ? !g_overrides.count(hash) : !FileFor(hash)) || g_failed.count(hash)) return Lookup::kNone;
   if (auto it = g_loaded.find(hash); it != g_loaded.end()) {
     *out = std::move(it->second);
     g_loaded.erase(it);
@@ -746,15 +749,28 @@ Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
   return Lookup::kPending;
 }
 
-void KeepHashes(uint32_t max_pixels) {
+void KeepSize(uint32_t width, uint32_t height) {
   Start();
-  uint32_t have = g_keep_pixels.load(std::memory_order_relaxed);
-  while (have < max_pixels && !g_keep_pixels.compare_exchange_weak(have, max_pixels)) {
-  }
+  if (!width || !height || width > 0xFFFF || height > 0xFFFF) return;
+  const uint32_t size = width << 16 | height;
+  static std::mutex adding;  // (one writer at a time; readers take the count after the slot is filled)
+  std::lock_guard lock(adding);
+  const uint32_t count = g_keep_count.load(std::memory_order_relaxed);
+  for (uint32_t i = 0; i < count; ++i)
+    if (g_keep_sizes[i].load(std::memory_order_relaxed) == size) return;
+  if (count >= g_keep_sizes.size()) return;
+  g_keep_sizes[count].store(size, std::memory_order_relaxed);
+  g_keep_count.store(count + 1, std::memory_order_release);
 }
 
 bool HashFor(uint32_t width, uint32_t height) {
-  return Active() || uint64_t(width) * height <= g_keep_pixels.load(std::memory_order_relaxed);
+  if (Active()) return true;
+  const uint32_t count = g_keep_count.load(std::memory_order_acquire);
+  if (!count || width > 0xFFFF || height > 0xFFFF) return false;
+  const uint32_t size = width << 16 | height;
+  for (uint32_t i = 0; i < count; ++i)
+    if (g_keep_sizes[i].load(std::memory_order_relaxed) == size) return true;
+  return false;
 }
 
 namespace {

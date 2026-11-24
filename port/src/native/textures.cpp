@@ -1028,11 +1028,11 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
       if (tag && h) {
         e.content = h;
         e.override_gen = texture_packs::OverrideGeneration();
-        e.override_stamp = texture_packs::OverrideStamp(h);
+        e.override_stamp = e.override_gen ? texture_packs::OverrideStamp(h) : 0;  // (no override ever: no lock)
       }
       if (tag && h && e.changes <= kPackChanges) {
         e.ready = nullptr;
-        e.pending = texture_packs::HashFor(width, height) && texture_packs::Find(h, &e.ready) != texture_packs::Lookup::kNone ? h : 0;
+        e.pending = texture_packs::HashFor(width, height) && texture_packs::Find(h, &e.ready, pad_candidate) != texture_packs::Lookup::kNone ? h : 0;
         // (a stock ring mat, no pack of its own for it: the evened-out one)
         if (mat_shape && StockMat(h) && !e.pending) {
           e.ready = EvenMat(DumpPixels(blocks, format, width, height, fetch.swizzle), width, height);
@@ -1513,9 +1513,9 @@ uint32_t Texture(const Context& ctx, const uint32_t fetch_dwords[6], uint32_t di
       e.bytes = 0;
       if (e.skip) g_reduced -= std::min<uint32_t>(g_reduced, 1);  // (Upload counts it again - as EvictUnused)
       e.skip = 0;
-      // (its own slot is kept, as eviction keeps it: slots are never freed. A replaced one sits in Replace's slot,
-      // which the upload must not reuse while frames in flight read it)
-      if (e.replaced) e.srv = UINT32_MAX;
+      // (a new slot, whatever it was: frames in flight still sample the old one, and the upload fills a new
+      // resource - a kept slot would show them a resource not filled yet. One slot per override change.)
+      e.srv = UINT32_MAX;
       e.replaced = false;
       e.pending = 0;
       e.ready = nullptr;
@@ -1573,7 +1573,7 @@ uint32_t Sampler(const Context& ctx, const uint32_t fetch[6]) {
   std::memcpy(&tf, fetch, sizeof(tf));
   uint32_t skip = SkipLevels(tf);
   // (a pack's texture keeps its own levels)
-  if (skip && (texture_packs::Active() || texture_packs::OverrideGeneration())) {  // (or a run-time override's)
+  if (skip && g_replaced != 0) {  // (or a run-time override's)
     auto t = g_textures.find(TextureKey(fetch, 0));
     if (t != g_textures.end() && t->second.replaced) skip = 0;
   }
