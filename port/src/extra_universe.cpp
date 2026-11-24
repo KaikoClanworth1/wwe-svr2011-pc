@@ -2763,6 +2763,24 @@ void ExtraUniverseTestPairs(void* guest_context, uint8_t* base) {
   static const char* const pairs = std::getenv("SVR2011_TEST_PAIR");
   static bool done = false;
   const uint32_t save = Rd32(base + kSavePtr);
+  // Test aid SVR2011_TEST_VACATE=<title>[,<title>...]: once, with the hub up, the titles have no holder (both of a
+  // title's two places 0x200 at save + 0x7CD70 + title * 4) - to see whether a title match on a vacant belt crowns.
+  static const char* const vacate = std::getenv("SVR2011_TEST_VACATE");
+  static bool vacated = false;
+  if (vacate && !vacated && guest_context && save) {
+    vacated = true;
+    for (const char* at = vacate; at && *at;) {
+      const int title = std::atoi(at);
+      if (title >= 0 && title <= 13) {
+        uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+        const uint32_t was = uint32_t(h[0]) << 8 | h[1];
+        h[0] = 0x02, h[1] = 0x00, h[2] = 0x02, h[3] = 0x00;
+        REXLOG_INFO("[svr2011] extra universe: test - title {} made vacant (its holder was {})", title, was);
+      }
+      at = std::strchr(at, ',');
+      if (at) ++at;
+    }
+  }
   if (!pairs || done || !guest_context || !save || !g_memory) return;
   done = true;
   static uint32_t room = 0;

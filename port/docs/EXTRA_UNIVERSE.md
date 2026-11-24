@@ -1144,3 +1144,15 @@ The game has nothing of the kind in Universe; a tournament is the port's own, ma
 4. Qualifying as described (a night of one-off matches for the bracket's places)? 
 5. One tournament at a time?
 6. The final on the weekly show (proposed), or held for the month's pay-per-view?
+
+### 36.1 The user's answers; a vacant belt's title match, read; several tournaments at once (24 November 2026)
+
+The user: sizes 4 and 8; #1 contender tournaments now, **vacant-belt tournaments as soon as it is proven that the game crowns the winner of a title match on a vacant belt**; entrants from the title's ranking with a swap on the bracket page; the final on the weekly show; the qualifying night as described; **more than one tournament at a time** (different shows), or its cost said first.
+
+**Does the game crown on a vacant belt? By the code: yes.**
+- After a simulated match the hub's path (`sub_825B5600`: the result, the after-match pass `sub_825B4E38`, then `sub_825B7EB0(card)`) changes a title like this: the card must be a title match (its flags' bit 1); the winners are the people of the winning side (up to six); **if one of them already holds the title nothing changes** - the champion kept it; otherwise each winner is written as a holder (`sub_828BD5B8(title, id, place)`). Nothing asks that there was a champion or that the champion is on the card. A vacant title's holders are 0x200 - no winner "already holds" - so the winner is written.
+- After a played match Universe titles go the same way (the function for the others, `sub_825B1488`, passes over the seven titles Universe handles - `sub_828BDA98`).
+- Not read: what the hub draws for a title match whose title has no champion (the champion's picture, the "c" mark), and the booking job on the weeks after.
+- **The proof to run**: a title made vacant by a test aid (`SVR2011_TEST_VACATE=<title>`), a title match for it between two superstars put on RAW's card, simulated - the holder log must go from none to the winner. One short launch.
+
+**Several tournaments at once: small.** A tournament's matches go into its own show's added slots on its own night, so tournaments on different shows do not meet. The cost against "one at a time": the state file holds a list, the bracket page gets a first row to pick the tournament, CREATE TOURNAMENT refuses a show that has one running (four slots a night do not carry two brackets). The pay-per-view is not involved. Built for several from the start.
