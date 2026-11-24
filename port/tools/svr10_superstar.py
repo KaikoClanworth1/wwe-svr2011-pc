@@ -865,7 +865,8 @@ def build(cid, out, o):
     tmp = out + '.%d.tmp' % os.getpid()
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(mod):
-            for f in sorted(files):
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))   # (work / backup folders: never packed)
+            for f in sorted(x for x in files if not x.startswith('.') or x == '.mm_project.txt'):
                 fp = os.path.join(root, f)
                 z.write(fp, os.path.relpath(fp, mod).replace('\\', '/'))
     import time

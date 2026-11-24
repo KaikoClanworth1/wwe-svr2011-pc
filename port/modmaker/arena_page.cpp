@@ -266,6 +266,8 @@ bool PrepareBuild(BuildJob& job) {
                  (g_proj.theme_pac.empty() || g_proj.theme_font.empty() ? std::string() : "vs_font=" + g_proj.theme_font + "\n") +
                  (g_proj.city[0] ? std::string("city=") + g_proj.city + "\n" : std::string()) +
                  (g_proj.crowd_area[0] ? std::string("crowd_area=") + g_proj.crowd_area + "\n" : std::string()) +
+                 (g_proj.referee[0] ? std::string("referee=") + g_proj.referee + "\n" : std::string()) +
+                 (g_proj.ring_announcer[0] ? std::string("ring_announcer=") + g_proj.ring_announcer + "\n" : std::string()) +
                  editor::ManifestLines();
   return true;
 }
@@ -466,6 +468,39 @@ Image CardLogo(const Image& img) {
   return k < 1.0f ? Resize(img, std::max(4, int(img.w * k)), std::max(4, int(img.h * k))) : img;
 }
 
+// The installed staff mods (Mods\Staff\<folder>: manifest type=staff, role=) of one role: folder, name.
+std::vector<std::pair<std::string, std::string>> StaffChoices(const char* role) {
+  std::vector<std::pair<std::string, std::string>> out;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Staff", ec)) {
+    if (!e.is_directory(ec)) continue;
+    Bytes b;
+    if (!ReadFile(PathStr(e.path() / L"manifest.txt"), b)) continue;
+    const std::string text(b.begin(), b.end());
+    if (Value(text, "type") != "staff" || Value(text, "role") != role) continue;
+    const std::string folder = Utf8(e.path().filename().wstring()), name = Value(text, "name");
+    out.push_back({folder, name.empty() ? folder : name});
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// A staff role's picker: the game's own, or an installed staff mod of that role (its folder goes in the manifest).
+void StaffPicker(const char* label, const char* role, char* value, size_t size) {
+  const auto choices = StaffChoices(role);
+  std::string shown = "The game's own";
+  for (const auto& [folder, name] : choices)
+    if (folder == value) shown = name;
+  if (value[0] && shown == "The game's own") shown = std::string(value) + " (not installed)";
+  ImGui::SetNextItemWidth(320 * g_scale);
+  if (ImGui::BeginCombo(label, shown.c_str())) {
+    if (ImGui::Selectable("The game's own", !value[0])) value[0] = 0, Touch();
+    for (const auto& [folder, name] : choices)
+      if (ImGui::Selectable(name.c_str(), folder == value)) std::snprintf(value, size, "%s", folder.c_str()), Touch();
+    ImGui::EndCombo();
+  }
+}
+
 void DetailsFields() {
   TextField("Name", g_proj.name, sizeof g_proj.name, g_proj.backstage >= 0 || g_page == PageId::kBackstage ? "the mod's name" : "the arena's name on the select page");
   TextField("Author (optional)", g_proj.author, sizeof g_proj.author);
@@ -476,6 +511,15 @@ void DetailsFields() {
     TextField("Crowd area (optional)", g_proj.crowd_area, sizeof g_proj.crowd_area,
               "crowd fighting beyond the barricade (Extreme Rules): x0,z0,x1,z1 in the stage's x / z, e.g. 75,-135,190,-40 - "
               "a player at the barricade there holds Y to climb in");
+  if (g_proj.backstage < 0 && g_page != PageId::kBackstage) {
+    StaffPicker("Referee", "referee", g_proj.referee, sizeof g_proj.referee);
+    Hint("Who referees in this arena: the game's own referee, or a staff mod (Mods\\Staff, made on the Staff page). "
+         "Its model must be no bigger than the game's own referee's.");
+    StaffPicker("Ring announcer", "ring_announcer", g_proj.ring_announcer, sizeof g_proj.ring_announcer);
+    Hint("Who announces the entrances in this arena: the game's own ring announcer, or a staff mod.");
+    ImGui::TextDisabled("Commentators can't be changed: the game seats them with a small desk model that no "
+                        "superstar model fits.");
+  }
 }
 
 struct VsTexture {
@@ -668,6 +712,12 @@ void VsTestStep() {
     Touch();
   } else if (what == "crowd_area") {
     std::snprintf(g_proj.crowd_area, sizeof g_proj.crowd_area, "%s", arg.c_str());
+    Touch();
+  } else if (what == "referee") {
+    std::snprintf(g_proj.referee, sizeof g_proj.referee, "%s", arg.c_str());
+    Touch();
+  } else if (what == "ring_announcer") {
+    std::snprintf(g_proj.ring_announcer, sizeof g_proj.ring_announcer, "%s", arg.c_str());
     Touch();
   } else if (what == "version") {
     std::snprintf(g_proj.version, sizeof g_proj.version, "%s", arg.c_str());
@@ -1210,6 +1260,8 @@ bool ReadModOrProject(const ProjectIn& in, bool mod) {
   std::snprintf(g_proj.version, sizeof g_proj.version, "%s", in.Get("version").c_str());
   std::snprintf(g_proj.city, sizeof g_proj.city, "%s", in.Get("city").c_str());
   std::snprintf(g_proj.crowd_area, sizeof g_proj.crowd_area, "%s", in.Get("crowd_area").c_str());
+  std::snprintf(g_proj.referee, sizeof g_proj.referee, "%s", in.Get("referee").c_str());
+  std::snprintf(g_proj.ring_announcer, sizeof g_proj.ring_announcer, "%s", in.Get("ring_announcer").c_str());
   if (!g_proj.version[0]) std::snprintf(g_proj.version, sizeof g_proj.version, "1.0");
   g_proj.vs.clear();
   for (const auto& e : in.files)
@@ -1279,6 +1331,8 @@ void WriteProject(ProjectOut& out) {
   out.Key("version", g_proj.version);
   out.Key("city", g_proj.city);
   out.Key("crowd_area", g_proj.crowd_area);
+  out.Key("referee", g_proj.referee);
+  out.Key("ring_announcer", g_proj.ring_announcer);
   if (g_proj.backstage >= 0) out.Key("area", g_proj.backstage);
   else if (g_proj.arena >= 0) out.Key("base", g_arenas[g_proj.arena].banner), out.Key("tile", g_proj.arena);
   out.Key("fbx", g_proj.fbx);

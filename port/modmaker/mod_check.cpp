@@ -15,6 +15,7 @@
 #include "svrfmt/arena.h"
 #include "tool_run.h"
 #include "svrfmt/pac.h"
+#include "svrfmt/staff_limits.h"
 #include "svrfmt/texture.h"
 #include "svrfmt/wwe13.h"
 #include "svrfmt/zip_write.h"
@@ -1007,6 +1008,40 @@ void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
     p.push_back(Warning("Its arena mod \"" + mod + "\" isn't installed: the show plays in its base show's arena."));
 }
 
+// A staff mod (the referee / ring announcer an arena brings - svrfmt/staff_limits.h): a role the game serves and a
+// body model no bigger than the role's own (the game leaves a bigger one out: it crashed the match load).
+void CheckStaff(const fs::path& dir, std::vector<Problem>& p) {
+  const Manifest m = ReadManifest(dir);
+  const std::string role = Lower(Trim(m.Get("role")));
+  const uint32_t max = StaffBodyMax(role.c_str());
+  if (!max) {
+    p.push_back(Error(role == "commentator"
+                          ? std::string("Commentators can't be staff mods: the game seats them with a small desk model "
+                                        "no superstar model fits. Referee and ring announcer only.")
+                          : "Its role is \"" + role + "\": the game takes referee or ring_announcer only.")
+                    .With(kOpen, OpenIt(dir)));
+    return;
+  }
+  Bytes ch;
+  std::vector<EpacRow> rows;
+  if (!ReadFile(PathStr(dir / "ch.pac"), ch) || ch.size() < 0x4000 ||
+      !EpacTable(Bytes(ch.begin(), ch.begin() + 0x4000), ch.size(), rows)) {
+    p.push_back(Error("It has no character model (ch.pac): the game leaves it out.").With(kOpen, OpenIt(dir)));
+    return;
+  }
+  uint32_t body = 0;
+  for (const char want : {'2', '0'})
+    for (const auto& r : rows)
+      if (!body && r.group.rfind("EMD", 0) == 0 && r.name.size() == 8 && r.name[6] == '0' && r.name[7] == want) body = r.size;
+  if (!body)
+    p.push_back(Error("Its ch.pac has no attire 1 body model: the game leaves it out.").With(kOpen, OpenIt(dir)));
+  else if (body > max)
+    p.push_back(Error("Its model is " + std::to_string(body / 1024) + " KB; a " + role + " takes " +
+                      std::to_string(max / 1024) + " KB at most (the game's own model's size), so the game leaves it "
+                      "out. Make it smaller with Reduce detail on the Superstar page.")
+                    .With(kOpen, OpenIt(dir)));
+}
+
 void CheckMatchType(const fs::path& dir, std::vector<Problem>& p) {
   static const char* const kIds[] = {"falls_count_anywhere", "championship_scramble", "royal_rumble_15_25", "lumberjack", "free_roaming_backstage",
                                      "backstage_more_people", "weapons_everywhere", "slobber_knocker", "three_stages_of_hell", "elimination",
@@ -1063,6 +1098,7 @@ std::string KindOfType(const std::string& type) {
   if (t == "matchtype") return "MatchTypes";
   if (t == "title") return "Titles";
   if (t == "cawpart") return "CawParts";
+  if (t == "staff") return "Staff";
   if (t == "show") return "Shows";
   return "";
 }
@@ -1081,6 +1117,7 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "Backgrounds") CheckBackgrounds(dir, p);
   else if (kind == "MatchTypes") CheckMatchType(dir, p);
   else if (kind == "Titles") CheckTitle(dir, p);
+  else if (kind == "Staff") CheckStaff(dir, p);
   else if (kind == "Shows") CheckShow(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {

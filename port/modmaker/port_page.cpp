@@ -126,17 +126,31 @@ uint64_t FolderBytes(const fs::path& f) {
 // each result's folder (.src_<game>: the disc's files copied, .work_*: steps), never a converted mod (its .svrmod,
 // its folder, report.json): the whole result folders went, oldest first, and a player converting eight 2K14
 // superstars kept the last three (reports 20261101-110225, 20261101-122401). clear_all (Clear it, asked first): every
-// result too; work_only with it: the work data alone.
+// result too; work_only with it: the work data alone. The converters' shared cache (Mods\.convert\cache: one copy of
+// each source game's files and indexes - moves_port / superstar_port cache_dir) counts as work data too: each of its
+// entries (src_<game>, work_<game>, mindex_<game>_*.pkl ...) is an item, dated by its newest file - the game ported
+// from longest ago goes first.
+fs::path SharedCacheDir() { return fs::path(g_game) / L"Mods" / L".convert" / L"cache"; }
+
+fs::file_time_type NewestTime(const fs::directory_entry& e) {
+  std::error_code ec;
+  fs::file_time_type t = e.last_write_time(ec);
+  if (e.is_directory(ec))
+    for (fs::recursive_directory_iterator it(e.path(), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+      if (it->is_regular_file(ec)) t = std::max(t, it->last_write_time(ec));
+  return t;
+}
+
 void CacheJob(bool trim, bool clear_all, fs::path keep = {}, bool work_only = false) {
   if (g_cache_busy.exchange(true)) return;
-  std::thread([dir = WorkDir(), trim, clear_all, keep, work_only] {
+  std::thread([dir = WorkDir(), shared = SharedCacheDir(), trim, clear_all, keep, work_only] {
     std::error_code ec;
     struct Item {
       fs::path path;
       fs::file_time_type when;
       uint64_t bytes;
     };
-    std::vector<Item> results, work;  // (result folders; the work data inside them)
+    std::vector<Item> results, work, cached;  // (result folders; the work data inside them; the shared cache's entries)
     uint64_t total = 0;
     for (const auto& e : fs::directory_iterator(dir, ec)) {
       if (!e.is_directory(ec)) continue;
@@ -147,14 +161,22 @@ void CacheJob(bool trim, bool clear_all, fs::path keep = {}, bool work_only = fa
         if (w.is_directory(ec) && w.path().filename().wstring().rfind(L".", 0) == 0)
           work.push_back({w.path(), w.last_write_time(ec), FolderBytes(w.path())});
     }
+    for (const auto& e : fs::directory_iterator(shared, ec)) {
+      const uint64_t b = e.is_directory(ec) ? FolderBytes(e.path()) : e.file_size(ec);
+      cached.push_back({e.path(), NewestTime(e), b});
+      total += b;
+    }
+    work.insert(work.end(), cached.begin(), cached.end());
+    const std::wstring base = dir.parent_path().wstring();  // (Mods\.convert: names said as port\... / cache\...)
     std::string removed;
     auto drop = [&](const Item& it) {
       fs::remove_all(it.path, ec);
-      if (!ec) total -= std::min(total, it.bytes), removed += (removed.empty() ? "" : ", ") + Utf8(it.path.wstring().substr(dir.wstring().size() + 1));
+      if (!ec) total -= std::min(total, it.bytes), removed += (removed.empty() ? "" : ", ") + Utf8(it.path.wstring().substr(base.size() + 1));
     };
     const auto oldest = [](const Item& a, const Item& b) { return a.when < b.when; };
     if (clear_all && !work_only) {
       for (const auto& it : results) drop(it);
+      for (const auto& it : cached) drop(it);
     } else if (clear_all || (trim && total > kTrimAbove)) {
       std::sort(work.begin(), work.end(), oldest);
       for (const auto& it : work) {
@@ -180,9 +202,10 @@ void CacheRow() {
   const uint64_t b = g_cache_bytes;
   ImGui::TextDisabled("Port work folder: %s", g_cache_busy && !g_cache_known ? "measuring ..." : Human(size_t(b)).c_str());
   ImGui::SameLine();
-  Hint("The converters' results and their copies of the disc's files (Mods\\.convert\\port in the game folder). "
-       "Converted mods open from here; once saved or installed they aren't needed. Above 3 GB the oldest copies "
-       "of disc files are removed after a conversion - never a converted mod.");
+  Hint("The converters' results (Mods\\.convert\\port in the game folder) and their copies of the discs' files "
+       "(there and in Mods\\.convert\\cache, one copy per game). Converted mods open from here; once saved or "
+       "installed they aren't needed. Above 3 GB the oldest copies of disc files are removed after a conversion - "
+       "never a converted mod.");
   ImGui::SameLine();
   ImGui::BeginDisabled(Busy() || g_cache_busy || !b);
   if (ImGui::SmallButton("Clear it")) ImGui::OpenPopup("##clearwork");
@@ -1217,6 +1240,7 @@ void DiscRow() {
 }  // namespace
 
 void TestClear() { CacheJob(false, true); }
+void TestClearWork() { CacheJob(false, true, {}, true); }  // (--port-clear-work: "Remove the disc copies and work files only")
 void TestTrim() { CacheJob(true, false); }  // (--port-trim: the after-conversion trim, nothing kept)
 void TestFullPreview() { g_test_fp = true; }
 void TestAsAttire(const std::string& spec) { g_test_as_attire = spec; }
