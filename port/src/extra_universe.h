@@ -137,7 +137,7 @@ struct ExtraRank {
   int id = 0;
   std::string name;
   int value = 0;   // the rank value (1000: the champion)
-  int points = 0;  // the points for the title's class
+  int points = 0;  // the rating at the last weekly snapshot (the list is ordered by `value`, not by this)
 };
 std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title);
 bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower);

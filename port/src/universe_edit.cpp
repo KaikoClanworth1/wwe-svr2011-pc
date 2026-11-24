@@ -695,7 +695,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const int first = std::clamp(g_rank_row - 1 - (lines - 1), 0, std::max(0, count - lines));
     for (int i = first; i < count && i < first + lines; ++i) {
       const ExtraRank& r = g_ranks[size_t(i)];
-      rows.push_back({std::to_string(i + 1) + " " + upper(r.name), r.value >= 1000 ? std::string("CHAMPION") : std::to_string(r.points)});
+      rows.push_back({std::to_string(i + 1) + " " + upper(r.name), r.value >= 1000 ? std::string("CHAMPION") : std::to_string(r.value)});  // (the rank value: the points now)
     }
     bar_row = g_rank_row == 0 ? 0 : 1 + (g_rank_row - 1 - first);
     help = {g_rank_row == 0 ? "LEFT / RIGHT: THE TITLE." : "RIGHT: UP ONE PLACE. LEFT: DOWN ONE."};
