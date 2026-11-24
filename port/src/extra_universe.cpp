@@ -54,7 +54,7 @@ namespace fs = std::filesystem;
 constexpr uint32_t kSavePtr = 0x82E407B4, kUniverse = 0x364B4, kDay = 23696, kCard = 88;
 constexpr uint32_t kWeekCards = 4 * kCard;  // (a show's cards of one week: 4, Superstars uses 3)
 constexpr uint32_t kMagic = 0x58554E33;     // "XUN3"
-constexpr uint32_t kPointsMagic = 0x58505431;  // "XPT1": the shows' own rankings, after the shows in the side file
+constexpr uint32_t kPointsMagic = 0x58505432;  // "XPT2": the shows' own rankings, after the shows in the side file
 constexpr uint32_t kBlockSize = 0x5CA0;     // (the Universe block)
 
 struct Entry {
@@ -117,11 +117,16 @@ bool On() {
 
 // ---- a show's own rankings (the user's item 11; EXTRA_UNIVERSE.md 34). A superstar's ranking points are four
 // 16-bit numbers at the start of their place entry (P + 16 + place * 24: world, mid-card, tag team, women's class);
-// 322 places. A custom show with RANKINGS: ITS OWN has a set of its own: while the calendar is on its day its
+// 150 places - created superstars 0-49, downloads 50-69, the disc's list 70-149 - and right after them, at P + 3616,
+// the pair table (the friendships), which is NOT part of a set. (The first build of this took 322 places, the
+// number of roster ids, and so swapped eight of every 24 bytes of the pair table as well: 24 November 2026, put
+// right the same day; the side file's mark went from XPT1 to XPT2 so no set of that build is read.) Superstar
+// mods have their entries outside the save's table (universe_mods.cpp) and keep the base show's numbers.
+// A custom show with RANKINGS: ITS OWN has a set of its own: while the calendar is on its day its
 // numbers are in the save, the base show's set aside - as its cards. A place belongs to the show's set from the
 // first time its numbers change on the show's day ("touched"); until then it reads as the base show's, so the
 // set starts as the base show's order and superstars who never appear on the show keep following it.
-constexpr uint32_t kPlaces = 322, kPlaceSize = 24, kPlacePoints = 8;
+constexpr uint32_t kPlaces = 150, kPlaceSize = 24, kPlacePoints = 8;
 using Points = std::array<uint8_t, kPlaces * kPlacePoints>;
 struct PointSet {
   Points values{};

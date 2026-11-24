@@ -1082,3 +1082,11 @@ For the user:
 4. Should a team set to last also be kept from **growing** (the game adds a third and fourth member after matches)? Proposed: no - only breaking is stopped.
 
 To read before building (b): the team records' names and members for the page (the hub's TEAMS page shows them: `sub_8257B758` and the 0x828C0000 helpers), and which place of our own keeps the "lasts" marks (a file by team slot beside the save, cleared with a new Universe).
+
+### 34.9 A fault in the own rankings as merged, found and put right (24 November 2026)
+
+Found while reading for item 8: the place entries are **150** (created superstars 0-49, downloads 50-69, the disc's list 70-149 - `universe_mods.cpp` has had the number all along), and the pair table - the friendships - starts right after them at `P + 3616`. The swap of 34.3 took 322 "places" (the number of roster ids, read off a loop in `sub_825AECE8` that walks people, not entries), so for a show with ITS OWN rankings it also treated eight of every 24 bytes of the first 4,100 bytes of the pair table as points: friendship values changed on the show's day in those bytes were kept in the show's set and **the base show's old values put back when the day was left**, and put in again on the show's next day.
+- Who it could touch: a Universe with a custom show set to RANKINGS: ITS OWN, on the builds of main between the merge of item 11 and this fix - nothing released. A show with BASE SHOW'S (the start) never swapped anything.
+- The fix: `kPlaces = 150`; the side file's mark for the sets is now `XPT2`, so a set written by the faulty build is not read (the show starts its own order again from the base show's).
+- The runs of 34.4-34.8 stand for what they showed (the swap at both ends, save and load, the page), but "9 superstars with points of its own" after four matches counted pair bytes among them: with 150 places the number after a show is the people of its matches. To be seen again in the next run that has a show with ITS OWN.
+- Superstar mods keep their entries outside the save's table and are not part of a set: on a show with ITS OWN a mod's superstar keeps the base show's numbers. A limit, said here.
