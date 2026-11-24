@@ -43,6 +43,7 @@ static int s_blocked, s_blk_busy;   /* the blacklist keeps this account off Sugg
 static WCHAR s_blk_text[600];
 static int s_draft_note;            /* a report's text was put in the box (DRAFT_NOTE stays until it's sent) */
 #define DRAFT_NOTE L"Your report's text is here: check its title, then Send idea."
+static WCHAR s_kept[220];           /* "Thanks - your idea was sent": kept until the next send or Refresh */
 
 void suggestions_set_sign_in(void (*go)(void)) { s_sign_in = go; }
 
@@ -208,7 +209,7 @@ static void ask(void)
     memcpy(j->items, s_items, sizeof s_items);
     j->n = s_n;
     busy(1);
-    status(L"Asking the server\x2026");
+    status(s_kept[0] ? s_kept : L"Asking the server\x2026");   /* (a "Thanks - sent" stays while it asks) */
     if ((h = CreateThread(NULL, 0, status_thread, j, 0, NULL)) != NULL) CloseHandle(h);
     else { free(j); busy(0); }
 }
@@ -250,6 +251,7 @@ static void send_idea(void)
     HANDLE h;
     if (s_busy) return;
     if (s_blocked) { status(s_blk_text); return; }   /* (the blacklist) */
+    s_kept[0] = 0;   /* (a new send: the last "Thanks" goes) */
     GetWindowTextW(s_c[S_TITLE], title, 130);
     GetWindowTextW(s_c[S_TEXT], text, 4000);
     if (!title[0]) { status(L"Give your idea a short title first."); SetFocus(s_c[S_TITLE]); return; }
@@ -455,6 +457,7 @@ int suggestions_command(int id, int code)
     if (k < 0 || k >= S_COUNT) return 0;
     if (code != BN_CLICKED) return 1;
     if (k == S_REFRESH && !s_busy) {
+        s_kept[0] = 0;   /* (Refresh pressed: its own line) */
         s_n = receipts_load_file(s_game, RECEIPTS_SUGGESTIONS, s_items, RECEIPTS_MAX);
         fill();
         ask();
@@ -508,7 +511,13 @@ int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
                            answered == 1 ? L"has" : L"have");
             else
                 t[0] = 0;
-            status(s_blocked ? s_blk_text : t[0] || !s_draft_note ? t : DRAFT_NOTE);
+            if (s_kept[0] && t[0]) {   /* (the refresh after a send: its "Thanks" kept, the answers' line after it) */
+                WCHAR both[420];
+                swprintf_s(both, 420, L"%s %s", s_kept, t);
+                status(s_blocked ? s_blk_text : both);
+            } else {
+                status(s_blocked ? s_blk_text : s_kept[0] ? s_kept : t[0] || !s_draft_note ? t : DRAFT_NOTE);
+            }
         } else {
             WCHAR t[400];
             swprintf_s(t, 400, L"Couldn't ask the server: %s", j->why);
@@ -524,15 +533,16 @@ int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
             SetWindowTextW(s_c[S_TEXT], L"");
             s_npics = 0;
             pics_text();
-            status(j->r.seen_before ? L"Thanks - your idea was sent. Others asked for it too: that helps it." :
-                                      L"Thanks - your idea was sent. Our answer shows below.");
+            /* (kept through the refresh that follows - until the next send or a press of Refresh) */
+            wcscpy_s(s_kept, 220, j->r.seen_before ? L"Thanks - your idea was sent. Others asked for it too: that helps it."
+                                                   : L"Thanks - your idea was sent. Our answer shows below.");
+            status(s_kept);
             s_n = receipts_load_file(s_game, RECEIPTS_SUGGESTIONS, s_items, RECEIPTS_MAX);
             fill();
             ListView_SetItemState(s_c[S_LIST], 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             detail();
             free(j);
             ask();   /* (its state from the server: Received) */
-            SetWindowTextW(s_c[S_STATUS], L"Thanks - your idea was sent. Our answer shows below.");
             return 1;
         } else {
             WCHAR t[400];

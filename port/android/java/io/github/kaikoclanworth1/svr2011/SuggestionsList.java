@@ -79,21 +79,27 @@ final class SuggestionsList {
     }
 
     static void load(LauncherActivity a, LinearLayout rows, TextView status) {
+        load(a, rows, status, "");
+    }
+
+    // kept: a "Thanks - your idea was sent" shown while it asks and kept after (the PC tab's too) - Refresh drops it.
+    static void load(LauncherActivity a, LinearLayout rows, TextView status, String kept) {
         File game = InstallActivity.gameFolder();
         String server = ReportForm.server(a), token = a.settings().getString("online_token", "");
         List<Receipts.Item> items = Receipts.load(game, Receipts.kSuggestions);
         fill(a, rows, items);
         if (items.isEmpty() && token.isEmpty()) {
-            status.setText("");
+            status.setText(kept);
             return;
         }
-        status.setText("Asking the server…");
+        status.setText(kept.isEmpty() ? "Asking the server…" : kept);
         final String[] why = new String[1];
         a.background(() -> why[0] = Receipts.status(server, token, items, "suggestion"), () -> {
             int answered = 0;
             for (Receipts.Item it : items) if (!it.state.isEmpty() && !it.state.equals("received")) answered++;
-            status.setText(why[0] != null ? "Couldn't ask the server: " + why[0]
-                : answered > 0 ? answered + " of your ideas " + (answered == 1 ? "has" : "have") + " an answer." : "");
+            String line = why[0] != null ? "Couldn't ask the server: " + why[0]
+                : answered > 0 ? answered + " of your ideas " + (answered == 1 ? "has" : "have") + " an answer." : "";
+            status.setText(kept.isEmpty() ? line : line.isEmpty() ? kept : kept + " " + line);
             fill(a, rows, items);
         });
     }
@@ -298,7 +304,9 @@ final class SuggestionsList {
             }, () -> {
                 if (got[0].ok) {
                     d.dismiss();
-                    load(a, rows, listStatus);
+                    load(a, rows, listStatus, got[0].seenBefore > 0
+                        ? "Thanks - your idea was sent. Others asked for it too: that helps it."
+                        : "Thanks - your idea was sent. Our answer shows below.");
                 } else {
                     b.setEnabled(true);
                     error.setText("Not sent: " + got[0].why);
