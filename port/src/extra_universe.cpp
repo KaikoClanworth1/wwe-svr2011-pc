@@ -416,7 +416,14 @@ void ReadPlan() {
   for (Entry& e : g_plan)  // (the names as game strings)
     if (!e.show.empty() && g_memory) {
       e.text = g_memory->SystemHeapAlloc(uint32_t(e.show.size() + 1));
-      if (e.text) std::memcpy(g_memory->TranslateVirtual<char*>(e.text), e.show.c_str(), e.show.size() + 1);
+      if (e.text) {
+        // (in capitals, as the game's own show names are: the hub's ticker font has capitals only - "NXT Test"
+        // came out as "NXT T*S*". The stored name stays as typed.)
+        char* to = g_memory->TranslateVirtual<char*>(e.text);
+        std::memcpy(to, e.show.c_str(), e.show.size() + 1);
+        for (char* ch = to; *ch; ++ch)
+          if (*ch >= 'a' && *ch <= 'z') *ch = char(*ch - 'a' + 'A');
+      }
     }
   for (int d = 0; d < 7; ++d) {
     const Entry& e = g_plan[d];
@@ -897,10 +904,11 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
       const size_t eq = line.find('=');
       const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
-      if (key != "base" && key != "arena" && key != "arena_mod") lines.push_back(line);
+      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name") lines.push_back(line);
     }
   }
   if (lines.empty()) return;  // (no manifest: not ours to make)
+  lines.push_back("name=" + show.name);
   lines.push_back(std::string("base=") + (show.base == 2 ? "smackdown" : show.base == 4 ? "superstars" : "raw"));
   if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
   if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
@@ -1951,4 +1959,77 @@ REX_EXTERN(__imp__sub_82721BF0);
 REX_HOOK_RAW(sub_82721BF0) {
   svr2011::HelperCallLog("sub_82721BF0", ctx);
   __imp__sub_82721BF0(ctx, base);
+}
+
+// ---- typing a name (a trial). The hub's name-input object: built by sub_82488B28(this, ..) (from sub_8246DC20),
+// gone in sub_82488BB8; its text is at +80 (65 bytes), and sub_82488C98(this) is its own "open the keyboard"
+// (a field of 21 characters over that text, through the text field object at +160).
+REX_EXTERN(__imp__sub_82488B28);
+REX_EXTERN(__imp__sub_82488BB8);
+REX_EXTERN(__imp__sub_82488C98);
+namespace svr2011 {
+namespace {
+std::atomic<uint32_t> g_name_input{0};
+std::atomic<int> g_typing{0};  // 0 none, 1 opened by us and not seen open yet, 2 seen open
+std::chrono::steady_clock::time_point g_typing_at{};
+}  // namespace
+
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
+  const uint32_t obj = g_name_input.load();
+  if (!guest_context || !obj || g_typing.load() || GameKeyboardOpen()) return false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = obj;
+  __imp__sub_82488C98(ctx, base);
+  ctx = was;
+  g_typing_at = std::chrono::steady_clock::now();
+  g_typing = 1;
+  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for through the hub's name input ({:08X})", obj);
+  return true;
+}
+
+bool ExtraUniverseTyping() { return g_typing.load() != 0; }
+
+bool ExtraUniverseTyped(uint8_t* base, std::string* text) {
+  const int state = g_typing.load();
+  if (!state) return false;
+  const bool open = GameKeyboardOpen();
+  if (state == 1) {
+    if (open) g_typing = 2;
+    else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(3)) {  // (it never came up)
+      g_typing = 0;
+      text->clear();
+      REXLOG_INFO("[svr2011] extra universe: typing - no keyboard came up");
+      return true;
+    }
+    return false;
+  }
+  if (open) return false;
+  g_typing = 0;
+  const uint32_t obj = g_name_input.load();
+  text->clear();
+  if (obj)
+    for (uint32_t i = 0; i < 64; ++i) {
+      const char ch = char(base[obj + 80 + i]);
+      if (!ch) break;
+      text->push_back(ch);
+    }
+  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard closed with \"{}\"", *text);
+  return true;
+}
+}  // namespace svr2011
+REX_HOOK_RAW(sub_82488B28) {
+  const uint32_t obj = ctx.r3.u32;
+  __imp__sub_82488B28(ctx, base);
+  svr2011::g_name_input = obj;
+  REXLOG_INFO("[svr2011] extra universe: the hub's name input made ({:08X})", obj);
+}
+REX_HOOK_RAW(sub_82488BB8) {
+  if (svr2011::g_name_input.load() == ctx.r3.u32) {
+    svr2011::g_name_input = 0;
+    svr2011::g_typing = 0;
+    REXLOG_INFO("[svr2011] extra universe: the hub's name input gone");
+  }
+  __imp__sub_82488BB8(ctx, base);
 }

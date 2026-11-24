@@ -315,6 +315,16 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (ly < -16000) pad |= X_INPUT_GAMEPAD_DPAD_DOWN;
     if (lx > 16000) pad |= X_INPUT_GAMEPAD_DPAD_RIGHT;
     if (lx < -16000) pad |= X_INPUT_GAMEPAD_DPAD_LEFT;
+    // (a name being typed - EDIT SHOWS' Y: the game's keyboard has the pad; ours waits for its text)
+    if (ExtraUniverseTyping()) {
+      std::string typed;
+      if (ExtraUniverseTyped(base, &typed)) {
+        if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) g_show.name = typed, g_page_changed = true;
+        g_wait_release = true;
+      }
+      g_pad_was = pad;
+      return;
+    }
     const bool take = g_active || g_wait_release || (at_teams && (pad & X_INPUT_GAMEPAD_DPAD_DOWN));
     const auto now = std::chrono::steady_clock::now();
     constexpr uint16_t kMove = X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN | X_INPUT_GAMEPAD_DPAD_LEFT | X_INPUT_GAMEPAD_DPAD_RIGHT;
@@ -412,6 +422,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
       const int field = first_field + g_page_row;
+      // (Y on a custom show: its name, typed with the game's keyboard - a trial)
+      if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base)) return;
       if (step && field == 2) {
         g_show.title_matches = (g_show.title_matches + step + 4) % 4;
         g_page_changed = true;
