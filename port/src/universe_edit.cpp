@@ -35,6 +35,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -309,6 +310,32 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const int state = open * 1000 + (at_teams ? 100 : 0) + (g_active ? 10 : 0) + (g_page + 1);
     if (state != was) REXLOG_INFO("[svr2011] universe edit: test - open item {}, on TEAMS {}, ours {}, page {}", open, at_teams, g_active.load(), g_page);
     was = state;
+  }
+
+  // Test aid (SVR2011_TEST_IMAGE_DATA=<file>): the game image's data - 82000000 up to its code at 82150000, where
+  // the classes' function tables are - written to a file once, for reading the hub's classes from. Only pages the
+  // runtime says are mapped and readable; the others as zeros. (The hub root's own words were compared between
+  // "left menu in charge", "in a page" and "the keyboard up" in a run: nothing but ticker text differs, so the
+  // root - a sprite task, table 8205F030 - does not hold who has the pad. EXTRA_UNIVERSE.md 30.8)
+  static const char* const image_file = std::getenv("SVR2011_TEST_IMAGE_DATA");
+  static bool image_done = false;
+  if (image_file && !image_done) {
+    image_done = true;
+    constexpr uint32_t kFrom = 0x82000000, kTo = 0x82150000, kPage = 0x1000;
+    std::vector<uint8_t> data(kTo - kFrom, 0);
+    uint32_t pages = 0;
+    for (uint32_t at = kFrom; at < kTo; at += kPage) {
+      auto* heap = g_memory->LookupHeap(at);
+      uint32_t protect = 0;
+      if (!heap || !heap->QueryProtect(at, &protect) || !(protect & rex::memory::kMemoryProtectRead)) continue;
+      std::memcpy(data.data() + (at - kFrom), base + at, kPage);
+      ++pages;
+    }
+    if (std::FILE* f = std::fopen(image_file, "wb")) {
+      std::fwrite(data.data(), 1, data.size(), f);
+      std::fclose(f);
+    }
+    REXLOG_INFO("[svr2011] universe edit: test - image data, {} pages of {} written to {}", pages, (kTo - kFrom) / kPage, image_file);
   }
 
   // ---- the controller, as the game just read it (XINPUT_STATE, big-endian: buttons at +4, the left stick at +8)
