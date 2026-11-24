@@ -2,6 +2,8 @@
 
 #include "dlc.h"
 
+#include "fps_overlay.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -44,6 +46,31 @@ bool IsDlcPackage(const std::filesystem::path& path, uint32_t* title_id) {
   return be32(0x344) == kMarketplaceContent;
 }
 
+// The bytes a package's own header says it holds: the end of its last block (STFS: a hash table before every 170
+// blocks, and one more level above each 170 tables; two copies of each table unless the package is read-only, as
+// downloaded content is). 0: not told. A file shorter than this was cut short in a copy or a download - the runtime's
+// reader then walks a file's block chain past the end of the file and the game never starts (Android report 460411:
+// 46 MB of a 100 MB package, "GetBlockHash failed to read level0 hash table" as the log's last line, every start).
+uint64_t DlcPackageSize(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  uint8_t head[0x39D] = {};
+  if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) return 0;
+  auto be32 = [&](size_t o) {
+    return uint32_t(head[o]) << 24 | uint32_t(head[o + 1]) << 16 | uint32_t(head[o + 2]) << 8 | head[o + 3];
+  };
+  const uint64_t header_size = be32(0x340);
+  const uint32_t tables = (head[0x37B] & 1) ? 1 : 2;  // (the volume descriptor's read-only flag)
+  const uint64_t blocks = be32(0x395);                // (its total block count)
+  if (!blocks || blocks > 0x4AF768) return 0;         // (170^3: the most a package holds)
+  const uint64_t last = blocks - 1;
+  uint64_t block = last, base = 170;
+  for (int level = 0; level < 3; ++level) {
+    block += ((last + base) / base) * tables;
+    if (last < base) break;
+    base *= 170;
+  }
+  return ((header_size + 0xFFF) & ~uint64_t(0xFFF)) + ((block + 1) << 12);
+}
 
 // The DLC's own pac/string.pac replaces the game's text once it is loaded:
 // rewritten as tools/patch_strings.py does the game's (keep the tables in
@@ -401,6 +428,16 @@ void InstallDlc(rex::system::KernelState* kernel_state, const std::filesystem::p
       continue;
     }
     if (std::filesystem::is_directory(installed / e.path().filename(), ec)) continue;
+    // (a package cut short is left alone: its reader would run off the file's end - DlcPackageSize)
+    if (const uint64_t needs = DlcPackageSize(e.path()), has = uint64_t(e.file_size(ec)); needs && !ec && has < needs) {
+      REXLOG_ERROR("DLC {}: damaged - the file is {} bytes, the package holds {} (cut short in a copy or a download) - "
+                   "skipped. Remove it from the DLC folder and add the whole file again",
+                   name, has, needs);
+      ShowNotice("DLC file " + name + " is damaged (cut short) and was skipped - remove it from the DLC folder and add "
+                 "the whole file again",
+                 40.0f);
+      continue;
+    }
     REXLOG_INFO("DLC {}: installing", name);
     const auto result = content->InstallContent(e.path());
     if (result == 0) {
