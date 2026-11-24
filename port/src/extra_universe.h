@@ -64,7 +64,14 @@ struct ExtraShow {
 };
 std::vector<ExtraShow> ExtraUniverseShows();
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
-std::string ExtraUniverseNewShow(uint8_t* base);
+// A show made in the game (CREATE SHOW): its folder from the name; the name as typed in its manifest. Empty: not made.
+std::string ExtraUniverseNewShow(uint8_t* base, const std::string& name);
+// A custom show's day in the week plan: 0 Monday .. 6 Sunday, -1 on none. Setting it takes the day (the show that
+// was there leaves it) and gives the show's old day back to the game's own.
+int ExtraUniverseShowDay(const std::string& folder);
+void ExtraUniverseSetShowDay(uint8_t* base, const std::string& folder, int day);
+// A custom show deleted: off the week plan, its folder moved to Mods\Shows\.removed (not read as a show there).
+bool ExtraUniverseRemoveShow(uint8_t* base, const std::string& folder);
 const char* ExtraUniverseArenaName(int arena);
 // An arena mod's name for the screen (its manifest's name=, else its folder); "<folder> (NOT INSTALLED)" when
 // Mods\Arenas has no such mod.
