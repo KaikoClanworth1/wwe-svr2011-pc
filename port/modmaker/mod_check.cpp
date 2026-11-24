@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "svrfmt/arena.h"
+#include "svrfmt/cache_limits.h"
 #include "tool_run.h"
 #include "svrfmt/pac.h"
 #include "svrfmt/staff_limits.h"
@@ -1083,6 +1084,113 @@ void CheckTitle(const fs::path& dir, std::vector<Problem>& p) {
     p.push_back(Error("It changes nothing: no name=, no pictures in textures\\, no pack.txt.").With("Turn it off", TurnOff(dir)));
 }
 
+// "MOT /RR01" -> "MOT/RR01" (a pac table pads the group to 4 characters).
+std::string BankName(const std::string& s) {
+  std::string out;
+  for (char c : s)
+    if (c != ' ') out += c;
+  return out;
+}
+
+// The per-wrestler motion banks' stock sizes (svrfmt/cache_limits.h): the biggest copy of each - m.pac, or a DLC
+// package's m*.pac, which the game loads instead and the merge grows the same (move_packs.cpp MotionPacs).
+std::map<std::string, uint64_t> StockBankSizes(const fs::path& game) {
+  std::vector<fs::path> pacs = {game / L"pac" / L"m.pac"};
+  std::error_code ec;
+  for (const auto& pkg : fs::directory_iterator(game / L"UserData" / L"0000000000000000" / L"5451085D" / L"00000002", ec))
+    for (const auto& f : fs::directory_iterator(pkg.path() / L"pac", ec)) {
+      std::string n = PathStr(f.path().filename());
+      for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (f.is_regular_file(ec) && (n == "m.pac" || (n.rfind("m_dlc", 0) == 0 && Ext(n) == ".pac"))) pacs.push_back(f.path());
+    }
+  std::map<std::string, uint64_t> out;
+  for (const auto& f : pacs) {
+    FILE* fp = _wfopen(f.c_str(), L"rb");
+    if (!fp) continue;
+    Bytes head(0x4000);
+    const bool ok = std::fread(head.data(), 1, head.size(), fp) == head.size();
+    std::fclose(fp);
+    std::vector<EpacRow> rows;
+    if (!ok || !EpacTable(head, 0, rows)) continue;
+    for (const auto& r : rows) {
+      const std::string b = BankName(r.group + "/" + r.name);
+      if (PerWrestlerBank(b)) out[b] = std::max<uint64_t>(out[b], r.size);
+    }
+  }
+  return out;
+}
+
+// Report 74b75f: the move packs that are on, merged into the banks every wrestler reads through the game's 20 MB file
+// cache - past it each wrestler's copy takes the fallback memory and a Royal Rumble ran out. The packs in the game's
+// order (Mods\Moves, then Mods\Superstars\<mod>\moves, by path - move_packs.cpp), a motion key the first pack's.
+void CheckMotionBanks(const fs::path& game, std::vector<Problem>& p) {
+  const fs::path mods = game / L"Mods";
+  std::vector<std::pair<fs::path, std::string>> packs;  // (pack folder, who: the mod's folder name)
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(mods / L"Moves", ec))
+    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "pack.txt"))
+      packs.emplace_back(e.path(), "move pack " + PathStr(e.path().filename()));
+  for (const auto& e : fs::directory_iterator(mods / L"Superstars", ec))
+    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "moves" / "pack.txt"))
+      packs.emplace_back(e.path() / "moves", PathStr(e.path().filename()));
+  if (packs.empty()) return;
+  std::sort(packs.begin(), packs.end());
+  std::map<std::string, std::set<uint64_t>> keys;                  // bank -> (id, x, y) taken
+  std::map<std::string, std::map<std::string, uint64_t>> added;    // bank -> who -> bytes
+  for (const auto& [dir, who] : packs) {
+    Bytes b;
+    if (!ReadFile(PathStr(dir / "pack.txt"), b)) continue;
+    std::istringstream in(std::string(b.begin(), b.end()));
+    std::string line;
+    while (std::getline(in, line)) {
+      std::istringstream ls(line);
+      std::vector<std::string> t;
+      for (std::string w; ls >> w;) t.push_back(w);
+      if (t.size() < 8 || t[0] != "motion") continue;
+      std::string pac = t[1];
+      for (char& c : pac) c = char(std::tolower(static_cast<unsigned char>(c)));
+      const size_t s1 = t[2].find('/'), s2 = s1 == std::string::npos ? s1 : t[2].find('/', s1 + 1);
+      const std::string bank = t[2].substr(0, s2);
+      if (pac != "m.pac" || !PerWrestlerBank(bank)) continue;
+      const uint64_t key = uint64_t(std::atoi(t[3].c_str())) << 16 | uint64_t(std::atoi(t[4].c_str()) & 0xFF) << 8 |
+                           uint64_t(std::atoi(t[5].c_str()) & 0xFF);
+      if (!keys[bank].insert(key).second) continue;
+      std::error_code e2;
+      const uintmax_t size = fs::file_size(dir / fs::u8path(t[7]), e2);
+      if (!e2) added[bank][who] += size + kBankEntryBytes;
+    }
+  }
+  if (added.empty()) return;
+  const auto stock = StockBankSizes(game);
+  auto mb = [](uint64_t v) {
+    char s[32];
+    std::snprintf(s, sizeof(s), "%.1f MB", v / 1048576.0);
+    return std::string(s);
+  };
+  for (const auto& [bank, by_who] : added) {
+    const auto st = stock.find(bank);
+    if (st == stock.end()) continue;  // (the game's pac not read: nothing judged)
+    uint64_t total = st->second;
+    std::vector<std::pair<uint64_t, std::string>> top;
+    for (const auto& [who, bytes] : by_who) total += bytes, top.emplace_back(bytes, who);
+    std::sort(top.rbegin(), top.rend());
+    std::string list;
+    for (size_t i = 0; i < top.size() && i < 5; ++i) list += (i ? ", " : "") + top[i].second + " " + mb(top[i].first);
+    const std::string size = bank + " (a motion bank every wrestler loads) is about " + mb(total) + " with the move packs that are on (" +
+                             mb(st->second) + " of it the game's own)";
+    if (total > kFileCacheBytes)
+      p.push_back(Error(size + ": more than the game's " + std::to_string(kFileCacheBytes >> 20) + " MB file cache, so every wrestler's "
+                        "copy takes extra memory and a match with many wrestlers (a Royal Rumble) can run out and end the game.",
+                        "Turn off mods that add about " + mb(total - kFileCacheBytes) + " to it. Most added by: " + list + ".")
+                      .With("See them", [] { GoTo(PageId::kInstalled); }));
+    else if (total + (1u << 20) > kFileCacheBytes)
+      p.push_back(Warning(size + ": close to the game's " + std::to_string(kFileCacheBytes >> 20) + " MB file cache (" +
+                          mb(kFileCacheBytes - total) + " left) - more ported moves there can make a Royal Rumble run out of memory.",
+                          "Most added by: " + list + ".")
+                      .With("See them", [] { GoTo(PageId::kInstalled); }));
+  }
+}
+
 }  // namespace
 
 std::string KindOfType(const std::string& type) {
@@ -1207,6 +1315,7 @@ std::vector<Problem> CheckInstalledSet() {
                             " plays, the game leaves out " + rest + ".").With("See them", [] { GoTo(PageId::kInstalled); }));
       }
   }
+  CheckMotionBanks(fs::path(g_game), p);  // (report 74b75f: svrfmt/cache_limits.h)
   return p;
 }
 
