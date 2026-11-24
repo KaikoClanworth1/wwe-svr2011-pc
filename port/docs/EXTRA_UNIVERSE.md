@@ -1030,3 +1030,11 @@ What the runs of this day taught about `until <text>` in a route:
 - So: plain waits after presses whose effect is immediate (the timings proven in earlier runs), `until` only for things that take longer than the press; and `--wait` on the run long enough that one missed `until` cannot end it.
 - After the game's "next show" the cursor is in the match list, not the left menu.
 - A route that ends in a state check (`where`) still needs that state reached: three runs here ended beside the menus because one step was counted wrong before a sure point. Stay inside one menu where the steps can be counted, and do not put a second aim behind a first one in the same run.
+
+### 34.6 A show's own rankings: save, load, an older side file (24 November 2026)
+
+Three hidden launches on one test save (NXT on Tuesday with ITS OWN; 0 errors each; `proof\rankings\`):
+1. **A save on the show's day.** RAW simulated, the advance ("its own rankings in (0 ...)"), two of NXT's matches simulated, the hub left with the game's save. The save file was written, and the side file beside it grew to 4486 bytes: its header, NXT's cards record, and after it the rankings mark with NXT's set (`save_on_show_day_log.txt`).
+2. **The load.** The game started again on that save: "save loaded on NXT (day 85, kept in the save as day 84)" and **"its own rankings in (5 superstars with points of its own)"** - the set came back from the side file onto the base show's numbers the save holds (`load_on_show_day_log.txt`). The route then meant to play NXT's other two matches and advance; it simulated one (the list's cursor stands on the first unplayed match after a load, the route had counted from the top), so the "out" after a load is not seen.
+3. **An older side file.** The same save with both side files cut back to their first 1532 bytes - the format before the rankings: loaded on NXT's day as before, "its own rankings in (0 ...)", no error (`old_side_file_log.txt`). The show's set is gone, as it must be; nothing else is.
+- Still not seen: the numbers on the rankings screens; the "out" after a load; the game's "overwrite? - no" with a rankings set in the newer side file (the cards' backup path, shared); a created superstar while a show's set is in.
