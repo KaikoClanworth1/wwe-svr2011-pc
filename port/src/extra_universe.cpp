@@ -1967,19 +1967,33 @@ REX_HOOK_RAW(sub_82721BF0) {
 REX_EXTERN(__imp__sub_82488B28);
 REX_EXTERN(__imp__sub_82488BB8);
 REX_EXTERN(__imp__sub_82488C98);
+REX_EXTERN(__imp__sub_8246DC20);  // () -> a new name-input object (272 bytes from the game's heap, built)
+REX_EXTERN(__imp__sub_82488E70);  // (object, 1): its end, and its memory given back
 namespace svr2011 {
 namespace {
 std::atomic<uint32_t> g_name_input{0};
 std::atomic<int> g_typing{0};  // 0 none, 1 opened by us and not seen open yet, 2 seen open
+std::atomic<uint32_t> g_name_ours{0};  // (the object we made for a typing: ended when the typing is over)
 std::chrono::steady_clock::time_point g_typing_at{};
 }  // namespace
 
 bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
-  const uint32_t obj = g_name_input.load();
-  if (!guest_context || !obj || g_typing.load() || GameKeyboardOpen()) return false;
+  if (!guest_context || g_typing.load() || GameKeyboardOpen()) return false;
   PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
   const PPCContext was = ctx;
   ctx.r1.u64 = was.r1.u64 - 1024;
+  // (the hub builds its name input only when a team is renamed: one of our own, by the game's own maker)
+  uint32_t obj = g_name_input.load();
+  if (!obj) {
+    __imp__sub_8246DC20(ctx, base);
+    obj = ctx.r3.u32;
+    g_name_ours = obj;
+    g_name_input = obj;
+    if (!obj) {
+      ctx = was;
+      return false;
+    }
+  }
   ctx.r3.u64 = obj;
   __imp__sub_82488C98(ctx, base);
   ctx = was;
@@ -1991,7 +2005,21 @@ bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
 
 bool ExtraUniverseTyping() { return g_typing.load() != 0; }
 
-bool ExtraUniverseTyped(uint8_t* base, std::string* text) {
+namespace {
+// The typing is over: the object we made goes, by the game's own end for it.
+void EndOurs(void* guest_context, uint8_t* base) {
+  const uint32_t ours = g_name_ours.exchange(0);
+  if (!ours || !guest_context) return;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 1024;
+  ctx.r3.u64 = ours, ctx.r4.u64 = 1;
+  __imp__sub_82488E70(ctx, base);  // (our hook on the end inside it clears g_name_input)
+  ctx = was;
+}
+}  // namespace
+
+bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text) {
   const int state = g_typing.load();
   if (!state) return false;
   const bool open = GameKeyboardOpen();
@@ -2001,6 +2029,7 @@ bool ExtraUniverseTyped(uint8_t* base, std::string* text) {
       g_typing = 0;
       text->clear();
       REXLOG_INFO("[svr2011] extra universe: typing - no keyboard came up");
+      EndOurs(guest_context, base);
       return true;
     }
     return false;
@@ -2015,6 +2044,7 @@ bool ExtraUniverseTyped(uint8_t* base, std::string* text) {
       if (!ch) break;
       text->push_back(ch);
     }
+  EndOurs(guest_context, base);
   REXLOG_INFO("[svr2011] extra universe: typing - the keyboard closed with \"{}\"", *text);
   return true;
 }

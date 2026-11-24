@@ -667,3 +667,11 @@ The user's item 2 (and 11: each show its own rankings, after this).
 - The page (a third page in EDIT CHAMPIONSHIPS, or its own row - to settle with the user): pick a title, the game's own list for it (asked from the pad hook, like the top picture's objects), move a superstar up or down - by giving them one point more than the one above / one less than the one below, never the champion's 1000.
 - First run for it is log-only: the list's records for one title beside the rankings screen's picture, and `sub_825B7660`'s answer for two ids.
 - Item 11 (a show's own rankings) then needs a second set of points per custom show in the side file, swapped in like the cards - not designed yet.
+
+### 28.1 The trial's two runs: not there, then a crash
+
+- Run 1: Y did nothing. The hub's name-input object is not made with the hub; the game makes it at the moment a team is renamed. No team was touched.
+- Run 2: the trial made its own object with the game's maker (`sub_8246DC20`, no arguments: 272 bytes and the constructor) and called `sub_82488C98` on it - **the test game crashed** inside `sub_82731028` (called through `sub_827319B0`), writing near address 0. The object's wrapper at +160 has a pointer at +16 (the object's +176) to the big text-field object (the one with the insert function `sub_82730110`), and a bare object has none: the maker is one case of a larger "make a part of a screen by its number" function (`sub_8246DF30`), and the game's menu code attaches the text field after it.
+- So the trial is **off for players**: Y only works with the test switch `SVR2011_TEST_EXTRA_TYPE`. Nothing typed in the game ships yet.
+- Two ways on, both reading first: (a) let the hub start its own rename flow (the menu code then builds and wires everything) and take the text at the point where the game would write the team's name, skipping that write; (b) find what the menu code puts at +176 / +180 and do the same. (a) uses more of the game's own path and is the one to try first: find the TEAMS page's "rename" step and the function that stores a team's name.
+- The capitals fix for a custom show's name is in the same build; not caught in a shot yet (the ticker was on its match lines in the shots looked at).

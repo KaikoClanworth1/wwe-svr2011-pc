@@ -127,7 +127,7 @@ void ExtraUniverseSetDivision(int id, int division);
 // (at most 21 characters; "" when cancelled or nothing typed) - true once, then the typing is over.
 bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base);
 bool ExtraUniverseTyping();
-bool ExtraUniverseTyped(uint8_t* base, std::string* text);
+bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text);
 
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
