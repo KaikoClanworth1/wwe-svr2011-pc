@@ -972,3 +972,19 @@ The user's answers: (a) show mods' pictures and Paint Tool images first; (b) the
 One hidden run that stayed inside our own menus (the build with LOOK's row in it; CREATE SHOW's code as in 31.1): a show made and put on Tuesday; EDIT SHOWS, its page, X - "DELETE NITRO?  A: DELETE  B: CANCEL" with its two help lines (`proof\create\delete_question.png`); B - the page again, nothing deleted; X, A - "show nitro deleted": the plan written without its Tuesday line, its folder in `.removed\nitro`, the list without it and the cursor on the last show (`list_after_delete.png`, `delete_log.txt`). 0 errors. The EDIT SCHEDULE page after it is not on a shot (the shots ended first); the plan file has no line for Tuesday.
 - The second run before it had missed delete as the first did: after the game's "next show" the cursor is in the match list, and the route took it for the left menu. Routes that go on after "next show" start from the list.
 - Not seen: a show deleted on its own day (the calendar standing on it); the show's name on the hub's ticker on its day; X on a show from the Mod Maker with pictures (the same path, the folder moved whole).
+
+### 34.1 Item 11: the user's answers and the points in the code (read, nothing built)
+
+The user: a show's own set of points, champions shared; a RANKINGS row on the show's page, BASE SHOW'S / ITS OWN, starting as BASE SHOW'S; ITS OWN starts from a copy of the base show's order.
+
+From the code:
+- A superstar's points are **four 16-bit numbers at the start of their place entry** (`P + 16 + place * 24`): +0 the world class, +2 mid-card, +4 tag team, +6 women's (`sub_825B7040(entry, title, value)` picks the place by the title's class from `sub_825B74D0`; values up to 998 - `sub_825AE3D0`). A place is the superstar's id for the game's roster, 70 + a row of a table for the others (`sub_825B7660`).
+- The points are written through `sub_825B7040` from two functions (`sub_825AE3D0`, `sub_825AECE8`) and the entries are reached through `sub_825B7660` from eleven; whether anything walks the entries without it (the weekly pass) is still to be read.
+- So a set is small: for each superstar of the show's brand (the list EDIT CHAMPIONSHIPS' DIVISIONS page already makes), the four numbers.
+
+The plan:
+- A file of the port's own beside the save (`Saves\.universe\extra_points.txt`): a set a show that has ITS OWN, the base brand's set while a show's is in the save, and which set is in the save now with the day it went in.
+- The swap at the moments the show's cards are swapped: arriving on the show's day - the brand's numbers out to the file, the show's in (the first time: left as they are, the copy); leaving it - the show's out, the brand's back.
+- The same care as the cards' file: a save from before the swap (the day stamp does not fit) - the file's "in the save now" is dropped and the numbers in the save are taken as the brand's; RESET UNIVERSE clears the file.
+- EDIT CHAMPIONSHIPS' RANKINGS page: a SHOW row above TITLE (the base shows, each show with its own set) - the list for a set that is not in the save is ordered by the port from the file's numbers, the champion first.
+- To read before building: the weekly pass and the month change (what they do to the four numbers of everybody), and the card swap's own code for the exact moments.
