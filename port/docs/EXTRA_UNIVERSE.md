@@ -1113,3 +1113,143 @@ Two hidden launches on one new save, each with the same played match: DX's two m
 - Not seen: the TAG TEAMS row on the screen (the setting came from the file) and the page's scroll with eleven rows; an extra tag match taking a team ("(a team)" in the log); a team growing while LAST is on.
 - Seen beside it, the game's own and not looked into: on entering the hub team 2 gets a third member (219) and loses him again at the next advance, "outside a match" - with LAST off as well as on.
 - **The row seen** (a short hidden launch, the cursor put on EDIT CHAMPIONSHIPS by the test aid): ten steps down - the page scrolls by one, RAW WORLD off the top, TAG TEAMS the last row with `< AS THE GAME DECIDES >` and its help line under it; right - `< LAST >`, "tag teams - last (written by the editor)", the settings file's line `tag-teams=last` (`proof\teams\tag_teams_row_as_the_game_decides.png`, `tag_teams_row_last.png`).
+
+## 36. Items 6 and 5, tournaments with qualifying matches - a design from what is built (nothing built; 24 November 2026)
+
+The game has nothing of the kind in Universe; a tournament is the port's own, made of pieces that are there now:
+- **cards of our own** on a show's day (the four added slots a show has: section 22, 30; made the moment the day's matches are first counted, 30.13);
+- **the results read back**: a finished card holds each person's finishing place, played or simulated (22, 30.5);
+- **a final that means something to the game**: a card of kind 10 makes its winner the title's #1 contender by the game's own after-match pass (22.2);
+- **typed names** and the CREATE heading (31), **the rankings** as the source of entrants (29), a file beside the save for its state.
+
+**The proposal**
+- **CREATE -> CREATE TOURNAMENT**: its name (typed), SHOW (a weekly show, stock or custom), PRIZE (#1 contender for one of the show's singles titles), SIZE (4 or 8), QUALIFYING (off / on), and it starts with the show's next day.
+- **Entrants**: the top of the prize title's ranking on that show (the champion left out) - 4 or 8. With QUALIFYING on, the week before round one is a qualifying night: each place in the bracket is fought for by two superstars (the top 8 or 16 of the ranking, 1st against the last and so on), the winners enter.
+- **Rounds**: one round a week on the tournament's show, as that night's added matches (4, 2, 1; a qualifying night of 4, or two nights of 4 for a bracket of 8). The final is the kind-10 card: its winner is the #1 contender, as after one of the game's own contender matches.
+- **Advancing**: when the calendar leaves the show's day the port reads the round's cards - winners go on; a match that was not played or simulated is decided for the higher seed.
+- **The bracket**: a page under CREATE (the row reads TOURNAMENT once one is running): the rounds, who is through, who is out, the next night. Cancel there.
+- **State**: a file beside the save (`extra_tournament.txt`), with the day it belongs to; a save loaded from before the last round takes the bracket back to what that day had (rounds are kept by day).
+
+**Limits to say now**
+- A show has four added slots a night: on a tournament night the tournament's matches take them, and the MATCHES row's extras give way that night. A round of 8 first-round matches needs two nights.
+- A tournament match is headed MATCH #n in the hub's list like any added match; the game has no "TOURNAMENT" heading and what else that heading can carry is not read. The bracket page and the ticker are where it shows.
+- One tournament at a time for a show (the proposal: one at a time in all, to start with).
+- A vacant title as the prize: the game never crowns a champion for a vacant belt by itself (19), and whether a title match on a vacant title crowns its winner is not known - to read; until then the prize is the #1 contender's place.
+- The pay-per-view as the final's night would need one of its two added slots and the month to fit - a later step.
+
+**For the user**
+1. Sizes 4 and 8 - and 16 (four nights and more)? Proposed: 4 and 8.
+2. The prize: #1 contender for a title - enough to start with, or is a title on the line (a vacant belt's tournament) the point? Proposed: #1 contender first; a vacant belt's tournament once it is read whether the game can crown.
+3. Entrants from the top of the ranking, or picked one by one on the page? Proposed: the ranking, with a way to swap one out later.
+4. Qualifying as described (a night of one-off matches for the bracket's places)? 
+5. One tournament at a time?
+6. The final on the weekly show (proposed), or held for the month's pay-per-view?
+
+### 36.1 The user's answers; a vacant belt's title match, read; several tournaments at once (24 November 2026)
+
+The user: sizes 4 and 8; #1 contender tournaments now, **vacant-belt tournaments as soon as it is proven that the game crowns the winner of a title match on a vacant belt**; entrants from the title's ranking with a swap on the bracket page; the final on the weekly show; the qualifying night as described; **more than one tournament at a time** (different shows), or its cost said first.
+
+**Does the game crown on a vacant belt? By the code: yes.**
+- After a simulated match the hub's path (`sub_825B5600`: the result, the after-match pass `sub_825B4E38`, then `sub_825B7EB0(card)`) changes a title like this: the card must be a title match (its flags' bit 1); the winners are the people of the winning side (up to six); **if one of them already holds the title nothing changes** - the champion kept it; otherwise each winner is written as a holder (`sub_828BD5B8(title, id, place)`). Nothing asks that there was a champion or that the champion is on the card. A vacant title's holders are 0x200 - no winner "already holds" - so the winner is written.
+- After a played match Universe titles go the same way (the function for the others, `sub_825B1488`, passes over the seven titles Universe handles - `sub_828BDA98`).
+- Not read: what the hub draws for a title match whose title has no champion (the champion's picture, the "c" mark), and the booking job on the weeks after.
+- **The proof to run**: a title made vacant by a test aid (`SVR2011_TEST_VACATE=<title>`), a title match for it between two superstars put on RAW's card, simulated - the holder log must go from none to the winner. One short launch.
+
+**Several tournaments at once: small.** A tournament's matches go into its own show's added slots on its own night, so tournaments on different shows do not meet. The cost against "one at a time": the state file holds a list, the bracket page gets a first row to pick the tournament, CREATE TOURNAMENT refuses a show that has one running (four slots a night do not carry two brackets). The pay-per-view is not involved. Built for several from the start.
+
+### 36.2 A vacant belt is crowned by a title match: proven (24 November 2026)
+
+Two short hidden launches (a new save; the United States title made vacant by `SVR2011_TEST_VACATE=5`; RAW's first card replaced by a title match for it; SIMULATE on it):
+1. The Miz against R-Truth: the holder log went "title 5 holders 512/512" (vacant) -> "218/512" - but 218, the winner, was also the champion before the title was vacated, so the launch was done again;
+2. **John Morrison against R-Truth, neither a former holder: "title 5 holders 512/512" -> "title 5 holders 272/512"** - R-Truth, the winner of the match (`proof\tournament\vacant_belt_crowned_log.txt`). 0 errors in both.
+- The hub draws such a match like any title match of ours: the belt's picture between the two superstars, the row headed MATCH #n (`proof\tournament\vacant_title_match_on_the_hub.png`).
+- So a tournament's final can be a title match for a vacant belt, and its winner is the champion by the game's own hand. **A vacant belt waits for a tournament**: the game's own booking never gave a vacant brand belt a champion in the month run (section 19) - only a card of ours does.
+- Not seen: a played (not simulated) title match on a vacant belt - the same function by the reading (36.1); a vacant tag team title (two holders).
+
+### 36.3 Tournaments as built (24 November 2026; built, not run)
+
+- **CREATE** has three rows now: CREATE SHOW, CREATE TOURNAMENT, TOURNAMENTS.
+- **CREATE TOURNAMENT**: its name first (the keyboard), then a page - NAME (Y types it again), SHOW (the weekly shows, the game's and yours), TITLE (the singles titles of the show's base brand; Superstars: both brands'), PRIZE (#1 CONTENDER / THE TITLE (VACANT)), SIZE (4 / 8), QUALIFYING (NONE / A NIGHT BEFORE IT), START. START makes it or says in the help line why not: the show has one running, the title has a champion (for the vacant-title prize), the title's ranking is too short.
+- **Its people**: the top of the title's ranking as the game lists it at that moment, the champion left out - 4 or 8, twice as many with a qualifying night - set first against last, second against last but one.
+- **A night**: on the show's day, when its regular cards are booked and its added slots empty, up to four of the stage's pairs become added matches (one on one, before the show's last regular card). The MATCHES row's extras give way that night. A stage of more than four pairs goes on over the show's next night.
+- **The final**: a "#1 contender's" card for the title (kind 10: the game makes the winner the contender), or a title match for the vacant title (the game writes the winner as champion - 36.2).
+- **Results**: as the calendar leaves the show's day each pair's card is read - the winner's finishing place is 1 or 3; a match nobody played or simulated goes to the pair's first. Winners meet in the order of their pairs. The last one is the tournament's winner.
+- **TOURNAMENTS**: the bracket - the tournament (left / right: another), its stage's name, the people a row each with a pair's second marked "VS", THROUGH / OUT once fought, WINNER at the end. Before the first night left / right on a superstar puts the next of the ranking who is not in it in the place. X: cancel (asked).
+- **State**: `Saves\.universe\extra_tournaments.txt`, a line a tournament; several at once, one a show. RESET UNIVERSE clears it. It is **not tied to the save** yet as the cards' side file is: a save loaded from before a round keeps the bracket as it stood after it - a limit to say, and to put right with the side file's care if the user wants.
+- Test aid: `SVR2011_TEST_EDIT_GOTO` also takes `tournament` and `tournaments`.
+- To see in runs: the three rows; a tournament of 4 made on RAW and its bracket; RAW's list with the two semi-finals as added matches; the week simulated to the next RAW - the final; the winner and the #1 contender's row; then the same for a vacant title; the swap; the qualifying night; 8; a custom show; two tournaments at once.
+
+### 36.4 Tournaments: the first two launches, a fault, and the file tied to the save (24 November 2026)
+
+- **Launch 1, a tournament made on the page** (the cursor put on CREATE TOURNAMENT by the test aid): the name typed, the page - NAME KING OF THE RING, SHOW RAW, TITLE WWE, PRIZE #1 CONTENDER, SIZE 4, QUALIFYING NONE, START - and A on START: "made - raw, title 0, 4 people ... 110,160,279,161", the bracket page with EDGE / VS BATISTA / SHEAMUS / VS RANDY ORTON under "KING OF THE RING - SEMI-FINALS" (`proof\tournament\create_tournament_page.png`, `bracket_semi_finals.png`). The left menu's CREATE frame holds its three rows. 0 errors.
+  - Seen wrong there and put right: the bracket page carried the title CREATE TOURNAMENT; its help still offered the swap although the night had gone onto the cards in the same moment (the page now looks at the brackets again twice a second); and the night went onto the cards at once, on the day the tournament was made - **a tournament now has no night on the day it is made**, so its people can be changed that day, as the page says.
+- **Launch 2, played through by simulating - a fault.** RAW's list had its four matches and the two semi-finals, all six simulated; but **no round was read** when the day was left, and a week later the same two semi-finals were put on the card again. The reading sat in the advance's hook behind the test "a week plan is in use", and this save has none. Put right: the results are read first thing in that hook, plan or no plan.
+- **The file tied to the save**, as Main asked before any merge: with each game save the brackets go into a copy named for that save (the day in the file and the Universe block's hash - `extra_tournaments.sav`), the copy before it kept (`.bak`, for the game's "overwrite? - no"). A save loaded takes its copy's brackets, or the kept one's. A save neither copy knows keeps only the tournaments that have not moved since its day; what is ahead of it is taken off (the load hook also runs without a load, so "unknown" must not wipe a bracket made today).
+- Not yet seen after these changes: anything - the next launches are the play-through again, then the second round (a vacant title's final, the swap, the qualifying night, 8, a custom show, two at once, an older save loaded).
+
+### 36.5 The tournament played through (24 November 2026)
+
+One hidden launch on the build of 36.4 (a new save without a week plan; the bracket of launch 1 in the file, made "before today"; everything simulated): `proof\tournament\play_through_log.txt`, 0 errors.
+- **RAW, day 84**: the two semi-finals put on the card (Edge - Batista, Sheamus - Orton), the list's six matches simulated. Leaving the day: "110 beat 160", "279 beat 161".
+- Superstars and SmackDown simulated; **RAW, day 91**: "110 against 279 - the final, for the #1 contender's place". The hub heads that row **#1 CONTENDER'S MATCH** - the game's own heading for a card of that kind (`final_as_contenders_match.png`).
+- The final simulated; leaving the day: "110 beat 279", **"tournament King of the Ring won by 110"**; the file's line ends with the winner.
+- The title's #1 contender row holds 110 after the final. It held 110 already - Edge had won the game's own contender match that week - so this launch does not show the row change by our final; that a kind-10 card of ours sets the row was shown in 22.2.
+- Not seen yet: the bracket page during and after (THROUGH / OUT, WINNER); the save-tied copies; and the second round of runs.
+
+### 36.6 What else waits behind "a week plan is in use"
+
+Asked by Main after 36.4's fault. Every other use of that test in the port (`On()`: the option and a valid plan) guards something that only exists through a plan - a custom show on a day: its show type, its cards' swap at arrival / leaving / save / load, its own rankings' swap, its name in the game's strings, its arena and pictures. What works for a player without a plan asks for the option alone: the shows' match settings (the title-match rewrite, put right earlier), the added matches, pick the winner, divisions, the rankings page, the brands' belts, tag teams that last, and - since 36.4 - the tournaments. Nothing else found on the wrong side.
+
+### 36.7 Tournaments: the second round of launches (24 November 2026)
+
+Two chains of hidden launches side by side, each stopping at its first launch off plan (`proof\tournament\round2_A.txt`, `round2_B.txt`: the lines of every launch). The tournaments were put into the file "made before today" unless said; everything simulated; 0 errors throughout.
+
+Chain A, all five as expected:
+1. **A vacant title's final**: the United States title made vacant; "175 against 272 - the final, for the vacant title"; after the match "title 5 holders 272/512 (were 512/512)"; "won by 272". The tournament's winner is the champion.
+2. **The swap** (the bracket page opened by the test aid, a tournament made today): right on the first superstar, left on the second - the file went from 110,160,279,161 to 104,110,279,161; the page reads CHRIS JERICHO / VS EDGE / SHEAMUS / VS RANDY ORTON under TOURNAMENTS (`bracket_after_swap.png`).
+3. **A qualifying night** (4, qualifying on - eight people): four matches on RAW's card (eight rows in the list), four "beat" lines on leaving, and a week later the two semi-finals between the four winners.
+4. **Made on the page with SIZE 8 and QUALIFYING on**: "made - raw, title 0, 16 people (a qualifying night first)"; the bracket page shows BIG SIXTEEN - QUALIFYING NIGHT and its first pairs (`bracket_qualifying_sixteen.png`).
+5. **Two nights for eight pairs**: RAW's first night took four of them, their winners were read, the next RAW took the other four.
+
+Chain B, three as expected, then off plan:
+1. **A custom show** (NXT on Tuesday by the plan): "show:nxt day 85: 110 against 160" and the second semi-final on NXT's card; both read on leaving.
+2. **Two at once**: Raw Cup's semi-finals on RAW and their results; Blue Cup's on SmackDown four days later and theirs; and Raw Cup's final on the next RAW - each on its own show, neither in the other's way.
+3. **The #1 contender's row changed by our final**: a final between 160 and 161 on RAW; the row for the WWE title read 110 before, **160 right after the final's result** (and 110 again when the game's own contender match of the same night was simulated after it - the game's own doing, the later match wins the row).
+4. **A save, then an older save loaded - not done.** The route's "leave the hub and save" did not get the game to write its save file in this state (after "next show"): the game built the save - the brackets' copy for it was written - but the file on disk stayed the first day's. So the next launch started on day 84 with a bracket from after day 84's round. Two things came of it:
+   - a real gap, put right: a round is read as its day is left, so the bracket then belongs to the day after - it was stamped with the day itself, and a save still on that day kept it. It is stamped day + 1 now, and such a save takes the tournament off (there is no copy for it).
+   - the check itself still has to be run: with the save really written (the route to be seen with shots first), the newer save, then the older file back - the bracket of the older save's copy must come back.
+- Not seen after this round: the bracket page during a tournament (THROUGH / OUT) and at its end (WINNER); cancel; a played tournament match; the older save.
+
+### 36.8 Tournaments: the third round of launches (24 November 2026)
+
+Before the launches, by Main's word: **on a #1 contender final's night the game's own #1 contender match for the same title is a plain match.** The game's regular card with kind 10 or the contender label for that title loses both (flags bit 02 off, kind 0) when our final is placed, and a line says so. Only the same title's, only on the final's night, only when the prize is the contender's place.
+
+Chain C, in `runs\svrtest\game2`:
+1. **The label taken off**: a final between 160 and 161 on RAW with the game's own contender match for the WWE title on the same card - "raw day 84 match 4: the game's own #1 contender's match for title 0 is a plain match tonight (the final decides)"; every match simulated; the WWE row at the end of the night **160, the final's winner** (in 36.7 it had gone back to the game's own winner).
+2. **The bracket pages**: during a tournament the people read THROUGH or OUT pair by pair (`bracket_through_out.png`: BIG SIXTEEN - QUALIFYING NIGHT); a finished one reads OVER and WINNER with the name (`bracket_winner.png`). Seen there and changed after: a finished tournament's help read "X: CANCEL THE TOURNAMENT" - it reads "X: TAKE IT OFF THE LIST" now, and the question "TAKE <NAME> OFF THE LIST? / A: TAKE IT OFF / B: KEEP IT - ITS WINNER KEEPS THE PRIZE" (built, not seen).
+3. **The save - why it was never written.** Shots of the leaving steps show the game's two questions: "Are you sure you want to save ...?" (`save_question.png`) and then, a save being there already, "Are you sure you want to overwrite ...? All previous progress ... will be lost." (`overwrite_question_no_first.png`) - **both with NO under the cursor.** The route answered the first with LEFT, A and the second with A alone: NO, and the game went on to "continue without saving?". So: the route's fault, not the game's and not ours. The right steps: B, B, LEFT, A, LEFT, A.
+   - It also shows the order the design counted on (36.4): the game builds the save - our copy is written - **before** the overwrite question. A player who answers NO there has our copy one save ahead of the file; the copy kept from the save before is the file's. Twice NO in a row and neither copy is the file's: then only the tournaments that have not moved since the file's day stay (the day + 1 stamp of 36.7).
+- Still to run: save, a newer save, the older file back, with the right steps. Not seen: cancel on the page, the take-off question, a played tournament match.
+
+### 36.9 The older-save check: run, and a fault it found (24 November 2026)
+
+Chain D in `game2`, with the right leaving steps (B, B, LEFT, A, LEFT, A) and a finished tournament riding along:
+1. **A save after the first round**: the game's save file written; our copy "save 87 1CE105E5".
+2. **That save loaded, played on to the final, saved again**: "tournaments - 2 with this save (day 87)" on loading; the final "won by 161"; the second save written.
+3. **The older file put back and loaded - OFF PLAN**: "tournaments - 1 taken off: they belong to a later day than this save's (day 87)" - the fallback, not the kept copy. Nothing wrong was shown (the save's day has no bracket from after it), but the bracket of that save was gone, not brought back.
+
+**The cause** is in the files after the second save: `.sav` and `.bak` both read "save 94 CFE0399F". The game builds a save **twice** when it overwrites - once before its "overwrite?" question, once as it writes - and each time the copy there was moved to "the one before". So the second build pushed the first build's copy (the same save) over the older save's. **The shows' side file (`extra.bin` / `extra.bak`, in main since the cards) keeps its copies the same way and has the same fault.**
+
+**Potential fix, built, not run**: a copy is kept as "the one before" only when it belongs to another save (day and block hash differ); the same save built again replaces its own copy. Both files.
+
+Also seen: a finished tournament's help reads "X: TAKE IT OFF THE LIST" (`finished_take_off_help.png`). The question after X was not in the shots (they ended before it).
+- Still to run: the three launches again with the fix (the older file back must read "the copy kept from the save before"). Not seen: cancel, the take-off question, a played tournament match.
+
+### 36.10 The older-save check with the fix (24 November 2026)
+
+The same three launches in `game2`, this time with a stock week plan (`mon=raw`) so that the shows' side file is written with each save as well:
+1. **First save** (day 87): tournaments' copy "save 87 817C854E"; side file day 87, the same hash; no "one before" yet - the second build of the same save replaced its own copy, both files.
+2. **Loaded, played to the final, saved** (day 94): copy "save 94 06735D14", **the one before "save 87 817C854E"**; side file day 94 / 06735D14, **the one before day 87 / 817C854E**. (Without the fix both read the day-94 save.)
+3. **The older file back, loaded**: "tournaments - 2 with this save (day 87, the copy kept from the save before)" - the bracket of that save back: Keep at its final's pair, not yet fought, where the newer save had it won.
+- The side file's part of the fix stands on its own: it touches only `WriteSide` and needs nothing of the tournaments.
+- Not seen: the take-off question (X was pressed, the shots show the bracket page before and after, not the question), cancel, a played tournament match.
