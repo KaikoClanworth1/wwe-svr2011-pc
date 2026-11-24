@@ -716,3 +716,16 @@ The user's item 10, first half. The numbers are the game's own room: every show 
 - The first thing to see is whether the hub shows and plays a fifth match at all. For that: the card writer and its test aid now reach the added slots (`ExtraUniverseCardAt` tables 11 RAW, 12 SmackDown, 13 pay-per-view, 14 Superstars; `UniverseCard::after`), so `SVR2011_TEST_UNIVERSE_OWNCARD=11:0:0=0,5,00/1,<id>/0,<id>/1` puts a fifth match after RAW's fourth.
 - To settle with that run and the next: the hub's list with more than four rows (it scrolls from the fourth in the shots so far); the match's line in the ticker and its picture; that the added block is cleared with the next show (the doc says the booking clears it); the pay-per-view's seventh.
 - Then the setting: a MATCHES row on a show's page (the game's own number, up to 8; a pay-per-view up to 10) and who is in the extra matches - people of the show's brand who are not on the card yet, taken in rank order from the game's ranking lists (section 29), singles and tag in turn. That part needs the user's word on what the extra matches should be.
+
+### 28.3 Typing works (one hidden run, the test switch on)
+
+EDIT SHOWS -> the custom show "ECW" -> Y: the text input was made, the "ask for a text" call opened the game's on-screen keyboard, the scripted typing put "Nitro" in, ENTER closed it, the port got the text back, ended the object, and on leaving the page the show's manifest had `name=Nitro`; the page and the list show NITRO (`port/out/proof/keyboard/show_renamed_by_typing.png`). No crash, no error; the save's seven teams are unchanged in the log; the page under the keyboard was where it had been left (the hub did not act on the keys). The hub's root object does stand in for "the page" when the heap is asked for.
+- Not seen: a picture of the keyboard itself in this flow (the shots looked at are after it); CANCEL (B) and an empty text; the 21-character limit; a real pad or keyboard; typing twice in a row; what the starting text looks like in the field.
+- Still behind `SVR2011_TEST_EXTRA_TYPE` until those are looked at and the page says how to rename (a row or a help line).
+
+### 30.1 A fifth match: the first look
+
+One hidden run (a new save, RAW, the option on): our card in RAW's first added slot, "after" the fourth.
+- The hub's list has five lines and scrolls to it; the ticker counts it; SIMULATE on it went through the result writer as match 5 of the show and the card is finished with its finishing places (`port/out/proof/more_matches/fifth_match_listed.png`).
+- **The last line is always the MAIN EVENT**: put after the fourth, ours took that title and the game's own main event became an ordinary line. So extra matches go in **before** the show's last regular card ("after" = the regular count less two), and the game's main event stays the main event.
+- Not seen: a fifth match played; the next show clearing the added slot; six to eight; the pay-per-view's.
