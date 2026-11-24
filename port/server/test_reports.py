@@ -515,14 +515,16 @@ MOD_REQUESTS = ["Add Cody Rhodes as a character", "please add The Rock to the ro
                 "please make a Cody Rhodes mod", "Can you make a mod of Sting?", "mod request: Bray Wyatt",
                 "Could you mod Seth Rollins in?", "please port some new superstars", "add John Cena from WWE 2K19",
                 "Please add Demon Kane 2K17 port with entrance.", "Request a character: AJ Styles", "Add new wrestlers",
-                "more attitude era mods pls", "add them in the mod section", "add Kevin Owens as a playable superstar"]
+                "more attitude era mods pls", "add them in the mod section", "add Kevin Owens as a playable superstar",
+                "All wrestlemania arenas port from 2k14"]
 NOT_MOD_REQUESTS = ["Make a mod maker for Android", "Please make the Mod Maker work on phones", "use the blood mod in RTWM",
                     "Could you make the AI smarter and kick out more?", "Feature Request: a unified character select",
                     "Add support for porting tag team moves from the original SVR 2011", "Add More Created Superstars",
                     "can you make 30 man royal rumble use other arenas", "port menu poses from past games",
                     "please port the mod maker to android", "Make modded superstars playable in RTWM",
                     "add a way to make mods for arenas easier", "mod slots: can you add more mod slots",
-                    "I port Rey Mysterio from SvR 2008 and it crashes"]
+                    "I port Rey Mysterio from SvR 2008 and it crashes", "a tool to port from 2K14 in the mod maker",
+                    "support to port from WWE 13 arenas", "can the porter port from SvR 2008 too"]
 NOT_SUGGESTS = ["No idea why it crashes", "Any idea? It freezes", "any ideas, it closes at the menu", "The game crashed",
                 "suggestive", "ideally it should load", "it would be cool",
                 "feature", "requested a refund", "", "the add button does nothing, please help"]

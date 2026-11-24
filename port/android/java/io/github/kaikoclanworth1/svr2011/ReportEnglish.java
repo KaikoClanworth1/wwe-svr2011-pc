@@ -172,7 +172,8 @@ final class ReportEnglish {
         "mod/character/superstar/wrestler request",
         "request [a/an] mod/character/superstar/wrestler",
         "mods please/pls/plz",
-        "in [the] mod/mods section"};
+        "in [the] mod/mods section",
+        "all [the/of] <n> port/ports from wwe/svr/k"};
 
     private static boolean in(int cp, int[][] r) {
         for (int[] x : r) if (cp >= x[0] && cp <= x[1]) return true;

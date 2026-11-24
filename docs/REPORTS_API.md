@@ -118,9 +118,9 @@ matches one of `MOD_PATTERNS` in `report_english.py` is refused - by the forms b
 code `mod_request`): "Suggestions are not for requesting mods or characters. Mod requests are not accepted here." The
 player can change the text and send again. The patterns are word sequences (`add <name> as a character`, `add <name> to
 the roster`, `add <name> from WWE 13`, `can you mod in`, `please make a <name> mod`, `please port some new superstars`,
-`mod request`, `mods please` ...); "mod maker" never counts as "mod". Reports aren't checked. The server counts the
+`mod request`, `mods please`, `all <name> port from 2K14` ...); "mod maker" never counts as "mod". Reports aren't checked. The server counts the
 refused ones (`report_blacklist.json` `mod_requests`); the dashboard's Suggestions tab shows the count. Measured 24 Nov
-read-only: 7 of 157 stored suggestions refused, all real requests (0 false); about 6 more requests aren't caught (too
+read-only: 8 of 157 stored suggestions refused, all real requests (0 false); about 6 more requests aren't caught (too
 varied to catch without refusing features); 0 of 296 reports would match. C and Java: `report_text_mod_request`,
 `ReportEnglish.isModRequest`.
 

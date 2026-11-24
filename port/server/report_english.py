@@ -44,7 +44,7 @@ SUGGEST_NOT = "no idea|any idea|any ideas".split("|")  # (never a suggestion: "n
 # Suggestions form shows SUGGEST_ABOUT on top and refuses MOD_REFUSAL when its title / text / before matches one of
 # MOD_PATTERNS; the server refuses it too (code "mod_request"). Word patterns: a/b either word, [a/b] optional, <n> 1-3
 # words (a name); "mod maker(s)" is one word (never "mod"). Digits are no letters: "2K17" is the word "k". Measured 24 Nov
-# read-only: 7 of 157 stored suggestions refused, all real requests (0 false); 0 of 296 reports.
+# read-only: 8 of 157 stored suggestions refused, all real requests (0 false); 0 of 296 reports.
 SUGGEST_ABOUT = ("Suggestions are for game features and for things mod makers want to be able to mod. Requests for a "
                  "character, arena or mod to be made are not accepted.")
 MOD_REFUSAL = "Suggestions are not for requesting mods or characters. Mod requests are not accepted here."
@@ -66,7 +66,8 @@ can/could you port <n> from
 mod/character/superstar/wrestler request
 request [a/an] mod/character/superstar/wrestler
 mods please/pls/plz
-in [the] mod/mods section""".split("\n")
+in [the] mod/mods section
+all [the/of] <n> port/ports from wwe/svr/k""".split("\n")
 
 
 EN = """the a an i i'm im i've ive i'd id me my mine we our us you your he his him she her it its they their them is are was

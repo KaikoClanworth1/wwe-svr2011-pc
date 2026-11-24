@@ -184,7 +184,8 @@ static const char *const rep_mr_pats[] = {
     "mod/character/superstar/wrestler request",
     "request [a/an] mod/character/superstar/wrestler",
     "mods please/pls/plz",
-    "in [the] mod/mods section"
+    "in [the] mod/mods section",
+    "all [the/of] <n> port/ports from wwe/svr/k"
 };
 
 static int rep_en_in(unsigned cp, const unsigned (*r)[2], size_t n)
