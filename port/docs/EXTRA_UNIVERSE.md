@@ -1012,3 +1012,21 @@ One hidden run (a new save, a throwaway copy of three show mods): a show made, i
 - **One thing decided in the building, to be confirmed**: the answer was "ITS OWN starts from a copy of the base show's order". As built, **a superstar belongs to the show's set from the first time their points change on the show's day**; until then their numbers are the base show's as they are that day. So the show's order starts as the base show's, a superstar's matches on the show move only the show's order from then on - and a superstar who has never been on the show keeps following the base show instead of standing still at the day the row was switched. The reason: the swap has no way to tell a brand's people apart at its moments, and a frozen copy of everybody would have shown the other brand's rankings as they were weeks ago on every day of the custom show. A frozen copy for the base brand's people only is possible (the person's brand is a byte of their roster record, the title's brand a table) and is the alternative if the user wants the answer to the letter.
 - **Not built**: the SHOW row on EDIT CHAMPIONSHIPS' RANKINGS page (to look at a show's order on another day); the arrows' limit of 34 stands.
 - To see in runs: a custom show with ITS OWN on its day - "its own rankings in"; its matches simulated; the advance - "out (N superstars...)" with N above 0; the base show's ranking as it was before the show; back on the show a week later - the show's order as it left it; a save on the show's day and a load; an old side file read.
+
+### 34.4 A show's own rankings: the first run (24 November 2026)
+
+The user: as built is right - a superstar joins the show's own order with their first points change there.
+
+One hidden run (a new save; NXT on Tuesday and `show:nxt=...,own-rankings` from the files; 58-60 frames a second): RAW's four matches simulated, the advance - **"NXT - its own rankings in (0 superstars with points of its own)"** with its cards kept aside; NXT's four matches simulated; the advance - **"NXT - its own rankings out (9 superstars with points of its own), the base show's back"**, the cards back, the calendar on Thursday's Superstars. 0 errors (`proof\rankings\own_rankings_log.txt`).
+- So the swap runs at both ends and the show's matches leave their mark in its set only.
+- Not seen: the numbers themselves (RAW's order before and after NXT's day on the rankings screen; NXT's order on its next day); a save on the show's day and a load; an old side file; a superstar created while a show's set is in.
+
+### 34.5 For the guide (section 11, test routes): the script's log waits
+
+What the runs of this day taught about `until <text>` in a route:
+- It sees log lines **from its own start on**. A line written before the step begins is missed, and the step then waits out its 180 s and goes on.
+- A line the game writes **while a press is still being held** is written before the next step starts: a result's line after `press X 300`, the day's change after `press A 300`. A wait for it, put directly after the press, misses it every time.
+- It does catch what comes a moment after the press is let go: a page opening, the keyboard coming up, the hub being built after the menu choice.
+- So: plain waits after presses whose effect is immediate (the timings proven in earlier runs), `until` only for things that take longer than the press; and `--wait` on the run long enough that one missed `until` cannot end it.
+- After the game's "next show" the cursor is in the match list, not the left menu.
+- A route that ends in a state check (`where`) still needs that state reached: three runs here ended beside the menus because one step was counted wrong before a sure point. Stay inside one menu where the steps can be counted, and do not put a second aim behind a first one in the same run.
