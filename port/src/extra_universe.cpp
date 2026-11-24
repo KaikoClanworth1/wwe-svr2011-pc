@@ -2808,7 +2808,7 @@ void TournamentResults(uint8_t* base, uint32_t day) {
     }
     t.pos += t.placed;
     t.placed_day = 0, t.placed = 0;
-    t.changed_day = day;
+    t.changed_day = day + 1;  // (read as the day is left: a save still on this day is from before it)
     if (t.pos * 2 >= int(t.alive.size())) {  // (the stage is over)
       if (t.winners.size() == 1) {
         t.winner = t.winners[0];

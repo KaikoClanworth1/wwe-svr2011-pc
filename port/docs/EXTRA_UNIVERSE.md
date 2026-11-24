@@ -1199,3 +1199,23 @@ One hidden launch on the build of 36.4 (a new save without a week plan; the brac
 ### 36.6 What else waits behind "a week plan is in use"
 
 Asked by Main after 36.4's fault. Every other use of that test in the port (`On()`: the option and a valid plan) guards something that only exists through a plan - a custom show on a day: its show type, its cards' swap at arrival / leaving / save / load, its own rankings' swap, its name in the game's strings, its arena and pictures. What works for a player without a plan asks for the option alone: the shows' match settings (the title-match rewrite, put right earlier), the added matches, pick the winner, divisions, the rankings page, the brands' belts, tag teams that last, and - since 36.4 - the tournaments. Nothing else found on the wrong side.
+
+### 36.7 Tournaments: the second round of launches (24 November 2026)
+
+Two chains of hidden launches side by side, each stopping at its first launch off plan (`proof\tournament\round2_A.txt`, `round2_B.txt`: the lines of every launch). The tournaments were put into the file "made before today" unless said; everything simulated; 0 errors throughout.
+
+Chain A, all five as expected:
+1. **A vacant title's final**: the United States title made vacant; "175 against 272 - the final, for the vacant title"; after the match "title 5 holders 272/512 (were 512/512)"; "won by 272". The tournament's winner is the champion.
+2. **The swap** (the bracket page opened by the test aid, a tournament made today): right on the first superstar, left on the second - the file went from 110,160,279,161 to 104,110,279,161; the page reads CHRIS JERICHO / VS EDGE / SHEAMUS / VS RANDY ORTON under TOURNAMENTS (`bracket_after_swap.png`).
+3. **A qualifying night** (4, qualifying on - eight people): four matches on RAW's card (eight rows in the list), four "beat" lines on leaving, and a week later the two semi-finals between the four winners.
+4. **Made on the page with SIZE 8 and QUALIFYING on**: "made - raw, title 0, 16 people (a qualifying night first)"; the bracket page shows BIG SIXTEEN - QUALIFYING NIGHT and its first pairs (`bracket_qualifying_sixteen.png`).
+5. **Two nights for eight pairs**: RAW's first night took four of them, their winners were read, the next RAW took the other four.
+
+Chain B, three as expected, then off plan:
+1. **A custom show** (NXT on Tuesday by the plan): "show:nxt day 85: 110 against 160" and the second semi-final on NXT's card; both read on leaving.
+2. **Two at once**: Raw Cup's semi-finals on RAW and their results; Blue Cup's on SmackDown four days later and theirs; and Raw Cup's final on the next RAW - each on its own show, neither in the other's way.
+3. **The #1 contender's row changed by our final**: a final between 160 and 161 on RAW; the row for the WWE title read 110 before, **160 right after the final's result** (and 110 again when the game's own contender match of the same night was simulated after it - the game's own doing, the later match wins the row).
+4. **A save, then an older save loaded - not done.** The route's "leave the hub and save" did not get the game to write its save file in this state (after "next show"): the game built the save - the brackets' copy for it was written - but the file on disk stayed the first day's. So the next launch started on day 84 with a bracket from after day 84's round. Two things came of it:
+   - a real gap, put right: a round is read as its day is left, so the bracket then belongs to the day after - it was stamped with the day itself, and a save still on that day kept it. It is stamped day + 1 now, and such a save takes the tournament off (there is no copy for it).
+   - the check itself still has to be run: with the save really written (the route to be seen with shots first), the newer save, then the older file back - the bracket of the older save's copy must come back.
+- Not seen after this round: the bracket page during a tournament (THROUGH / OUT) and at its end (WINNER); cancel; a played tournament match; the older save.
