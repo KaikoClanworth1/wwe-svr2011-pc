@@ -729,3 +729,7 @@ One hidden run (a new save, RAW, the option on): our card in RAW's first added s
 - The hub's list has five lines and scrolls to it; the ticker counts it; SIMULATE on it went through the result writer as match 5 of the show and the card is finished with its finishing places (`port/out/proof/more_matches/fifth_match_listed.png`).
 - **The last line is always the MAIN EVENT**: put after the fourth, ours took that title and the game's own main event became an ordinary line. So extra matches go in **before** the show's last regular card ("after" = the regular count less two), and the game's main event stays the main event.
 - Not seen: a fifth match played; the next show clearing the added slot; six to eight; the pay-per-view's.
+
+---
+
+*24 November 2026, the storage rule: the pictures this file names under `port/out/proof/` are gone for the merged stages (top picture, cards, show matches, pick the winner, divisions, rankings, the review fixes, capitals) - they were shown to the owner and to the coordinating chat when made. Pictures of open stages are kept in the Universe kit on E: (`proof/keyboard`, `proof/more_matches`), and new ones go there.*
