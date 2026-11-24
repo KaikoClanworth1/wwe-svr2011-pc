@@ -194,9 +194,16 @@ def read_pac(raw):
     raise ValueError('not a pac table')
 
 
+def conv_cache(a, outdir):
+    """a convert's disc copies and indexes: --cache, else the shared <game>\\Mods\\.convert\\cache (cache_dir) - one
+    copy per source game (src_<game>, work_<game>) and one 2011 bank index (work11), as the list verbs keep
+    theirs; they were in each result folder (.src_<game>, .work_cache): a copy of the disc's files per ported move"""
+    return os.path.abspath(a['cache']) if a.get('cache') else cache_dir(a['pac11'], outdir)
+
+
 def cache_dir(pac11, fallback):
-    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Port page's "Clear it" empties
-    it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
+    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Mod Maker's Port page counts it in
+    its work folder: above 3 GB the entries used longest ago go after a conversion, and "Clear it" empties it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
     and is replaced on update)"""
     cands = [os.path.join(os.path.dirname(os.path.abspath(pac11)), 'Mods', '.convert', 'cache')]
     if os.environ.get('LOCALAPPDATA'):
@@ -721,7 +728,7 @@ def convert0789(a, rep, outdir, g):
         except Exception:   # noqa: BLE001
             gap = None
     progress(25, '2011 banks')
-    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(outdir, '.work_cache'))
+    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(conv_cache(a, outdir), 'work11'))
     tid, how = (int(a['template']), 'option') if a.get('template') else (None, '')
     if tid and not usable11(g11.waze, tid):
         rep['warnings'].append("template %d is a move the game can't play (no move record): picked another" % tid)
@@ -1846,9 +1853,9 @@ def convert(a, rep):
     # (a['_g'] / a['_g11']: games already opened - moveset_port converts a superstar's moves in a row)
     g = a.get('_g')
     if g is None:
-        src = sp.Src(a['src'], os.path.join(outdir, '.src_' + a['game']))
+        src = sp.Src(a['src'], os.path.join(conv_cache(a, outdir), 'src_' + a['game']))
         progress(2, 'reading the game')
-        g = open_game(a, src, os.path.join(outdir, '.work_cache'))
+        g = open_game(a, src, os.path.join(conv_cache(a, outdir), 'work_' + a['game']))
     if a['game'] in OLD:
         return convert0789(a, rep, outdir, g)
     try:
@@ -1911,7 +1918,7 @@ def convert(a, rep):
         rep['warnings'].append('no two-person block in the source motion: the attacker only, the victim stays the template\'s')
     nf = max(1, (att['frames'] - 1) // 2)
     progress(25, '2011 banks')
-    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(outdir, '.work_cache'))
+    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(conv_cache(a, outdir), 'work11'))
     R0 = WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
     cat11 = CATS.get(cat0, '')   # ('': every category - 2K14's coded ones)
     if cat0 == 'APR2':   # (WWE '12 / '13 moves from the apron: on an APRO template - check where it starts)

@@ -41,7 +41,10 @@
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "move_packs.h"
+#include "arena_mods.h"
 #include "startup_pump.h"
+#include "frame_rate.h"
+#include "cae_attire.h"
 
 #include <algorithm>
 #include <atomic>
@@ -77,6 +80,7 @@
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/pac.h"
 #include "../modmaker/svrfmt/texture.h"
+#include "../modmaker/svrfmt/staff_limits.h"
 #include "crowd_signs.h"
 #include "jukebox.h"
 #include "media_mods.h"
@@ -209,6 +213,8 @@ struct Mod {
   std::map<uint16_t, uint16_t> renumbered;
   int entrance = -1;            // entrance number (manifest entrance=; profile +0x1C0 +0x14..+0x18)
   int attire_entrance[4] = {-1, -1, -1, -1};  // per attire (manifest attire<N>_entrance=; EntranceForAttire)
+  int attire_music[4] = {-1, -1, -1, -1};     // per attire: a theme of the game's own (attire<N>_music=1-253)
+  int attire_titantron[4] = {-1, -1, -1, -1}; // per attire: a titantron of the game's own (attire<N>_titantron=)
   int victory = -1;  // its victory scene when it wins a singles match (manifest victory=; VictoryOfWinner)
   fs::path victory_song;  // its music when it wins (manifest victory_song= / victory_gain=: media_mods.h SetVictoryTrack)
   float victory_gain = 0.0f;
@@ -659,6 +665,8 @@ uint32_t Fingerprint(const Mod& m, bool old = false) {
   for (const auto& [off, id] : m.moves) add_int(int64_t(off) << 16 | id);
   add_int(m.entrance);
   for (int e : m.attire_entrance) add_int(e);
+  for (int e : m.attire_music) add_int(e);
+  for (int e : m.attire_titantron) add_int(e);
   add(m.cae.data(), m.cae.size());
   if (old) {
     add(m.song.data(), m.song.size());
@@ -1163,6 +1171,20 @@ void LoadMods() {
         }
         if (l.rfind("attire", 0) == 0 && l.size() > 17 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 10, "_entrance="))
           m.attire_entrance[l[6] - '1'] = std::clamp(std::atoi(l.c_str() + 17), 0, 65535);
+        if (l.rfind("attire", 0) == 0 && l.size() > 14 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 7, "_music=")) {
+          const int v = std::atoi(l.c_str() + 14);  // (1-253: the game's own themes)
+          if (v >= 1 && v <= 253) m.attire_music[l[6] - '1'] = v;
+        }
+        if (l.rfind("attire", 0) == 0 && l.size() > 18 && l[6] >= '1' && l[6] <= '4' && !l.compare(7, 11, "_titantron=")) {
+          const int v = std::atoi(l.c_str() + 18);  // (movies/titantron/<v>.bik, as titantron=)
+          char name[16];
+          std::snprintf(name, sizeof name, "%03d.bik", v);
+          std::error_code te;
+          if (v > 0 && v < 1000 && fs::exists(rex::filesystem::GetExecutableFolder() / "movies" / "titantron" / name, te))
+            m.attire_titantron[l[6] - '1'] = v;
+          else
+            REXLOG_WARN("[svr2011] superstar mods: {}: {} - the game has no such titantron: the attire's usual plays", f.string(), l);
+        }
         if (l.rfind("abilities=", 0) == 0) {
           for (const char* q = l.c_str() + 10; *q && m.abilities.size() < 8;) {
             if (const int a = std::atoi(q); a > 0 && a < 256) m.abilities.push_back(uint8_t(a));
@@ -1948,6 +1970,12 @@ struct Handover {
   int frames = 0;       // frames left to watch it
 };
 std::map<uint32_t, Handover> g_handed;
+// ApplyRecords' shared state - g_handed, g_temp_saved, g_stale, its "told" list - and RedoHandovers' / the fetched
+// mods' (TempFromSave, OnlineTempForSave): the save loader's thread and the game thread (CheckModProfiles, once a pad
+// read) both ran ApplyRecords at a save load, and its told list's growth wrote through a freed buffer (crash
+// 24 Nov, a mod in the save's set-up). Recursive: ApplyRecords calls RedoHandovers. Lock order: g_slots_mutex (held
+// by CheckModProfiles when it calls in) before this one; nothing holding this one takes g_slots_mutex.
+std::recursive_mutex g_apply_mutex;
 constexpr int kHandoverFrames = 600;  // (10 s; the save's write comes within milliseconds)
 void RedoHandovers(uint8_t* base, bool frame);
 
@@ -1965,6 +1993,7 @@ std::map<uint32_t, std::vector<uint8_t>> g_temp_saved, g_temp_live;  // id -> re
 fs::path g_save_file;
 
 void TempFromSave(uint8_t* base) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   constexpr size_t kHeader = 0x18, kSaveProfiles = 0x3C160;
   if (g_save_file.empty() || std::none_of(g_mods.begin(), g_mods.end(), [](const Mod& m) { return m.temp; })) return;
   svrfmt::Bytes file;
@@ -2212,6 +2241,7 @@ bool PlaceholderName(uint32_t slot, const std::string& name) {
 }
 
 void ApplyRecords(uint8_t* base) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   // Test aid: SVR2011_TEST_ID_TABLE=1 - once, the ids whose present flag
   // (0x82DB3AE0 + id, sub_828B7078) is off, with their record index and name.
   if (static bool told = false; !told && std::getenv("SVR2011_TEST_ID_TABLE")) {
@@ -2396,6 +2426,7 @@ void ApplyRecords(uint8_t* base) {
 
 // `frame`: called once a frame (the watch counts down); else from a load or before a match.
 void RedoHandovers(uint8_t* base, bool frame) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   for (const auto& m : g_mods) {
     const auto h = g_handed.find(m.slot);
     if (h == g_handed.end()) continue;
@@ -2628,6 +2659,185 @@ void BadgeLoop() {
   }
 }
 
+// -- Staff mods: the referee and the ring announcer an arena brings ----------------------------------------------
+//
+// Mods\Staff\<folder>: manifest.txt (type=staff, role=referee | ring_announcer, name=) and ch.pac (a character model
+// pac, as a superstar mod's). The match keeps the role's own id - referee 255 (people slot 6, sub_825BB8B0), ring
+// announcer 187 / 188 (sub_827556B0 by the arena's brand) - and only its model changes: the lookup of EMD/<id>00 is
+// answered with the staff mod's model (KeyAlias), when the match's arena mod names it (manifest referee= /
+// ring_announcer=, a staff folder). Nothing in the rosters, the saves or the simulation changes (online-safe).
+// The model: the mod's attire 1 (EMD entry kind 2) renamed to EMD/<key>00 in Mods\SuperstarOverlay\st<key>.pac
+// (key 1000 + n: outside the superstar keys and the game's ids; a staff model has no select renders).
+// Commentators (ids 150 / 153: a seated desk model, EMD kind 6) are not served: no superstar model fits them.
+struct StaffMod {
+  std::string folder, name, role;
+  uint32_t key = 0;
+};
+std::vector<StaffMod> g_staff;
+constexpr uint32_t kFirstStaffKey = 1000, kLastStaffKey = 1999;
+
+// The kind of the pac's attire-1 body model: '2' (a superstar's, "<id>02") or else '0' (a stock referee's or
+// announcer's, "<id>00"); its EMD entry's size in *bytes (0: none).
+char StaffBodyKind(const svrfmt::Bytes& d, uint32_t* bytes) {
+  std::vector<svrfmt::EpacRow> rows;
+  *bytes = 0;
+  if (d.size() < 0x4000 || !svrfmt::EpacTable(svrfmt::Bytes(d.begin(), d.begin() + 0x4000), d.size(), rows)) return 0;
+  for (const char want : {'2', '0'})
+    for (const auto& r : rows)
+      if (r.group.rfind("EMD", 0) == 0 && r.name.size() == 8 && r.name[6] == '0' && r.name[7] == want) {
+        *bytes = r.size;
+        return want;
+      }
+  return 0;
+}
+
+// The pac's attire-1 body model (StaffBodyKind) as EMD/<key>00; every other EMD entry out of the way (999999).
+bool RenameStaffModel(svrfmt::Bytes& d, uint32_t key) {
+  if (d.size() < 0x4000 || std::memcmp(d.data(), "EPK8", 4)) return false;
+  uint32_t bytes = 0;
+  const char kind = StaffBodyKind(d, &bytes);
+  if (!kind) return false;
+  char b[8];
+  std::snprintf(b, sizeof b, "%06u", key);
+  int n = 0;
+  for (size_t p = 0x800; p + 12 <= 0x4000;) {
+    if (!std::memcmp(&d[p], "\0\0\0\0", 4)) break;
+    const bool emd = !std::memcmp(&d[p], "EMD ", 4);
+    const uint32_t entries = (uint32_t(d[p + 4]) | uint32_t(d[p + 5]) << 8) / 4;
+    p += 12;
+    for (uint32_t k = 0; k < entries && p + 16 <= 0x4000; ++k, p += 16) {
+      if (!emd || !std::all_of(&d[p], &d[p + 8], [](uint8_t c) { return c >= '0' && c <= '9'; })) continue;
+      const bool body = d[p + 6] == '0' && d[p + 7] == kind && !n;
+      std::memcpy(&d[p], body ? b : "999999", 6);
+      if (body) d[p + 7] = '0', ++n;
+    }
+  }
+  return n > 0;
+}
+
+std::string ManifestKey(const std::string& text, const char* key) {
+  const std::string k = std::string(key) + "=";
+  for (size_t at = 0; at < text.size();) {
+    size_t e = text.find('\n', at);
+    if (e == std::string::npos) e = text.size();
+    std::string l = text.substr(at, e - at);
+    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+    if (!l.compare(0, k.size(), k)) return l.substr(k.size());
+    at = e + 1;
+  }
+  return {};
+}
+
+// At start-up, before the overlay is mounted: each staff mod's model into the overlay, with its key.
+void LoadStaffMods() {
+  std::error_code ec;
+  const fs::path dir = g_game / "Mods" / "Staff", ov = g_game / "Mods" / "SuperstarOverlay";
+  // (the staff models written by an earlier start - st1000.pac .. st1999.pac: those this run doesn't write again are
+  // removed after the loop, so an uninstalled or renumbered staff mod leaves no stale model in the overlay)
+  std::set<std::string> stale;
+  for (const auto& e : fs::directory_iterator(ov, ec)) {
+    const std::string n = e.path().filename().string();
+    unsigned k = 0;
+    if (n.size() == 10 && std::sscanf(n.c_str(), "st%4u.pac", &k) == 1 && k >= kFirstStaffKey && k <= kLastStaffKey)
+      stale.insert(n);
+  }
+  auto sweep = [&] {
+    for (const auto& n : stale) {
+      std::error_code rc;
+      if (fs::remove(ov / n, rc)) REXLOG_INFO("[svr2011] staff mods: {} removed (no staff mod has that key now)", n);
+    }
+  };
+  if (svr2011::NoMods() || !fs::is_directory(dir, ec)) {
+    sweep();
+    return;
+  }
+  std::vector<fs::path> folders;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec))
+      folders.push_back(e.path());
+  std::sort(folders.begin(), folders.end());
+  fs::create_directories(ov, ec);
+  uint32_t key = kFirstStaffKey;
+  for (const auto& f : folders) {
+    svrfmt::Bytes man;
+    if (!svrfmt::ReadFile((f / "manifest.txt").string(), man)) continue;
+    const std::string text(man.begin(), man.end());
+    StaffMod s;
+    s.folder = f.filename().string();
+    s.name = ManifestKey(text, "name");
+    s.role = ManifestKey(text, "role");
+    if (ManifestKey(text, "type") != "staff") continue;
+    if (s.role != "referee" && s.role != "ring_announcer") {
+      REXLOG_WARN("[svr2011] staff mods: {}: role '{}' - only referee and ring_announcer are served, left out", s.folder,
+                  s.role);
+      continue;
+    }
+    if (key > kLastStaffKey) break;
+    svrfmt::Bytes ch;
+    uint32_t body = 0;
+    if (!svrfmt::ReadFile((f / "ch.pac").string(), ch) || !StaffBodyKind(ch, &body)) {
+      REXLOG_WARN("[svr2011] staff mods: {}: ch.pac is not a character model pac with an attire 1 body model - left out",
+                  s.folder);
+      continue;
+    }
+    // (the role's own small model window - svrfmt/staff_limits.h: a bigger model crashed the match load)
+    if (const uint32_t max = svrfmt::StaffBodyMax(s.role.c_str()); body > max) {
+      REXLOG_WARN("[svr2011] staff mods: {}: its model is {} KB, the {} takes {} KB at most (the game's own model's size) "
+                  "- left out (the Mod Maker's Reduce detail can bring it down)", s.folder, body / 1024, s.role,
+                  max / 1024);
+      continue;
+    }
+    if (!RenameStaffModel(ch, key)) {
+      REXLOG_WARN("[svr2011] staff mods: {}: its model couldn't be renamed - left out", s.folder);
+      continue;
+    }
+    char nm[32];
+    std::snprintf(nm, sizeof nm, "st%04u.pac", key);
+    if (!svrfmt::WriteFile((ov / nm).string(), ch)) continue;
+    stale.erase(nm);
+    svr2011::AddOverlayMount(nm);
+    s.key = key++;
+    REXLOG_INFO("[svr2011] staff mods: {} ({}) as {} - key {}", s.name.empty() ? s.folder : s.name, s.folder, s.role,
+                s.key);
+    g_staff.push_back(std::move(s));
+  }
+  sweep();
+}
+
+// The staff key that answers a role's model lookup (EMD/<id><kind>): the match's arena mod names a staff folder for
+// that role; 0 when none (the game's own).
+uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
+  if (g_staff.empty() || kind != 0) return 0;
+  const char* role = id == 255 ? "referee" : id == 187 || id == 188 ? "ring_announcer" : nullptr;
+  if (!role) return 0;
+  const std::string manifest = svr2011::ArenaModManifest();
+  if (manifest.empty()) return 0;
+  const std::string want = ManifestKey(manifest, role);
+  if (want.empty()) return 0;
+  // (each line once per role and choice: lookups come from more than one loader thread, so the last line said is
+  // kept under a lock)
+  static std::mutex said_mutex;
+  static std::string said[2];
+  auto once = [&](const std::string& line) {
+    std::lock_guard lock(said_mutex);
+    std::string& last = said[id == 255 ? 0 : 1];
+    if (last == line) return false;
+    last = line;
+    return true;
+  };
+  for (const auto& s : g_staff)
+    if (s.folder == want && s.role == role) {
+      if (once("is=" + s.folder))
+        REXLOG_INFO("[svr2011] staff mods: the arena's {} is {} (model EMD/{:06}00 for id {})", role,
+                    s.name.empty() ? s.folder : s.name, s.key, id);
+      return s.key;
+    }
+  if (once("missing=" + want))
+    REXLOG_WARN("[svr2011] staff mods: the arena names {}={}, which isn't installed (or isn't a {}) - the game's own",
+                role, want, role);
+  return 0;
+}
+
 }  // namespace
 
 // CREATE AN ENTRANCE, ADVANCED CREATION of a superstar without a created entrance: the editor's block
@@ -2804,7 +3014,11 @@ uint32_t KeyAlias(uint8_t* base, const char* n) {
     std::snprintf(asked, sizeof asked, "EMD/%s", ask.c_str() + 9);
     p = asked;
   }
-  if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2) {
+  uint32_t staff = 0;  // (a staff mod in that role, named by the match's arena mod: its model - StaffKeyFor)
+  if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2 &&
+      (staff = StaffKeyFor(v, kind)) != 0) {
+    std::snprintf(out, sizeof out, "%.*sEMD/%06u00", int(p - n), n, staff);
+  } else if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2) {
     m = ModOf(v);
     // A pool id with no mod on it has no model in any pac (a save can still name one, from a mod since removed: report
     // 11ffd2 '/EMD/00016300', every start). The loader then opens a null pac name (sub_826A1D38's request +72) and
@@ -3528,8 +3742,12 @@ REX_HOOK_RAW(sub_8286E4C8) {
 // attire N = attire digit N - 1). Research: docs/ENTRANCE_ATTIRES.md.
 namespace {
 constexpr uint32_t kSlotTable = 0x82E3DDFC, kSlotsAt = 132, kSlotSize = 52, kSlotKey = 16;
+// The slots of entrance manager g_attire_player_mgr given a player's own entrance for their attire (AttireEntrances,
+// below): the player's choice wins over a manifest's attire<N>_entrance= - its number getters leave these alone.
+uint32_t g_attire_player_mgr = 0, g_attire_player_mask = 0;
 int EntranceForAttire(PPCContext& ctx, uint8_t* base, uint32_t mgr, uint32_t idx, bool part0) {
   if (idx >= 16) return -1;
+  if (mgr == g_attire_player_mgr && (g_attire_player_mask >> idx & 1)) return -1;
   const uint32_t table = Rd32(base + kSlotTable);
   if (!table) return -1;
   const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
@@ -3605,6 +3823,610 @@ REX_HOOK_RAW(sub_82753570) {
     REXLOG_INFO("[svr2011] cae: block music {} movie {} entrance {} champion {} multi {} created {}", Rd16(base + out + 12),
                 Rd16(base + out + 14), Rd16(base + out + 16), Rd16(base + out + 18), Rd16(base + out + 20),
                 base[out + 195]);
+}
+
+// ---- A player's own entrance per attire (docs/ENTRANCE_ATTIRES.md, "per-attire entrances")
+//
+// sub_82755FB8(mgr) copies each match slot's 280-byte entrance block (the character object +452: music +12, movie +14,
+// entrance +16, champion +18, multi-title +20, the created entrance's 5 parts, its flag +195, the USER PLAYLIST name
+// +200) into S = mgr+36+idx*280 at a match / CREATE AN ENTRANCE preview load - 3 times a match load, the slots'
+// costume keys already set (step-1 runs, 23 Nov). Right after it, a slot whose superstar has the player's own block
+// for the attire it wears gets that whole block: its music, movie, entrance, title entrances and created entrance all
+// follow the attire. No block: as before (the profile's - attire 1's - entrance; a mod's attire<N>_entrance= through
+// the getters). The blocks: <saves>\.entrances\attires.bin, written by CREATE AN ENTRANCE for attires 2-4 (step 3);
+// the save itself is never changed. Mods are keyed by their folder (a mod's id moves), the rest by roster id.
+// Online (lockstep / the online menus) none apply: the other game has no copy of them.
+// The file: "SVRATTE1", then records {u8 who length, who ("id:297" / "mod:roman_reigns"), u8 attire 1-4, 280 bytes}.
+namespace {
+bool AttireLogOn() {  // (test aid SVR2011_TEST_ATTIRE_LOG: every slot's block after the copy, CAE's built block)
+  static const bool on = std::getenv("SVR2011_TEST_ATTIRE_LOG") != nullptr;
+  return on;
+}
+std::string BlockText(const uint8_t* b) {
+  return "music " + std::to_string(Rd16(b + 12)) + " movie " + std::to_string(Rd16(b + 14)) + " entrance " +
+         std::to_string(Rd16(b + 16)) + " champion " + std::to_string(Rd16(b + 18)) + " multi " +
+         std::to_string(Rd16(b + 20)) + " created " + std::to_string(b[195]);
+}
+constexpr size_t kAttireBlock = 280;
+struct AttireBlocks {
+  fs::path file;                 // (the save's: reloaded when the save or the file changes)
+  fs::file_time_type when{};
+  std::map<std::pair<std::string, uint32_t>, std::vector<uint8_t>> blocks;  // (who, attire 1-4) -> block
+} g_attire_blocks;
+
+fs::path AttireBlocksFile() { return g_save_file.empty() ? fs::path() : g_save_file.parent_path() / ".entrances" / "attires.bin"; }
+
+std::string AttireWho(uint32_t id) {
+  if (const Mod* m = ModOf(id)) return "mod:" + m->folder;
+  return "id:" + std::to_string(id);
+}
+
+void LoadAttireBlocks() {
+  const fs::path f = AttireBlocksFile();
+  std::error_code ec;
+  const auto when = fs::last_write_time(f, ec);
+  if (f == g_attire_blocks.file && (ec ? fs::file_time_type{} : when) == g_attire_blocks.when) return;
+  g_attire_blocks = {f, ec ? fs::file_time_type{} : when, {}};
+  svrfmt::Bytes d;
+  if (ec || !svrfmt::ReadFile(f.string(), d) || d.size() < 8 || std::memcmp(d.data(), "SVRATTE1", 8)) return;
+  for (size_t at = 8; at < d.size();) {
+    const size_t n = d[at];
+    if (at + 1 + n + 1 + kAttireBlock > d.size()) break;
+    const std::string who(reinterpret_cast<const char*>(&d[at + 1]), n);
+    const uint32_t attire = d[at + 1 + n];
+    const uint8_t* b = &d[at + 2 + n];
+    if (attire >= 1 && attire <= 4) g_attire_blocks.blocks[{who, attire}].assign(b, b + kAttireBlock);
+    at += 2 + n + kAttireBlock;
+  }
+  REXLOG_INFO("[svr2011] attire entrances: {} block(s) from {}", g_attire_blocks.blocks.size(), f.string());
+}
+
+bool SaveAttireBlocks() {
+  const fs::path f = AttireBlocksFile();
+  if (f.empty()) return false;
+  svrfmt::Bytes d(8);
+  std::memcpy(d.data(), "SVRATTE1", 8);
+  for (const auto& [k, b] : g_attire_blocks.blocks) {
+    d.push_back(uint8_t(std::min<size_t>(k.first.size(), 255)));
+    d.insert(d.end(), k.first.begin(), k.first.begin() + std::min<size_t>(k.first.size(), 255));
+    d.push_back(uint8_t(k.second));
+    d.insert(d.end(), b.begin(), b.end());
+  }
+  std::error_code ec;
+  fs::create_directories(f.parent_path(), ec);
+  const fs::path tmp = f.string() + ".tmp";
+  if (!svrfmt::WriteFile(tmp.string(), d)) return false;
+  fs::rename(tmp, f, ec);
+  if (ec) return false;
+  g_attire_blocks.file = f;
+  g_attire_blocks.when = fs::last_write_time(f, ec);
+  return true;
+}
+
+// Test aid SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<attire>:<entrance>[:<music>[:<movie>]]: the slot holding superstar <id>
+// wears attire <attire> for the entrance (its costume key's attire digit) and a block for that attire is made from
+// his own with those numbers - kept in the file as the CREATE AN ENTRANCE save will, so the proof covers it all.
+void TestAttireEntrance(uint8_t* base, uint32_t mgr) {
+  static const char* spec = std::getenv("SVR2011_TEST_ATTIRE_ENTRANCE");
+  static bool done = false;
+  if (!spec || done) return;
+  unsigned id = 0, attire = 0, entrance = 0, music = 0, movie = 0;
+  if (std::sscanf(spec, "%u:%u:%u:%u:%u", &id, &attire, &entrance, &music, &movie) < 3 || attire < 1 || attire > 4) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t at = table + kSlotsAt + idx * kSlotSize + kSlotKey;
+    const uint32_t key = Rd32(base + at);
+    if (key / 100 != id || key % 10 != 2) continue;
+    Wr32(base + at, id * 100 + (attire - 1) * 10 + 2);
+    if (!entrance) {  // (<entrance> 0: only the attire - its block, if any, from the file as a player's)
+      REXLOG_INFO("[svr2011] attire entrances: test - superstar {} slot {} wears attire {}", id, idx, attire);
+      done = true;
+      return;
+    }
+    std::vector<uint8_t> b(base + mgr + 36 + idx * 280, base + mgr + 36 + idx * 280 + kAttireBlock);
+    auto put = [&](size_t o, unsigned v) { b[o] = uint8_t(v >> 8), b[o + 1] = uint8_t(v); };
+    for (size_t o : {16u, 18u, 20u}) put(o, entrance);  // (the entrance, with or without a title)
+    if (music) put(12, music);
+    if (movie) put(14, movie);
+    b[195] = 0;  // (not a created entrance: the number plays)
+    LoadAttireBlocks();
+    g_attire_blocks.blocks[{AttireWho(id), attire}] = std::move(b);
+    const bool kept = SaveAttireBlocks();
+    REXLOG_INFO("[svr2011] attire entrances: test - superstar {} slot {} wears attire {}, its block entrance {} music {} "
+                "movie {} ({})", id, idx, attire, entrance, music, movie, kept ? "kept in the file" : "NOT written");
+    done = true;
+    return;
+  }
+}
+
+// id -> his own block as the game last copied it (before ours): what CREATE AN ENTRANCE's save of attire 2-4 gives
+// back to the game, so the save keeps attire 1's entrance.
+std::map<uint32_t, std::vector<uint8_t>> g_attire_profile_blocks;
+
+// A mod's music and titantron per attire (manifest attire<N>_music= / attire<N>_titantron=: the game's own themes and
+// movies, so both games of an online match have them): the slot's block gets those numbers. Before the player's own
+// blocks (AttireEntrances), which replace a block whole.
+void ModAttireMedia(uint8_t* base, uint32_t mgr) {
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey), a = key / 10 % 10;
+    const Mod* m = key % 10 == 2 && a < 4 ? ModOf(key / 100) : nullptr;
+    if (!m || (m->attire_music[a] <= 0 && m->attire_titantron[a] <= 0)) continue;
+    uint8_t* s = base + mgr + 36 + idx * 280;
+    if (m->attire_music[a] > 0) s[12] = uint8_t(m->attire_music[a] >> 8), s[13] = uint8_t(m->attire_music[a]);
+    if (m->attire_titantron[a] > 0) s[14] = uint8_t(m->attire_titantron[a] >> 8), s[15] = uint8_t(m->attire_titantron[a]);
+    static std::set<std::pair<uint32_t, uint32_t>> told;
+    if (told.insert({key / 100, a}).second)
+      REXLOG_INFO("[svr2011] superstar mods: {} attire {}: music {} titantron {}", m->name, a + 1, m->attire_music[a],
+                  m->attire_titantron[a]);
+  }
+}
+
+// Each slot that wears an attire with a player's own block gets it (after the game's copy).
+void AttireEntrances(uint8_t* base, uint32_t mgr) {
+  g_attire_player_mgr = mgr;
+  g_attire_player_mask = 0;
+  if (svr2011::Lockstep() || svr2011::P2POnlineMode()) return;
+  TestAttireEntrance(base, mgr);
+  LoadAttireBlocks();
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {  // (each superstar's own block, as the game copied it: the save's)
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
+    if (key % 10 == 2) {
+      const uint8_t* s = base + mgr + 36 + idx * 280;
+      g_attire_profile_blocks[key / 100].assign(s, s + kAttireBlock);
+    }
+  }
+  if (g_attire_blocks.blocks.empty()) return;
+  for (uint32_t idx = 0; table && idx < 16; ++idx) {
+    const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
+    if (key % 10 != 2) continue;  // (an empty slot: 51200, kind 0)
+    const Mod* m = ModOf(key / 100);
+    if (m && m->temp) continue;  // (a session's mod for this run)
+    const uint32_t attire = key / 10 % 10 + 1;
+    const auto it = g_attire_blocks.blocks.find({AttireWho(key / 100), attire});
+    if (it == g_attire_blocks.blocks.end()) continue;
+    std::memcpy(base + mgr + 36 + idx * 280, it->second.data(), kAttireBlock);
+    g_attire_player_mask |= 1u << idx;
+    static std::set<std::pair<uint32_t, uint32_t>> told;
+    if (told.insert({key / 100, attire}).second)
+      REXLOG_INFO("[svr2011] attire entrances: {} attire {}: its own entrance ({})", m ? m->name : std::to_string(key / 100),
+                  attire, BlockText(it->second.data()));
+  }
+}
+// CREATE AN ENTRANCE's save of attire 2-4 (EASY CREATION's SAVE doesn't go through sub_828714E8): the superstar's
+// profile entrance block (profile +0x1C0, 284 bytes; +4 the 280 the live copies hold) as it was when the editor
+// opened on the attire, watched once a pad read (AttireSaveWatch); when the game's save writes the edit into it, the
+// edit goes to attires.bin as the attire's own and the profile gets its block back - attire 1's entrance as it was.
+struct AttireWatch {
+  uint32_t id = 0, attire = 0;
+  std::vector<uint8_t> before;  // (284)
+} g_attire_watch;
+uint8_t* g_attire_watch_base = nullptr;
+std::mutex g_attire_watch_mu;
+
+uint8_t* ProfileEntrance(uint8_t* base, uint32_t id) {
+  const uint32_t i = svr2011::RosterIndex(base, id);
+  return i < 512 ? base + svr2011::RosterEntry(kProfiles, kProfileSize, i) + kEntrance : nullptr;
+}
+
+void WatchAttireSave(uint8_t* base, uint32_t id, uint32_t attire) {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  if (g_attire_watch.id == id && g_attire_watch.attire == attire) return;
+  uint8_t* e = ProfileEntrance(base, id);
+  if (!e) return;
+  g_attire_watch = {id, attire, std::vector<uint8_t>(e, e + 284)};
+  g_attire_watch_base = base;
+  REXLOG_INFO("[svr2011] cae attire: watching superstar {}'s entrance for the save of attire {}", id, attire);
+}
+}  // namespace
+namespace svr2011 {
+void AttireSaveWatch() {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  if (!g_attire_watch.id || !g_attire_watch_base) return;
+  if (!CaeAttireChosen(g_attire_watch.id) || CaeAttireChosen(g_attire_watch.id) == 1) {  // (the choice ended)
+    g_attire_watch = {};
+    return;
+  }
+  uint8_t* e = ProfileEntrance(g_attire_watch_base, g_attire_watch.id);
+  if (!e || !std::memcmp(e, g_attire_watch.before.data(), 284)) return;
+  // (the save wrote the edit: it is the attire's own; the profile keeps attire 1's)
+  LoadAttireBlocks();
+  g_attire_blocks.blocks[{AttireWho(g_attire_watch.id), g_attire_watch.attire}].assign(e + 4, e + 4 + kAttireBlock);
+  const std::string edit = BlockText(e + 4);
+  const bool kept = SaveAttireBlocks();
+  std::memcpy(e, g_attire_watch.before.data(), 284);
+  REXLOG_INFO("[svr2011] attire entrances: CREATE AN ENTRANCE saved superstar {} attire {} as its own entrance ({}){} - "
+              "attire 1's stays ({})", g_attire_watch.id, g_attire_watch.attire, edit, kept ? "" : " - NOT written",
+              BlockText(e + 4));
+}
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_82755FB8);
+REX_HOOK_RAW(sub_82755FB8) {
+  const uint32_t mgr = ctx.r3.u32;
+  __imp__sub_82755FB8(ctx, base);
+  if (!mgr) return;
+  // (CREATE AN ENTRANCE - its slot 0 the only superstar - makes the attire its popup's row took: the slot wears it,
+  // so the layer below gives it that attire's own block and SAVE keeps the edit for it; a match ends the choice)
+  if (const uint32_t table = Rd32(base + kSlotTable)) {
+    const uint32_t at0 = table + kSlotsAt + kSlotKey, key0 = Rd32(base + at0);
+    const bool alone = Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey) % 10 != 2;
+    if (key0 % 10 == 2 && alone) {
+      if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1) {
+        if (key0 / 10 % 10 != a - 1) {
+          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
+          REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
+        }
+        WatchAttireSave(base, key0 / 100, a);
+      }
+    } else if (!alone) {
+      svr2011::CaeAttireEnd();
+    }
+  }
+  ModAttireMedia(base, mgr);
+  AttireEntrances(base, mgr);
+  if (!AttireLogOn()) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  for (uint32_t idx = 0; idx < 16; ++idx) {
+    const uint32_t key = table ? Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey) : 0;
+    const uint8_t* s = base + mgr + 36 + idx * 280;
+    if (key % 10 == 2)
+      REXLOG_INFO("[svr2011] attire entrances: slot {} key {} (id {} attire {} kind {}): {}", idx, key, key / 100,
+                  key / 10 % 10 + 1, key % 10, BlockText(s));
+  }
+}
+// The entrance music the game starts: sub_8277C2A0(scene, idx) returns slot idx's music number for the entrance scene
+// (sub_82757408 -> sub_82756468: S+12, -1 = none) as it starts it - logged per slot, so a muted test shows the music
+// a block gave (254 = USER PLAYLIST: music.cpp's "user music: playing <file>" names the song).
+// CREATE AN ENTRANCE's EASY / ADVANCED popup: sub_8245E6B8(screen) sets it up (screen +72..+84 its rows' state, +100
+// its cursor) - when, for which screen (the per-attire research: its labels and how it closes).
+namespace {
+std::atomic<uint32_t> g_cae_popup_screen{0};
+std::atomic<int64_t> g_cae_popup_at{0};
+}  // namespace
+namespace svr2011 {
+bool CaePopupRecent(uint32_t* screen, double secs) {
+  const uint32_t s = g_cae_popup_screen.load();
+  if (!s) return false;
+  const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const double age = double(now - g_cae_popup_at.load()) * std::chrono::steady_clock::period::num /
+                     std::chrono::steady_clock::period::den;
+  if (screen) *screen = s;
+  return age < secs;
+}
+
+// Test aid SVR2011_TEST_CAE_SPRITES=<file>: the popup's sprites, to draw the ATTIRE row with the game's own (the
+// Universe EDIT pages' way: a layout's groups are "set records" - +76 sprite count, +112 the array of 256-byte sprites,
+// a sprite's name at +96, texture +80, x +4, y +8, text scale +12/+16, width +20, height +24, rgba +40..+52, child set
+// +192, hidden +196, text +216). Once, a second after the popup is up: every set record reachable from its screen
+// object (three pointer steps, committed memory only) with each sprite, written to the file.
+void CaePopupSpriteDump(uint8_t* base) {
+  static const char* file = std::getenv("SVR2011_TEST_CAE_SPRITES");
+  static bool done = false;
+  uint32_t screen = 0;
+  if (!file || done || !CaePopupRecent(&screen, 30.0) || CaePopupRecent(nullptr, 1.0)) return;
+  done = true;
+  auto ok = [&](uint32_t a, uint32_t n) { return a >= 0x40000000u && !(a & 3) && Committed(a) && Committed(a + n - 1); };
+  auto f32 = [&](uint32_t a) {
+    const uint32_t u = Rd32(base + a);
+    float v;
+    std::memcpy(&v, &u, 4);
+    return v;
+  };
+  auto str = [&](uint32_t a, size_t max) {
+    std::string s;
+    for (size_t i = 0; i < max && ok(uint32_t(a + i) & ~3u, 4); ++i) {
+      const char c = char(base[a + i]);
+      if (!c) break;
+      s += (c >= 0x20 && c < 0x7F) ? c : '?';
+    }
+    return s;
+  };
+  auto is_set = [&](uint32_t p) {
+    if (!ok(p, 128)) return false;
+    const uint32_t n = Rd32(base + p + 76), arr = Rd32(base + p + 112);
+    if (n < 1 || n > 200 || !ok(arr, n * 256)) return false;
+    for (uint32_t i = 0; i < n && i < 64; ++i) {
+      const uint32_t sp = arr + i * 256, t = Rd32(base + sp + 216);
+      if (str(sp + 96, 16).size() >= 2 || (t && ok(t, 4) && !str(t, 8).empty())) return true;
+    }
+    return false;
+  };
+  std::string out = "popup screen " + std::to_string(screen) + "\n";
+  std::set<uint32_t> printed;  // (a set once, however it is reached)
+  std::set<uint32_t> layouts;  // (a layout once)
+  std::map<uint32_t, uint32_t> group_of;  // sprite array -> its group (the last layout dumped)
+  auto layout_groups = [&](uint32_t p) -> uint32_t {  // (valid group entries of a layout's table at +12; 0: not one)
+    if (!ok(p, 16)) return 0;
+    const uint32_t t = Rd32(base + p + 12);
+    if (!ok(t, 12 * 8)) return 0;
+    uint32_t good = 0;
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n >= 1 && n <= 512 && ok(arr, n * 256) && str(arr + 96, 16).size() >= 2) ++good;
+    }
+    return good >= 3 ? good : 0;
+  };
+  auto dump_layout = [&](uint32_t lay, const std::string& at) {
+    const uint32_t t = Rd32(base + lay + 12);
+    char line[220];
+    std::snprintf(line, sizeof line, "\nLAYOUT %08X (%s) first word %08X group table %08X\n", lay, at.c_str(), Rd32(base + lay), t);
+    out += line;
+    group_of.clear();
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n < 1 || n > 512 || !ok(arr, n * 256)) continue;
+      group_of[arr] = g;
+      std::snprintf(line, sizeof line, " group %u count %u array %08X\n", g, n, arr);
+      out += line;
+      for (uint32_t i = 0; i < n && i < 96; ++i) {
+        const uint32_t sp = arr + i * 256, tx = Rd32(base + sp + 216), child = Rd32(base + sp + 192);
+        std::snprintf(line, sizeof line,
+                      "   %2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f sc %.2f/%.2f rgba %.2f %.2f %.2f %.2f hid %u",
+                      i, str(sp + 96, 16).c_str(), str(sp + 80, 12).c_str(), f32(sp + 4), f32(sp + 8), f32(sp + 20),
+                      f32(sp + 24), f32(sp + 12), f32(sp + 16), f32(sp + 40), f32(sp + 44), f32(sp + 48), f32(sp + 52),
+                      Rd32(base + sp + 196));
+        out += line;
+        if (child && ok(child, 128)) {  // (a container: its set record and the group it draws)
+          const uint32_t carr = Rd32(base + child + 112);
+          std::snprintf(line, sizeof line, " set %08X(+76 %u +112 %08X)", child, Rd32(base + child + 76), carr);
+          out += line;
+        }
+        if (tx && ok(tx, 4)) out += std::string(" text \"") + str(tx, 48) + "\"";
+        out += "\n";
+      }
+    }
+    // (which group each container's set draws, now that every array is known)
+    for (uint32_t g = 0; g < 160 && ok(t + g * 12, 12); ++g) {
+      const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+      if (n < 1 || n > 512 || !ok(arr, n * 256)) continue;
+      for (uint32_t i = 0; i < n && i < 96; ++i) {
+        const uint32_t child = Rd32(base + arr + i * 256 + 192);
+        if (!child || !ok(child, 128)) continue;
+        const auto it = group_of.find(Rd32(base + child + 112));
+        if (it != group_of.end()) {
+          std::snprintf(line, sizeof line, " link: group %u sprite %u (%s) -> set %08X -> group %u\n", g, i,
+                        str(arr + i * 256 + 96, 16).c_str(), child, it->second);
+          out += line;
+        }
+      }
+    }
+  };
+  std::set<uint32_t> seen{screen};
+  std::vector<std::pair<uint32_t, std::string>> todo{{screen, "screen"}};
+  size_t sets = 0;
+  for (size_t k = 0; k < todo.size() && k < 4000; ++k) {
+    const auto [obj, path] = todo[k];
+    const int depth = int(std::count(path.begin(), path.end(), '>'));
+    for (uint32_t off = 0; off < 0x800 && ok(obj + off, 4); off += 4) {
+      const uint32_t p = Rd32(base + obj + off);
+      if (!ok(p, 4) || seen.count(p)) continue;
+      seen.insert(p);
+      char hop[24];
+      std::snprintf(hop, sizeof hop, "+%X>", off);
+      const std::string here = path + hop;
+      if (layout_groups(p) && layouts.insert(p).second) dump_layout(p, here);
+      if (is_set(p)) {
+        // (the set and, through each sprite's child set (+192), the whole tree under it)
+        std::function<void(uint32_t, const std::string&, int)> dump = [&](uint32_t set, const std::string& at, int level) {
+          if (level > 10 || !is_set(set) || !printed.insert(set).second) return;
+          ++sets;
+          const uint32_t n = Rd32(base + set + 76), arr = Rd32(base + set + 112);
+          char line[200];
+          std::snprintf(line, sizeof line, "\n%*sset %08X (%s) count %u array %08X\n", level * 2, "", set, at.c_str(), n, arr);
+          out += line;
+          out += std::string(size_t(level) * 2 + 2, ' ') + "words:";
+          for (uint32_t w = 0; w < 0x90; w += 4) {
+            char word[16];
+            std::snprintf(word, sizeof word, " %X=%08X", w, Rd32(base + set + w));
+            out += word;
+          }
+          out += "\n";
+          for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t sp = arr + i * 256, t = Rd32(base + sp + 216), child = Rd32(base + sp + 192);
+            std::snprintf(line, sizeof line,
+                          "%*s%2u %-16s tex %-12s x %7.1f y %7.1f w %7.1f h %6.1f sc %.2f/%.2f rgba %.2f %.2f %.2f %.2f "
+                          "hid %u",
+                          level * 2 + 2, "", i, str(sp + 96, 16).c_str(), str(sp + 80, 12).c_str(), f32(sp + 4), f32(sp + 8),
+                          f32(sp + 20), f32(sp + 24), f32(sp + 12), f32(sp + 16), f32(sp + 40), f32(sp + 44), f32(sp + 48),
+                          f32(sp + 52), Rd32(base + sp + 196));
+            out += line;
+            if (t && ok(t, 4)) out += " text \"" + str(t, 48) + "\"";
+            out += "\n";
+            if (child && child != set && ok(child, 128)) dump(child, at + "[" + std::to_string(i) + "]", level + 1);
+          }
+        };
+        dump(p, here, 0);
+      }
+      if (depth < 4) todo.push_back({p, here});
+    }
+  }
+  if (FILE* f = std::fopen(file, "wb")) {
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+  }
+  REXLOG_INFO("[svr2011] cae attire: popup sprite dump - {} layout(s), {} set record(s), {} objects looked at -> {}",
+              layouts.size(), sets, seen.size(), file);
+}
+}  // namespace svr2011
+// ---- The ATTIRE row in the game's own sprites (per-attire entrances)
+//
+// The select screen's layout (screen +0x114; groups: layout +12, entries {count, sprite array}) holds the EASY /
+// ADVANCED popup as group 26 (7 sprites: frame "wideuse12_CAE" h 52, bars "wideuse02_01/02" and highlights
+// "wideuse13_01/02" at y -10 / +10, texts "font000_01/02") and the game's own 3-row popup as group 27 (10 sprites:
+// frame h 70, rows at y -19 / 0 / +19). A container's set record (+76 count, +112 array) draws group 26. While the
+// popup is up that set draws a copy of ours: the game's 7 sprites in their places (the game sets them by index) on
+// group 27's geometry, then its third bar, highlight (hidden: never the cursor's) and text, "< ATTIRE n >". The game's
+// array is put back the moment the popup closes, with what the game wrote into the copy meanwhile (the Universe EDIT
+// pages' method: docs/EXTRA_UNIVERSE.md 18).
+namespace {
+constexpr uint32_t kRec = 256;
+struct AttireRowCopy {
+  uint32_t buffer = 0, text = 0;  // (guest memory: 10 sprites; the row's text)
+  uint32_t set = 0, at = 0, count = 0;
+  bool on = false;
+  std::vector<uint8_t> shown;  // (the game's 7 as we left them)
+  uint32_t told = 0;
+} g_attire_row;
+
+void AttireRowRelease(uint8_t* base) {
+  AttireRowCopy& c = g_attire_row;
+  if (!c.on) return;
+  const uint8_t* ours = base + c.buffer;
+  for (uint32_t i = 0; i < c.count * kRec; ++i)
+    if (ours[i] != c.shown[i]) base[c.at + i] = ours[i];
+  Wr32(base + c.set + 76, c.count);
+  Wr32(base + c.set + 112, c.at);
+  c.on = false;
+}
+
+std::string SpriteName(uint8_t* base, uint32_t sprite) {
+  std::string s;
+  for (uint32_t i = 0; i < 16 && base[sprite + 96 + i]; ++i) s += char(base[sprite + 96 + i]);
+  return s;
+}
+
+// The popup's group 26 / 27 and the set record drawing 26 (0: not this screen's layout as expected).
+bool AttireRowFind(uint8_t* base, uint32_t screen, uint32_t& set, uint32_t& g26, uint32_t& g27) {
+  auto ok = [&](uint32_t a, uint32_t n) { return a >= 0x40000000u && !(a & 3) && Committed(a) && Committed(a + n - 1); };
+  const uint32_t layout = ok(screen + 0x114, 4) ? Rd32(base + screen + 0x114) : 0;
+  const uint32_t t = layout && ok(layout + 12, 4) ? Rd32(base + layout + 12) : 0;
+  if (!t || !ok(t, 160 * 12)) return false;
+  g26 = Rd32(base + t + 26 * 12 + 4), g27 = Rd32(base + t + 27 * 12 + 4);
+  if (Rd32(base + t + 26 * 12) != 7 || Rd32(base + t + 27 * 12) != 10 || !ok(g26, 7 * kRec) || !ok(g27, 10 * kRec) ||
+      SpriteName(base, g26) != "wideuse12_CAE" || SpriteName(base, g27) != "wideuse12_CAE")
+    return false;
+  for (uint32_t g = 0; g < 160; ++g) {  // (the container whose set record draws group 26)
+    const uint32_t n = Rd32(base + t + g * 12), arr = Rd32(base + t + g * 12 + 4);
+    if (n < 1 || n > 512 || !ok(arr, n * kRec)) continue;
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t s = Rd32(base + arr + i * kRec + 192);
+      if (s && ok(s, 128) && Rd32(base + s + 112) == g26 && Rd32(base + s + 76) == 7) {
+        set = s;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+}  // namespace
+namespace svr2011 {
+void CaeAttireSprites(uint8_t* base) {
+  AttireRowCopy& c = g_attire_row;
+  uint32_t attire = 1, mask = 1, screen = 0;
+  const bool up = CaeAttireRow(&attire, &mask) && CaePopupRecent(&screen, 300.0) && screen;
+  if (!up) {
+    AttireRowRelease(base);
+    return;
+  }
+  if (!c.on) {
+    uint32_t set = 0, g26 = 0, g27 = 0;
+    if (!AttireRowFind(base, screen, set, g26, g27)) {
+      if (c.told++ < 3) REXLOG_WARN("[svr2011] cae attire: the popup's layout isn't as expected - no ATTIRE row");
+      return;
+    }
+    if (!c.buffer) c.buffer = g_memory->SystemHeapAlloc(10 * kRec, 0x10);
+    if (!c.text) c.text = g_memory->SystemHeapAlloc(32, 0x10);
+    if (!c.buffer || !c.text) return;
+    c.set = set, c.at = g26, c.count = 7;
+    uint8_t* b = base + c.buffer;
+    std::memcpy(b, base + g26, 7 * kRec);
+    // (the game's 7 on the 3-row geometry: frame size, rows 1 and 2 at group 27's places)
+    auto place = [&](uint32_t mine, uint32_t theirs) {
+      std::memcpy(b + mine * kRec + 4, base + g27 + theirs * kRec + 4, 8);  // (x, y)
+    };
+    std::memcpy(b + 20, base + g27 + 20, 8);  // (the frame's width and height)
+    place(1, 1), place(2, 2), place(3, 4), place(4, 5), place(5, 7), place(6, 8);
+    // (the third row: the 3-row popup's own bar, highlight and text)
+    std::memcpy(b + 7 * kRec, base + g27 + 3 * kRec, kRec);
+    std::memcpy(b + 8 * kRec, base + g27 + 6 * kRec, kRec);
+    std::memcpy(b + 9 * kRec, base + g27 + 9 * kRec, kRec);
+    Wr32(b + 8 * kRec + 196, 1);  // (the highlight: never the cursor's row)
+    Wr32(b + 9 * kRec + 196, 0);
+    Wr32(b + 9 * kRec + 216, c.text);
+    c.shown.assign(b, b + 7 * kRec);
+    Wr32(base + set + 76, 10);
+    Wr32(base + set + 112, c.buffer);
+    c.on = true;
+    REXLOG_INFO("[svr2011] cae attire: the popup drawn as the game's 3-row one with the ATTIRE row (set {:08X})", set);
+  }
+  // (the text: arrows when he has another attire)
+  char text[32];
+  if (mask & ~(1u << (attire - 1))) std::snprintf(text, sizeof text, "<  ATTIRE %u  >", attire);
+  else std::snprintf(text, sizeof text, "ATTIRE %u", attire);
+  std::memcpy(base + c.text, text, std::strlen(text) + 1);
+}
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_8245E6B8);
+REX_HOOK_RAW(sub_8245E6B8) {
+  const uint32_t screen = ctx.r3.u32;
+  __imp__sub_8245E6B8(ctx, base);
+  if (!screen) return;
+  g_cae_popup_screen = screen;
+  g_cae_popup_at = std::chrono::steady_clock::now().time_since_epoch().count();
+  // (the attire row under it: the superstar's own attires - a mod's, else the game's and DLC pacs', plus attire mods')
+  if (const uint32_t id = g_cae_picked.load(); id && !svr2011::P2POnlineMode()) {
+    const Mod* m = ModOf(id);
+    uint32_t mask = m ? (1u << std::clamp<uint32_t>(m->attires, 1, 4)) - 1 : OwnAttires(id);
+    for (uint32_t a = 0; a < 4; ++a)
+      if (AttireModOf(id, a)) mask |= 1u << a;
+    svr2011::CaeAttirePopup(id, mask | 1);
+  }
+  if (AttireLogOn())
+    REXLOG_INFO("[svr2011] attire entrances: cae popup on screen {:08X} - +72 {} +76 {} +80 {} +84 {} +100 {}", screen,
+                Rd32(base + screen + 72), Rd32(base + screen + 76), Rd32(base + screen + 80), Rd32(base + screen + 84),
+                Rd32(base + screen + 100));
+}
+
+REX_EXTERN(__imp__sub_8277C2A0);
+REX_HOOK_RAW(sub_8277C2A0) {
+  const int32_t idx = ctx.r4.s32;
+  __imp__sub_8277C2A0(ctx, base);
+  static int32_t last_idx = -2;
+  static uint32_t last_music = ~0u;
+  if (idx >= 0 && idx < 16 && (idx != last_idx || ctx.r3.u32 != last_music))  // (r4 isn't always a slot)
+    REXLOG_INFO("[svr2011] entrance music: slot {} starts music {}", idx, ctx.r3.u32 & 0xFFFF);
+  last_idx = idx, last_music = ctx.r3.u32;
+}
+
+// CREATE AN ENTRANCE's SAVE: sub_828714E8(cae, out) builds the edited block into out (cae+4860, its finish step in
+// sub_828721A0 - only on SAVE), which the game then writes to the superstar's profile. For attire 2-4 (CAE's slot 0
+// wears it) the edited block is the attire's own: kept in attires.bin, and out gets the superstar's own block back
+// (as the game copied it at the editor's load), so the save keeps attire 1's entrance as it was.
+REX_EXTERN(__imp__sub_828714E8);
+REX_HOOK_RAW(sub_828714E8) {
+  const uint32_t cae = ctx.r3.u32, out = ctx.r4.u32;
+  __imp__sub_828714E8(ctx, base);
+  if (!out) return;
+  const uint32_t table = Rd32(base + kSlotTable);
+  const uint32_t key = table ? Rd32(base + table + kSlotsAt + kSlotKey) : 0;
+  if (AttireLogOn())
+    REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
+                key / 100, key / 10 % 10 + 1, BlockText(base + out));
+  const uint32_t id = key / 100, attire = key / 10 % 10 + 1;
+  if (key % 10 != 2 || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
+  const Mod* m = ModOf(id);
+  if (m && m->temp) return;
+  LoadAttireBlocks();
+  std::vector<uint8_t> own(base + out, base + out + kAttireBlock);
+  const std::string block_text = BlockText(own.data());
+  g_attire_blocks.blocks[{AttireWho(id), attire}] = std::move(own);
+  const bool kept = SaveAttireBlocks();
+  // (the superstar's own block back for the game's save: as copied at the editor's load, else his live one)
+  const auto it = g_attire_profile_blocks.find(id);
+  if (it != g_attire_profile_blocks.end()) {
+    std::memcpy(base + out, it->second.data(), kAttireBlock);
+  } else if (const uint32_t who = Rd32(base + cae + 4284)) {
+    const auto saved = ctx;
+    ctx.r3.u64 = who;
+    sub_828B6938(ctx, base);
+    const uint32_t ch = ctx.r3.u32;
+    ctx = saved;
+    if (ch) std::memmove(base + out, base + ch + 452, kAttireBlock);
+  }
+  REXLOG_INFO("[svr2011] attire entrances: CREATE AN ENTRANCE saved {} attire {} as its own entrance ({}){} - attire 1's "
+              "stays ({})", m ? m->name : std::to_string(id), attire, block_text, kept ? "" : " - NOT written",
+              BlockText(base + out));
 }
 
 REX_EXTERN(__imp__sub_82756538);
@@ -5763,6 +6585,7 @@ void InstallSuperstarMods(rex::memory::Memory* memory, rex::filesystem::VirtualF
     g_attire_names.push_back({name, at});
     Wr32(b + pairs + a.attire * 8, name);
   }
+  LoadStaffMods();  // (the referee / ring announcer models arenas bring: into the overlay before its mount)
   // Superstar Threads: the mods whose model is their base's, listed (superstar_threads.h)
   {
     std::vector<svr2011::ThreadsMod> tm;
@@ -5795,6 +6618,7 @@ std::vector<uint32_t> SuperstarModIds(bool with_online) {
 }
 
 void OnlineTempForSave(uint8_t* base, bool saving) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   // (the bytes to put back: the save image about to be rebuilt - the last one loaded or written, which never has a
   // fetched mod in it; the boot's save load doesn't come through sub_8257A218's hook)
   if (saving) TempFromSave(base);
