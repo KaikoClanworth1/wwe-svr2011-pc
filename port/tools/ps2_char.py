@@ -715,7 +715,80 @@ def pose(nodes):
             if np.linalg.norm(src) > 1e-6 and np.linalg.norm(dst) > 1e-6:
                 R = align(src / np.linalg.norm(src), dst / np.linalg.norm(dst)) @ Dp
         D.append(R)
+    hang_hair(nodes, D, Q)
     return D, Q
+
+
+def hang_hair(nodes, D, Q):
+    """a hair chain bound standing up (kamiNN -> kamiNN_00 -> ...; PS2 up = -y) turned to hang down and back. The PS2
+    game's hair physics drops it; 2011 holds a PS2 port's hair still on the head, so it stood up all match (report d69b55:
+    SYM Jeff Hardy's third attire, model 0134 - the only such chains in 1055 on the SYM / HCTP / 2004 / JBI discs, all
+    others hang). The chain past its first joint turns about that joint onto its direction mirrored top to bottom."""
+    kids = {}
+    for i, nd in enumerate(nodes):
+        kids.setdefault(nd['parent'], []).append(i)
+    for i, nd in enumerate(nodes):
+        if not nd['name'].lower().startswith('kami') or nd['name'] in B11 or not kids.get(i):
+            continue
+        if nd['parent'] < 0 or nodes[nd['parent']]['name'].lower().startswith('kami'):
+            continue   # (a chain's root only: its parent is the head)
+        piv = kids[i][0]
+        tip = piv
+        while kids.get(tip):
+            tip = kids[tip][0]
+        v = Q[tip] - Q[piv]
+        if np.linalg.norm(v) < 1e-6:
+            continue
+        d = v / np.linalg.norm(v)
+        if d[1] > -0.5:
+            continue   # (not standing up)
+        R = align(d, np.array([d[0], -d[1], d[2]]))
+        sub, stack = [], [piv]
+        while stack:
+            k = stack.pop()
+            sub.append(k)
+            stack += kids.get(k, [])
+        c = Q[piv].copy()
+        for k in sub:
+            Q[k] = c + R @ (Q[k] - c)
+            D[k] = R @ D[k]
+
+
+WEIGHT_HELPER = re.compile(r'(.+)_w\d+$')
+
+
+def weight_helpers(body):
+    """JBI's weight helpers ("l_ninoude_w00": a node at l_ninoude's joint, a child of l_ninoude's parent, every vertex
+    on it weighted 1.0) -> {node: ((node, share), ...)}. Folded into their parent they left the vertices they carry -
+    most of the upper arm, forearm, knee - on the collarbone / upper arm / thigh: arms bent and twisted at the elbows
+    (report d69b55). A helper whose vertices sit past the joint goes to the bone it names; one at or before the joint
+    is shared half and half with the parent (a blend helper)."""
+    nodes = body['nodes']
+    idx = {nd['name']: i for i, nd in enumerate(nodes)}
+    P = [nd['world'][3, :3] for nd in nodes]
+    acc = {}
+    for m in body['meshes']:
+        for v, inf in zip(m['pos'], m['infl']):
+            for n, w in inf:
+                a = acc.setdefault(n, [0.0, np.zeros(3)])
+                a[0] += w
+                a[1] += w * v
+    out = {}
+    for i, nd in enumerate(nodes):
+        mt = WEIGHT_HELPER.match(nd['name'])
+        if not mt or nd['name'] in B11 or mt.group(1) not in B11 or mt.group(1) not in idx:
+            continue
+        b = idx[mt.group(1)]
+        if b >= i or nd['parent'] < 0:
+            continue
+        share = 1.0
+        bp = nodes[b]['parent']
+        if bp >= 0 and i in acc and acc[i][0] > 0:
+            seg = P[b] - P[bp]
+            if np.linalg.norm(seg) > 1e-6 and np.dot(acc[i][1] / acc[i][0] - P[b], seg) <= 0.05 * np.linalg.norm(seg):
+                share = 0.5
+        out[i] = ((b, share),) if share >= 1.0 else ((b, share), (nd['parent'], 1.0 - share))
+    return out
 
 
 def part_nodes(part, body):
@@ -736,6 +809,7 @@ def build_model(body, parts, tex, out_dir, template, tag, old_materials=False):
     names11, folded = map_names(body['nodes'])
     D, Q = pose(body['nodes'])
     P = [nd['world'][3, :3] for nd in body['nodes']]
+    helpers = weight_helpers(body)
     # textures used -> png
     def see_through(name, uvs, tris):
         """an opaque-drawn mesh that is a cut-out all the same (SvR 2004 on alpha-test every mesh: the 2007 Rock's
@@ -820,12 +894,14 @@ def build_model(body, parts, tex, out_dir, template, tag, old_materials=False):
             for v, inf in enumerate(m['infl']):
                 tot = sum(w for _, w in inf) or 1.0
                 ws = {}
-                for node, w in inf:
-                    n = nmap[node] if nmap is not None else node
-                    n = min(max(n, 0), len(body['nodes']) - 1)
-                    V[v] += (w / tot) * (Q[n] + D[n] @ (m['pos'][v] - P[n]))
-                    N[v] += (w / tot) * (D[n] @ m['nrm'][v])
-                    ws[names11[n]] = ws.get(names11[n], 0.0) + w / tot
+                for node, w0 in inf:
+                    n0 = nmap[node] if nmap is not None else node
+                    n0 = min(max(n0, 0), len(body['nodes']) - 1)
+                    for n, f in helpers.get(n0, ((n0, 1.0),)):
+                        w = w0 * f
+                        V[v] += (w / tot) * (Q[n] + D[n] @ (m['pos'][v] - P[n]))
+                        N[v] += (w / tot) * (D[n] @ m['nrm'][v])
+                        ws[names11[n]] = ws.get(names11[n], 0.0) + w / tot
                 infl.append(ws)
             # one output mesh per texture
             for si, sub in enumerate(m['subs']):
