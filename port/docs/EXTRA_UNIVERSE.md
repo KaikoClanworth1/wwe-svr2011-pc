@@ -899,3 +899,107 @@ The user's answers: NEW SHOW out of EDIT SHOWS; the DAY row on every custom show
 - **EDIT SHOWS' list** ends with the last show; its help says where a new one is made.
 - For the routes of the kit: the left menu has one more step - TEAMS, CREATE SHOW, EDIT SCHEDULE, EDIT SHOWS ... - so a route that counted eight steps down to EDIT SHOWS needs nine.
 - To see in a run: the two bars closed and each open (the one-row frame is the five-row frame squeezed - its look is a guess until seen); a show made and named, given a day, B, the week plan and the list; the hub on that day; cancel makes nothing; delete and its day back; a name that is all signs (folder `my_show`).
+
+## 33. LOOK - a picture picked in the game for a show (the user's answer, 24 November 2026; plan from the code, nothing built)
+
+The user: a LOOK row on a show's page - logo, banner and the calendar tile if it fits - choosing from pictures already installed: other shows' logos and banners, show mods' pictures, Paint Tool images if they can be reached. Through the run-time override path, exact sizes only.
+
+How a show gets its look today: its folder's `logo.png` / `banner.png` (or .dds) replace its base show's hub logo and banner by content hash while its day is the calendar's (`SetOverride(hash, file)`; the hashes of RAW's, SmackDown's and Superstars' pictures are in `kBasePictures`), and `calendar.png` (else the logo) replaces a stand-in tile on the SCHEDULE page. The override takes **a picture file**. The sizes hashed: 256x128 (logos), 512x128 (banners), 256x256 (tiles).
+
+What can be reached, by source:
+1. **Another show mod's pictures** - files already (`Mods\Shows\<folder>\logo.png, banner.png, calendar.png`). Reachable as they are: all three.
+2. **Paint Tool images** - reachable. A slot of `Saves\00PaintTool.pt` (and of the pages' files in `Saves\.paint\`) holds its canvas as 256x256 pixels of 32 bits (the format the launcher's Paint Tool tab and `tools\pt_tool.py` read). A square: it fits the **calendar tile** exactly and the **logo** (256x128) scaled to its height and centred; it does not make a 512x128 banner - the banner would stay the base show's.
+3. **The game's own shows' logos and banners** (RAW's on a SmackDown-based show, and so on) - not files: they are textures inside the game's data. Reachable only by **keeping a copy the first time the game uploads one**: the texture code already has a texture's pixels at that moment when dumping is on (`DumpPixels`), so a short list of wanted hashes (the ones in `kBasePictures`) could be saved once as pictures in the player's own data folder. That is a change in the renderer's texture code (Rendering to review), and such a look can be picked only after the game has shown that show once. Nothing of the game's goes into the repository or a release: the copies are made on the player's machine from their own game.
+4. **The pay-per-views' logos** (Backlash and the rest) - not now: their texture hashes and sizes are not known (a dump run would give them), and a size outside the three is not hashed at all.
+
+The plan:
+- **One row LOOK** on a custom show's page, left / right through: ITS OWN (the folder's pictures, or the base show's look when it has none) - each other show mod by name - RAW / SMACKDOWN / SUPERSTARS (when its copy exists) - the used Paint Tool images, by slot number.
+- The pick is a line in the show's manifest (`look=own | show:<folder> | stock:<raw|smackdown|superstars> | paint:<page>:<slot>`); **the show's own pictures are never overwritten**. A look that is gone (a mod removed, a slot emptied) falls back to ITS OWN.
+- What each kind sets: a show mod's - logo, banner, tile (what it has); a stock show's - logo and banner, the tile if its texture is found; a Paint Tool image - logo and tile, the banner stays.
+- Pictures the port makes (from a Paint Tool slot, from a kept texture) are written at exactly the hashed sizes - 256x128, 512x128, 256x256 - into `Saves\.universe\looks\`; a show mod's own files are used as they are, as today.
+- **Preview**: the page's top strip already draws the base show's banner texture; with the picked look's override on while the page is open, the strip shows the banner picked. The logo and tile are seen on the hub and the SCHEDULE page.
+
+Limits, to be said before building:
+- A Paint Tool image gives no banner. A stock show's look needs that show to have been on screen once. No pay-per-view logos.
+- Up to 200 Paint Tool slots in one left / right row: only the used ones are offered; a picker with thumbnails would be its own job.
+- The content-hash overrides have been seen on Direct3D 12 at 16:9 only - Vulkan, Direct3D 11 and Android are unseen for the looks as for the show mods' pictures today.
+- Seen so far: at most a handful of calendar stand-ins (eight exist, three sizes measured) - a ninth custom show with a tile has none.
+
+Proposed order: (a) show mods' pictures and Paint Tool images - port code only, no renderer change; (b) the stock shows' looks with the renderer's keep-a-copy, after Rendering's word; (c) pay-per-view logos only if asked, after a dump run.
+
+### 31.2 CREATE SHOW: the first run (24 November 2026)
+
+One hidden run (a new save, a throwaway copy of three show mods, the scripted pad and the script's keyboard):
+- **The left menu**: CREATE open with its one row and EDIT UNIVERSE a closed bar under it; EDIT UNIVERSE open with CREATE a closed bar above - both as the game's own items look (`proof\create\menu_create_open.png`, `menu_edit_universe_open.png`). The one-row frame holds.
+- **Cancel makes nothing**: A, the keyboard, B - "cancelled, nothing made", the show mods still three.
+- **A show made**: A, "Nitro", ENTER - folder `nitro`, the manifest `name=Nitro`, `base=raw`; its page opened with SHOW NITRO, DAY, BASE SHOW ... and the help's "Y: RENAME THE SHOW.   X: DELETE IT." (`new_show_page_day.png`).
+- **Its day**: DAY to TUESDAY, B - the plan written (`tue=nitro`), the cursor back in CREATE; EDIT SCHEDULE shows TUESDAY NITRO, EDIT SHOWS lists NITRO with RAW as its base (`schedule_with_new_show.png`, `shows_list_with_new_show.png`).
+- **The hub on its day**: RAW's four matches simulated, "next show": the calendar on Tuesday with a show - the base show's look (RAW's logo and backdrop, the show has no pictures) and four matches (`hub_on_new_shows_day.png`). Not on the shot: the show's name (the ticker had moved on).
+- **Not reached: delete.** The route pressed B once too often on the hub after "next show" (the left menu had the cursor already), so the game went into its leave-and-save question and the rest of the route ran beside the menus. A route fault, nothing of the feature's; X and its question are unseen.
+
+## 34. Item 11, a show's own rankings - design from what is known (nothing built; 24 November 2026)
+
+What a ranking is in the game: points per superstar per class of title (world, mid-card, tag team, women's) in the save's place entries; a title's list is its brand's people ordered by the points of its class, the holder on top (section 29). A custom show takes its base show's roster and titles, so today it has **the same rankings as its base show** - what happens on NXT moves RAW's order and the other way round.
+
+"Its own rankings" can then only mean **a second set of points for the show**:
+- kept in the port's side file beside the save, one set a custom show that has the row switched on;
+- put into the save's place entries when the calendar arrives on the show's day and taken out again when it leaves - the same swap, at the same moments, as the show's cards (section 4), so the game's own code (results, the booking, the #1 contender, our title-match setting) works on the show's set while it is the show of the day and on the base show's the rest of the week;
+- champions are not points (a holder reads 1000 by the title), so a title's champion is the same on both.
+
+What follows from that, to be said before building:
+- The hub's RANKINGS screen shows the set of the day's show - RAW's list on RAW's day, NXT's on NXT's day. To look at a show's ranking on another day, EDIT CHAMPIONSHIPS' RANKINGS page gets a SHOW row (the base show / each custom show with its own set) and reads the set from the side file.
+- The game's weekly pass over the points (the snapshot behind the up / down arrows, Mondays) runs on the set that is in the save that day; the other sets miss it, so their arrows are not to be trusted. The order itself is.
+- A set in the side file must stay in step with the save (a save loaded from before, a reset): the same day stamp as the cards' side file, and RESET UNIVERSE clears the sets.
+- To read first: every place the points are read or written outside the three known functions, and what the month change does to them.
+
+For the user:
+1. Is that the meaning - a custom show's matches move its own order only, and its title matches take their challenger from its own order? (The other reading, "the base show's ranking but only the superstars who appear on this show", needs shows with rosters of their own, which is not on the list.)
+2. A row on the show's page: RANKINGS - BASE SHOW'S / ITS OWN, the first as the start. Yes?
+3. A show switched to ITS OWN starts from a copy of its base show's order at that moment, or with everybody level?
+
+### 33.1 LOOK, part (a) as built (24 November 2026; built, not run)
+
+The user's answers: (a) show mods' pictures and Paint Tool images first; (b) the stock shows' looks after Rendering has reviewed the renderer change; no pay-per-view logos; a Paint Tool image gives the logo and the tile, the banner stays the base show's.
+
+- **The manifest's line** `look=` - nothing or `own`, `show:<folder>`, `paint:<slot 1-200>`. A show's own `logo` / `banner` / `calendar` files are found as before and never written over; the look decides which pictures go onto its base show's textures: its own, the other show mod's three, or a Paint Tool image's two with its own banner (the base show's when it has none). A look that is gone - the mod removed, the slot emptied - reads as its own.
+- **A Paint Tool image**: slot 1-20 from `Saves\00PaintTool.pt`, 21-200 from the pages' files in `Saves\.paint`; the slot's 256x256 picture as the launcher reads it. Written into `Saves\.universe\looks\` as `paint_<slot>_tile.png` (256x256, as it is) and `paint_<slot>_logo.png` (256x128: the picture at half size in the middle, see-through at the sides) - exactly the hashed sizes; rewritten only when the picture changed.
+- **The row**: LOOK, the last row of a custom show's page - ITS OWN, each other show mod that has pictures (by name), PAINT TOOL <n> for each used slot; written with the page.
+- **Not built**: the preview in the page's top strip (the look is seen on the hub on the show's day and on the SCHEDULE page); part (b).
+- To see in a run: a show given another show mod's look and a Paint Tool image's - the hub's logo on its day, the SCHEDULE tile; the manifest line; ITS OWN again; a test save's Paint Tool file with a used slot (the kit's has to be checked for one first).
+
+### 31.3 CREATE SHOW: delete seen (24 November 2026)
+
+One hidden run that stayed inside our own menus (the build with LOOK's row in it; CREATE SHOW's code as in 31.1): a show made and put on Tuesday; EDIT SHOWS, its page, X - "DELETE NITRO?  A: DELETE  B: CANCEL" with its two help lines (`proof\create\delete_question.png`); B - the page again, nothing deleted; X, A - "show nitro deleted": the plan written without its Tuesday line, its folder in `.removed\nitro`, the list without it and the cursor on the last show (`list_after_delete.png`, `delete_log.txt`). 0 errors. The EDIT SCHEDULE page after it is not on a shot (the shots ended first); the plan file has no line for Tuesday.
+- The second run before it had missed delete as the first did: after the game's "next show" the cursor is in the match list, and the route took it for the left menu. Routes that go on after "next show" start from the list.
+- Not seen: a show deleted on its own day (the calendar standing on it); the show's name on the hub's ticker on its day; X on a show from the Mod Maker with pictures (the same path, the folder moved whole).
+
+### 34.1 Item 11: the user's answers and the points in the code (read, nothing built)
+
+The user: a show's own set of points, champions shared; a RANKINGS row on the show's page, BASE SHOW'S / ITS OWN, starting as BASE SHOW'S; ITS OWN starts from a copy of the base show's order.
+
+From the code:
+- A superstar's points are **four 16-bit numbers at the start of their place entry** (`P + 16 + place * 24`): +0 the world class, +2 mid-card, +4 tag team, +6 women's (`sub_825B7040(entry, title, value)` picks the place by the title's class from `sub_825B74D0`; values up to 998 - `sub_825AE3D0`). A place is the superstar's id for the game's roster, 70 + a row of a table for the others (`sub_825B7660`).
+- The points are written through `sub_825B7040` from two functions (`sub_825AE3D0`, `sub_825AECE8`) and the entries are reached through `sub_825B7660` from eleven; whether anything walks the entries without it (the weekly pass) is still to be read.
+- So a set is small: for each superstar of the show's brand (the list EDIT CHAMPIONSHIPS' DIVISIONS page already makes), the four numbers.
+
+The plan:
+- A file of the port's own beside the save (`Saves\.universe\extra_points.txt`): a set a show that has ITS OWN, the base brand's set while a show's is in the save, and which set is in the save now with the day it went in.
+- The swap at the moments the show's cards are swapped: arriving on the show's day - the brand's numbers out to the file, the show's in (the first time: left as they are, the copy); leaving it - the show's out, the brand's back.
+- The same care as the cards' file: a save from before the swap (the day stamp does not fit) - the file's "in the save now" is dropped and the numbers in the save are taken as the brand's; RESET UNIVERSE clears the file.
+- EDIT CHAMPIONSHIPS' RANKINGS page: a SHOW row above TITLE (the base shows, each show with its own set) - the list for a set that is not in the save is ordered by the port from the file's numbers, the champion first.
+- To read before building: the weekly pass and the month change (what they do to the four numbers of everybody), and the card swap's own code for the exact moments.
+
+### 33.2 LOOK part (a): the first run - the pick and the pictures, not the screen (24 November 2026)
+
+One hidden run (a new save, a throwaway copy of three show mods): a show made, its page, LOOK stepped four to the right - ITS OWN, ECW, HALLOWEEN HAVOC, NXT, **PAINT TOOL 1** - and the page left.
+- **Written**: the manifest got `look=paint:1`; the show read back as "2 pictures, look paint:1"; `Saves\.universe\looks\paint_001_logo.png` is 256x128 with the slot's picture at half size in the middle and see-through sides, `paint_001_tile.png` 256x256 (`proof\look\`). 0 errors.
+- **Not seen: the look on the screen** - the hub's logo on the show's day and the SCHEDULE tile. The route was to wait on log lines; one wait was placed after the line it waited for had already been written (the script's wait only sees lines from its own start on), it gave up after its 180 s, and the run's time ended with the cursor still on the show's page. A route fault again; by Main's rule no second try.
+- For the routes: a wait on a log line goes directly after the press that causes the line, with no step between.
+
+### 34.2 Item 11: what else touches the points; where the swap belongs (read, nothing built)
+
+- **Nothing walks the place entries by itself.** The one loop over 24-byte records in the Universe code with 16-bit reads (`sub_825C9AD0`) is the save's byte-order pass over another structure. The points are reached through `sub_825B7660` from eleven functions - readers `sub_825AD790`, `sub_825AD850`, `sub_825ADBC8`, `sub_825ADD30`, `sub_825ADDA8`, the two list makers `sub_825AF2B8` / `sub_825AF488` - and written through `sub_825B7040` from `sub_825AE3D0` (three callers: the awards after a match) and `sub_825AECE8` (four writes, called from menu code `sub_82722F68` - to read what it is before building).
+- So a set is the first 8 bytes of each of the brand's place entries, and swapping those 8 bytes at the right moments is the whole of it for the game's code. The rest of an entry (16 bytes, the weekly snapshot among them) is not swapped: the arrows on the rankings screen compare with the wrong set's snapshot on a show's first day back - the limit said in section 34.
+- **Where it belongs in the port**: the side file (`Saves\.universe\extra.bin`) already holds each custom show's cards, is tied to the save by a hash of the Universe block, keeps a backup for the "overwrite? - no" case, and is swapped at arrival / leaving (`g_swapped`, around `PutVariant`). A show's points and the brand's set-aside points go into the same records - a new version of the file's format, the old one read as "no points" - so the points get the same care without a second mechanism. RESET UNIVERSE already drops the file's state.
+- The row on the show's page (RANKINGS: BASE SHOW'S / ITS OWN) is one more value in the show's manifest or settings line; EDIT CHAMPIONSHIPS' RANKINGS page gets its SHOW row.
+- Build order: the file's new format with reading of the old; the swap beside the cards'; the row; the page's SHOW row; then runs - a custom show's match moving only its own order, the base show's order as it was on the next day, a save and a load in between, an old side file.

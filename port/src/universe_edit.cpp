@@ -68,6 +68,7 @@ int g_row = 0;
 int g_menu = 0;             // (the heading the cursor is in: 0 CREATE, 1 EDIT UNIVERSE)
 bool g_creating = false;    // (CREATE SHOW: the keyboard is up for the new show's name)
 bool g_from_create = false; // (the show's page was opened by CREATE SHOW: B goes back there)
+std::vector<ExtraLook> g_looks;  // (a custom show's LOOK row: the looks to pick from, read as its page opens)
 int g_show_day = -1, g_show_day_was = -1;  // (a custom show's DAY row: -1 not on the schedule, 0 Monday .. 6 Sunday)
 // a page open (the cursor in the right panel): 0 EDIT SCHEDULE, 2 EDIT CHAMPIONSHIPS, 4 RESET UNIVERSE (the
 // question); -1 none
@@ -370,6 +371,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
                 g_show = show;
                 g_show_arena_mods.clear();
                 g_show_day = g_show_day_was = -1;
+                g_looks = ExtraUniverseLooks(g_show.folder);
                 g_page = 10, g_page_row = 0, g_page_changed = false, g_from_create = true;
               }
             REXLOG_INFO("[svr2011] universe edit: CREATE SHOW \"{}\" - {}", typed, made.empty() ? "not possible" : made);
@@ -476,6 +478,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           g_show_arena_mods.clear();
           if (!g_show.arena_mod.empty()) g_show_arena_mods.push_back(g_show.arena_mod);
           g_show_day = g_show_day_was = g_show.stock.empty() ? ExtraUniverseShowDay(g_show.folder) : -1;
+          g_looks = g_show.stock.empty() ? ExtraUniverseLooks(g_show.folder) : std::vector<ExtraLook>();
           g_page = 10, g_page_row = 0, g_page_changed = false, g_from_create = false;
         }
         g_wait_release = true;
@@ -489,7 +492,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (the rows: a custom show's five, a stock show's three, the pay-per-view's one - MATCHES)
       // (a custom show has one more row on top, DAY - field -1: the week plan's day it is on)
       const bool custom = g_show.stock.empty();
-      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = 5 - first_field;
+      // (and one more at the end, LOOK - field 5: the pictures it wears)
+      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = (custom ? 6 : 5) - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -504,6 +508,12 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
       if (step && field == -1) {
         g_show_day = (g_show_day + 1 + step + 8) % 8 - 1;  // (not on the schedule, Monday .. Sunday)
+      } else if (step && field == 5) {
+        const int count = int(g_looks.size());
+        int at = 0;
+        for (int i = 0; i < count; ++i)
+          if (g_looks[size_t(i)].token == g_show.look) at = i;
+        if (count > 0) g_show.look = g_looks[size_t((at + step + count) % count)].token, g_page_changed = true;
       } else if (step && field == 2) {
         g_show.title_matches = (g_show.title_matches + step + 4) % 4;
         g_page_changed = true;
@@ -797,9 +807,16 @@ pad_done:
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
     rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
+    if (g_show.stock.empty()) {
+      std::string look = "ITS OWN";  // (a look that is gone reads as its own: so it is drawn too)
+      for (const ExtraLook& l : g_looks)
+        if (l.token == g_show.look) look = upper(l.name);
+      rows.push_back({"LOOK", look});
+    }
     switch ((g_show.stock.empty() ? -1 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
+      case 5: help = {"ITS PICTURES: ANOTHER SHOW'S OR A PAINT TOOL IMAGE."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;

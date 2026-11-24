@@ -220,6 +220,10 @@ struct ShowMod {
   std::string arena_mod;
   std::vector<std::pair<uint64_t, fs::path>> textures;  // textures\<anything>_<hash16>.png / .dds, as texture packs
   fs::path calendar;  // calendar.png (square), else logo.png: its tile on the SCHEDULE page
+  // LOOK (EXTRA_UNIVERSE.md 33): the manifest's look= line - "" / own, show:<folder> (another show mod's pictures),
+  // paint:<slot 1-200> (a Paint Tool image: logo and tile) - and the folder's own pictures, never written over.
+  std::string look;
+  fs::path own_logo, own_banner, own_calendar;
 };
 // The calendar tiles of custom shows are drawn with stand-in textures: menuHD's "cale_*" set, which the game has
 // but never shows (it draws "calender_*"). Each custom show in the plan gets one, and its picture replaces that
@@ -272,6 +276,77 @@ bool HashOfStem(const std::string& stem, uint64_t* hash) {
 }
 std::vector<ShowMod> g_show_mods;
 
+// A Paint Tool image as a show's look. Slot 1-200: page 1's are in Saves\00PaintTool.pt (20 slots of 0x604CC bytes
+// from offset 8), the other pages' one file a slot in Saves\.paint (paint_pages.h). A slot: used at +28, its
+// 256x256 canvas at +44 (4 bytes a pixel: A R G B), and the 8-bit picture the game draws from - palette at
+// +0x4002C + 20, pixels at +0x4002C + 0x414 - which wins where the two differ much (as the launcher reads it).
+// Written as two pictures of exactly the hashed sizes into Saves\.universe\looks: the tile 256x256 as it is, the
+// logo 256x128 with the picture at half size in the middle. Rewritten only when the picture changed.
+bool ReadPaintSlot(int slot, std::vector<uint8_t>* rgba) {
+  constexpr uint32_t kSlot = 0x604CC, kUsed = 28, kCanvas = 44, kTga = 0x4002C;
+  if (slot < 1 || slot > 200 || g_plan_file.empty()) return false;
+  const fs::path saves = g_plan_file.parent_path().parent_path();
+  const int page = (slot - 1) / 20, k = (slot - 1) % 20;
+  std::vector<uint8_t> s(kSlot);
+  if (page == 0) {
+    std::ifstream in(saves / "00PaintTool.pt", std::ios::binary);
+    if (!in || !in.seekg(8 + std::streamoff(k) * kSlot) || !in.read(reinterpret_cast<char*>(s.data()), kSlot)) return false;
+  } else {
+    char name[32];
+    std::snprintf(name, sizeof(name), "p%02d_s%02d.bin", page + 1, k + 1);
+    std::ifstream in(saves / ".paint" / name, std::ios::binary);
+    if (!in || !in.read(reinterpret_cast<char*>(s.data()), kSlot)) return false;
+  }
+  if (!Rd32(s.data() + kUsed)) return false;
+  const uint8_t* canvas = s.data() + kCanvas;
+  const uint8_t *palette = s.data() + kTga + 20, *index = s.data() + kTga + 0x414;
+  int differ = 0;
+  for (int i = 0; i < 65536 && canvas; ++i)
+    if (std::memcmp(canvas + 4 * i, palette + 4 * index[i], 4) != 0 && ++differ > 65536 / 16) canvas = nullptr;
+  rgba->resize(65536 * 4);
+  for (int i = 0; i < 65536; ++i) {
+    const uint8_t* p = canvas ? canvas + 4 * i : palette + 4 * index[i];
+    uint8_t* o = rgba->data() + 4 * i;
+    o[0] = p[1], o[1] = p[2], o[2] = p[3], o[3] = p[0];
+  }
+  return true;
+}
+bool WriteIfChanged(const fs::path& file, const std::vector<uint8_t>& bytes) {
+  {
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<uint8_t> was((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in && was == bytes) return true;
+  }
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+  return bool(out);
+}
+bool PaintLook(int slot, fs::path* logo, fs::path* tile) {
+  std::vector<uint8_t> square;
+  if (!ReadPaintSlot(slot, &square)) return false;
+  std::vector<uint8_t> wide(256 * 128 * 4, 0);  // (the logo: 128x128 in the middle of 256x128, see-through sides)
+  for (int y = 0; y < 128; ++y)
+    for (int x = 0; x < 128; ++x) {
+      uint32_t sum[4] = {0, 0, 0, 0}, alpha = 0;
+      for (int dy = 0; dy < 2; ++dy)
+        for (int dx = 0; dx < 2; ++dx) {
+          const uint8_t* p = square.data() + ((2 * y + dy) * 256 + 2 * x + dx) * 4;
+          for (int c = 0; c < 3; ++c) sum[c] += uint32_t(p[c]) * p[3];  // (colours weighed by how solid they are)
+          alpha += p[3];
+        }
+      uint8_t* o = wide.data() + (y * 256 + 64 + x) * 4;
+      for (int c = 0; c < 3; ++c) o[c] = alpha ? uint8_t(sum[c] / alpha) : 0;
+      o[3] = uint8_t(alpha / 4);
+    }
+  const fs::path dir = g_plan_file.parent_path() / "looks";
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  *logo = dir / fmt::format("paint_{:03}_logo.png", slot);
+  *tile = dir / fmt::format("paint_{:03}_tile.png", slot);
+  return WriteIfChanged(*logo, native::texture_packs::EncodePng(wide.data(), 256, 128)) &&
+         WriteIfChanged(*tile, native::texture_packs::EncodePng(square.data(), 256, 256));
+}
+
 void ReadShowMods() {
   g_show_mods.clear();
   if (NoMods()) return;  // (Start Without Mods: no_mods.h)
@@ -300,6 +375,7 @@ void ReadShowMods() {
       else if (key == "base") m.base = BaseType(value);
       else if (key == "arena" && !value.empty()) m.arena = std::atoi(value.c_str());
       else if (key == "arena_mod") m.arena_mod = value;
+      else if (key == "look") m.look = Lower(value);
     }
     if (type != "show") continue;
     if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
@@ -314,20 +390,35 @@ void ReadShowMods() {
       uint64_t h = 0;
       if ((ext == ".png" || ext == ".dds") && HashOfStem(it->path().stem().string(), &h)) m.textures.emplace_back(h, it->path());
     }
+    for (const char* ext : {".png", ".dds"}) {
+      if (const fs::path file = f / (std::string("logo") + ext); m.own_logo.empty() && fs::exists(file, ec)) m.own_logo = file;
+      if (const fs::path file = f / (std::string("banner") + ext); m.own_banner.empty() && fs::exists(file, ec)) m.own_banner = file;
+      if (const fs::path file = f / (std::string("calendar") + ext); m.own_calendar.empty() && fs::exists(file, ec)) m.own_calendar = file;
+    }
+    g_show_mods.push_back(std::move(m));
+  }
+  // each show's look: its own pictures, another show mod's, or a Paint Tool image - on its base show's textures
+  for (ShowMod& m : g_show_mods) {
+    fs::path logo = m.own_logo, banner = m.own_banner, tile = m.own_calendar;
+    if (m.look.rfind("show:", 0) == 0) {
+      for (const ShowMod& o : g_show_mods)
+        if (&o != &m && Lower(o.folder) == m.look.substr(5) && (!o.own_logo.empty() || !o.own_banner.empty() || !o.own_calendar.empty()))
+          logo = o.own_logo, banner = o.own_banner, tile = o.own_calendar;
+    } else if (m.look.rfind("paint:", 0) == 0) {
+      fs::path made_logo, made_tile;  // (a square picture: the logo and the tile; the banner stays)
+      if (PaintLook(std::atoi(m.look.c_str() + 6), &made_logo, &made_tile)) logo = made_logo, tile = made_tile;
+    }
     for (const BasePictures& b : kBasePictures) {
       if (b.base != m.base) continue;
-      for (const char* ext : {".png", ".dds"}) {
-        if (const fs::path logo = f / (std::string("logo") + ext); fs::exists(logo, ec))
-          for (uint64_t h : b.logo) m.textures.emplace_back(h, logo);
-        if (const fs::path banner = f / (std::string("banner") + ext); fs::exists(banner, ec))
-          for (uint64_t h : b.banner) m.textures.emplace_back(h, banner);
-      }
+      if (!logo.empty())
+        for (uint64_t h : b.logo) m.textures.emplace_back(h, logo);
+      if (!banner.empty())
+        for (uint64_t h : b.banner) m.textures.emplace_back(h, banner);
     }
-    for (const char* file : {"calendar.png", "calendar.dds", "logo.png", "logo.dds"})
-      if (m.calendar.empty() && fs::exists(f / file, ec)) m.calendar = f / file;
-    names += fmt::format("{}\"{}\" ({}{})", names.empty() ? "" : ", ", m.name, m.folder,
-                         m.textures.empty() ? "" : fmt::format(", {} pictures", m.textures.size()));
-    g_show_mods.push_back(std::move(m));
+    m.calendar = !tile.empty() ? tile : logo;
+    names += fmt::format("{}\"{}\" ({}{}{})", names.empty() ? "" : ", ", m.name, m.folder,
+                         m.textures.empty() ? "" : fmt::format(", {} pictures", m.textures.size()),
+                         m.look.empty() || m.look == "own" ? "" : ", look " + m.look);
   }
   if (!g_show_mods.empty()) REXLOG_INFO("[svr2011] extra universe: {} show mod(s): {}", g_show_mods.size(), names);
 }
@@ -861,9 +952,23 @@ std::vector<ExtraShow> ExtraUniverseShows() {
   for (const ShowMod& m : g_show_mods) {
     ExtraShow s;
     s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
+    s.look = m.look.empty() ? "own" : m.look;
     const MatchSet ms = MatchesOf("show:" + s.folder);
     s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
     out.push_back(s);
+  }
+  return out;
+}
+
+std::vector<ExtraLook> ExtraUniverseLooks(const std::string& folder) {
+  std::lock_guard lock(g_mutex);
+  std::vector<ExtraLook> out;
+  out.push_back({"own", "ITS OWN"});
+  for (const ShowMod& m : g_show_mods)
+    if (m.folder != folder && (!m.own_logo.empty() || !m.own_banner.empty() || !m.own_calendar.empty())) out.push_back({"show:" + Lower(m.folder), m.name});
+  for (int slot = 1; slot <= 200; ++slot) {  // (the used Paint Tool images: a look at each slot's used flag)
+    std::vector<uint8_t> pixels;
+    if (ReadPaintSlot(slot, &pixels)) out.push_back({"paint:" + std::to_string(slot), "PAINT TOOL " + std::to_string(slot)});
   }
   return out;
 }
@@ -914,7 +1019,7 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
       const size_t eq = line.find('=');
       const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
-      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name") lines.push_back(line);
+      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name" && key != "look") lines.push_back(line);
     }
   }
   if (lines.empty()) return;  // (no manifest: not ours to make)
@@ -922,6 +1027,7 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   lines.push_back(std::string("base=") + (show.base == 2 ? "smackdown" : show.base == 4 ? "superstars" : "raw"));
   if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
   if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
+  if (!show.look.empty() && show.look != "own" && show.look.find_first_of("\r\n") == std::string::npos) lines.push_back("look=" + show.look);
   {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     for (const std::string& l : lines) out << l << "\n";
