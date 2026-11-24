@@ -41,6 +41,7 @@
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "move_packs.h"
+#include "arena_mods.h"
 #include "startup_pump.h"
 #include "frame_rate.h"
 #include "cae_attire.h"
@@ -79,6 +80,7 @@
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/pac.h"
 #include "../modmaker/svrfmt/texture.h"
+#include "../modmaker/svrfmt/staff_limits.h"
 #include "crowd_signs.h"
 #include "jukebox.h"
 #include "media_mods.h"
@@ -2657,6 +2659,185 @@ void BadgeLoop() {
   }
 }
 
+// -- Staff mods: the referee and the ring announcer an arena brings ----------------------------------------------
+//
+// Mods\Staff\<folder>: manifest.txt (type=staff, role=referee | ring_announcer, name=) and ch.pac (a character model
+// pac, as a superstar mod's). The match keeps the role's own id - referee 255 (people slot 6, sub_825BB8B0), ring
+// announcer 187 / 188 (sub_827556B0 by the arena's brand) - and only its model changes: the lookup of EMD/<id>00 is
+// answered with the staff mod's model (KeyAlias), when the match's arena mod names it (manifest referee= /
+// ring_announcer=, a staff folder). Nothing in the rosters, the saves or the simulation changes (online-safe).
+// The model: the mod's attire 1 (EMD entry kind 2) renamed to EMD/<key>00 in Mods\SuperstarOverlay\st<key>.pac
+// (key 1000 + n: outside the superstar keys and the game's ids; a staff model has no select renders).
+// Commentators (ids 150 / 153: a seated desk model, EMD kind 6) are not served: no superstar model fits them.
+struct StaffMod {
+  std::string folder, name, role;
+  uint32_t key = 0;
+};
+std::vector<StaffMod> g_staff;
+constexpr uint32_t kFirstStaffKey = 1000, kLastStaffKey = 1999;
+
+// The kind of the pac's attire-1 body model: '2' (a superstar's, "<id>02") or else '0' (a stock referee's or
+// announcer's, "<id>00"); its EMD entry's size in *bytes (0: none).
+char StaffBodyKind(const svrfmt::Bytes& d, uint32_t* bytes) {
+  std::vector<svrfmt::EpacRow> rows;
+  *bytes = 0;
+  if (d.size() < 0x4000 || !svrfmt::EpacTable(svrfmt::Bytes(d.begin(), d.begin() + 0x4000), d.size(), rows)) return 0;
+  for (const char want : {'2', '0'})
+    for (const auto& r : rows)
+      if (r.group.rfind("EMD", 0) == 0 && r.name.size() == 8 && r.name[6] == '0' && r.name[7] == want) {
+        *bytes = r.size;
+        return want;
+      }
+  return 0;
+}
+
+// The pac's attire-1 body model (StaffBodyKind) as EMD/<key>00; every other EMD entry out of the way (999999).
+bool RenameStaffModel(svrfmt::Bytes& d, uint32_t key) {
+  if (d.size() < 0x4000 || std::memcmp(d.data(), "EPK8", 4)) return false;
+  uint32_t bytes = 0;
+  const char kind = StaffBodyKind(d, &bytes);
+  if (!kind) return false;
+  char b[8];
+  std::snprintf(b, sizeof b, "%06u", key);
+  int n = 0;
+  for (size_t p = 0x800; p + 12 <= 0x4000;) {
+    if (!std::memcmp(&d[p], "\0\0\0\0", 4)) break;
+    const bool emd = !std::memcmp(&d[p], "EMD ", 4);
+    const uint32_t entries = (uint32_t(d[p + 4]) | uint32_t(d[p + 5]) << 8) / 4;
+    p += 12;
+    for (uint32_t k = 0; k < entries && p + 16 <= 0x4000; ++k, p += 16) {
+      if (!emd || !std::all_of(&d[p], &d[p + 8], [](uint8_t c) { return c >= '0' && c <= '9'; })) continue;
+      const bool body = d[p + 6] == '0' && d[p + 7] == kind && !n;
+      std::memcpy(&d[p], body ? b : "999999", 6);
+      if (body) d[p + 7] = '0', ++n;
+    }
+  }
+  return n > 0;
+}
+
+std::string ManifestKey(const std::string& text, const char* key) {
+  const std::string k = std::string(key) + "=";
+  for (size_t at = 0; at < text.size();) {
+    size_t e = text.find('\n', at);
+    if (e == std::string::npos) e = text.size();
+    std::string l = text.substr(at, e - at);
+    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+    if (!l.compare(0, k.size(), k)) return l.substr(k.size());
+    at = e + 1;
+  }
+  return {};
+}
+
+// At start-up, before the overlay is mounted: each staff mod's model into the overlay, with its key.
+void LoadStaffMods() {
+  std::error_code ec;
+  const fs::path dir = g_game / "Mods" / "Staff", ov = g_game / "Mods" / "SuperstarOverlay";
+  // (the staff models written by an earlier start - st1000.pac .. st1999.pac: those this run doesn't write again are
+  // removed after the loop, so an uninstalled or renumbered staff mod leaves no stale model in the overlay)
+  std::set<std::string> stale;
+  for (const auto& e : fs::directory_iterator(ov, ec)) {
+    const std::string n = e.path().filename().string();
+    unsigned k = 0;
+    if (n.size() == 10 && std::sscanf(n.c_str(), "st%4u.pac", &k) == 1 && k >= kFirstStaffKey && k <= kLastStaffKey)
+      stale.insert(n);
+  }
+  auto sweep = [&] {
+    for (const auto& n : stale) {
+      std::error_code rc;
+      if (fs::remove(ov / n, rc)) REXLOG_INFO("[svr2011] staff mods: {} removed (no staff mod has that key now)", n);
+    }
+  };
+  if (svr2011::NoMods() || !fs::is_directory(dir, ec)) {
+    sweep();
+    return;
+  }
+  std::vector<fs::path> folders;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec))
+      folders.push_back(e.path());
+  std::sort(folders.begin(), folders.end());
+  fs::create_directories(ov, ec);
+  uint32_t key = kFirstStaffKey;
+  for (const auto& f : folders) {
+    svrfmt::Bytes man;
+    if (!svrfmt::ReadFile((f / "manifest.txt").string(), man)) continue;
+    const std::string text(man.begin(), man.end());
+    StaffMod s;
+    s.folder = f.filename().string();
+    s.name = ManifestKey(text, "name");
+    s.role = ManifestKey(text, "role");
+    if (ManifestKey(text, "type") != "staff") continue;
+    if (s.role != "referee" && s.role != "ring_announcer") {
+      REXLOG_WARN("[svr2011] staff mods: {}: role '{}' - only referee and ring_announcer are served, left out", s.folder,
+                  s.role);
+      continue;
+    }
+    if (key > kLastStaffKey) break;
+    svrfmt::Bytes ch;
+    uint32_t body = 0;
+    if (!svrfmt::ReadFile((f / "ch.pac").string(), ch) || !StaffBodyKind(ch, &body)) {
+      REXLOG_WARN("[svr2011] staff mods: {}: ch.pac is not a character model pac with an attire 1 body model - left out",
+                  s.folder);
+      continue;
+    }
+    // (the role's own small model window - svrfmt/staff_limits.h: a bigger model crashed the match load)
+    if (const uint32_t max = svrfmt::StaffBodyMax(s.role.c_str()); body > max) {
+      REXLOG_WARN("[svr2011] staff mods: {}: its model is {} KB, the {} takes {} KB at most (the game's own model's size) "
+                  "- left out (the Mod Maker's Reduce detail can bring it down)", s.folder, body / 1024, s.role,
+                  max / 1024);
+      continue;
+    }
+    if (!RenameStaffModel(ch, key)) {
+      REXLOG_WARN("[svr2011] staff mods: {}: its model couldn't be renamed - left out", s.folder);
+      continue;
+    }
+    char nm[32];
+    std::snprintf(nm, sizeof nm, "st%04u.pac", key);
+    if (!svrfmt::WriteFile((ov / nm).string(), ch)) continue;
+    stale.erase(nm);
+    svr2011::AddOverlayMount(nm);
+    s.key = key++;
+    REXLOG_INFO("[svr2011] staff mods: {} ({}) as {} - key {}", s.name.empty() ? s.folder : s.name, s.folder, s.role,
+                s.key);
+    g_staff.push_back(std::move(s));
+  }
+  sweep();
+}
+
+// The staff key that answers a role's model lookup (EMD/<id><kind>): the match's arena mod names a staff folder for
+// that role; 0 when none (the game's own).
+uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
+  if (g_staff.empty() || kind != 0) return 0;
+  const char* role = id == 255 ? "referee" : id == 187 || id == 188 ? "ring_announcer" : nullptr;
+  if (!role) return 0;
+  const std::string manifest = svr2011::ArenaModManifest();
+  if (manifest.empty()) return 0;
+  const std::string want = ManifestKey(manifest, role);
+  if (want.empty()) return 0;
+  // (each line once per role and choice: lookups come from more than one loader thread, so the last line said is
+  // kept under a lock)
+  static std::mutex said_mutex;
+  static std::string said[2];
+  auto once = [&](const std::string& line) {
+    std::lock_guard lock(said_mutex);
+    std::string& last = said[id == 255 ? 0 : 1];
+    if (last == line) return false;
+    last = line;
+    return true;
+  };
+  for (const auto& s : g_staff)
+    if (s.folder == want && s.role == role) {
+      if (once("is=" + s.folder))
+        REXLOG_INFO("[svr2011] staff mods: the arena's {} is {} (model EMD/{:06}00 for id {})", role,
+                    s.name.empty() ? s.folder : s.name, s.key, id);
+      return s.key;
+    }
+  if (once("missing=" + want))
+    REXLOG_WARN("[svr2011] staff mods: the arena names {}={}, which isn't installed (or isn't a {}) - the game's own",
+                role, want, role);
+  return 0;
+}
+
 }  // namespace
 
 // CREATE AN ENTRANCE, ADVANCED CREATION of a superstar without a created entrance: the editor's block
@@ -2833,7 +3014,11 @@ uint32_t KeyAlias(uint8_t* base, const char* n) {
     std::snprintf(asked, sizeof asked, "EMD/%s", ask.c_str() + 9);
     p = asked;
   }
-  if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2) {
+  uint32_t staff = 0;  // (a staff mod in that role, named by the match's arena mod: its model - StaffKeyFor)
+  if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2 &&
+      (staff = StaffKeyFor(v, kind)) != 0) {
+    std::snprintf(out, sizeof out, "%.*sEMD/%06u00", int(p - n), n, staff);
+  } else if (!std::strncmp(p, "EMD/", 4) && strnlen(p, 16) == 12 && std::sscanf(p + 4, "%6u%2u", &v, &kind) == 2) {
     m = ModOf(v);
     // A pool id with no mod on it has no model in any pac (a save can still name one, from a mod since removed: report
     // 11ffd2 '/EMD/00016300', every start). The loader then opens a null pac name (sub_826A1D38's request +72) and
@@ -6400,6 +6585,7 @@ void InstallSuperstarMods(rex::memory::Memory* memory, rex::filesystem::VirtualF
     g_attire_names.push_back({name, at});
     Wr32(b + pairs + a.attire * 8, name);
   }
+  LoadStaffMods();  // (the referee / ring announcer models arenas bring: into the overlay before its mount)
   // Superstar Threads: the mods whose model is their base's, listed (superstar_threads.h)
   {
     std::vector<svr2011::ThreadsMod> tm;
