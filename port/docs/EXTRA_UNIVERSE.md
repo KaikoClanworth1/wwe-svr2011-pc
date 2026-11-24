@@ -936,3 +936,23 @@ One hidden run (a new save, a throwaway copy of three show mods, the scripted pa
 - **Its day**: DAY to TUESDAY, B - the plan written (`tue=nitro`), the cursor back in CREATE; EDIT SCHEDULE shows TUESDAY NITRO, EDIT SHOWS lists NITRO with RAW as its base (`schedule_with_new_show.png`, `shows_list_with_new_show.png`).
 - **The hub on its day**: RAW's four matches simulated, "next show": the calendar on Tuesday with a show - the base show's look (RAW's logo and backdrop, the show has no pictures) and four matches (`hub_on_new_shows_day.png`). Not on the shot: the show's name (the ticker had moved on).
 - **Not reached: delete.** The route pressed B once too often on the hub after "next show" (the left menu had the cursor already), so the game went into its leave-and-save question and the rest of the route ran beside the menus. A route fault, nothing of the feature's; X and its question are unseen.
+
+## 34. Item 11, a show's own rankings - design from what is known (nothing built; 24 November 2026)
+
+What a ranking is in the game: points per superstar per class of title (world, mid-card, tag team, women's) in the save's place entries; a title's list is its brand's people ordered by the points of its class, the holder on top (section 29). A custom show takes its base show's roster and titles, so today it has **the same rankings as its base show** - what happens on NXT moves RAW's order and the other way round.
+
+"Its own rankings" can then only mean **a second set of points for the show**:
+- kept in the port's side file beside the save, one set a custom show that has the row switched on;
+- put into the save's place entries when the calendar arrives on the show's day and taken out again when it leaves - the same swap, at the same moments, as the show's cards (section 4), so the game's own code (results, the booking, the #1 contender, our title-match setting) works on the show's set while it is the show of the day and on the base show's the rest of the week;
+- champions are not points (a holder reads 1000 by the title), so a title's champion is the same on both.
+
+What follows from that, to be said before building:
+- The hub's RANKINGS screen shows the set of the day's show - RAW's list on RAW's day, NXT's on NXT's day. To look at a show's ranking on another day, EDIT CHAMPIONSHIPS' RANKINGS page gets a SHOW row (the base show / each custom show with its own set) and reads the set from the side file.
+- The game's weekly pass over the points (the snapshot behind the up / down arrows, Mondays) runs on the set that is in the save that day; the other sets miss it, so their arrows are not to be trusted. The order itself is.
+- A set in the side file must stay in step with the save (a save loaded from before, a reset): the same day stamp as the cards' side file, and RESET UNIVERSE clears the sets.
+- To read first: every place the points are read or written outside the three known functions, and what the month change does to them.
+
+For the user:
+1. Is that the meaning - a custom show's matches move its own order only, and its title matches take their challenger from its own order? (The other reading, "the base show's ranking but only the superstars who appear on this show", needs shows with rosters of their own, which is not on the list.)
+2. A row on the show's page: RANKINGS - BASE SHOW'S / ITS OWN, the first as the start. Yes?
+3. A show switched to ITS OWN starts from a copy of its base show's order at that moment, or with everybody level?
