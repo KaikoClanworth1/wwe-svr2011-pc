@@ -988,3 +988,10 @@ The plan:
 - The same care as the cards' file: a save from before the swap (the day stamp does not fit) - the file's "in the save now" is dropped and the numbers in the save are taken as the brand's; RESET UNIVERSE clears the file.
 - EDIT CHAMPIONSHIPS' RANKINGS page: a SHOW row above TITLE (the base shows, each show with its own set) - the list for a set that is not in the save is ordered by the port from the file's numbers, the champion first.
 - To read before building: the weekly pass and the month change (what they do to the four numbers of everybody), and the card swap's own code for the exact moments.
+
+### 33.2 LOOK part (a): the first run - the pick and the pictures, not the screen (24 November 2026)
+
+One hidden run (a new save, a throwaway copy of three show mods): a show made, its page, LOOK stepped four to the right - ITS OWN, ECW, HALLOWEEN HAVOC, NXT, **PAINT TOOL 1** - and the page left.
+- **Written**: the manifest got `look=paint:1`; the show read back as "2 pictures, look paint:1"; `Saves\.universe\looks\paint_001_logo.png` is 256x128 with the slot's picture at half size in the middle and see-through sides, `paint_001_tile.png` 256x256 (`proof\look\`). 0 errors.
+- **Not seen: the look on the screen** - the hub's logo on the show's day and the SCHEDULE tile. The route was to wait on log lines; one wait was placed after the line it waited for had already been written (the script's wait only sees lines from its own start on), it gave up after its 180 s, and the run's time ended with the cursor still on the show's page. A route fault again; by Main's rule no second try.
+- For the routes: a wait on a log line goes directly after the press that causes the line, with no step between.
