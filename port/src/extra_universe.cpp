@@ -227,16 +227,13 @@ struct Carrier {
   const char* name;
   uint64_t hash;
 };
-// (24 November: the texture cache hashes exact sizes only - KeepSize. "cale_dummy" is 256x128, a size already kept;
-// "cale_ex" and "cale_Noc" were measured at 256x256, a size many of the game's own textures have, and the other
-// five are not measured. So one stand-in for now: a second custom show with a calendar picture gets its base
-// show's tile. More stand-ins when their sizes are settled with Rendering.)
+// (sizes, as the texture cache keeps exact ones only - KeepSize: "cale_dummy" 256x128, "cale_ex" and "cale_Noc"
+// 256x256 - measured; the other five not measured: one of another size would show its own stock picture.)
 const Carrier kCarriers[] = {
-    {"cale_dummy", 0x80ef4d49ffebaa65ull},
+    {"cale_dummy", 0x80ef4d49ffebaa65ull}, {"cale_ex", 0xf790d62fce8b2f48ull},   {"cale_Noc", 0x6da8a149bd32ee64ull},
+    {"cale_TLC", 0x5e4335e5bb5d5f5full},   {"cale_WM", 0xb9b58a1d098570b2ull},   {"cale_back", 0xf52db77a6560ac35ull},
+    {"cale_bash", 0x31d3b27f1c5f0c77ull},  {"cale_brag", 0x39f55bcfd80bca16ull},
 };
-// (not in use, see above: {"cale_ex", 0xf790d62fce8b2f48ull}, {"cale_Noc", 0x6da8a149bd32ee64ull},
-//  {"cale_TLC", 0x5e4335e5bb5d5f5full}, {"cale_WM", 0xb9b58a1d098570b2ull}, {"cale_back", 0xf52db77a6560ac35ull},
-//  {"cale_bash", 0x31d3b27f1c5f0c77ull}, {"cale_brag", 0x39f55bcfd80bca16ull})
 // logo.png / banner.png (or .dds) in a show's folder: the hub panel's logo and background of its base show - the
 // stock textures by content hash (menuHD and menuSD: PPV_rawHD2, PPV_BG_raw; PPV_sdHD2, PPV_BG_SD; PPV_super,
 // PPV_super2, PPV_BG_super), so a mod maker needs no hashes.
@@ -252,7 +249,10 @@ const BasePictures kBasePictures[] = {
       0xc95e0d1dadf541cbull},
      {0x3aaf8f7f209e8e48ull}},
 };
-constexpr uint32_t kPictureSizes[][2] = {{256, 128}, {512, 128}};
+// (the hub's logos 256x128 and panels 512x128; the calendar's stand-in tiles 256x128 and 256x256 - the last one a
+// size many of the game's own textures have: measured before it went in, EXTRA_UNIVERSE.md 27.2. Test aid
+// SVR2011_TEST_EXTRA_NO_256: without it, for that measure.)
+constexpr uint32_t kPictureSizes[][2] = {{256, 128}, {512, 128}, {256, 256}};
 bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
 // The textures' overrides set now (the show of the current day's).
 std::vector<uint64_t> g_look;
@@ -559,7 +559,9 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   // (a show with pictures can be added later in the editor, after the hub's logos were first shown): the hub's
   // logo 256x128 and panel 512x128, exact sizes only (texture_packs.h). Test aid SVR2011_TEST_EXTRA_KEEP_SIZE=
   // <w>x<h>[,<w>x<h>...]: more sizes.
-  for (const auto& size : kPictureSizes) native::texture_packs::KeepSize(size[0], size[1]);
+  static const bool no_256 = std::getenv("SVR2011_TEST_EXTRA_NO_256") != nullptr;
+  for (const auto& size : kPictureSizes)
+    if (!(no_256 && size[0] == 256 && size[1] == 256)) native::texture_packs::KeepSize(size[0], size[1]);
   if (const char* more = std::getenv("SVR2011_TEST_EXTRA_KEEP_SIZE")) {
     for (const char* at = more; at && *at;) {
       unsigned w = 0, h = 0;

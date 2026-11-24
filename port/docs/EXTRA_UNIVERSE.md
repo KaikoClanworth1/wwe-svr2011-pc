@@ -630,3 +630,18 @@ The user's item 1: per brand, who goes after the world title and who after the s
 - **The hint** is now shown only on the match list: MATCHES' own two rows (the hub's group 6: rows 7 / 8, their selected bars 9 / 10, texts 16 / 17 - the same shape as MY WWE's group 10) have neither selected bar shown while the cursor is in the list. From a dump of the group, not yet seen in a run.
 - **The keyboard, corrected.** The class at `0x8274A310` (constructor; it polls the keystrokes) is the game's USB-keyboard **device**, a kind-3 input device built on a common base (`sub_82747888(this, 3, ..)`), and `sub_82721620` makes the task that holds it, once at start-up - so section 25's "name-entry task" was the wrong thing. The on-screen keyboard screen is whoever asks that device for keys while it is open. The caller at start-up is a method of an object in `0x8271A000`-`0x82722000` (about 150 functions; `sub_8271A320` is its per-frame update, `sub_8271AD90` -> `sub_8271AA10` made the task with a "kind" from the object's +44: 3, 4, 5 or 7) - a candidate for the screen itself, not proven.
 - The cheap way to settle it is one run with the Create A Superstar NAME keyboard open and a log-only hook on the device's poll (`sub_8274B0A8`) printing the guest stack's return addresses: the frames above it are the screen's update, and its object is the thing to open. No probe of unknown memory: the stack walk stays inside the stack.
+
+### 27.2 256x256 in the kept sizes: the measure Rendering asked for
+
+Rendering chose 256x256 in the exact list (all the calendar stand-ins back, section 27's one-tile limit gone), after a measure. The texture perf line now ends with the content hashes done at upload and their time. Two hidden runs of the same route (the hub, a played match of about 20 s, back to the hub; a new save; the option on), with and without 256x256 kept (`SVR2011_TEST_EXTRA_NO_256`):
+
+| | uploads | content hashes | their time, whole run | busiest 5 s |
+| --- | --- | --- | --- | --- |
+| 256x256 kept | 2034 | 145 | 1.97 ms | 60 hashes, 0.83 ms |
+| not kept | 2065 | 46 | 0.50 ms | 11 hashes, 0.06 ms |
+
+About 1.5 ms more over the whole run and under 1 ms in the match load's busiest five seconds - inside the 2 ms a load that was asked for. One run each, on a PC with other work going on.
+
+- Seen with it: the SCHEDULE page with three custom shows, each with its own calendar tile (`port/out/proof/review_fixes/calendar_three_custom_tiles.png`).
+- The hint's gate (27.1) seen for the "no" case: no hint on MATCHES' SELECT MATCH step (`port/out/proof/pick_winner/no_hint_on_select_match_step.png`). On the list itself it was last seen before the gate went in.
+- Still unmeasured: the other five stand-ins' sizes (a fourth custom show with a calendar picture uses the first of them), the menuSD variants.

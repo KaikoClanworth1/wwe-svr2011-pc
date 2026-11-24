@@ -1017,7 +1017,10 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
     const char* tag = PackFormat(format);
     if (tag || hash_log) {
       thread_local std::vector<uint8_t> blocks;
+      const auto content_from = std::chrono::steady_clock::now();
       const uint64_t h = ContentHash(fetch, layout, base_page, width, height, gbw, gbh, bpb, mask, blocks);
+      ++g_stats.content_hashes;
+      g_stats.content_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - content_from).count();
       if (hash_log) {
         REXLOG_INFO("texture hash {:016x} format {} {}x{} levels {} tiled {} endian {} base {:08X}", h,
                     uint32_t(format), width, height, guest_levels, uint32_t(fetch.tiled),
@@ -1821,6 +1824,7 @@ Stats TakePerf() {
   g_stats.hash_bytes = g_stats.upload_bytes = 0;
   g_stats.hashes = g_stats.uploads_total = 0;
   g_stats.hash_ms = g_stats.upload_ms = g_stats.convert_ms = 0;
+  g_stats.content_hashes = 0, g_stats.content_ms = 0;
   return s;
 }
 

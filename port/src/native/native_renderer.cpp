@@ -2600,9 +2600,9 @@ void UpdateTitle(Renderer* r) {
       const textures::Stats ts = textures::TakePerf();
       g_resident_mb = ts.resident_bytes / 1048576.0;
       REXLOG_INFO("native perf: textures: {} uploads ({:.1f} MB, {:.1f} ms, converting {:.1f} ms) in {:.1f} s; "
-                  "{} resident ({:.1f} MB, {} with mip levels left out)",
+                  "{} resident ({:.1f} MB, {} with mip levels left out); {} content hashes ({:.2f} ms)",
                   ts.uploads_total, ts.upload_bytes / 1048576.0, ts.upload_ms, ts.convert_ms, psecs,
-                  ts.textures, ts.resident_bytes / 1048576.0, ts.reduced);
+                  ts.textures, ts.resident_bytes / 1048576.0, ts.reduced, ts.content_hashes, ts.content_ms);
       REXLOG_INFO("native perf: hashed per frame: vertex buffers {:.0f} KB static + {:.0f} KB dynamic, "
                   "constants compared {:.0f} KB ({:.0f}% reused), textures {:.0f} KB; "
                   "buffers back to checks at every use {}; repeat checks {:.0f} unchanged / {:.0f} changed",
