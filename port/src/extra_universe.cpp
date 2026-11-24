@@ -2760,6 +2760,17 @@ bool TournamentNight(uint8_t* base, const std::string& key, int table, uint32_t 
   const int pairs = std::min(int(t->alive.size()) / 2 - t->pos, std::min(4, 8 - regular));
   if (pairs <= 0) return true;
   const bool final = t->alive.size() == 2;
+  // (the final for a #1 contender's place: the game's own "#1 contender's" match for the same title on this card
+  // loses that meaning tonight - its label and kind 10 - or whichever of the two was fought last would name the
+  // contender. Seen: the row went to our final's winner and back to the game's match's. The tournament decides.)
+  if (final && t->prize == 0)
+    for (int i = 0; i < regular; ++i) {
+      uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+      if (!c || (c[4] & 1) || c[1] != uint8_t(t->title) || !(c[5] == 10 || (c[4] & 2))) continue;
+      c[4] &= uint8_t(~2), c[5] = 0;
+      REXLOG_INFO("[svr2011] extra universe: tournament \"{}\" - {} day {} match {}: the game's own #1 contender's match for title {} is a plain match tonight (the final decides)",
+                  t->name, key, day, i + 1, t->title);
+    }
   int made = 0;
   for (int k = 0; k < pairs; ++k) {
     const int a = t->alive[size_t(2 * (t->pos + k))], b = t->alive[size_t(2 * (t->pos + k) + 1)];

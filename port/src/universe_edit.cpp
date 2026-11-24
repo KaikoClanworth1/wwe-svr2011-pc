@@ -974,10 +974,11 @@ pad_done:
       default: help = {"A: IT STARTS WITH THE SHOW'S NEXT NIGHT", "(NOT TONIGHT'S: ITS PEOPLE CAN STILL BE CHANGED)."}; break;
     }
   } else if (prow == 31 && g_page == 32) {
-    rows.push_back({"CANCEL " + (g_tour_at < int(g_tours.size()) ? upper(g_tours[size_t(g_tour_at)].name) : std::string()) + "?", ""});
-    rows.push_back({"A: CANCEL IT", ""});
+    const bool over = g_tour_at < int(g_tours.size()) && g_tours[size_t(g_tour_at)].winner >= 0;  // (decided: only its line goes)
+    rows.push_back({std::string(over ? "TAKE " : "CANCEL ") + (g_tour_at < int(g_tours.size()) ? upper(g_tours[size_t(g_tour_at)].name) : std::string()) + (over ? " OFF THE LIST?" : "?"), ""});
+    rows.push_back({over ? "A: TAKE IT OFF" : "A: CANCEL IT", ""});
     rows.push_back({"B: KEEP IT", ""});
-    help = {"ITS MATCHES ALREADY ON A CARD STAY FOR THE NIGHT."};
+    help = {over ? "ITS WINNER KEEPS THE PRIZE." : "ITS MATCHES ALREADY ON A CARD STAY FOR THE NIGHT."};
   } else if (prow == 31) {
     if (g_tours.empty()) {
       rows.push_back({"NO TOURNAMENT YET", ""});
@@ -1002,7 +1003,7 @@ pad_done:
       }
       help = {g_tour_row == 0 ? std::string(t.prize ? "FOR THE VACANT " : "FOR THE #1 CONTENDER'S PLACE: ") + ExtraUniverseTitleName(t.title) + (t.prize ? " TITLE." : ".")
               : !t.started ? std::string("LEFT / RIGHT: ANOTHER SUPERSTAR IN THIS PLACE.") : std::string("UNDER WAY: THE PLACES ARE SET."),
-              "X: CANCEL THE TOURNAMENT."};
+              t.winner >= 0 ? "X: TAKE IT OFF THE LIST." : "X: CANCEL THE TOURNAMENT."};
     }
   } else if (prow == 9) {
     if (g_row == 1) {
