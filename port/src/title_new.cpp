@@ -19,6 +19,7 @@
 #include <rex/logging.h>
 #include <rex/memory.h>
 
+#include "extra_universe.h"
 #include "generated/default/svr2011_init.h"
 #include "mystery_opponent.h"
 #include "no_mods.h"
@@ -1021,13 +1022,24 @@ REX_HOOK_RAW(sub_828BDA98) {
     ctx.r3.u64 = t->brand >= 0 ? 1 : 0;
     return;
   }
+  // (EDIT CHAMPIONSHIPS' own brand belts: those are Universe's titles then)
+  if (const int own = svr2011::ExtraUniverseBeltClass(ctx.r3.u32); own >= 0) {
+    ctx.r3.u64 = own != 4 ? 1 : 0;
+    return;
+  }
   __imp__sub_828BDA98(ctx, base);
 }
 
 // A title's rank class, the field of a superstar's Universe record it counts in: (title) -> 0-4.
 REX_EXTERN(__imp__sub_825B74D0);
 REX_HOOK_RAW(sub_825B74D0) {
-  if (const NewTitle* t = Row(ctx.r3.s32)) ctx.r3.u64 = uint64_t(t->like);
+  const NewTitle* t = Row(ctx.r3.s32);
+  if (t) ctx.r3.u64 = uint64_t(t->like);
+  // (EDIT CHAMPIONSHIPS' own brand belts: the class the table has the title in, "none" for a title in no brand)
+  if (const int own = t ? -1 : svr2011::ExtraUniverseBeltClass(ctx.r3.u32); own >= 0) {
+    ctx.r3.u64 = uint64_t(own);
+    return;
+  }
   __imp__sub_825B74D0(ctx, base);
 }
 

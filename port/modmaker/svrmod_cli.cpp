@@ -19,6 +19,7 @@
 #include "svrfmt/arena_full.h"
 #include "svrfmt/arena.h"
 #include "svrfmt/arena_import.h"
+#include "svrfmt/char_fbx.h"
 #include "svrfmt/jboy.h"
 #include "svrfmt/model_objects.h"
 #include "svrfmt/png.h"
@@ -284,6 +285,23 @@ int Move(int argc, char** argv) {
   const Bytes saved = a.Save(&serr);
   if (saved.empty()) { std::printf("save failed: %s\n", serr.c_str()); return 1; }
   return WriteFile(out, saved) ? 0 : 1;
+}
+
+// hair-room <ch.pac> [out.pac [room bytes]]: the doctor's moving-hair lines; with out, the Make it fit fix written there
+// (room: a smaller room than the game's, to try the fix on a pac that fits)
+int HairRoom(int argc, char** argv) {
+  Bytes pac;
+  if (!ReadFile(argv[2], pac)) return std::printf("can't read %s\n", argv[2]), 1;
+  for (const auto& h : CheckHairSettings(pac)) std::printf("check: %s\n", h.c_str());
+  if (argc < 4) return 0;
+  const size_t room = argc >= 5 ? size_t(std::strtoull(argv[4], nullptr, 10)) : kChainModelBytesMax;
+  const auto changed = StillHairOverRoom(pac, room);
+  for (const auto& c : changed) std::printf("still hair: %s\n", c.c_str());
+  if (changed.empty()) return std::printf("nothing over %zu bytes\n", room), 0;
+  if (!WriteFile(argv[3], pac)) return 1;
+  for (const auto& h : CheckHairSettings(pac)) std::printf("after: %s\n", h.c_str());
+  std::printf("wrote %s (%zu bytes)\n", argv[3], pac.size());
+  return 0;
 }
 
 int Bpe(const char* in, const char* out) {
@@ -766,6 +784,7 @@ static int ArchiveTest(int n, char** files, bool list) {
 }
 
 int main(int argc, char** argv) {
+  if (argc >= 3 && argc <= 5 && !std::strcmp(argv[1], "hair-room")) return HairRoom(argc, argv);
   if (argc >= 3 && !std::strcmp(argv[1], "archive-test")) return ArchiveTest(argc - 2, argv + 2, false);
   if (argc >= 3 && !std::strcmp(argv[1], "archive-list")) return ArchiveTest(argc - 2, argv + 2, true);
   if (argc >= 3 && !std::strcmp(argv[1], "archive-edit-test")) return ArchiveEditTest(argc - 2, argv + 2);

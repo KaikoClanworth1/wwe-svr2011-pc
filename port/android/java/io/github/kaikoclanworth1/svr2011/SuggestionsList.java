@@ -32,8 +32,8 @@ import java.util.List;
 final class SuggestionsList {
     static final int kMaxPictures = 3;
     // (on the page, above the form, and again before Send - as the PC launcher's Suggestions tab)
-    static final String kAbout = "Suggestions are for the game and its tools (the launcher, the Mod Maker, the porters)"
-        + " - not requests for mods. Ask mod makers for mods on Discord.";
+    // (game features and what mod makers want to mod - no mod requests: report_english.py's words, the PC's too)
+    static final String kAbout = ReportEnglish.SUGGEST_ABOUT;
 
     static void show(LauncherActivity a) {
         LinearLayout v = new LinearLayout(a);
@@ -49,7 +49,7 @@ final class SuggestionsList {
         LinearLayout rows = new LinearLayout(a);
         rows.setOrientation(LinearLayout.VERTICAL);
         v.addView(rows);
-        send.setOnClickListener(x -> form(a, rows, status));
+        send.setOnClickListener(x -> form(a, rows, status, null));
         ScrollView scroll = new ScrollView(a);
         scroll.addView(v);
         AlertDialog d = new AlertDialog.Builder(a, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
@@ -61,24 +61,45 @@ final class SuggestionsList {
         d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> load(a, rows, status)));
         d.show();
         load(a, rows, status);
+        // (the blacklist's open check: kept off Suggestions - Send an idea greyed out, the admin's words shown; else a
+        // report's text the player moved here - Report a Problem's YES, or the game's - opens the form with it)
+        File game = InstallActivity.gameFolder();
+        String server = ReportForm.server(a), token = a.settings().getString("online_token", "");
+        final String[][] blk = new String[1][];
+        a.background(() -> blk[0] = token.isEmpty() ? null : Receipts.blocked(server, token), () -> {
+            if (blk[0] != null && "1".equals(blk[0][1])) {
+                send.setEnabled(false);
+                status.setTextColor(LauncherActivity.kRed);
+                status.setText(blk[0][2]);
+                return;
+            }
+            String draft = Receipts.draftTake(game);
+            if (draft != null && !draft.trim().isEmpty() && d.isShowing()) form(a, rows, status, draft);
+        });
     }
 
     static void load(LauncherActivity a, LinearLayout rows, TextView status) {
+        load(a, rows, status, "");
+    }
+
+    // kept: a "Thanks - your idea was sent" shown while it asks and kept after (the PC tab's too) - Refresh drops it.
+    static void load(LauncherActivity a, LinearLayout rows, TextView status, String kept) {
         File game = InstallActivity.gameFolder();
         String server = ReportForm.server(a), token = a.settings().getString("online_token", "");
         List<Receipts.Item> items = Receipts.load(game, Receipts.kSuggestions);
         fill(a, rows, items);
         if (items.isEmpty() && token.isEmpty()) {
-            status.setText("");
+            status.setText(kept);
             return;
         }
-        status.setText("Asking the server…");
+        status.setText(kept.isEmpty() ? "Asking the server…" : kept);
         final String[] why = new String[1];
         a.background(() -> why[0] = Receipts.status(server, token, items, "suggestion"), () -> {
             int answered = 0;
             for (Receipts.Item it : items) if (!it.state.isEmpty() && !it.state.equals("received")) answered++;
-            status.setText(why[0] != null ? "Couldn't ask the server: " + why[0]
-                : answered > 0 ? answered + " of your ideas " + (answered == 1 ? "has" : "have") + " an answer." : "");
+            String line = why[0] != null ? "Couldn't ask the server: " + why[0]
+                : answered > 0 ? answered + " of your ideas " + (answered == 1 ? "has" : "have") + " an answer." : "";
+            status.setText(kept.isEmpty() ? line : line.isEmpty() ? kept : kept + " " + line);
             fill(a, rows, items);
         });
     }
@@ -112,7 +133,7 @@ final class SuggestionsList {
     }
 
     // Send an idea: a title, the idea, up to 3 pictures.
-    static void form(LauncherActivity a, LinearLayout rows, TextView listStatus) {
+    static void form(LauncherActivity a, LinearLayout rows, TextView listStatus, String draft) {
         final List<File> pics = new ArrayList<>();
         LinearLayout v = new LinearLayout(a);
         v.setOrientation(LinearLayout.VERTICAL);
@@ -133,6 +154,18 @@ final class SuggestionsList {
         text.setHint("Your idea - what it would do, and where");
         text.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(3000)});
         v.addView(text);
+        if (draft != null) {  // (a report's text: all of it here, its first line - clipped at a word - the title)
+            text.setText(draft.length() > 3000 ? draft.substring(0, 3000) : draft);
+            String first = draft.split("\n", 2)[0].trim();
+            if (first.length() > 110) {
+                int cut = first.lastIndexOf(' ', 107);
+                first = first.substring(0, cut > 40 ? cut : 107) + "…";
+            }
+            title.setText(first);
+            v.addView(a.text("Your report's text is here: check its title, then Send idea.", 13,
+                LauncherActivity.kDim));
+            title.requestFocus();
+        }
         EditText discord = new EditText(a);   // (2.2.1: needed - the contact, only we see it)
         discord.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         discord.setTextColor(LauncherActivity.kText);
@@ -213,6 +246,11 @@ final class SuggestionsList {
                 error.setVisibility(View.VISIBLE);
                 return;
             }
+            if (ReportEnglish.isModRequest(t) || ReportEnglish.isModRequest(w)) {  // (no mod / character requests)
+                error.setText(ReportEnglish.MOD_REFUSAL);
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
             String[] name = new String[1];
             String bad = ReportSend.discordWhy(discord.getText().toString(), name);
             if (bad != null) {
@@ -266,7 +304,9 @@ final class SuggestionsList {
             }, () -> {
                 if (got[0].ok) {
                     d.dismiss();
-                    load(a, rows, listStatus);
+                    load(a, rows, listStatus, got[0].seenBefore > 0
+                        ? "Thanks - your idea was sent. Others asked for it too: that helps it."
+                        : "Thanks - your idea was sent. Our answer shows below.");
                 } else {
                     b.setEnabled(true);
                     error.setText("Not sent: " + got[0].why);

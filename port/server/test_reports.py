@@ -118,12 +118,14 @@ def post_json(url, path, body, token=None):
             return e.code, {}
 
 
-def reply(url, rid, secret, text, images=(), ip=None):
+def reply(url, rid, secret, text, images=(), ip=None, token=None):
     parts = [("report", json.dumps({"id": rid, "secret": secret, "text": text}).encode(), "application/json")]
     parts += [("image%d" % n, img, "image/png") for n, img in enumerate(images)]
     body, ctype = multipart(parts)
     headers = {"Content-Type": ctype, "X-Forwarded-For": ip or "10.9.%d.%d" % (secrets.randbelow(250),
                                                                                secrets.randbelow(250))}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     r = urllib.request.Request(url + "/api/reports/reply", data=body, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(r, timeout=60) as f:
@@ -135,13 +137,15 @@ def reply(url, rid, secret, text, images=(), ip=None):
             return e.code, {}
 
 
-def edit(url, rid, secret, what="", before="", contact="", images=(), ip=None):
+def edit(url, rid, secret, what="", before="", contact="", images=(), ip=None, token=None):
     parts = [("report", json.dumps({"id": rid, "secret": secret, "what": what, "before": before,
                                     "contact": contact}).encode(), "application/json")]
     parts += [("image%d" % n, img, "image/png") for n, img in enumerate(images)]
     body, ctype = multipart(parts)
     headers = {"Content-Type": ctype, "X-Forwarded-For": ip or "10.8.%d.%d" % (secrets.randbelow(250),
                                                                                secrets.randbelow(250))}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     r = urllib.request.Request(url + "/api/reports/edit", data=body, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(r, timeout=60) as f:
@@ -502,6 +506,173 @@ def accounts(url, node_data):
     check("off: 2.2.0 signed out with any contact -> 200, as 2.2.0", st == 200 and r.get("ok"))
 
 
+SUGGESTS = ["I suggest a ladder match mode", "Suggestion: more arenas", "SUGGESTIONS for the next update", "An idea for CAW",
+            "Ideas: tag titles", "feature request - a weapon editor", "It would be cool if the crowd sang",
+            "would be cool to have 8 man tags", "Please add blood", "pls add the 2K14 roster", "plz add more slots",
+            "We suggested this before", "my suggestion's title", "Feature Requests", "can you add ladders",
+            "Could you add a mode?", "It would be nice to have more slots"]
+MOD_REQUESTS = ["Add Cody Rhodes as a character", "please add The Rock to the roster", "can you mod in Roman Reigns",
+                "please make a Cody Rhodes mod", "Can you make a mod of Sting?", "mod request: Bray Wyatt",
+                "Could you mod Seth Rollins in?", "please port some new superstars", "add John Cena from WWE 2K19",
+                "Please add Demon Kane 2K17 port with entrance.", "Request a character: AJ Styles", "Add new wrestlers",
+                "more attitude era mods pls", "add them in the mod section", "add Kevin Owens as a playable superstar",
+                "All wrestlemania arenas port from 2k14"]
+NOT_MOD_REQUESTS = ["Make a mod maker for Android", "Please make the Mod Maker work on phones", "use the blood mod in RTWM",
+                    "Could you make the AI smarter and kick out more?", "Feature Request: a unified character select",
+                    "Add support for porting tag team moves from the original SVR 2011", "Add More Created Superstars",
+                    "can you make 30 man royal rumble use other arenas", "port menu poses from past games",
+                    "please port the mod maker to android", "Make modded superstars playable in RTWM",
+                    "add a way to make mods for arenas easier", "mod slots: can you add more mod slots",
+                    "I port Rey Mysterio from SvR 2008 and it crashes", "a tool to port from 2K14 in the mod maker",
+                    "support to port from WWE 13 arenas", "can the porter port from SvR 2008 too"]
+NOT_SUGGESTS = ["No idea why it crashes", "Any idea? It freezes", "any ideas, it closes at the menu", "The game crashed",
+                "suggestive", "ideally it should load", "it would be cool",
+                "feature", "requested a refund", "", "the add button does nothing, please help"]
+
+
+def suggest_rule():
+    """The suggestion question (24 Nov 2026): the word list, whole words, its exceptions (offline)."""
+    import report_english
+    check("suggestion words: asked on (missed: %s)" % [t for t in SUGGESTS if not report_english.looks_like_suggestion(t)],
+          all(report_english.looks_like_suggestion(t) for t in SUGGESTS))
+    check("suggestion words: not asked on (asked: %s)" % [t for t in NOT_SUGGESTS if report_english.looks_like_suggestion(t)],
+          not any(report_english.looks_like_suggestion(t) for t in NOT_SUGGESTS))
+    check("the question's words", report_english.SUGGEST_ASK ==
+          "Is this message a suggestion? If so, would you like to move over to the suggestions tab?")
+    c = open(report_english._here(report_english.C_PATH), encoding="utf-8").read()
+    j = open(report_english._here(report_english.JAVA_PATH), encoding="utf-8").read()
+    check("the clients' copies have the check and the question", "report_text_suggestion" in c and "REPORT_SUGGEST_ASK" in c
+          and "looksLikeSuggestion" in j and "SUGGEST_ASK" in j)
+    # (Suggestions: no mod or character requests)
+    check("mod requests: refused (missed: %s)" % [t for t in MOD_REQUESTS if not report_english.is_mod_request(t)],
+          all(report_english.is_mod_request(t) for t in MOD_REQUESTS))
+    check("mod requests: features pass (refused: %s)" % [t for t in NOT_MOD_REQUESTS if report_english.is_mod_request(t)],
+          not any(report_english.is_mod_request(t) for t in NOT_MOD_REQUESTS))
+    check("the clients' copies have the mod check and its words", "report_text_mod_request" in c and
+          "REPORT_MOD_REFUSAL" in c and "REPORT_SUGGEST_ABOUT" in c and "isModRequest" in j and "MOD_REFUSAL" in j)
+
+
+def mod_requests(url):
+    """The server refuses a suggestion that asks for a mod or a character (400, code mod_request, the words), counts it
+    for the dashboard, and still takes a feature idea and a report with the same words."""
+    def count():
+        return (json.loads(get(url, "/api/admin/reports")[1] or b"{}").get("mod_requests_refused") or {}).get("count", -1)
+    n0 = count()
+    sug = lambda **kw: meta(**dict({"kind": "suggestion", "problem": "A new superstar", "what": "Thanks."}, **kw))
+    for field in ("problem", "what", "before"):
+        st, r = post(url, sug(**{field: "Please add Cody Rhodes as a character"}), ip="203.0.113.91")
+        check("a mod request in a suggestion's %s -> 400 mod_request (%s)" % (field, r.get("error")), st == 400 and
+              r.get("code") == "mod_request" and r.get("error") ==
+              "Suggestions are not for requesting mods or characters. Mod requests are not accepted here.")
+    check("the dashboard's count of refused ones: +3 (%d -> %d)" % (n0, count()), count() == n0 + 3)
+    st, r = post(url, sug(problem="A mod maker for Android", what="Please make the Mod Maker work on phones."),
+                 ip="203.0.113.92")
+    check("a feature idea about the Mod Maker -> taken (%s)" % (r.get("id") or r.get("error")), st == 200 and r.get("ok"))
+    st, r = post(url, meta(what="Can you make a mod of Sting? The game crashed when I tried."), ip="203.0.113.92")
+    check("a report with the same words -> taken (only Suggestions refuse)", st == 200 and r.get("ok"))
+
+
+def blacklist(url, node_data):
+    """The reports blacklist (24 Nov 2026): the dashboard keeps an account off Report a Problem, Suggestions or both
+    with a reason; the server refuses its sends with "You have been blacklisted from ... due to <reason>"; the open
+    check (/api/reports/blocked) says which. Needs --test-open-accounts and --local-admin (a private server)."""
+    set_setting(url, "reports_need_account", "on")
+    ip = lambda: "198.51.100.%d" % secrets.randbelow(250)
+    accs = []
+    for _ in range(3):
+        name = "bl" + secrets.token_hex(4)
+        st, d = post_json(url, "/api/register", {"name": name, "password": "pw-" + secrets.token_hex(6)})
+        accs.append((name, d.get("token", "")))
+    (n1, t1), (n2, t2), (n3, t3) = accs
+    check("blacklist: three test accounts", all(t for _, t in accs))
+    rep_m = lambda **kw: meta(**dict({"version": "2.2.1", "contact": "bl_" + n1}, **kw))
+    sug_m = lambda **kw: rep_m(kind="suggestion", problem="A ladder mode", what="Add ladders.", **kw)
+
+    st, d = get(url, "/svr-admin/api/admin/blacklist")
+    check("blacklist: the dashboard's list needs a dashboard sign-in under /svr-admin/ (%d)" % st, st == 401)
+    for body, want in (({"account": n1, "forms": ["report"]}, 400), ({"account": n1, "reason": "x"}, 400),
+                       ({"forms": ["report"], "reason": "x"}, 400), ({"account": "nobody" + n1, "forms": ["report"],
+                                                                      "reason": "x"}, 404)):
+        st, d = post_json(url, "/api/admin/blacklist", body)
+        check("blacklist: %s -> %d (%s)" % (sorted(body), want, d.get("error")), st == want and not d.get("ok"))
+
+    st, d = post_json(url, "/api/reports/blocked", {}, token=t1)
+    check("open check before: nothing (%s)" % d, st == 200 and not d.get("report") and not d.get("suggestion")
+          and d.get("message") == "")
+    st, d = post_json(url, "/api/admin/blacklist", {"account": n1, "forms": ["suggestion"], "reason": "spam"})
+    check("blacklist: an account off Suggestions (%s)" % d.get("error"), st == 200 and d.get("ok"))
+    eid = (d.get("entry") or {}).get("id")
+    st, d = post_json(url, "/api/reports/blocked", {}, token=t1)
+    check("open check: Suggestions only, the words (%s)" % d.get("message"), st == 200 and d.get("suggestion")
+          and not d.get("report") and d.get("message") == "You have been blacklisted from suggestions due to spam")
+    st, r = post(url, sug_m(), ip=ip(), token=t1)
+    check("a suggestion from it: 403 blacklisted, the words (%s)" % r.get("error"), st == 403 and r.get("code") ==
+          "blacklisted" and r.get("error") == "You have been blacklisted from suggestions due to spam")
+    st, r = post(url, rep_m(), ip=ip(), token=t1)
+    check("a report from it: still taken (%s)" % (r.get("id") or r.get("error")), st == 200 and r.get("ok"))
+    rid, rsecret = r.get("id"), r.get("secret")
+
+    st, d = post_json(url, "/api/admin/blacklist", {"account": n1.upper(), "forms": ["report", "suggestion"],
+                                                     "reason": "abuse"})
+    check("blacklist: a name typed in another case finds the account, keeps its own name (%s)" % (d.get("entry") or {}).get(
+        "account"), st == 200 and (d.get("entry") or {}).get("account") == n1 and (d.get("entry") or {}).get("id") == eid)
+    st, d = post_json(url, "/api/admin/blacklist", {"account": n1, "forms": ["report", "suggestion"],
+                                                     "reason": "abusive reports"})
+    check("blacklist: the same account again changes its entry", st == 200 and (d.get("entry") or {}).get("id") == eid)
+    both = "You have been blacklisted from report a problem and suggestions due to abusive reports"
+    st, d = post_json(url, "/api/reports/blocked", {}, token=t1)
+    check("open check: both, one sentence (%s)" % d.get("message"), d.get("report") and d.get("suggestion")
+          and d.get("message") == both)
+    st, r = post(url, rep_m(), ip=ip(), token=t1)
+    check("a report from it now: 403 (%s)" % r.get("error"), st == 403 and r.get("error") ==
+          "You have been blacklisted from report a problem due to abusive reports")
+    st, r = reply(url, rid, rsecret, "Here is more about it.", ip=ip(), token=t1)
+    check("its answer to a question: 403 (%s)" % r.get("error"), st == 403 and "blacklisted" in r.get("error", ""))
+    st, r = edit(url, rid, rsecret, what="More text about the crash.", ip=ip(), token=t1)
+    check("its change to the report (its Discord name): 403 (%s)" % r.get("error"), st == 403)
+    st, d = post_json(url, "/api/reports/blocked", {}, token=t2)
+    check("open check: another account is not on it", st == 200 and not d.get("report") and not d.get("suggestion"))
+    st, d = post_json(url, "/api/reports/blocked", {})
+    check("open check signed out: nothing", st == 200 and not d.get("report") and d.get("message") == "")
+
+    # by a report's id: its account and Discord name; the Discord name then catches a new account using it
+    st, r2 = post(url, rep_m(contact="Bl_Disc_" + n2[:6]), ip=ip(), token=t2)
+    st, d = post_json(url, "/api/admin/blacklist", {"report": r2.get("id"), "forms": ["report"], "reason": "fake crashes"})
+    e2 = d.get("entry") or {}
+    check("blacklist from a report: its account and Discord name (%s / %s)" % (e2.get("account"), e2.get("discord")),
+          st == 200 and e2.get("account") == n2 and e2.get("discord") == "bl_disc_" + n2[:6])
+    st, r = post(url, rep_m(contact="BL_DISC_" + n2[:6]), ip=ip(), token=t3)
+    check("a third account with that Discord name (another case): 403 (%s)" % r.get("error"), st == 403 and
+          r.get("error") == "You have been blacklisted from report a problem due to fake crashes")
+    st, r = post(url, rep_m(contact="someone_else"), ip=ip(), token=t3)
+    check("the third account with its own Discord name: taken", st == 200 and r.get("ok"))
+    st, d = post_json(url, "/api/admin/blacklist", {"discord": "only_disc_" + n3[:5], "forms": ["suggestion"],
+                                                     "reason": "spam"})
+    check("blacklist: a Discord name alone", st == 200 and (d.get("entry") or {}).get("account") == "")
+    st, r = post(url, sug_m(contact="only_disc_" + n3[:5]), ip=ip(), token=t3)
+    check("a suggestion with that Discord name: 403", st == 403)
+
+    st, body = get(url, "/api/admin/blacklist")
+    lst = json.loads(body or b"{}")
+    entries, audit = lst.get("entries", []), lst.get("audit", [])
+    check("the list: three entries (%d)" % len(entries), st == 200 and len(entries) == 3)
+    st, d = post_json(url, "/api/admin/blacklist/%s/remove" % eid, {})
+    check("unblock: ok", st == 200 and d.get("ok"))
+    st, d = post_json(url, "/api/admin/blacklist/%s/remove" % eid, {})
+    check("unblock again: 404", st == 404)
+    st, r = post(url, sug_m(), ip=ip(), token=t1)
+    check("after the unblock: its suggestion is taken", st == 200 and r.get("ok"))
+    st, d = post_json(url, "/api/reports/blocked", {}, token=t1)
+    check("after the unblock: the open check says nothing", not d.get("report") and not d.get("suggestion"))
+    audit = json.loads(get(url, "/api/admin/blacklist")[1]).get("audit", [])
+    acts = [a.get("action") for a in audit if a.get("account") == n1]
+    check("the audit: who, when, what - newest first (%s)" % acts, acts == ["unblock", "change", "change", "blacklist"]
+          and all(a.get("by") and a.get("at") for a in audit))
+    for e in json.loads(get(url, "/api/admin/blacklist")[1]).get("entries", []):
+        post_json(url, "/api/admin/blacklist/%s/remove" % e["id"], {})
+    set_setting(url, "reports_need_account", "off")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
@@ -611,6 +782,9 @@ def main():
     english(url, r1)
     who(url, a.node_data)
     anthology(url, a.node_data)
+    suggest_rule()
+    mod_requests(url)
+    blacklist(url, a.node_data)
     check("index.jsonl: a line for each accepted report (%d)" % len(mine), len(mine) == 12)
 
     # the dashboard's routes

@@ -382,6 +382,71 @@ final class Receipts {
         return e.isEmpty() ? "The server said no (HTTP " + status + ")." : e;
     }
 
+    // The reports blacklist's open check (24 Nov 2026, server/report_blacklist.py; the PC's report_receipts.c
+    // receipts_blocked): POST /api/reports/blocked with the account's token -> {report ("1"/"0"), suggestion, message}
+    // ("You have been blacklisted from ... due to <reason>"), or null when the server didn't answer (the form stays
+    // open - the server still refuses a send).
+    static String[] blocked(String server, String token) {
+        if (server == null || server.isEmpty() || token == null || token.isEmpty()) return null;
+        if (ReportSend.refuses(server) != null) return null;
+        String[] answer = new String[1];
+        if (post(server, "/api/reports/blocked", "application/json; charset=utf-8",
+                 "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8), token, answer) != 200) return null;
+        String j = answer[0];
+        return new String[] {"true".equals(ReportSend.jsonValue(j, "report")) ? "1" : "0",
+                             "true".equals(ReportSend.jsonValue(j, "suggestion")) ? "1" : "0", unescape(j, "message")};
+    }
+
+    // A string value with its u-escapes read (the server's JSON keeps non-ASCII letters escaped).
+    static String unescape(String j, String key) {
+        int at = j == null ? -1 : j.indexOf("\"" + key + "\"");
+        if (at < 0) return "";
+        int p = j.indexOf('"', j.indexOf(':', at) + 1);
+        if (p < 0) return "";
+        StringBuilder out = new StringBuilder();
+        for (p++; p < j.length() && j.charAt(p) != '"'; p++) {
+            char c = j.charAt(p);
+            if (c == '\\' && p + 1 < j.length()) {
+                char e = j.charAt(++p);
+                if (e == 'u' && p + 4 < j.length()) {
+                    out.append((char) Integer.parseInt(j.substring(p + 1, p + 5), 16));
+                    p += 4;
+                } else out.append(e == 'n' ? '\n' : e == 't' ? '\t' : e);
+            } else out.append(c);
+        }
+        return out.toString();
+    }
+
+    // A report that reads like a suggestion (ReportEnglish.looksLikeSuggestion, the player's YES): its text kept in
+    // UserData/suggestion_draft.txt (what happened, a blank line, what was before) for My suggestions' form - the
+    // PC's report_receipts.c report_draft_save; the game's own page writes the same file.
+    static final String kDraft = "suggestion_draft.txt";
+
+    static boolean draftSave(File gameFolder, String what, String before) {
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(file(gameFolder, kDraft))) {
+            String t = (what == null ? "" : what) + (before == null || before.isEmpty() ? "" : "\n\n" + before);
+            o.write(t.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // The kept draft (null: none) - and the file goes.
+    static String draftTake(File gameFolder) {
+        File f = file(gameFolder, kDraft);
+        if (!f.isFile()) return null;
+        try {
+            String t = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            if (t.startsWith("\uFEFF")) t = t.substring(1);
+            return t;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            f.delete();
+        }
+    }
+
     // One POST: its HTTP status (0: no answer), the answer's text in answer[0].
     static int post(String server, String path, String type, byte[] body, String token, String[] answer) {
         answer[0] = "";

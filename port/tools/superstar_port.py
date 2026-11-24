@@ -1877,14 +1877,15 @@ def fit_budget(path, tmpl):
                         out.append('attire %s: %s (with moving hair its models are over the %d bytes the game has '
                                    'room for)' % (n, what, w13_char.CHAIN_MODEL_BYTES_MAX))
                 if w13_char.model_bytes(kids) > w13_char.CHAIN_MODEL_BYTES_MAX:
-                    if ents:
-                        changed = True
-                        out.append('attire %s: its models are too big with moving hair even without blood and '
-                                   'eyelashes (%d bytes)' % (n, w13_char.model_bytes(kids)))
-                        continue
-                    raise BadInput('attire %s: with moving hair its models take %d bytes, more than the game has room '
-                                   'for (%d) even without blood and eyelashes - the match would crash; please report '
-                                   'it' % (n, w13_char.model_bytes(kids), w13_char.CHAIN_MODEL_BYTES_MAX))
+                    # (still too big: the hair stands still - the attire stays, and loads like still-haired ports;
+                    # the attire used to go, or the port stopped when it was the first - report c682e2)
+                    kids.pop(0x3c, None)
+                    kids.pop(0x3d, None)
+                    blob = w13_char.pack_kids(kids)
+                    changed = True
+                    out.append('attire %s: its hair stands still (with moving hair its models take %d bytes even '
+                               'without blood and eyelashes, more than the %d the game has room for)'
+                               % (n, w13_char.model_bytes(kids), w13_char.CHAIN_MODEL_BYTES_MAX))
             if over() and 0x4e20 in kids:
                 del kids[0x4e20]
                 blob = w13_char.pack_kids(kids)

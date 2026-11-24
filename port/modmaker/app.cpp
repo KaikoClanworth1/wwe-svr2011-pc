@@ -1752,10 +1752,25 @@ void ModelCheckProblems(const std::wstring& pac, const std::string& who, std::ve
                         "asked for it hangs on NOW LOADING.",
                         "Port the superstar again with this Mod Maker (WWE 2K16 / 2K17 ports made before 2.1.2 have this)."));
   for (const auto& h : is.hair)
-    if (h.find("room for") != std::string::npos)  // (proven: Asuka 2K17 crashed / hung at the match load)
+    if (h.find("room for") != std::string::npos)  // (proven: Asuka 2K17 crashed / hung at the match load; c682e2: room 4 MB)
       out.push_back(Error(who + "'s models are too big for moving hair - " + h + ": the game crashes or hangs when the match loads.",
-                          "Port the superstar again with this Mod Maker (it leaves the blood overlays out then), or remove the "
-                          "blood overlays (entries 0x7530 - 0x7532) in the pac editor."));
+                          "The fix makes the hair of such attires stand still (the models stay as they are); the old model "
+                          "file is kept in a .hair_backup folder beside it.")
+                        .With("Make it fit (hair stands still)", [pac, who] {
+                          Bytes b;
+                          if (!ReadFile(Utf8(pac), b)) return Status("Couldn't read " + Utf8(pac) + ".");
+                          const auto changed = svrfmt::StillHairOverRoom(b);
+                          if (changed.empty()) return Status(who + "'s hair already fits.");
+                          std::error_code ec;
+                          const fs::path src(pac), bak = src.parent_path() / ".hair_backup";
+                          fs::create_directories(bak, ec);
+                          fs::copy_file(src, bak / src.filename(), fs::copy_options::overwrite_existing, ec);
+                          if (ec) return Status("Couldn't keep a copy of " + Utf8(pac) + " (" + ec.message() + "): nothing changed.");
+                          if (!WriteFile(Utf8(pac), b)) return Status("Couldn't write " + Utf8(pac) + ".");
+                          std::string list;
+                          for (const auto& c : changed) list += (list.empty() ? "" : ", ") + c;
+                          Status(who + "'s hair stands still now in " + list + " (the old model is in " + PathStr(bak) + ").");
+                        }, "the hair of the attires over the room stands still"));
     else if (h.find("needs 2.1.6") != std::string::npos)  // (c682e2: over the stock room, fine since 2.1.6)
       out.push_back(Warning(who + "'s models are big for moving hair - " + h + " (older games crash or hang when the match "
                             "loads).", ""));
@@ -3696,6 +3711,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / kind, ec))
           if (e.is_directory(ec) && e.path().filename().wstring()[0] != L'.') put(std::string(kind) + "/" + Utf8(e.path().filename().wstring()), CheckModFolder(kind, e.path()));
       WriteFile(Utf8(out), Bytes(text.begin(), text.end()));
+      return 0;
+    }
+    else if (!wcscmp(argv[i], L"--check-mods-fix") && more) {  // <label>,<out>: every installed superstar's fix
+      // buttons whose label holds <label> pressed (as a click does), the checks before and after, then quit (--game first)
+      const std::wstring v = argv[++i];
+      const size_t c = v.rfind(L',');
+      const std::string label = Utf8(v.substr(0, c));
+      std::string text;
+      std::error_code ec;
+      for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Superstars", ec)) {
+        if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
+        const std::string who = "Superstars/" + Utf8(e.path().filename().wstring());
+        for (const auto& x : CheckModFolder("Superstars", e.path())) {
+          text += who + " | before | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+          for (const auto& f : x.fixes)
+            if (f.label.find(label) != std::string::npos) {
+              f.run();
+              text += who + " | pressed | " + f.label + " | " + g_status + "\n";
+            }
+        }
+        for (const auto& x : CheckModFolder("Superstars", e.path()))
+          text += who + " | after | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+      }
+      if (c != std::wstring::npos) WriteFile(Utf8(v.substr(c + 1)), Bytes(text.begin(), text.end()));
       return 0;
     }
     else if (!wcscmp(argv[i], L"--hair-ref") && more) {  // <dump>,<out>[,<floor y>]: the hair solver against the game's numbers, then quit
