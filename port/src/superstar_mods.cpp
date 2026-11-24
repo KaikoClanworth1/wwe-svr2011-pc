@@ -2703,7 +2703,25 @@ std::string ManifestKey(const std::string& text, const char* key) {
 void LoadStaffMods() {
   std::error_code ec;
   const fs::path dir = g_game / "Mods" / "Staff", ov = g_game / "Mods" / "SuperstarOverlay";
-  if (svr2011::NoMods() || !fs::is_directory(dir, ec)) return;
+  // (the staff models written by an earlier start - st1000.pac .. st1999.pac: those this run doesn't write again are
+  // removed after the loop, so an uninstalled or renumbered staff mod leaves no stale model in the overlay)
+  std::set<std::string> stale;
+  for (const auto& e : fs::directory_iterator(ov, ec)) {
+    const std::string n = e.path().filename().string();
+    unsigned k = 0;
+    if (n.size() == 10 && std::sscanf(n.c_str(), "st%4u.pac", &k) == 1 && k >= kFirstStaffKey && k <= kLastStaffKey)
+      stale.insert(n);
+  }
+  auto sweep = [&] {
+    for (const auto& n : stale) {
+      std::error_code rc;
+      if (fs::remove(ov / n, rc)) REXLOG_INFO("[svr2011] staff mods: {} removed (no staff mod has that key now)", n);
+    }
+  };
+  if (svr2011::NoMods() || !fs::is_directory(dir, ec)) {
+    sweep();
+    return;
+  }
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(dir, ec))
     if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec))
@@ -2747,12 +2765,14 @@ void LoadStaffMods() {
     char nm[32];
     std::snprintf(nm, sizeof nm, "st%04u.pac", key);
     if (!svrfmt::WriteFile((ov / nm).string(), ch)) continue;
+    stale.erase(nm);
     svr2011::AddOverlayMount(nm);
     s.key = key++;
     REXLOG_INFO("[svr2011] staff mods: {} ({}) as {} - key {}", s.name.empty() ? s.folder : s.name, s.folder, s.role,
                 s.key);
     g_staff.push_back(std::move(s));
   }
+  sweep();
 }
 
 // The staff key that answers a role's model lookup (EMD/<id><kind>): the match's arena mod names a staff folder for
@@ -2765,23 +2785,27 @@ uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
   if (manifest.empty()) return 0;
   const std::string want = ManifestKey(manifest, role);
   if (want.empty()) return 0;
+  // (each line once per role and choice: lookups come from more than one loader thread, so the last line said is
+  // kept under a lock)
+  static std::mutex said_mutex;
+  static std::string said[2];
+  auto once = [&](const std::string& line) {
+    std::lock_guard lock(said_mutex);
+    std::string& last = said[id == 255 ? 0 : 1];
+    if (last == line) return false;
+    last = line;
+    return true;
+  };
   for (const auto& s : g_staff)
     if (s.folder == want && s.role == role) {
-      static std::string told;
-      const std::string line = std::string(role) + "=" + s.folder;
-      if (told != line) {
-        told = line;
+      if (once("is=" + s.folder))
         REXLOG_INFO("[svr2011] staff mods: the arena's {} is {} (model EMD/{:06}00 for id {})", role,
                     s.name.empty() ? s.folder : s.name, s.key, id);
-      }
       return s.key;
     }
-  static std::string missing;
-  if (missing != want) {
-    missing = want;
+  if (once("missing=" + want))
     REXLOG_WARN("[svr2011] staff mods: the arena names {}={}, which isn't installed (or isn't a {}) - the game's own",
                 role, want, role);
-  }
   return 0;
 }
 

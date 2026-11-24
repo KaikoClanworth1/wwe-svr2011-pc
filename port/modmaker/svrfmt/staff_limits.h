@@ -1,10 +1,14 @@
 // Staff mods (the referee and the ring announcer an arena brings - superstar_mods.cpp LoadStaffMods): the biggest
-// body model each role takes. The game loads these people into small fixed model windows of their own (the referee:
-// 0x70000 bytes at 1B6C0000 in a test log), not into a wrestler's 768 KB budget; a ported superstar's model (4.8 MB
-// EMD) crashed the match load there (23 Nov, Umaga's port as the referee: "heap 35 ... FAILED", lr 8215A008). So a
-// staff model may be no bigger than the role's own stock model (its EMD body entry, as on the disc: pac\ch\ch255.pac
-// 1986304 bytes, ch187.pac 1409280, ch188.pac 1184000 - the ring announcer is either, so the smaller). One number
-// each, read by the game (refuses a bigger one at start-up) and the Mod Maker (its check).
+// body model each role takes. The game loads these people with small fixed model memory of their own, not with a
+// wrestler's 768 KB budget; a ported superstar's model (4.8 MB EMD) crashed the match load (23 Nov, Umaga's port as
+// the referee: "heap 35 ... FAILED", lr 8215A008). The window named in that log (0x70000 bytes at 1B6C0000) is only
+// where the failed physical (GPU) allocations were asked for - a part of the model's data, not the whole EMD file - so
+// it is no limit on the EMD size itself; which share of an EMD lands there was not measured. The rule is the size the
+// game's own model for the role has and is known to fit: a staff model may be no bigger than the role's stock model
+// (its EMD body entry, as on the disc: pac\ch\ch255.pac 1986304 bytes, ch187.pac 1409280, ch188.pac 1184000).
+// The ring announcer is either 187 (RAW-brand arenas) or 188 (the others), so his limit is the smaller one - on
+// purpose this refuses even a model the size of Justin Roberts' own (1.4 MB). One number each, read by the game
+// (refuses a bigger one at start-up) and the Mod Maker (its check).
 #pragma once
 
 #include <cstdint>
