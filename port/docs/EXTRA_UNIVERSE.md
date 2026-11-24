@@ -876,3 +876,14 @@ For the user to decide:
 5. A show made in the game has no pictures of its own. Proposed: say so on the page ("LOGO, BANNER: MOD MAKER OR LAUNCHER" - the line that is there today).
 
 To read before building: nothing new in the game - it is the port's own menu drawing, the week plan writer (`ExtraUniverseSetPlan`) and the manifest writer. Runs to ask for when built: the heading in the left menu with the scripted pad (up / down through TEAMS, CREATE, EDIT UNIVERSE and back), a show made and named, put on a day, seen on the hub on its day; cancel makes nothing.
+
+## 32. More than 8 matches on a show - what it would take (read, nothing built; 24 November 2026)
+
+Three limits stand in the way, all in the game's own code:
+1. **Four added cards a show.** The save has four added slots for each of RAW, SmackDown, Superstars and the pay-per-view (352 bytes each, back to back, the contender rows right after them) - no room for a fifth. The count (`sub_825AC908`) reads exactly four, the list builder (`sub_825ABCB0`) walks exactly 352 bytes. Good news: the added tables are reached only through the show record (`sub_825ABAD0` puts their address in the record's +12; one more function, `sub_825B6C60`, touches RAW's - to read), so the record can be pointed at a table of the port's own.
+2. **Eight rows in the list.** `sub_825ABCB0` writes into a buffer its caller owns: 8 rows of 12 bytes on the caller's stack, with the 8 compared in five places. Its eight callers: "row i's card" (`sub_825ABE98`, 14 callers of its own - the one everybody else goes through) and seven that keep the list themselves (`sub_825ABF10`, `sub_825AC288`, `sub_825AC9C0`, `sub_825ACD18`, `sub_825ACE50`, `sub_825AE198`, `sub_825AEF60`; 45 to 141 lines each, each with its own "below 8").
+3. **Where the extra cards live.** More than four added cards cannot be in the save, so they need a file of the port's own beside it (as the week plan's side files), written and read with the save, cleared when the game clears its own added slots, and guest memory of the port's own while the game runs.
+
+So the job is: a table of the port's own for a show's added cards; the count, "row i's card" and the list builder answered by the port for a show with more than the game can hold; and each of the seven list keepers either answered by the port too or shown not to matter past row 8. Not read yet: what each of the seven is for (results screen, news, the booking job, the hub's "matches played" count are the likely ones), whether the hub's list screen itself can scroll past 8 rows, the result writer and the after-match pass with a match index of 8 and more, and a show saved half played.
+
+That is a stage of its own - larger than anything in section 30 - and the 8 now in place (5-8 a show, 7-8 the pay-per-view) is what the game's own structures carry. 10 a pay-per-view and stage (i)'s 12 / 24 both need all of the above; there is no cheaper half step to 10.
