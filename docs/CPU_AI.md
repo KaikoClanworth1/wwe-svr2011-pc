@@ -292,6 +292,9 @@ match), `SVR2011_TEST_SMART_LOG=1`, `cpu=all` now gives person 0 an AI (slot `+4
 **The early match (22 Nov).** The game sometimes starts a match with one wrestler's momentum meter full and the
 other's empty (about 1 match in 5 here, stock too; the full meter drains again within half a minute). A stock CPU
 on EASY / NORMAL never uses it; with the FINISHERS lever it hit its finisher 7 seconds in and won in 20 seconds. So:
+(since 24 Nov, on the user's word: a minute at least - EASY 60 s, NORMAL 60 s, HARD 105 s, LEGEND 120 s with the
+AUTO values - and the chance grows as the square of the time, so a red CPU pinned in the first minute usually
+kicks out too; the sentence below is the first version)
 a pinned CPU's "stays down" chance grows from 0 over the kick-out lever x 15 s (EASY 30 s, NORMAL 60 s, HARD 75 s,
 LEGEND 2 min), and the CPU's "have I a signature / finisher" answer (`sub_827FF630`, asked by its conditions) is no
 for the first 60 s - 1.5 s x the FINISHERS lever. Both read the match's frame count (`0x82E3CD0C`); every lever at 0
