@@ -793,9 +793,9 @@ fs::path ShowsDir() {
 }
 
 // ---- the shows' matches (EDIT SHOWS): Saves\.universe\extra_matches.txt, a line a show -
-// <raw | smackdown | superstars | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>
+// <raw | smackdown | superstars | ppv | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches>]
 struct MatchSet {
-  int titles = 0, contenders = 0;
+  int titles = 0, contenders = 0, matches = 0;
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
@@ -815,8 +815,13 @@ void ReadMatches() {
     MatchSet m;
     for (int i = 0; i < 4; ++i)
       if (a == kTitleWord[i]) m.titles = i;
+    std::string b2 = b;
+    if (const size_t c2 = b.find(','); c2 != std::string::npos) {
+      b2 = Trim(b.substr(0, c2));
+      m.matches = std::clamp(std::atoi(b.c_str() + c2 + 1), 0, 10);
+    }
     for (int i = 0; i < 3; ++i)
-      if (b == kContenderWord[i]) m.contenders = i;
+      if (b2 == kContenderWord[i]) m.contenders = i;
     g_matches[Trim(line.substr(0, eq))] = m;
   }
 }
@@ -830,29 +835,35 @@ void WriteMatches() {
   fs::create_directories(MatchesFile().parent_path(), ec);
   std::ofstream out(MatchesFile(), std::ios::binary | std::ios::trunc);
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
-         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>. A show left out is as the game makes it.\n";
+         "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
   for (const auto& [key, m] : g_matches)
-    if (m.titles || m.contenders) out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3] << "\n";
+    if (m.titles || m.contenders || m.matches) {
+      out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
+      if (m.matches) out << "," << m.matches;
+      out << "\n";
+    }
 }
 }  // namespace
 
 std::vector<ExtraShow> ExtraUniverseShows() {
   std::lock_guard lock(g_mutex);
   std::vector<ExtraShow> out;
-  static const char* const kStock[3][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}};
-  static const int kStockBase[3] = {1, 2, 4};
-  for (int i = 0; i < 3; ++i) {
+  static const char* const kStock[4][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}, {"ppv", "PAY-PER-VIEW"}};
+  static const int kStockBase[4] = {1, 2, 4, 1};
+  // (the PAY-PER-VIEW entry only with the test switch: its added matches crash the game, see ExtraUniverseFillMatches)
+  static const int stock_shows = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") ? 4 : 3;
+  for (int i = 0; i < stock_shows; ++i) {
     ExtraShow s;
     s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
     const MatchSet m = MatchesOf(s.stock);
-    s.title_matches = m.titles, s.contenders = m.contenders;
+    s.title_matches = m.titles, s.contenders = m.contenders, s.matches = m.matches;
     out.push_back(s);
   }
   for (const ShowMod& m : g_show_mods) {
     ExtraShow s;
     s.folder = m.folder, s.name = m.name, s.arena_mod = m.arena_mod, s.base = m.base, s.arena = m.arena;
     const MatchSet ms = MatchesOf("show:" + s.folder);
-    s.title_matches = ms.titles, s.contenders = ms.contenders;
+    s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
     out.push_back(s);
   }
   return out;
@@ -886,8 +897,8 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   {  // the show's matches: our own file, for the game's shows too
     const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
     const MatchSet was = MatchesOf(key);
-    if (was.titles != show.title_matches || was.contenders != show.contenders) {
-      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2)};
+    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10)};
       WriteMatches();
       REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
                   kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
@@ -1029,7 +1040,14 @@ void ExtraUniverseTestTick(uint8_t* base) {
       int table = 0, week = 0, index = 0, used = 0;
       if (std::sscanf(one.c_str(), "%d:%d:%d=%n", &table, &week, &index, &used) < 3 || !used) continue;
       uint8_t* card = ExtraUniverseCardAt(base, table, uint32_t(week), uint32_t(index));
-      if (!card || card[3] != 1) continue;  // (not booked yet)
+      // (not booked yet; an added match's card is empty until we write it: then the show's first card must be booked)
+      if (!card) continue;
+      if (table >= 11) {
+        const uint8_t* first = ExtraUniverseCardAt(base, table == 11 ? 1 : table == 12 ? 2 : table == 14 ? 4 : 3, uint32_t(week), 0);
+        if (!first || first[3] != 1 || card[3] == 1) continue;
+      } else if (card[3] != 1) {
+        continue;
+      }
       UniverseCard c;
       std::vector<std::string> parts;
       for (size_t a = size_t(used); a <= one.size();) {
@@ -1039,7 +1057,10 @@ void ExtraUniverseTestTick(uint8_t* base) {
       }
       if (parts.size() < 4) continue;
       c.rule = int(std::strtol(parts[0].c_str(), nullptr, 0)), c.title = int(std::strtol(parts[1].c_str(), nullptr, 0));
-      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>])
+      if (table >= 11) c.after = 3;  // (an added match: after the show's fourth - "<flags>/<kind>/<after>" for another place)
+      c.flags = int(std::strtol(parts[2].c_str(), nullptr, 16));  // (<flags, hex>[/<kind>[/<after>]])
+      if (const size_t s1 = parts[2].find('/'); s1 != std::string::npos)
+        if (const size_t s2 = parts[2].find('/', s1 + 1); s2 != std::string::npos) c.after = std::atoi(parts[2].c_str() + s2 + 1);
       if (const size_t slash = parts[2].find('/'); slash != std::string::npos) c.kind = std::atoi(parts[2].c_str() + slash + 1);
       const uint32_t save = Rd32(base + kSavePtr);
       for (size_t i = 3; i < parts.size(); ++i) {
@@ -1554,6 +1575,7 @@ bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out) {
   if (!card || card[0] == 119 || BigRule(card[0])) return false;
   UniverseCard c;
   c.rule = card[0], c.title = card[1], c.state = card[3], c.flags = card[4], c.kind = card[5], c.code = card[7];
+  c.after = int(int8_t(card[6]));
   for (uint32_t i = 0; i < 6; ++i) {
     const uint8_t* q = card + 16 + i * 12;
     const int id = q[0] << 8 | q[1];
@@ -1568,7 +1590,7 @@ bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in) {
   if (!card || card[3] == 2 || in.people.empty() || in.people.size() > 6 || BigRule(in.rule) || in.rule < 0 || in.rule >= 119) return false;
   std::memset(card, 0, kCard);
   card[0] = uint8_t(in.rule), card[1] = uint8_t(in.title), card[2] = uint8_t(in.people.size()), card[3] = 1;
-  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = 0xFF, card[11] = 124, card[15] = 124;
+  card[4] = uint8_t(in.flags), card[5] = uint8_t(in.kind), card[6] = uint8_t(int8_t(in.after)), card[11] = 124, card[15] = 124;
   for (uint32_t i = 0; i < 6; ++i) {
     uint8_t* q = card + 16 + i * 12;
     const int id = i < in.people.size() ? in.people[i].id : 0x200;
@@ -1582,6 +1604,10 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
   uint8_t* p = Block(base);
   if (!p) return nullptr;
   if (table == 3) return index < 6 ? p + 18814 + index * kCard : nullptr;
+  if (table >= 11 && table <= 14) {  // (the added matches: SmackDown's, RAW's, Superstars', the pay-per-view's blocks)
+    static const uint32_t kAdded[4] = {19694, 19342, 20398, 20046};  // (by table 11 RAW, 12 SmackDown, 13 PPV, 14 Superstars)
+    return index < 4 ? p + kAdded[table - 11] + index * kCard : nullptr;
+  }
   if ((table != 1 && table != 2 && table != 4) || week > 3 || index >= (table == 4 ? 3u : 4u)) return nullptr;
   uint32_t size = 0;
   return Slots(p, table, week, &size) + index * kCard;
@@ -1961,108 +1987,116 @@ REX_HOOK_RAW(sub_82721BF0) {
   __imp__sub_82721BF0(ctx, base);
 }
 
-// ---- typing a name (a trial). The hub's name-input object: built by sub_82488B28(this, ..) (from sub_8246DC20),
-// gone in sub_82488BB8; its text is at +80 (65 bytes), and sub_82488C98(this) is its own "open the keyboard"
-// (a field of 21 characters over that text, through the text field object at +160).
-REX_EXTERN(__imp__sub_82488B28);
-REX_EXTERN(__imp__sub_82488BB8);
-REX_EXTERN(__imp__sub_82488C98);
-REX_EXTERN(__imp__sub_8246DC20);  // () -> a new name-input object (272 bytes from the game's heap, built)
-REX_EXTERN(__imp__sub_82488E70);  // (object, 1): its end, and its memory given back
+// ---- typing a name, the way the hub's TEAMS page asks for a team's new name (sub_824A4D78, its three steps):
+//  1. a text-input object: 108 bytes from the game's heap (sub_82150000) built by sub_82730EC8(obj, 53), with the
+//     object's own heap made current round it (sub_8269A178 / sub_8269A478 / sub_8269AC60) and one word set in
+//     the part it points to at +20;
+//  2. once sub_82356128(obj) says it is ready: sub_82731E40(obj, -1, 1, the text to start from, the buffer, its
+//     size, the most characters, 0) - the on-screen keyboard opens;
+//  3. each frame sub_8272D4C8(obj): 1 the text is in the buffer, 2 cancelled; then the object is ended through its
+//     first virtual function (obj, 1).
+// The port does the same from the pad hook, with a buffer of its own. A trial: only with SVR2011_TEST_EXTRA_TYPE.
+REX_EXTERN(__imp__sub_8269A178);
+REX_EXTERN(__imp__sub_8269A478);
+REX_EXTERN(__imp__sub_8269AC60);
+REX_EXTERN(__imp__sub_82150000);
+REX_EXTERN(__imp__sub_82730EC8);
+REX_EXTERN(__imp__sub_82356128);
+REX_EXTERN(__imp__sub_82731E40);
+REX_EXTERN(__imp__sub_8272D4C8);
 namespace svr2011 {
 namespace {
-std::atomic<uint32_t> g_name_input{0};
-std::atomic<int> g_typing{0};  // 0 none, 1 opened by us and not seen open yet, 2 seen open
-std::atomic<uint32_t> g_name_ours{0};  // (the object we made for a typing: ended when the typing is over)
+std::atomic<int> g_typing{0};      // 0 none, 1 the object made (waiting for "ready"), 2 the keyboard asked for
+uint32_t g_type_object = 0;        // (the text-input object; the game thread only)
+uint32_t g_type_room = 0;          // (guest memory: the buffer, 128 bytes, then the text to start from, 64)
 std::chrono::steady_clock::time_point g_typing_at{};
+
+uint32_t Call(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*), std::initializer_list<uint64_t> args) {
+  const PPCContext was = ctx;
+  ctx.r1.u64 = was.r1.u64 - 2048;
+  uint64_t* regs[] = {&ctx.r3.u64, &ctx.r4.u64, &ctx.r5.u64, &ctx.r6.u64, &ctx.r7.u64, &ctx.r8.u64, &ctx.r9.u64, &ctx.r10.u64};
+  size_t i = 0;
+  for (const uint64_t v : args) *regs[i++] = v;
+  fn(ctx, base);
+  const uint32_t result = ctx.r3.u32;
+  ctx = was;
+  return result;
+}
+void EndTyping(PPCContext& ctx, uint8_t* base) {
+  const uint32_t obj = g_type_object;
+  g_type_object = 0;
+  g_typing = 0;
+  if (!obj) return;
+  const PPCContext was = ctx;  // (its first virtual function: the end, and its memory given back)
+  ctx.r1.u64 = was.r1.u64 - 2048;
+  ctx.r3.u64 = obj, ctx.r4.u64 = 1;
+  ctx.ctr.u64 = Rd32(base + Rd32(base + obj));
+  REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
+  ctx = was;
+}
 }  // namespace
 
-bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base) {
-  if (!guest_context || g_typing.load() || GameKeyboardOpen()) return false;
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base, const std::string& start_from) {
+  if (!guest_context || !g_memory || g_typing.load() || GameKeyboardOpen()) return false;
+  const uint32_t root = Rd32(base + 0x82EDE628);  // (the hub's own object: its heap is the one to make ours in)
+  if (!root) return false;
+  if (!g_type_room) g_type_room = g_memory->SystemHeapAlloc(128 + 64);
+  if (!g_type_room) return false;
   PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
-  const PPCContext was = ctx;
-  ctx.r1.u64 = was.r1.u64 - 1024;
-  // (the hub builds its name input only when a team is renamed: one of our own, by the game's own maker)
-  uint32_t obj = g_name_input.load();
-  if (!obj) {
-    __imp__sub_8246DC20(ctx, base);
-    obj = ctx.r3.u32;
-    g_name_ours = obj;
-    g_name_input = obj;
-    if (!obj) {
-      ctx = was;
-      return false;
-    }
+  const uint32_t heap = Call(ctx, base, __imp__sub_8269A178, {root});
+  const uint32_t before = Call(ctx, base, __imp__sub_8269A478, {});
+  Call(ctx, base, __imp__sub_8269AC60, {heap});
+  uint32_t obj = Call(ctx, base, __imp__sub_82150000, {108});
+  if (obj) {
+    obj = Call(ctx, base, __imp__sub_82730EC8, {obj, 53});
+    if (obj) Wr32(base + Rd32(base + obj + 20) + 220, Rd32(base + 0x82E3D8D4));
   }
-  ctx.r3.u64 = obj;
-  __imp__sub_82488C98(ctx, base);
-  ctx = was;
+  Call(ctx, base, __imp__sub_8269AC60, {before});
+  if (!obj) return false;
+  std::memset(base + g_type_room, 0, 128 + 64);
+  std::strncpy(reinterpret_cast<char*>(base + g_type_room + 128), start_from.c_str(), 63);
+  // (the text to start from, in the buffer too: with it only as the call's own argument the field came up empty)
+  std::strncpy(reinterpret_cast<char*>(base + g_type_room), start_from.c_str(), 21);
+  g_type_object = obj;
   g_typing_at = std::chrono::steady_clock::now();
   g_typing = 1;
-  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for through the hub's name input ({:08X})", obj);
+  REXLOG_INFO("[svr2011] extra universe: typing - the text input made ({:08X})", obj);
   return true;
 }
 
 bool ExtraUniverseTyping() { return g_typing.load() != 0; }
 
-namespace {
-// The typing is over: the object we made goes, by the game's own end for it.
-void EndOurs(void* guest_context, uint8_t* base) {
-  const uint32_t ours = g_name_ours.exchange(0);
-  if (!ours || !guest_context) return;
-  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
-  const PPCContext was = ctx;
-  ctx.r1.u64 = was.r1.u64 - 1024;
-  ctx.r3.u64 = ours, ctx.r4.u64 = 1;
-  __imp__sub_82488E70(ctx, base);  // (our hook on the end inside it clears g_name_input)
-  ctx = was;
-}
-}  // namespace
-
 bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text) {
   const int state = g_typing.load();
-  if (!state) return false;
-  const bool open = GameKeyboardOpen();
+  if (!state || !guest_context) return false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const uint32_t obj = g_type_object;
+  text->clear();
   if (state == 1) {
-    if (open) g_typing = 2;
-    else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(3)) {  // (it never came up)
-      g_typing = 0;
-      text->clear();
-      REXLOG_INFO("[svr2011] extra universe: typing - no keyboard came up");
-      EndOurs(guest_context, base);
+    if (Call(ctx, base, __imp__sub_82356128, {obj})) {
+      Call(ctx, base, __imp__sub_82731E40, {obj, uint64_t(int64_t(-1)), 1, g_type_room + 128, g_type_room, 128, 21, 0});
+      g_typing = 2;
+      REXLOG_INFO("[svr2011] extra universe: typing - the keyboard asked for");
+    } else if (std::chrono::steady_clock::now() - g_typing_at > std::chrono::seconds(5)) {
+      REXLOG_INFO("[svr2011] extra universe: typing - the text input never got ready");
+      EndTyping(ctx, base);
       return true;
     }
     return false;
   }
-  if (open) return false;
-  g_typing = 0;
-  const uint32_t obj = g_name_input.load();
-  text->clear();
-  if (obj)
-    for (uint32_t i = 0; i < 64; ++i) {
-      const char ch = char(base[obj + 80 + i]);
+  const uint32_t answer = Call(ctx, base, __imp__sub_8272D4C8, {obj});
+  if (answer != 1 && answer != 2) return false;
+  if (answer == 1)
+    for (uint32_t i = 0; i < 127; ++i) {
+      const char ch = char(base[g_type_room + i]);
       if (!ch) break;
       text->push_back(ch);
     }
-  EndOurs(guest_context, base);
-  REXLOG_INFO("[svr2011] extra universe: typing - the keyboard closed with \"{}\"", *text);
+  REXLOG_INFO("[svr2011] extra universe: typing - {} \"{}\"", answer == 1 ? "the text" : "cancelled", *text);
+  EndTyping(ctx, base);
   return true;
 }
 }  // namespace svr2011
-REX_HOOK_RAW(sub_82488B28) {
-  const uint32_t obj = ctx.r3.u32;
-  __imp__sub_82488B28(ctx, base);
-  svr2011::g_name_input = obj;
-  REXLOG_INFO("[svr2011] extra universe: the hub's name input made ({:08X})", obj);
-}
-REX_HOOK_RAW(sub_82488BB8) {
-  if (svr2011::g_name_input.load() == ctx.r3.u32) {
-    svr2011::g_name_input = 0;
-    svr2011::g_typing = 0;
-    REXLOG_INFO("[svr2011] extra universe: the hub's name input gone");
-  }
-  __imp__sub_82488BB8(ctx, base);
-}
 
 // ---- test aid (SVR2011_TEST_UNIVERSE_LOG): sub_8245A0A8(screen id) makes a menu screen's object by its number (the
 // hub's "name a team" keyboard is screen 1316: the name input of section 28). Logged with the caller and the guest
@@ -2205,5 +2239,95 @@ bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const 
   REXLOG_INFO("[svr2011] extra universe: rankings - title {}: {} ({}) above {} ({}) now, points {} / {}", title, lower.name, lower.id, upper.name, upper.id,
               high, low);
   return true;
+}
+}  // namespace svr2011
+
+// ---- more matches a show (EXTRA_UNIVERSE.md 30). Every show type has four "added match" cards the game never
+// fills, and its match list takes them in after the place each one names. Ours go in before the show's last
+// regular card, so the game's main event stays the last line.
+namespace svr2011 {
+void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
+  if (!guest_context || !REXCVAR_GET(extra_universe)) return;
+  std::vector<int> titles;  // (the brand's world and mid-card titles: their rankings are the people to take)
+  int type = 0, regular = 0, added_table = 0, want = 0;
+  uint32_t week = 0, day = 0;
+  std::string key;
+  {
+    std::lock_guard lock(g_mutex);
+    uint8_t* p = Block(base);
+    if (!p) return;
+    day = Rd32(p + kDay);
+    type = g_plan_ok ? PlanType(day) : StockType(day);
+    week = Week(day);
+    const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
+    // (the pay-per-view: NOT FILLED. With added cards on its day the game's after-match pass crashed at the first
+    // result - sub_825B1C90 from sub_825B4E38, lr 825B1CCC - in a run that simulated up to the pay-per-view by the
+    // calendar. Test switch SVR2011_TEST_EXTRA_PPV_MATCHES to try it again. EXTRA_UNIVERSE.md 30.4)
+    static const bool ppv_trial = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") != nullptr;
+    if (type == 5 && !ppv_trial) return;
+    if (type == 5) key = "ppv", regular = 6, added_table = 13;
+    else if (type == 1 || type == 2 || type == 4) {
+      key = custom ? "show:" + custom->token : type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
+      regular = type == 4 ? 3 : 4, added_table = type == 1 ? 11 : type == 2 ? 12 : 14;
+    } else {
+      return;
+    }
+    want = MatchesOf(key).matches;
+    if (type != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
+    if (type != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
+  }
+  const int extra = std::min(want - regular, 4);
+  if (extra <= 0) return;
+  static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
+  if (done_day == day) return;
+  const int table = type == 5 ? 3 : type;
+  std::vector<int> on_card;
+  for (int i = 0; i < regular; ++i) {
+    const uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+    if (!c || c[3] != 1) return;  // (not booked yet, or a match of the show already played: nothing added now)
+    UniverseCard card;
+    if (ExtraUniverseReadCard(c, &card))
+      for (const auto& person : card.people) on_card.push_back(person.id);
+  }
+  uint8_t* first = ExtraUniverseCardAt(base, added_table, 0, 0);
+  if (!first || first[3] != 0) {  // (filled already - this day, before a reload)
+    done_day = day;
+    return;
+  }
+  done_day = day;
+  // the people: the titles' rankings merged line by line, each superstar once, nobody who is on the card
+  std::vector<std::vector<ExtraRank>> lists;
+  for (const int title : titles) lists.push_back(ExtraUniverseRanking(guest_context, base, title));
+  std::vector<int> pool;
+  for (size_t line = 0; line < 50; ++line)
+    for (const auto& list : lists)
+      if (line < list.size()) {
+        const int id = list[line].id;
+        if (std::find(on_card.begin(), on_card.end(), id) == on_card.end() && std::find(pool.begin(), pool.end(), id) == pool.end()) pool.push_back(id);
+      }
+  static const int tag_rule = [] {  // (the game's plain TAG TEAM rule; test aid SVR2011_TEST_EXTRA_TAG_RULE)
+    const char* e = std::getenv("SVR2011_TEST_EXTRA_TAG_RULE");
+    return e ? std::atoi(e) : 3;  // (the rule table: 0 single, 1-2 single with managers, 3 TAG TEAM, 5-6 tag with
+                                  // managers, 0x0D triple threat - docs/MATCH_TYPES_RESEARCH.md; 13 was labelled TRIPLE THREAT)
+  }();
+  size_t next = 0;
+  int made = 0;
+  for (int k = 0; k < extra; ++k) {
+    const bool tag = (k % 2) == 1;
+    const size_t need = tag ? 4 : 2;
+    if (next + need > pool.size()) break;
+    UniverseCard card;
+    card.rule = tag ? tag_rule : 0;
+    card.title = 255, card.flags = 0, card.kind = tag ? 2 : 1;
+    card.after = regular - 2;  // (before the show's last regular card: every one of ours, in the order made)
+    for (size_t i = 0; i < need; ++i) card.people.push_back({pool[next + i], int(i % 2), 0});
+    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k));
+    if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
+    next += need;
+    ++made;
+    REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", pool[next - need],
+                tag ? fmt::format(" & {} against {} & {}", pool[next - 2], pool[next - 3], pool[next - 1]) : fmt::format(" against {}", pool[next - 1]));
+  }
+  if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
 }
 }  // namespace svr2011

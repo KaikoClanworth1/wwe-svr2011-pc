@@ -54,11 +54,13 @@ bool ExtraUniverseReset(uint8_t* base);
 struct ExtraShow {
   std::string folder, name, arena_mod;
   int base = 1, arena = -1;
-  // One of the game's own three shows ("raw", "smackdown", "superstars"; then no folder): only its matches can be set.
+  // One of the game's own shows ("raw", "smackdown", "superstars", "ppv" the pay-per-view; then no folder): only its
+  // matches can be set (the pay-per-view: only their number).
   std::string stock;
   // The show's matches (Saves\.universe\extra_matches.txt; 0 = the game's own, nothing rewritten):
   int title_matches = 0;  // 0 pay-per-view only, 1 monthly, 2 every 2 weeks, 3 every week
   int contenders = 0;     // 0 the game's own, 1 shown (the "#1 CONTENDER'S MATCH" label on them), 2 none
+  int matches = 0;        // 0 the game's own number; else the show's matches (5-8; the pay-per-view 7-10)
 };
 std::vector<ExtraShow> ExtraUniverseShows();
 void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show);
@@ -92,6 +94,7 @@ struct UniverseCard {
   int kind = 0;      // +5: 10 = the winner becomes `title`'s number one contender (the after-match pass reads it)
   int state = 0;     // 0 empty, 1 booked, 2 finished (read only)
   int code = 0;      // the booking script's title code (+7; read only, ours are written with 0)
+  int after = -1;    // +6, an added match only: the place in the show's list it goes after (-1: a regular card)
   struct Person {
     int id = 0x200, side = 0, place = 0;  // (place: the finishing place once played, read only)
   };
@@ -103,7 +106,8 @@ bool ExtraUniverseReadCard(const uint8_t* card, UniverseCard* out);
 // cannot be written in this form (no people, more than 6, a 30-man rule).
 bool ExtraUniverseWriteCard(uint8_t* card, const UniverseCard& in);
 // A show's card in the save: table 1 RAW, 2 SmackDown, 4 Superstars (week 0-3, index 0-3 / 0-2), 3 the
-// pay-per-view (index 0-5). Null: no save, or no such card.
+// pay-per-view (index 0-5). The shows' ADDED matches (four a show type; UNIVERSE.md 4.4): table 11 RAW's, 12
+// SmackDown's, 14 Superstars', 13 the pay-per-view's (index 0-3). Null: no save, or no such card.
 uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t index);
 
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
@@ -120,12 +124,12 @@ struct ExtraPerson {
 std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base);
 void ExtraUniverseSetDivision(int id, int division);
 
-// ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial). The hub has a small
-// name-input object for its TEAMS page (rename a team); ExtraUniverseTypeStart opens the keyboard through that
-// object's own routine (guest_context: the calling hook's PPCContext, left as it was) - false when the object
-// is not there or a keyboard is up. ExtraUniverseTyped: once the keyboard has closed again, the text it left
-// (at most 21 characters; "" when cancelled or nothing typed) - true once, then the typing is over.
-bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base);
+// ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial behind a test switch).
+// The same three steps the hub's TEAMS page takes to rename a team, from the pad hook (guest_context: the hook's
+// PPCContext, left as it was). ExtraUniverseTypeStart: the text input made (false: not possible now);
+// ExtraUniverseTyped, each frame while ExtraUniverseTyping(): true once it is over, with the text (at most 21
+// characters; "" when cancelled).
+bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base, const std::string& start_from);
 bool ExtraUniverseTyping();
 bool ExtraUniverseTyped(void* guest_context, uint8_t* base, std::string* text);
 
@@ -141,6 +145,12 @@ struct ExtraRank {
 };
 std::vector<ExtraRank> ExtraUniverseRanking(void* guest_context, uint8_t* base, int title);
 bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const ExtraRank& upper, const ExtraRank& lower);
+
+// More matches (ExtraShow::matches): once the game has booked today's show, the show's unused "added match" cards
+// are filled - the brand's superstars who are not on the card yet, from the game's rankings down, a one-on-one
+// match, then a tag team match every other one, no titles; put in before the show's last match (the game calls
+// the last one the main event). From the pad hook (guest_context: its PPCContext, left as it was).
+void ExtraUniverseFillMatches(void* guest_context, uint8_t* base);
 
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.

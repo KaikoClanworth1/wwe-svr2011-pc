@@ -698,3 +698,70 @@ One more hidden run (a new save): SHEAMUS moved up one place on the page.
 - The number column prints the rank value: 2 SHEAMUS 847, 3 EDGE 833 (`port/out/proof/divisions/rankings_page_fixed_column.png`).
 - **The game's own RANKINGS screen agrees**: RAW -> WWE CHAMPIONSHIP shows CHAMPION JOHN CENA, #1 CONTENDER SHEAMUS, 2 EDGE (`game_rankings_after_move.png`); its list calls in the log have the two in the new order, with the old snapshot figure beside the new value - which is what its "last week" arrows are drawn from.
 - Still not looked at: the title changed on the page (pressed, no picture checked); the mid-card and women's titles; the weekly snapshot and a month change after a swap; real pad / keyboard.
+
+### 28.2 The TEAMS page's own three steps, and the trial rebuilt on them (built, not run)
+
+The hub's TEAMS rename is a small state machine in the page itself (`sub_824A4D78`, its step at +292):
+1. make a text-input object: 108 bytes (`sub_82150000`) built by `sub_82730EC8(obj, 53)`, with the page's heap made current round it (`sub_8269A178(page)`, `sub_8269A478()`, `sub_8269AC60(heap)`), then one word copied into the part the object points to at +20;
+2. when `sub_82356128(obj)` answers ready: `sub_82731E40(obj, -1, 1, the team's name now, buffer, 128, 23, 0)` - the keyboard opens over the buffer;
+3. each frame `sub_8272D4C8(obj)`: 1 = the text is in the buffer (the page stores it with `sub_828C03B8(team, buffer)`), 2 = cancelled; then the object is ended by its first virtual function `(obj, 1)`.
+
+The trial (`ExtraUniverseTypeStart` / `ExtraUniverseTyped`, section 28) now does these steps itself from the pad hook, with a buffer of its own in guest memory, the hub's root object standing in for "the page" when the heap is asked for, and 21 characters. The name-input object and its hooks of 28 / 28.1 are gone. Still only with `SVR2011_TEST_EXTRA_TYPE`.
+- What a run must show: that it opens, that the typed text comes back, that the hub underneath does not also act on the pad while the keyboard is up, and that nothing is left behind after it closes.
+
+## 30. Stage (f): up to 8 matches a show, 10 a pay-per-view - design from what is known (a first test switch built, not run)
+
+The user's item 10, first half. The numbers are the game's own room: every show type has four **added match** cards beside its regular ones (UNIVERSE.md 3 and 4.4: RAW 4 + 4, SmackDown 4 + 4, Superstars 3 + 4, the pay-per-view 6 + 4), and the list the menus use (`sub_825ABCB0`) already holds up to 8 rows: the regular cards, then each added card whose state is not 0, put in after the place its +6 names. The game itself never fills them (never seen filled in any save or run).
+- So more matches = our own cards (section 22's writer) in the added slots, written once the game has booked the day - the same moment as the match settings of section 23. The result writer goes by the list's row, so a simulated or played added match should end like any other.
+- The first thing to see is whether the hub shows and plays a fifth match at all. For that: the card writer and its test aid now reach the added slots (`ExtraUniverseCardAt` tables 11 RAW, 12 SmackDown, 13 pay-per-view, 14 Superstars; `UniverseCard::after`), so `SVR2011_TEST_UNIVERSE_OWNCARD=11:0:0=0,5,00/1,<id>/0,<id>/1` puts a fifth match after RAW's fourth.
+- To settle with that run and the next: the hub's list with more than four rows (it scrolls from the fourth in the shots so far); the match's line in the ticker and its picture; that the added block is cleared with the next show (the doc says the booking clears it); the pay-per-view's seventh.
+- Then the setting: a MATCHES row on a show's page (the game's own number, up to 8; a pay-per-view up to 10) and who is in the extra matches - people of the show's brand who are not on the card yet, taken in rank order from the game's ranking lists (section 29), singles and tag in turn. That part needs the user's word on what the extra matches should be.
+
+### 28.3 Typing works (one hidden run, the test switch on)
+
+EDIT SHOWS -> the custom show "ECW" -> Y: the text input was made, the "ask for a text" call opened the game's on-screen keyboard, the scripted typing put "Nitro" in, ENTER closed it, the port got the text back, ended the object, and on leaving the page the show's manifest had `name=Nitro`; the page and the list show NITRO (`port/out/proof/keyboard/show_renamed_by_typing.png`). No crash, no error; the save's seven teams are unchanged in the log; the page under the keyboard was where it had been left (the hub did not act on the keys). The hub's root object does stand in for "the page" when the heap is asked for.
+- Not seen: a picture of the keyboard itself in this flow (the shots looked at are after it); CANCEL (B) and an empty text; the 21-character limit; a real pad or keyboard; typing twice in a row; what the starting text looks like in the field.
+- Still behind `SVR2011_TEST_EXTRA_TYPE` until those are looked at and the page says how to rename (a row or a help line).
+
+### 30.1 A fifth match: the first look
+
+One hidden run (a new save, RAW, the option on): our card in RAW's first added slot, "after" the fourth.
+- The hub's list has five lines and scrolls to it; the ticker counts it; SIMULATE on it went through the result writer as match 5 of the show and the card is finished with its finishing places (`port/out/proof/more_matches/fifth_match_listed.png`).
+- **The last line is always the MAIN EVENT**: put after the fourth, ours took that title and the game's own main event became an ordinary line. So extra matches go in **before** the show's last regular card ("after" = the regular count less two), and the game's main event stays the main event.
+- Not seen: a fifth match played; the next show clearing the added slot; six to eight; the pay-per-view's.
+
+---
+
+*24 November 2026, the storage rule: the pictures this file names under `port/out/proof/` are gone for the merged stages (top picture, cards, show matches, pick the winner, divisions, rankings, the review fixes, capitals) - they were shown to the owner and to the coordinating chat when made. Pictures of open stages are kept in the Universe kit on E: (`proof/keyboard`, `proof/more_matches`), and new ones go there.*
+
+### 30.2 MATCHES as built, and the first runs of it and of the typing way-in (24 November 2026)
+
+**MATCHES**: every show's page has the row (GAME'S OWN / 5 / 6 / 7 / 8); EDIT SHOWS lists a fourth stock entry PAY-PER-VIEW whose page has only MATCHES (GAME'S OWN / 7-10); stored as a third field in `extra_matches.txt` (`raw=pay-per-view,game,8`). `ExtraUniverseFillMatches` (from the pad hook, once a day, when every regular card is booked and the first added slot is empty) asks the game's rankings of the brand's world and mid-card titles, takes the superstars who are not on the card line by line, and writes the added cards: one on one, then a tag team match every other one, no title, kind 1 / 2, "after" = the regular count less two.
+- Run (a new save, RAW set to 8): four added matches made; the hub's list shows eight, ours as MATCH #4-#7 and the game's last match still last (`KITmore_matches\eight_matches_tag_team.png (the later run's; the first run's picture is gone)`); one of them simulated and finished.
+- **Wrong in that run: the tag team rule.** The two-against-two cards were written with rule 13, my reading of the numbering - the hub labels that card TRIPLE THREAT. So 13 is a triple threat rule; the plain TAG TEAM number is still to find (next try: 5, by the test switch `SVR2011_TEST_EXTRA_TAG_RULE`; the label on the screen decides). Until it is found the tag part must not ship.
+
+**Typing** (the switch on): the keyboard came up from a custom show's page (`KITkeyboard\keyboard_from_edit_shows.png`); B cancelled it and the name stayed. Two faults seen:
+- **The press that closed the keyboard also reached the hub**: after the cancel the game was back on the main menu. On the frame the typing ends the port now gives the game an idle pad (as it does until the button is let go). Fixed in the code, not seen in a run yet.
+- The field started empty ("LEFT 20" after one letter): the text to start from is not shown, so the name is typed anew, not edited.
+- Not reached in that run (the hub had been left): more than 21 characters, typing twice.
+
+### 30.3 The second runs
+
+- **The tag team rule is 3.** From the rule table in `docs/MATCH_TYPES_RESEARCH.md` (0 single, 1-2 single with managers, 5-6 tag team with managers, 0x0D triple threat), and seen: the hub labels our two-against-two card TAG TEAM, with the four superstars' pictures (`KITmore_matches\eight_matches_tag_team.png`). RAW with 8: MATCH #4 one on one, #5 one on one... the list as made: one on one, tag team, one on one, tag team, then the game's own last match.
+- **Typing: the pad is the open problem.** The fix of 30.2 changed nothing: a cancel with B still left the hub. So it is not the closing frame - **the hub's left menu acts on the pad the whole time the keyboard is up** (in the game's own TEAMS rename the focus is in the team list and the page is in its waiting state, which is what keeps the menu still). Typing from a PC keyboard goes through the game's keystroke path, which the hub does not read - that way worked (28.3). With a pad, d-pad, A and B reach both.
+  - Ways on, all reading first: find the hub's own input step and hold it back while the keyboard is up; or find the hub's "who has the pad" state and give it to the right panel with the TEAMS page parked in an idle step of its rename state machine.
+  - Until then typing stays behind its test switch. Not reached again: more than 21 characters, typing twice, the starting text.
+
+### 30.4 A month by the calendar: the weekly shows hold, the pay-per-view crashes
+
+One hidden run (a new save; RAW 8 and the pay-per-view 9 from the file; SmackDown set to 6 **on the page by the scripted pad** - the file had `smackdown=pay-per-view,game,6` after it): then SCHEDULE, the cursor on the month's pay-per-view, "simulate up to the selected date".
+- **The weekly shows held for the month.** Every Monday RAW got its four added matches (days 84, 91, 98, 105), every Friday SmackDown its two (88, 95, 102, 109) - so each show's added slots were empty again when its next day came (the game clears them), and the game's own "simulate everything" wrote a result for each added match like any other (six results a SmackDown).
+- **The pay-per-view crashed the game.** On day 111 the three added matches were written, and at the first match's result the game's after-match pass crashed: `sub_825B1C90` called from `sub_825B4E38`, return address `825B1CCC`, reading near address 0. Every regular match of a pay-per-view is a title match; ours carry no title (255) - the likely cause, not looked at yet.
+- So **the pay-per-view is not filled** and its entry is not in EDIT SHOWS' list; both only with the test switch `SVR2011_TEST_EXTRA_PPV_MATCHES`. "Up to 10 a pay-per-view" is not done.
+- Still not seen for the weekly part: 5 and 7; Superstars; a custom show; an added match played; the MATCHES row's picture on the page.
+
+### 30.5 An added match played
+
+One hidden run (a new save, RAW at 8, the lose test aid): the list's fourth line - one of ours, a TAG TEAM match - was played to its end in RAW's arena (rule 3, four superstars and the referee), the result went through the played path of the result writer as match 4 of the show, the added card is finished with its finishing places and the played flag, and the game went back to the hub. No error.
+- With all four added cards put "after" the same place, the list shows them in the reverse of the order they were made (the last made comes first). Harmless; noted.
+- Not seen: Superstars and a custom show with more matches; 5 and 7; real pad / keyboard.
