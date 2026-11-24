@@ -733,3 +733,14 @@ One hidden run (a new save, RAW, the option on): our card in RAW's first added s
 ---
 
 *24 November 2026, the storage rule: the pictures this file names under `port/out/proof/` are gone for the merged stages (top picture, cards, show matches, pick the winner, divisions, rankings, the review fixes, capitals) - they were shown to the owner and to the coordinating chat when made. Pictures of open stages are kept in the Universe kit on E: (`proof/keyboard`, `proof/more_matches`), and new ones go there.*
+
+### 30.2 MATCHES as built, and the first runs of it and of the typing way-in (24 November 2026)
+
+**MATCHES**: every show's page has the row (GAME'S OWN / 5 / 6 / 7 / 8); EDIT SHOWS lists a fourth stock entry PAY-PER-VIEW whose page has only MATCHES (GAME'S OWN / 7-10); stored as a third field in `extra_matches.txt` (`raw=pay-per-view,game,8`). `ExtraUniverseFillMatches` (from the pad hook, once a day, when every regular card is booked and the first added slot is empty) asks the game's rankings of the brand's world and mid-card titles, takes the superstars who are not on the card line by line, and writes the added cards: one on one, then a tag team match every other one, no title, kind 1 / 2, "after" = the regular count less two.
+- Run (a new save, RAW set to 8): four added matches made; the hub's list shows eight, ours as MATCH #4-#7 and the game's last match still last (`KITmore_matches\eight_matches_wrong_tag_rule.png`); one of them simulated and finished.
+- **Wrong in that run: the tag team rule.** The two-against-two cards were written with rule 13, my reading of the numbering - the hub labels that card TRIPLE THREAT. So 13 is a triple threat rule; the plain TAG TEAM number is still to find (next try: 5, by the test switch `SVR2011_TEST_EXTRA_TAG_RULE`; the label on the screen decides). Until it is found the tag part must not ship.
+
+**Typing** (the switch on): the keyboard came up from a custom show's page (`KITkeyboard\keyboard_from_edit_shows.png`); B cancelled it and the name stayed. Two faults seen:
+- **The press that closed the keyboard also reached the hub**: after the cancel the game was back on the main menu. On the frame the typing ends the port now gives the game an idle pad (as it does until the button is let go). Fixed in the code, not seen in a run yet.
+- The field started empty ("LEFT 20" after one letter): the text to start from is not shown, so the name is typed anew, not edited.
+- Not reached in that run (the hub had been left): more than 21 characters, typing twice.
