@@ -19,6 +19,18 @@ final class GameReport {
         }
     }
 
+    // The blacklist's open check for the game's page (report_page.cpp): its words when this account is kept off
+    // Report a Problem, else "" (Receipts.blocked; the app's saved sign-in).
+    static String blocked(String server, String gameFolder) {
+        try {
+            String token = new GameSettings(new File(gameFolder)).getString("online_token", "");
+            String[] b = Receipts.blocked(server, token);
+            return b != null && "1".equals(b[0]) ? b[2] : "";
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     // answers: problem, happens, what, before, contact. match / picture: a path or "". test: the game's test run (a
     // server not on this phone refused, as ReportSend.refuses). Returns "ok\t<id>\t<seen before>" or "fail\t<why>".
     static String send(String server, String gameFolder, String version, String[] answers, boolean withSave,

@@ -429,6 +429,14 @@ std::string g_send_file;            // --test-report-send <answers file>
 std::string g_test_token;           // (its token= line: a test account's sign-in; else the game folder's)
 std::string g_why;                  // (Send refused before sending: the Discord name or the sign-in)
 bool g_send_test = false;
+std::string g_test_answer;          // (its answer= line: yes / no to the suggestion question)
+// The suggestion question (report_english.h report_text_suggestion): asked on Send; YES keeps the text for the
+// launcher's Suggestions tab (report_draft_save), NO sends the report.
+bool g_asking = false;
+std::string g_moved;                // (YES: what the window says)
+// The blacklist's open check (receipts_blocked, on a thread when the window opens): kept off Report a Problem.
+bool g_blocked = false;
+std::string g_blocked_text;
 
 // What the report needs from the UI thread, taken before the worker starts.
 struct Snapshot {
@@ -876,7 +884,10 @@ void Window() {
       }
       if (!has_url && g_why.empty() && (!report_text_is_english(g_what) || !report_text_is_english(g_before)))
         g_why = REPORT_NOT_ENGLISH;  // (English only - the server refuses the rest)
-      if (!has_url && g_why.empty()) {
+      if (!has_url && g_why.empty() && g_blocked) g_why = g_blocked_text;  // (the blacklist)
+      if (!has_url && g_why.empty() && (report_text_suggestion(g_what) || report_text_suggestion(g_before)))
+        g_asking = true, g_moved.clear();  // (it reads like a suggestion: asked below first)
+      else if (!has_url && g_why.empty()) {
         g_description = Describe();
         g_sent_done = false;
         StartReport(g_description, false, true);
@@ -888,6 +899,40 @@ void Window() {
     if (ImGui::Button("Cancel")) has_url = false, ImGui::CloseCurrentPopup();
     if (has_url) ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.3f, 1), "%s", REPORT_NO_URLS);
     if (!g_why.empty()) ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.3f, 1), "%s", g_why.c_str());
+    if (g_blocked && g_why.empty()) {
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.3f, 1), "%s", g_blocked_text.c_str());
+      ImGui::PopTextWrapPos();
+    }
+    if (!g_moved.empty()) {
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.4f, 1), "%s", g_moved.c_str());
+      ImGui::PopTextWrapPos();
+    }
+    if (g_asking) {  // (YES: the text goes to the Suggestions form, nothing is lost; NO: sent as a report)
+      ImGui::Separator();
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextUnformatted(REPORT_SUGGEST_ASK);
+      ImGui::PopTextWrapPos();
+      if (ImGui::Button("Yes")) {
+        g_asking = false;
+        if (!g_game.empty() && report_draft_save(g_game.c_str(), g_what, g_before)) {
+          g_what[0] = g_before[0] = 0, g_pics.clear();
+          g_moved = "Your text is kept for Suggestions: open the launcher's Suggestions tab - it's in the box there, "
+                    "give it a title and send it.";
+          Line("report: moved to Suggestions (the text kept in UserData)");
+        } else {
+          g_why = "The text could not be kept for Suggestions (no game folder, or it's read-only).";
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("No, send it as a report")) {
+        g_asking = false;
+        g_description = Describe();
+        g_sent_done = false;
+        StartReport(g_description, false, true);
+      }
+    }
   } else if (g_sent_done && g_sent.id[0]) {
     ImGui::TextWrapped("Your report reached us. Report id:  %s", g_sent.id);
     if (g_sent.seen_before > 0)
@@ -983,6 +1028,7 @@ void Tick() {
           else if (k == "before") std::strncpy(g_before, v.c_str(), sizeof g_before - 1);
           else if (k == "contact") std::strncpy(g_contact, v.c_str(), sizeof g_contact - 1);
           else if (k == "token") g_test_token = v;  // (a test account's sign-in)
+          else if (k == "answer") g_test_answer = v;  // (yes / no: the suggestion question)
           else if (k == "problem") g_kind = std::clamp(std::atoi(v.c_str()), 0, int(IM_ARRAYSIZE(kKinds)) - 1);
           else if (k == "image") AddPicture(Wide(v));
         }
@@ -990,6 +1036,17 @@ void Tick() {
       }
       if (!g_pic_why.empty()) Log("report test: picture refused - " + g_pic_why);
       // (the Send button's checks: no web addresses, English only - unless the test wants the server's own refusal)
+      {  // (the window's open check: kept off Report a Problem - Send refuses with the admin's words)
+        int report = 0, suggestion = 0;
+        WCHAR msg[600];
+        const std::string token = ReportToken();
+        if (receipts_blocked(ReportServer().c_str(), token.c_str(), &report, &suggestion, msg, 600) && report) {
+          Log("report test: not sent - " + Utf8(std::wstring(msg)));
+          PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+          Window();
+          return;
+        }
+      }
       if (!std::getenv("SVR2011_REPORT_ANY_CONTACT")) {
         const char* why = report_text_has_url(g_what) || report_text_has_url(g_before) ? REPORT_NO_URLS
                           : !report_text_is_english(g_what) || !report_text_is_english(g_before) ? REPORT_NOT_ENGLISH
@@ -999,6 +1056,20 @@ void Tick() {
           PostMessageW(g_wnd, WM_CLOSE, 0, 0);
           Window();
           return;
+        }
+        if (report_text_suggestion(g_what) || report_text_suggestion(g_before)) {  // (the question: answer=)
+          if (g_test_answer.empty()) {
+            Log(std::string("report test: not sent - asks first - ") + REPORT_SUGGEST_ASK);
+          } else if (g_test_answer == "yes") {
+            const bool kept = !g_game.empty() && report_draft_save(g_game.c_str(), g_what, g_before);
+            Log(std::string("report test: not sent - moved to Suggestions (") + (kept ? "the text kept" : "NOT kept") + ")");
+          }
+          if (g_test_answer != "no") {
+            PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+            Window();
+            return;
+          }
+          Log("report test: asked a suggestion? no - sent as a report");
         }
       }
       {  // (the Send button's checks: the Discord name, then the sign-in)
@@ -1028,7 +1099,19 @@ void OpenReport(std::function<std::string()> project_state) {
   g_made.clear();
   g_open = true;
   g_why.clear();
+  g_asking = false, g_moved.clear();
   g_signed_in = !ReportToken().empty();
+  g_blocked = false, g_blocked_text.clear();
+  if (g_signed_in) {  // (the blacklist's open check, on a thread; the answer on the UI thread)
+    std::thread([server = ReportServer(), token = ReportToken()] {
+      int report = 0, suggestion = 0;
+      WCHAR msg[600];
+      if (receipts_blocked(server.c_str(), token.c_str(), &report, &suggestion, msg, 600) && report) {
+        const std::string text = Utf8(std::wstring(msg));
+        OnUiThread([text] { g_blocked = true, g_blocked_text = text; });
+      }
+    }).detach();
+  }
   if (!g_contact[0] && !g_game.empty()) {  // (the Discord name sent last from any form in this game folder)
     WCHAR saved[80];
     report_discord_load(g_game.c_str(), saved, 80);

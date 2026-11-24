@@ -17,7 +17,12 @@ names, game words and numbers pass:
 Measured 23 Nov on 453 reports (817 texts, node + archive): 0 of 444 English reports refused, 8 of 8 Spanish ones.
 
 Every step is spelled out (letter ranges, lower case, words) rather than taken from Unicode tables, so the C and
-Java copies give the same answer on the same text."""
+Java copies give the same answer on the same text.
+
+The suggestion check (the user, 24 Nov 2026) lives here too: a report whose what / before has one of SUGGEST_WORDS
+(whole words, any case; a trailing 's dropped) asks SUGGEST_ASK before it is sent - YES moves the text to the
+Suggestions form, NO sends it as a report. A question, never a refusal; the server doesn't check it. Measured 24 Nov
+on 296 stored reports: it would ask on 6 (3 real suggestions, 1 mixed, 2 bug reports naming a "suggested" fix)."""
 import sys
 
 REFUSAL = "Please write your report in English."
@@ -26,6 +31,43 @@ REFUSAL_SUGGESTION = "Please write your suggestion in English."
 
 def refusal(kind="report"):
     return REFUSAL_SUGGESTION if kind == "suggestion" else REFUSAL
+
+
+SUGGEST_ASK = "Is this message a suggestion? If so, would you like to move over to the suggestions tab?"
+SUGGEST_WORDS = """suggest|suggests|suggested|suggesting|suggestion|suggestions|idea|ideas|feature request|
+feature requests|would be cool if|would be cool to|please add|pls add|plz add|can you add|could you add|
+it would be nice""".replace("\n", "").split("|")
+SUGGEST_NOT = "no idea|any idea|any ideas".split("|")  # (never a suggestion: "no idea why it crashes")
+
+# Suggestions are not for mod requests (the user, 24 Nov 2026): "extras in the game itself, or for mod MAKERS to suggest
+# features they want to be moddable, not for the normal user to ask for a character they want modded in". Every
+# Suggestions form shows SUGGEST_ABOUT on top and refuses MOD_REFUSAL when its title / text / before matches one of
+# MOD_PATTERNS; the server refuses it too (code "mod_request"). Word patterns: a/b either word, [a/b] optional, <n> 1-3
+# words (a name); "mod maker(s)" is one word (never "mod"). Digits are no letters: "2K17" is the word "k". Measured 24 Nov
+# read-only: 8 of 157 stored suggestions refused, all real requests (0 false); 0 of 296 reports.
+SUGGEST_ABOUT = ("Suggestions are for game features and for things mod makers want to be able to mod. Requests for a "
+                 "character, arena or mod to be made are not accepted.")
+MOD_REFUSAL = "Suggestions are not for requesting mods or characters. Mod requests are not accepted here."
+MOD_PATTERNS = """add <n> as [a/an] [built] [in] [modded/playable/new] character/wrestler/superstar/caw
+add <n> to [the/your] roster
+add [this/the] <n> from wwe/svr/smackdown/tna/aew/wwf/k
+add <n> k port
+add [some/new/more] superstars/wrestlers/characters
+make [a/the] mod
+make [a/an] <n> mod
+please/pls/plz make [a/an/the] mod/character/caw/model/superstar/wrestler
+can/could you make [a/an/the] mod/character/caw/model/superstar/wrestler
+can/could you mod
+can/could you mod in
+please/pls/plz mod
+mod him/her/them/it in
+please/pls/plz port [some/the/more] [new] superstars/wrestlers/characters/arenas
+can/could you port <n> from
+mod/character/superstar/wrestler request
+request [a/an] mod/character/superstar/wrestler
+mods please/pls/plz
+in [the] mod/mods section
+all [the/of] <n> port/ports from wwe/svr/k""".split("\n")
 
 
 EN = """the a an i i'm im i've ive i'd id me my mine we our us you your he his him she her it its they their them is are was
@@ -117,6 +159,8 @@ EN_WORDS, OTHER_WORDS = _word_sets()
 _EN = set(EN_WORDS)
 _OTHER = {k: set(v) for k, v in OTHER_WORDS.items()}
 _NAMES = [n.split() for n in NAMES]
+_SUGGEST = [p.split() for p in SUGGEST_WORDS]
+_SUGGEST_NOT = [p.split() for p in SUGGEST_NOT]
 
 
 def words(text):
@@ -173,6 +217,66 @@ def is_english(text):
     return judge(text)[0]
 
 
+def suggestion_word(text):
+    """The first of SUGGEST_WORDS in the text ("" when none): the report forms ask SUGGEST_ASK when there is one."""
+    ws = [w[:-2] if w.endswith("'s") else w for w in words(text)[2]]
+    i = 0
+    while i < len(ws):
+        nope = next((n for n in _SUGGEST_NOT if ws[i:i + len(n)] == n), None)
+        if nope:
+            i += len(nope)
+            continue
+        for p in _SUGGEST:
+            if ws[i:i + len(p)] == p:
+                return " ".join(p)
+        i += 1
+    return ""
+
+
+def looks_like_suggestion(text):
+    return bool(suggestion_word(text))
+
+
+def _mod_words(text):
+    """The words as the mod-request check reads them: a trailing 's dropped, "mod maker(s)" one word "modmaker"."""
+    ws = [w[:-2] if w.endswith("'s") else w for w in words(text)[2]]
+    out, i = [], 0
+    while i < len(ws):
+        if ws[i] == "mod" and i + 1 < len(ws) and ws[i + 1] in ("maker", "makers"):
+            out.append("modmaker")
+            i += 2
+        else:
+            out.append(ws[i])
+            i += 1
+    return out
+
+
+def _mod_at(ws, i, toks):
+    """Does the pattern toks (its words: a/b, [a/b], <n>) match the words from i on?"""
+    if not toks:
+        return True
+    t = toks[0]
+    if t == "<n>":
+        return any(_mod_at(ws, i + g, toks[1:]) for g in (1, 2, 3) if i + g <= len(ws))
+    if t.startswith("["):
+        return (i < len(ws) and ws[i] in t[1:-1].split("/") and _mod_at(ws, i + 1, toks[1:])) or _mod_at(ws, i, toks[1:])
+    return i < len(ws) and ws[i] in t.split("/") and _mod_at(ws, i + 1, toks[1:])
+
+
+def mod_request(text):
+    """The first of MOD_PATTERNS the text matches ("" when none): a Suggestions form refuses MOD_REFUSAL."""
+    ws = _mod_words(text)
+    for p in MOD_PATTERNS:
+        toks = p.split()
+        if any(_mod_at(ws, i, toks) for i in range(len(ws))):
+            return p
+    return ""
+
+
+def is_mod_request(text):
+    return bool(mod_request(text))
+
+
 # -- the clients' copies ---------------------------------------------------------------------------------------------
 
 def _c_str(s):
@@ -209,8 +313,11 @@ def c_header():
              "   Maker check before sending; the server refuses what still isn't (old clients). */\n",
              "#pragma once\n#include <stdlib.h>\n#include <string.h>\n\n",
              "#define REPORT_NOT_ENGLISH \"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION \"%s\"\n"
-             "#define REPORT_NOT_ENGLISH_W L\"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION_W L\"%s\"\n\n" % (
+             "#define REPORT_NOT_ENGLISH_W L\"%s\"\n#define REPORT_NOT_ENGLISH_SUGGESTION_W L\"%s\"\n" % (
                  REFUSAL, REFUSAL_SUGGESTION, REFUSAL, REFUSAL_SUGGESTION),
+             "#define REPORT_SUGGEST_ASK \"%s\"\n#define REPORT_SUGGEST_ASK_W L\"%s\"\n" % (SUGGEST_ASK, SUGGEST_ASK),
+             "#define REPORT_SUGGEST_ABOUT \"%s\"\n#define REPORT_SUGGEST_ABOUT_W L\"%s\"\n" % (SUGGEST_ABOUT, SUGGEST_ABOUT),
+             "#define REPORT_MOD_REFUSAL \"%s\"\n#define REPORT_MOD_REFUSAL_W L\"%s\"\n\n" % (MOD_REFUSAL, MOD_REFUSAL),
              ranges("rep_en_latin", LATIN_RANGES), ranges("rep_en_other", OTHER_RANGES),
              "static const unsigned rep_en_apos[] = {%s};\n\n" % ", ".join("0x%X" % a for a in APOSTROPHES),
              arr("rep_en_words", EN_WORDS)]
@@ -224,6 +331,14 @@ def c_header():
     for n in _NAMES:
         names.append("{" + ", ".join(_c_str(w) for w in n) + ", 0}")
     parts.append("static const char *const rep_en_names[][4] = {\n    %s\n};\n\n" % ",\n    ".join(names))
+
+    def phrases(name, ps):
+        n = max(len(p) for p in ps) + 1
+        return "static const char *const %s[][%d] = {\n    %s\n};\n" % (name, n, ",\n    ".join(
+            "{" + ", ".join(_c_str(w) for w in p) + ", 0}" for p in ps))
+    parts.append(phrases("rep_sg_words", _SUGGEST))
+    parts.append(phrases("rep_sg_not", _SUGGEST_NOT))
+    parts.append("static const char *const rep_mr_pats[] = {\n    %s\n};\n\n" % ",\n    ".join(_c_str(p) for p in MOD_PATTERNS))
     parts.append(C_CODE % {"num": OTHER_SHARE[0], "den": OTHER_SHARE[1]})
     return "".join(parts).replace("\n", "\r\n")
 
@@ -282,12 +397,17 @@ static int rep_en_has(const char *const *list, size_t n, const char *w)
 #define REP_EN_LATIN(cp) rep_en_in(cp, rep_en_latin, sizeof rep_en_latin / sizeof *rep_en_latin)
 #define REP_EN_OTHER(cp) rep_en_in(cp, rep_en_other, sizeof rep_en_other / sizeof *rep_en_other)
 
-/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
-static int report_text_is_english(const char *text)
+#define REP_EN_MAXW 2100
+#define REP_EN_WLEN 64
+static char rep_en_w[REP_EN_MAXW][REP_EN_WLEN];  /* (the words of the text checked last: one check at a time) */
+static int rep_en_wcp[REP_EN_MAXW];
+
+/* The text's words (lower case, into rep_en_w / rep_en_wcp: their letters) and its letter counts. -> the words. */
+static int rep_en_split(const char *text, int *latin_out, int *other_out)
 {
-    enum { MAXW = 2100, WLEN = 64 };
-    static char words[MAXW][WLEN];  /* (one check at a time: UI threads) */
-    int wcp[MAXW], nw = 0, len = 0, cps = 0, latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp, MAXW = REP_EN_MAXW, WLEN = REP_EN_WLEN;
+    int nw = 0, len = 0, cps = 0, latin = 0, other = 0;
     const unsigned char *p = (const unsigned char *)(text ? text : "");
     while (*p || len) {
         unsigned cp = *p ? rep_en_next(&p) : 0;
@@ -313,13 +433,32 @@ static int report_text_is_english(const char *text)
         }
         if (!cp) break;
     }
-    if (other && other * %(den)d > (latin + other) * %(num)d) return 0;
-    for (i = 0; i < nw; i++) {  /* (a trailing 's goes: rio's, it's) */
-        size_t l = strlen(words[i]);
-        if (l > 2 && words[i][l - 2] == '\'' && words[i][l - 1] == 's') { words[i][l - 2] = 0; wcp[i] -= 2; }
+    *latin_out = latin;
+    *other_out = other;
+    return nw;
+}
+
+/* (a trailing 's goes: rio's, it's) */
+static void rep_en_strip_s(int nw)
+{
+    int i;
+    for (i = 0; i < nw; i++) {
+        size_t l = strlen(rep_en_w[i]);
+        if (l > 2 && rep_en_w[i][l - 2] == '\'' && rep_en_w[i][l - 1] == 's') { rep_en_w[i][l - 2] = 0; rep_en_wcp[i] -= 2; }
     }
+}
+
+/* Is a player's text (UTF-8) English? 1 = yes (or empty), 0 = not. */
+static int report_text_is_english(const char *text)
+{
+    char (*words)[REP_EN_WLEN] = rep_en_w;
+    int *wcp = rep_en_wcp;
+    int latin = 0, other = 0, en = 0, best = 0, kept = 0, i, k;
+    int nw = rep_en_split(text, &latin, &other);
+    if (other && other * %(den)d > (latin + other) * %(num)d) return 0;
+    rep_en_strip_s(nw);
     {
-        static int drop[MAXW];
+        static int drop[REP_EN_MAXW];
         size_t m;
         memset(drop, 0, sizeof drop);
         for (i = 0; i < nw; i++) {
@@ -343,6 +482,99 @@ static int report_text_is_english(const char *text)
         }
     }
     return !(best >= (kept <= 3 ? 1 : 2) && best > en);
+}
+
+/* Does a report's text (UTF-8) read like a suggestion (one of rep_sg_words, whole words)? 1 = ask
+   REPORT_SUGGEST_ASK before sending, 0 = no. */
+static int report_text_suggestion(const char *text)
+{
+    int latin, other, nw = rep_en_split(text, &latin, &other), i = 0;
+    size_t m;
+    rep_en_strip_s(nw);
+    while (i < nw) {
+        int skip = 0;
+        for (m = 0; m < sizeof rep_sg_not / sizeof *rep_sg_not && !skip; m++) {
+            int j = 0;
+            while (rep_sg_not[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_not[m][j])) j++;
+            if (!rep_sg_not[m][j]) skip = j;
+        }
+        if (skip) { i += skip; continue; }
+        for (m = 0; m < sizeof rep_sg_words / sizeof *rep_sg_words; m++) {
+            int j = 0;
+            while (rep_sg_words[m][j] && i + j < nw && !strcmp(rep_en_w[i + j], rep_sg_words[m][j])) j++;
+            if (!rep_sg_words[m][j]) return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+/* (a word w one of "a/b/c" - the n characters at s) */
+static int rep_mr_alt(const char *s, size_t n, const char *w)
+{
+    const size_t wl = strlen(w);
+    for (;;) {
+        const char *bar = (const char *)memchr(s, '/', n);
+        const size_t k = bar ? (size_t)(bar - s) : n;
+        if (k == wl && !memcmp(s, w, k)) return 1;
+        if (!bar) return 0;
+        n -= k + 1;
+        s = bar + 1;
+    }
+}
+
+/* Does the pattern's words tok[0..nt) (a/b, [a/b], <n>: 1-3 words) match the words from i on? */
+static int rep_mr_at(const char *const *w, int nw, char *const *tok, int nt, int i)
+{
+    const char *t;
+    size_t l;
+    int g;
+    if (!nt) return 1;
+    t = tok[0];
+    l = strlen(t);
+    if (!strcmp(t, "<n>")) {
+        for (g = 1; g <= 3 && i + g <= nw; g++)
+            if (rep_mr_at(w, nw, tok + 1, nt - 1, i + g)) return 1;
+        return 0;
+    }
+    if (t[0] == '[')
+        return (i < nw && rep_mr_alt(t + 1, l - 2, w[i]) && rep_mr_at(w, nw, tok + 1, nt - 1, i + 1)) ||
+               rep_mr_at(w, nw, tok + 1, nt - 1, i);
+    return i < nw && rep_mr_alt(t, l, w[i]) && rep_mr_at(w, nw, tok + 1, nt - 1, i + 1);
+}
+
+/* Is a suggestion's text (UTF-8) a request for a mod or a character (one of rep_mr_pats)? 1 = refuse it with
+   REPORT_MOD_REFUSAL. ("mod maker(s)" reads as one word: never "mod".) */
+static int report_text_mod_request(const char *text)
+{
+    static const char *mw[REP_EN_MAXW];
+    int latin, other, nw = rep_en_split(text, &latin, &other), n = 0, i;
+    size_t m;
+    rep_en_strip_s(nw);
+    for (i = 0; i < nw; i++) {
+        if (!strcmp(rep_en_w[i], "mod") && i + 1 < nw &&
+            (!strcmp(rep_en_w[i + 1], "maker") || !strcmp(rep_en_w[i + 1], "makers"))) {
+            mw[n++] = "modmaker";
+            i++;
+        } else {
+            mw[n++] = rep_en_w[i];
+        }
+    }
+    for (m = 0; m < sizeof rep_mr_pats / sizeof *rep_mr_pats; m++) {
+        char buf[200], *tok[24], *p;
+        int nt = 0;
+        size_t k = 0;
+        while (rep_mr_pats[m][k] && k + 1 < sizeof buf) { buf[k] = rep_mr_pats[m][k]; k++; }
+        buf[k] = 0;
+        for (p = buf; *p && nt < 24;) {
+            tok[nt++] = p;
+            while (*p && *p != ' ') p++;
+            if (*p) *p++ = 0;
+        }
+        for (i = 0; i < n; i++)
+            if (rep_mr_at(mw, n, tok, nt, i)) return 1;
+    }
+    return 0;
 }
 """
 
@@ -368,7 +600,10 @@ def java_class():
         "other": ", ".join("{0x%X, 0x%X}" % r for r in OTHER_RANGES),
         "apos": ", ".join("0x%X" % a for a in APOSTROPHES),
         "names": ",\n        ".join("{" + ", ".join('"%s"' % w for w in n) + "}" for n in _NAMES),
-        "num": OTHER_SHARE[0], "den": OTHER_SHARE[1]}).replace("\n", "\r\n")
+        "num": OTHER_SHARE[0], "den": OTHER_SHARE[1], "ask": SUGGEST_ASK, "about": SUGGEST_ABOUT,
+        "modref": MOD_REFUSAL, "mr": ",\n        ".join('"%s"' % p for p in MOD_PATTERNS),
+        "sg": ",\n        ".join("{" + ", ".join('"%s"' % w for w in p) + "}" for p in _SUGGEST),
+        "sgnot": ",\n        ".join("{" + ", ".join('"%s"' % w for w in p) + "}" for p in _SUGGEST_NOT)}).replace("\n", "\r\n")
 
 
 JAVA = """// WRITTEN BY port/server/report_english.py --write - change that file, not this one.
@@ -382,6 +617,9 @@ import java.util.Set;
 final class ReportEnglish {
     static final String REFUSAL = "%(refusal)s";
     static final String REFUSAL_SUGGESTION = "%(refusal_s)s";
+    static final String SUGGEST_ASK = "%(ask)s";
+    static final String SUGGEST_ABOUT = "%(about)s";
+    static final String MOD_REFUSAL = "%(modref)s";
 
     private ReportEnglish() {}
 
@@ -397,6 +635,12 @@ final class ReportEnglish {
     private static final int[] APOS = {%(apos)s};
     private static final String[][] NAMES = {
         %(names)s};
+    private static final String[][] SUGGEST = {
+        %(sg)s};
+    private static final String[][] SUGGEST_NOT = {
+        %(sgnot)s};
+    private static final String[] MOD_PATTERNS = {
+        %(mr)s};
 
     private static boolean in(int cp, int[][] r) {
         for (int[] x : r) if (cp >= x[0] && cp <= x[1]) return true;
@@ -411,12 +655,9 @@ final class ReportEnglish {
 
     static String refusal(String kind) { return "suggestion".equals(kind) ? REFUSAL_SUGGESTION : REFUSAL; }
 
-    /** Is a player's text English? (empty: yes) */
-    static boolean isEnglish(String text) {
-        if (text == null) return true;
+    /** The text's words (lower case) and their letter counts; counts[0] latin letters, counts[1] other-script. */
+    private static void split(String text, java.util.List<String> words, java.util.List<Integer> lens, int[] counts) {
         int[] cps = text.codePoints().toArray();
-        java.util.List<String> words = new java.util.ArrayList<>();
-        java.util.List<Integer> lens = new java.util.ArrayList<>();
         StringBuilder cur = new StringBuilder();
         int curLen = 0, latin = 0, other = 0;
         for (int i = 0; i < cps.length; i++) {
@@ -444,7 +685,12 @@ final class ReportEnglish {
             words.add(cur.toString());
             lens.add(curLen);
         }
-        if (other > 0 && other * %(den)d > (latin + other) * %(num)d) return false;
+        counts[0] = latin;
+        counts[1] = other;
+    }
+
+    /** (a trailing 's goes: rio's, it's) */
+    private static void stripS(java.util.List<String> words, java.util.List<Integer> lens) {
         for (int i = 0; i < words.size(); i++) {
             String w = words.get(i);
             if (w.endsWith("'s")) {
@@ -452,6 +698,91 @@ final class ReportEnglish {
                 lens.set(i, lens.get(i) - 2);
             }
         }
+    }
+
+    private static int match(java.util.List<String> words, int i, String[] p) {
+        int j = 0;
+        while (j < p.length && i + j < words.size() && words.get(i + j).equals(p[j])) j++;
+        return j == p.length ? j : 0;
+    }
+
+    /** Does a report's text read like a suggestion (one of SUGGEST, whole words)? -> ask SUGGEST_ASK first. */
+    static boolean looksLikeSuggestion(String text) {
+        if (text == null) return false;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        split(text, words, lens, new int[2]);
+        stripS(words, lens);
+        int i = 0;
+        outer:
+        while (i < words.size()) {
+            for (String[] n : SUGGEST_NOT) {
+                int j = match(words, i, n);
+                if (j > 0) {
+                    i += j;
+                    continue outer;
+                }
+            }
+            for (String[] p : SUGGEST) if (match(words, i, p) > 0) return true;
+            i++;
+        }
+        return false;
+    }
+
+    private static boolean alt(String t, String w) {
+        for (String a : t.split("/")) if (a.equals(w)) return true;
+        return false;
+    }
+
+    /** Does the pattern's words tok[t..] (a/b, [a/b], &lt;n&gt;: 1-3 words) match the words from i on? */
+    private static boolean modAt(java.util.List<String> w, int i, String[] tok, int t) {
+        if (t == tok.length) return true;
+        String k = tok[t];
+        if (k.equals("<n>")) {
+            for (int g = 1; g <= 3 && i + g <= w.size(); g++) if (modAt(w, i + g, tok, t + 1)) return true;
+            return false;
+        }
+        if (k.startsWith("["))
+            return (i < w.size() && alt(k.substring(1, k.length() - 1), w.get(i)) && modAt(w, i + 1, tok, t + 1))
+                || modAt(w, i, tok, t + 1);
+        return i < w.size() && alt(k, w.get(i)) && modAt(w, i + 1, tok, t + 1);
+    }
+
+    /** Is a suggestion's text a request for a mod or a character (one of MOD_PATTERNS)? -> refuse MOD_REFUSAL. */
+    static boolean isModRequest(String text) {
+        if (text == null) return false;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        split(text, words, lens, new int[2]);
+        stripS(words, lens);
+        java.util.List<String> w = new java.util.ArrayList<>();
+        for (int i = 0; i < words.size(); i++) {
+            String s = words.get(i);
+            if (s.equals("mod") && i + 1 < words.size()
+                && (words.get(i + 1).equals("maker") || words.get(i + 1).equals("makers"))) {
+                w.add("modmaker");
+                i++;
+            } else {
+                w.add(s);
+            }
+        }
+        for (String p : MOD_PATTERNS) {
+            String[] tok = p.split(" ");
+            for (int i = 0; i < w.size(); i++) if (modAt(w, i, tok, 0)) return true;
+        }
+        return false;
+    }
+
+    /** Is a player's text English? (empty: yes) */
+    static boolean isEnglish(String text) {
+        if (text == null) return true;
+        java.util.List<String> words = new java.util.ArrayList<>();
+        java.util.List<Integer> lens = new java.util.ArrayList<>();
+        int[] counts = new int[2];
+        split(text, words, lens, counts);
+        int latin = counts[0], other = counts[1];
+        if (other > 0 && other * %(den)d > (latin + other) * %(num)d) return false;
+        stripS(words, lens);
         boolean[] drop = new boolean[words.size()];
         for (int i = 0; i < words.size(); i++) {
             if (drop[i]) continue;
