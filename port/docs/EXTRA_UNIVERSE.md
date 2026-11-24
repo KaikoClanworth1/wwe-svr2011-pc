@@ -1090,3 +1090,13 @@ Found while reading for item 8: the place entries are **150** (created superstar
 - The fix: `kPlaces = 150`; the side file's mark for the sets is now `XPT2`, so a set written by the faulty build is not read (the show starts its own order again from the base show's).
 - The runs of 34.4-34.8 stand for what they showed (the swap at both ends, save and load, the page), but "9 superstars with points of its own" after four matches counted pair bytes among them: with 150 places the number after a show is the people of its matches. To be seen again in the next run that has a show with ITS OWN.
 - Superstar mods keep their entries outside the save's table and are not part of a set: on a show with ITS OWN a mod's superstar keeps the base show's numbers. A limit, said here.
+
+### 35.1 Tag teams that last, as built (24 November 2026; built, not run)
+
+The user's answers: one switch for all teams, no page of teams; inside EDIT CHAMPIONSHIPS; the extra tag matches take existing teams first; only breaking up is stopped, the game may still add members.
+
+- **The switch**: EDIT CHAMPIONSHIPS' eleventh row, TAG TEAMS - AS THE GAME DECIDES / LAST, written at once (the shows' settings file gets the line `tag-teams=last`). The page shows ten rows and a line of help; with the cursor on the last row the first belt's row scrolls off. The help follows the cursor on the three last rows.
+- **The hook** on `sub_825C2408`: with LAST the game's break-up check after a played match does nothing. Teams are still made and grown by `sub_825C3A20`; friendships still move.
+- **The extra tag matches** (section 30): each side is two free members of one of the save's teams when there is such a team among the brand's people not on the card, else the next two of the ranking as before; the log says "(a team)".
+- **Test aid** `SVR2011_TEST_PAIR=<id>:<id>=<value>[,...]`: the friendship of two superstars set once with the hub up, through the game's own setter - a team's members under 30 for the proof.
+- The proof needs a played match (the pass does not run after a simulated one): a team with its members' friendship set low, a tag match with it on the card played and lost - without the switch the team log says "dissolved", with it the check is skipped and the team is still there.

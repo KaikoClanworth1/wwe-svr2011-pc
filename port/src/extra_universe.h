@@ -164,6 +164,10 @@ bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const 
 // The RANKINGS page's SHOW row (item 11): the sets of points to look at - "" the one in the save (the day's show),
 // "*base" the base shows' while a show's own is in, then the shows with a set of their own - and a title's list by one.
 std::vector<std::string> ExtraUniverseRankSets();
+// Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
+bool ExtraUniverseTeamsLast();
+void ExtraUniverseSetTeamsLast(bool last);
+void ExtraUniverseTestPairs(void* guest_context, uint8_t* base);  // (test aid SVR2011_TEST_PAIR)
 std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 
 // More matches (ExtraShow::matches): once the game has booked today's show, the show's unused "added match" cards
