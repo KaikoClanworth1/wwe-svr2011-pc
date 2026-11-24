@@ -850,8 +850,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
   std::vector<ExtraShow> out;
   static const char* const kStock[4][2] = {{"raw", "RAW"}, {"smackdown", "SMACKDOWN"}, {"superstars", "SUPERSTARS"}, {"ppv", "PAY-PER-VIEW"}};
   static const int kStockBase[4] = {1, 2, 4, 1};
-  // (the PAY-PER-VIEW entry only with the test switch: its added matches crash the game, see ExtraUniverseFillMatches)
-  static const int stock_shows = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") ? 4 : 3;
+  static const int stock_shows = 4;  // (the PAY-PER-VIEW entry: its MATCHES row only, 7 or 8)
   for (int i = 0; i < stock_shows; ++i) {
     ExtraShow s;
     s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
@@ -2260,11 +2259,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     type = g_plan_ok ? PlanType(day) : StockType(day);
     week = Week(day);
     const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
-    // (the pay-per-view: NOT FILLED. With added cards on its day the game's after-match pass crashed at the first
-    // result - sub_825B1C90 from sub_825B4E38, lr 825B1CCC - in a run that simulated up to the pay-per-view by the
-    // calendar. Test switch SVR2011_TEST_EXTRA_PPV_MATCHES to try it again. EXTRA_UNIVERSE.md 30.4)
-    static const bool ppv_trial = std::getenv("SVR2011_TEST_EXTRA_PPV_MATCHES") != nullptr;
-    if (type == 5 && !ppv_trial) return;
+    // (the pay-per-view: 8 at most, see below - with 9 the game's after-match pass crashed. EXTRA_UNIVERSE.md 30.4, 30.6)
     if (type == 5) key = "ppv", regular = 6, added_table = 13;
     else if (type == 1 || type == 2 || type == 4) {
       key = custom ? "show:" + custom->token : type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";

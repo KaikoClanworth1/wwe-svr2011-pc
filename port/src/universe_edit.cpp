@@ -469,10 +469,11 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_show.contenders = (g_show.contenders + step + 3) % 3;
         g_page_changed = true;
       } else if (step && field == 4) {
-        // (the game's own number, then one to four more than it: 5-8 a show, 7-10 the pay-per-view)
-        const int low = g_show.stock == "ppv" ? 7 : 5;
-        int at = g_show.matches < low ? 0 : g_show.matches - low + 1;
-        at = (at + step + 5) % 5;
+        // (the game's own number, then more than it up to 8 - the game's list of a show's matches holds 8 rows:
+        // 5-8 a show, 7-8 the pay-per-view)
+        const int low = g_show.stock == "ppv" ? 7 : 5, choices = 8 - low + 2;
+        int at = g_show.matches < low ? 0 : std::min(g_show.matches, 8) - low + 1;
+        at = (at + step + choices) % choices;
         g_show.matches = at ? low + at - 1 : 0;
         g_page_changed = true;
       } else if (step && field == 0) {
@@ -711,7 +712,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
-    rows.push_back({"MATCHES", g_show.matches ? std::to_string(g_show.matches) : std::string("GAME'S OWN")});
+    rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
     static const bool type_on = std::getenv("SVR2011_TEST_EXTRA_TYPE") != nullptr;  // (the typing trial: its way in)
     switch ((g_show.stock.empty() ? 0 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
