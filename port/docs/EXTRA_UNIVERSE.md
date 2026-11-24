@@ -926,3 +926,13 @@ Limits, to be said before building:
 - Seen so far: at most a handful of calendar stand-ins (eight exist, three sizes measured) - a ninth custom show with a tile has none.
 
 Proposed order: (a) show mods' pictures and Paint Tool images - port code only, no renderer change; (b) the stock shows' looks with the renderer's keep-a-copy, after Rendering's word; (c) pay-per-view logos only if asked, after a dump run.
+
+### 31.2 CREATE SHOW: the first run (24 November 2026)
+
+One hidden run (a new save, a throwaway copy of three show mods, the scripted pad and the script's keyboard):
+- **The left menu**: CREATE open with its one row and EDIT UNIVERSE a closed bar under it; EDIT UNIVERSE open with CREATE a closed bar above - both as the game's own items look (`proof\create\menu_create_open.png`, `menu_edit_universe_open.png`). The one-row frame holds.
+- **Cancel makes nothing**: A, the keyboard, B - "cancelled, nothing made", the show mods still three.
+- **A show made**: A, "Nitro", ENTER - folder `nitro`, the manifest `name=Nitro`, `base=raw`; its page opened with SHOW NITRO, DAY, BASE SHOW ... and the help's "Y: RENAME THE SHOW.   X: DELETE IT." (`new_show_page_day.png`).
+- **Its day**: DAY to TUESDAY, B - the plan written (`tue=nitro`), the cursor back in CREATE; EDIT SCHEDULE shows TUESDAY NITRO, EDIT SHOWS lists NITRO with RAW as its base (`schedule_with_new_show.png`, `shows_list_with_new_show.png`).
+- **The hub on its day**: RAW's four matches simulated, "next show": the calendar on Tuesday with a show - the base show's look (RAW's logo and backdrop, the show has no pictures) and four matches (`hub_on_new_shows_day.png`). Not on the shot: the show's name (the ticker had moved on).
+- **Not reached: delete.** The route pressed B once too often on the hub after "next show" (the left menu had the cursor already), so the game went into its leave-and-save question and the rest of the route ran beside the menus. A route fault, nothing of the feature's; X and its question are unseen.
