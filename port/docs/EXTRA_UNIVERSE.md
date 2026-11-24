@@ -759,3 +759,9 @@ One hidden run (a new save; RAW 8 and the pay-per-view 9 from the file; SmackDow
 - **The pay-per-view crashed the game.** On day 111 the three added matches were written, and at the first match's result the game's after-match pass crashed: `sub_825B1C90` called from `sub_825B4E38`, return address `825B1CCC`, reading near address 0. Every regular match of a pay-per-view is a title match; ours carry no title (255) - the likely cause, not looked at yet.
 - So **the pay-per-view is not filled** and its entry is not in EDIT SHOWS' list; both only with the test switch `SVR2011_TEST_EXTRA_PPV_MATCHES`. "Up to 10 a pay-per-view" is not done.
 - Still not seen for the weekly part: 5 and 7; Superstars; a custom show; an added match played; the MATCHES row's picture on the page.
+
+### 30.5 An added match played
+
+One hidden run (a new save, RAW at 8, the lose test aid): the list's fourth line - one of ours, a TAG TEAM match - was played to its end in RAW's arena (rule 3, four superstars and the referee), the result went through the played path of the result writer as match 4 of the show, the added card is finished with its finishing places and the played flag, and the game went back to the hub. No error.
+- With all four added cards put "after" the same place, the list shows them in the reverse of the order they were made (the last made comes first). Harmless; noted.
+- Not seen: Superstars and a custom show with more matches; 5 and 7; real pad / keyboard.
