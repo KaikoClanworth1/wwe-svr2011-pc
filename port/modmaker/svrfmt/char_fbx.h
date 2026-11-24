@@ -145,7 +145,10 @@ constexpr size_t kChainModelBytesStock = 1006376;  // (over it: games before 2.1
 // The moving hair of every attire whose models are over kChainModelBytesMax stands still (ch children 0x3C / 0x3D
 // left out - the converter's fit_budget does the same for entrance gear): the attire then loads like still-haired
 // ports. -> the attires changed ("attire 1 (00016002)"); `pac` is rewritten only when one changed.
-std::vector<std::string> StillHairOverRoom(Bytes& pac, size_t room = kChainModelBytesMax);
+std::vector<std::string> StillHairOverRoom(Bytes& pac, size_t room = 0);  // (0: HairRoom())
+// kChainModelBytesMax, or the test aid SVR2011_TEST_HAIR_ROOM=<bytes> (a small room makes any moving-hair mod "over it":
+// the doctor's must fix and its Make it fit tried on an ordinary mod)
+size_t HairRoom();
 // The hair-settings problems of every attire of a superstar pac (CharModelIssues::hair).
 std::vector<std::string> CheckHairSettings(const Bytes& pac);
 CharModelIssues CheckCharacterModel(const Bytes& pac, int attire);

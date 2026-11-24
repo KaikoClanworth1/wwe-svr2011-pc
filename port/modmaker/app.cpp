@@ -3713,6 +3713,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       WriteFile(Utf8(out), Bytes(text.begin(), text.end()));
       return 0;
     }
+    else if (!wcscmp(argv[i], L"--check-mods-fix") && more) {  // <label>,<out>: every installed superstar's fix
+      // buttons whose label holds <label> pressed (as a click does), the checks before and after, then quit (--game first)
+      const std::wstring v = argv[++i];
+      const size_t c = v.rfind(L',');
+      const std::string label = Utf8(v.substr(0, c));
+      std::string text;
+      std::error_code ec;
+      for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Superstars", ec)) {
+        if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
+        const std::string who = "Superstars/" + Utf8(e.path().filename().wstring());
+        for (const auto& x : CheckModFolder("Superstars", e.path())) {
+          text += who + " | before | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+          for (const auto& f : x.fixes)
+            if (f.label.find(label) != std::string::npos) {
+              f.run();
+              text += who + " | pressed | " + f.label + " | " + g_status + "\n";
+            }
+        }
+        for (const auto& x : CheckModFolder("Superstars", e.path()))
+          text += who + " | after | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+      }
+      if (c != std::wstring::npos) WriteFile(Utf8(v.substr(c + 1)), Bytes(text.begin(), text.end()));
+      return 0;
+    }
     else if (!wcscmp(argv[i], L"--hair-ref") && more) {  // <dump>,<out>[,<floor y>]: the hair solver against the game's numbers, then quit
       std::wstring v = argv[++i];
       std::vector<std::wstring> p;

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
 #include <filesystem>
@@ -308,9 +309,9 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
                       std::to_string(kHairLinesMax) + ")");
       if (!named.empty()) {  // (moving hair: the models must fit the room the moving hair leaves)
         const size_t bytes = ModelBytes(kids);
-        if (bytes > kChainModelBytesMax)
+        if (bytes > HairRoom())
           out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB, more than the game has room for (" +
-                        std::to_string(kChainModelBytesMax / 1024) + " KB)");
+                        std::to_string(HairRoom() / 1024) + " KB)");
         else if (bytes > kChainModelBytesStock)  // (a "needs" line: app.cpp makes it a check, not a must fix)
           out.push_back(who + ": with moving hair its models take " + std::to_string(bytes / 1024) + " KB - needs 2.1.6 or newer");
       }
@@ -318,7 +319,17 @@ std::vector<std::string> CheckHairSettings(const Bytes& pac) {
   return out;
 }
 
+size_t HairRoom() {
+  static const size_t room = [] {
+    const char* v = std::getenv("SVR2011_TEST_HAIR_ROOM");
+    const unsigned long long n = v ? std::strtoull(v, nullptr, 10) : 0;
+    return n ? size_t(n) : kChainModelBytesMax;
+  }();
+  return room;
+}
+
 std::vector<std::string> StillHairOverRoom(Bytes& pac, size_t room) {
+  if (!room) room = HairRoom();
   std::vector<std::string> out;
   Epac e;
   if (!EpacRead(pac, e)) return out;
