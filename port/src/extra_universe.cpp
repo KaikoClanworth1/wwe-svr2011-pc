@@ -2053,6 +2053,8 @@ bool ExtraUniverseTypeStart(void* guest_context, uint8_t* base, const std::strin
   if (!obj) return false;
   std::memset(base + g_type_room, 0, 128 + 64);
   std::strncpy(reinterpret_cast<char*>(base + g_type_room + 128), start_from.c_str(), 63);
+  // (the text to start from, in the buffer too: with it only as the call's own argument the field came up empty)
+  std::strncpy(reinterpret_cast<char*>(base + g_type_room), start_from.c_str(), 21);
   g_type_object = obj;
   g_typing_at = std::chrono::steady_clock::now();
   g_typing = 1;
@@ -2298,7 +2300,8 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
       }
   static const int tag_rule = [] {  // (the game's plain TAG TEAM rule; test aid SVR2011_TEST_EXTRA_TAG_RULE)
     const char* e = std::getenv("SVR2011_TEST_EXTRA_TAG_RULE");
-    return e ? std::atoi(e) : 13;
+    return e ? std::atoi(e) : 3;  // (the rule table: 0 single, 1-2 single with managers, 3 TAG TEAM, 5-6 tag with
+                                  // managers, 0x0D triple threat - docs/MATCH_TYPES_RESEARCH.md; 13 was labelled TRIPLE THREAT)
   }();
   size_t next = 0;
   int made = 0;
