@@ -1156,3 +1156,12 @@ The user: sizes 4 and 8; #1 contender tournaments now, **vacant-belt tournaments
 - **The proof to run**: a title made vacant by a test aid (`SVR2011_TEST_VACATE=<title>`), a title match for it between two superstars put on RAW's card, simulated - the holder log must go from none to the winner. One short launch.
 
 **Several tournaments at once: small.** A tournament's matches go into its own show's added slots on its own night, so tournaments on different shows do not meet. The cost against "one at a time": the state file holds a list, the bracket page gets a first row to pick the tournament, CREATE TOURNAMENT refuses a show that has one running (four slots a night do not carry two brackets). The pay-per-view is not involved. Built for several from the start.
+
+### 36.2 A vacant belt is crowned by a title match: proven (24 November 2026)
+
+Two short hidden launches (a new save; the United States title made vacant by `SVR2011_TEST_VACATE=5`; RAW's first card replaced by a title match for it; SIMULATE on it):
+1. The Miz against R-Truth: the holder log went "title 5 holders 512/512" (vacant) -> "218/512" - but 218, the winner, was also the champion before the title was vacated, so the launch was done again;
+2. **John Morrison against R-Truth, neither a former holder: "title 5 holders 512/512" -> "title 5 holders 272/512"** - R-Truth, the winner of the match (`proof\tournament\vacant_belt_crowned_log.txt`). 0 errors in both.
+- The hub draws such a match like any title match of ours: the belt's picture between the two superstars, the row headed MATCH #n (`proof\tournament\vacant_title_match_on_the_hub.png`).
+- So a tournament's final can be a title match for a vacant belt, and its winner is the champion by the game's own hand. **A vacant belt waits for a tournament**: the game's own booking never gave a vacant brand belt a champion in the month run (section 19) - only a card of ours does.
+- Not seen: a played (not simulated) title match on a vacant belt - the same function by the reading (36.1); a vacant tag team title (two holders).
