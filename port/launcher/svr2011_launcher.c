@@ -68,6 +68,7 @@
 #include "apk_package.h"
 #include "switch_package.h"
 #include "report_urls.h"
+#include "report_english.h"
 #include "mods_tab.h"
 #include "report_receipts.h"
 #include "reports_tab.h"
@@ -4235,6 +4236,11 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (report_text_has_url(s_rep_what) || report_text_has_url(s_rep_before)) {
                 SetDlgItemTextW(w, REP_STATUS, REPORT_NO_URLS_W);
                 SetFocus(GetDlgItem(w, report_text_has_url(s_rep_what) ? REP_WHAT : REP_BEFORE));
+                return 0;
+            }
+            if (!report_text_is_english(s_rep_what) || !report_text_is_english(s_rep_before)) {  /* (English only) */
+                SetDlgItemTextW(w, REP_STATUS, REPORT_NOT_ENGLISH_W);
+                SetFocus(GetDlgItem(w, report_text_is_english(s_rep_what) ? REP_BEFORE : REP_WHAT));
                 return 0;
             }
             {   /* (2.2.1: the Discord name - the server's rule - and a sign-in) */
@@ -10404,6 +10410,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         }
         wcscpy_s(s_game_dir, MAX_PATH, argv[2]);
         MultiByteToWideChar(CP_UTF8, 0, server, -1, wserver, 300);
+        if (!getenv("SVR2011_REPORT_ANY_CONTACT")) {   /* (the window's checks: no web addresses, English only) */
+            if (report_text_has_url(what) || report_text_has_url(before)) {
+                wprintf(L"not sent: %s\n", REPORT_NO_URLS_W);
+                return 1;
+            }
+            if (!report_text_is_english(what) || !report_text_is_english(before)) {
+                wprintf(L"not sent: %s\n", REPORT_NOT_ENGLISH_W);
+                return 1;
+            }
+        }
         {   /* (2.2.1: the Discord name as the window checks it; token= or the game folder's saved sign-in) */
             WCHAR wc[200], why[200];
             MultiByteToWideChar(CP_UTF8, 0, contact, -1, wc, 200);
@@ -10979,6 +10995,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             const char *pick = getenv("SVR2011_REPORTS_PICK");
             if (pick) reports_test_pick(atoi(pick));
             if (pick && getenv("SVR2011_REPORTS_EDIT")) reports_test_edit();   /* (its change box open) */
+            if (pick && getenv("SVR2011_REPORTS_ANSWER")) {   /* (that text in the box, Send pressed: send_answer) */
+                ULONGLONG t1;
+                reports_test_answer(getenv("SVR2011_REPORTS_ANSWER"));
+                for (t1 = GetTickCount64(); reports_test_state(NULL, NULL, 0) && GetTickCount64() - t1 < 15000;)
+                    while (PeekMessageW(&pm, NULL, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&pm);
+                        DispatchMessageW(&pm);
+                    }
+            }
             reports_test_state(&n, line, 400);
             swprintf_s(log, MAX_PATH, L"%s.reports.txt", capture_file);
             if (!_wfopen_s(&f, log, L"w, ccs=UTF-8") && f) {

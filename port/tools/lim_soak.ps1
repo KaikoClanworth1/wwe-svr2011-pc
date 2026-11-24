@@ -1,10 +1,10 @@
 # Soak runs for the limits test game (lim_session.ps1): CPU-only matches
 # through the scripted route, one at a time, each until it ends, hangs
 # ("world update stuck"), crashes or -Minutes pass. One line per run.
-#   (-Priority: the game's process priority, BelowNormal by default)
+#   (-Priority: the game's process priority, Normal by default)
 #   lim_soak.ps1 -Name b06 -Runs 4 -Match "people=A,B,C,D cpu=all arena=17" [-Rule 06] [-Mode lumberjack] [-SlowMs 14] [-Minutes 12]
 param([string]$Name = "soak", [int]$Runs = 1, [string]$Match = "", [string]$Rule = "", [string]$Mode = "",
-      [int]$SlowMs = 0, [int]$Minutes = 12, [string]$Config = "test_config.toml", [string]$Priority = "BelowNormal")
+      [int]$SlowMs = 0, [int]$Minutes = 12, [string]$Config = "test_config.toml", [string]$Priority = "Normal")
 $tools = $PSScriptRoot
 $dir = Join-Path (Split-Path $tools -Parent) "runs"
 $s = Join-Path $tools "lim_session.ps1"

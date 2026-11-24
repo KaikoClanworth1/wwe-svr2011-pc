@@ -92,12 +92,16 @@ constexpr Route kRoutes[] = {
 std::mutex g_until_mutex;
 std::string g_until_text;
 std::atomic<bool> g_until_hit{false};
+// The title screen took START (pad_types' "players: START pressed" line): the title step then answers the
+// first-start screens instead (no SaveData.dat: "create a new save game?" YES / NO with the cursor on NO, then OK notices)
+std::atomic<bool> g_title_start_taken{false};
 
 class UntilSink final : public spdlog::sinks::base_sink<std::mutex> {
  protected:
   void sink_it_(const spdlog::details::log_msg& msg) override {
     const std::string_view text(msg.payload.data(), msg.payload.size());
     if (text.find("script input:") != std::string_view::npos) return;  // (not the step's own line)
+    if (text.find("players: START pressed") != std::string_view::npos) g_title_start_taken = true;
     std::lock_guard lock(g_until_mutex);
     if (!g_until_text.empty() && text.find(g_until_text) != std::string_view::npos) g_until_hit = true;
   }
@@ -478,8 +482,22 @@ bool ScriptInputDriver::RunSmart(Clock::time_point now, Step& out) {
       REXLOG_WARN("script input: title: no main menu in 240 s - going on");
       return false;
     }
+    // START until the title screen takes it; then (5 s on, still no main menu) START, LEFT and A in turn: START for
+    // the practice ring's "Press START button for Main Menu", LEFT + A for YES on a first start's "create a new save
+    // game?" (its cursor starts on NO - A alone answered NO and the question came back: svrtest --fresh sat at the
+    // title step), A on the OK notices ("Load Successful", "Created Superstar data is dependent ..."). Also after
+    // 90 s without START taken.
     if (now >= m.next) {
-      Press(X_INPUT_GAMEPAD_START, now);
+      if (!g_title_start_taken && waited <= 90) {
+        Press(X_INPUT_GAMEPAD_START, now);
+      } else if (m.presses++ == 0) {
+        REXLOG_INFO("script input: title: START taken, no main menu yet - START / LEFT / A in turn (practice ring, first-start screens)");
+        m.next = now + seconds(5);
+        return true;
+      } else {
+        static constexpr uint16_t kCycle[] = {X_INPUT_GAMEPAD_START, X_INPUT_GAMEPAD_DPAD_LEFT, X_INPUT_GAMEPAD_A};
+        Press(kCycle[(m.presses - 2) % 3], now);
+      }
       m.next = now + seconds(2);
     }
     return true;

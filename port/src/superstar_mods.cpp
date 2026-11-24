@@ -1948,6 +1948,12 @@ struct Handover {
   int frames = 0;       // frames left to watch it
 };
 std::map<uint32_t, Handover> g_handed;
+// ApplyRecords' shared state - g_handed, g_temp_saved, g_stale, its "told" list - and RedoHandovers' / the fetched
+// mods' (TempFromSave, OnlineTempForSave): the save loader's thread and the game thread (CheckModProfiles, once a pad
+// read) both ran ApplyRecords at a save load, and its told list's growth wrote through a freed buffer (crash
+// 24 Nov, a mod in the save's set-up). Recursive: ApplyRecords calls RedoHandovers. Lock order: g_slots_mutex (held
+// by CheckModProfiles when it calls in) before this one; nothing holding this one takes g_slots_mutex.
+std::recursive_mutex g_apply_mutex;
 constexpr int kHandoverFrames = 600;  // (10 s; the save's write comes within milliseconds)
 void RedoHandovers(uint8_t* base, bool frame);
 
@@ -1965,6 +1971,7 @@ std::map<uint32_t, std::vector<uint8_t>> g_temp_saved, g_temp_live;  // id -> re
 fs::path g_save_file;
 
 void TempFromSave(uint8_t* base) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   constexpr size_t kHeader = 0x18, kSaveProfiles = 0x3C160;
   if (g_save_file.empty() || std::none_of(g_mods.begin(), g_mods.end(), [](const Mod& m) { return m.temp; })) return;
   svrfmt::Bytes file;
@@ -2212,6 +2219,7 @@ bool PlaceholderName(uint32_t slot, const std::string& name) {
 }
 
 void ApplyRecords(uint8_t* base) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   // Test aid: SVR2011_TEST_ID_TABLE=1 - once, the ids whose present flag
   // (0x82DB3AE0 + id, sub_828B7078) is off, with their record index and name.
   if (static bool told = false; !told && std::getenv("SVR2011_TEST_ID_TABLE")) {
@@ -2396,6 +2404,7 @@ void ApplyRecords(uint8_t* base) {
 
 // `frame`: called once a frame (the watch counts down); else from a load or before a match.
 void RedoHandovers(uint8_t* base, bool frame) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   for (const auto& m : g_mods) {
     const auto h = g_handed.find(m.slot);
     if (h == g_handed.end()) continue;
@@ -5795,6 +5804,7 @@ std::vector<uint32_t> SuperstarModIds(bool with_online) {
 }
 
 void OnlineTempForSave(uint8_t* base, bool saving) {
+  std::lock_guard<std::recursive_mutex> apply_lock(g_apply_mutex);  // (shared with the other thread: g_apply_mutex)
   // (the bytes to put back: the save image about to be rebuilt - the last one loaded or written, which never has a
   // fetched mod in it; the boot's save load doesn't come through sub_8257A218's hook)
   if (saving) TempFromSave(base);
@@ -6448,7 +6458,7 @@ REX_HOOK_RAW(sub_823941F8) {
 }
 namespace svr2011 {
 bool LoaderCacheForcedFull(uint32_t size);   // (model_mem.cpp)
-uint32_t LoaderCacheFallback(uint32_t size);  // (model_mem.cpp)
+uint32_t LoaderCacheFallback(uint8_t* base, uint32_t size);  // (model_mem.cpp)
 }  // namespace svr2011
 // (with SVR2011_TEST_MOVE_LOG: allocations that fail, and what sub_8258EB90
 // - a data file read into memory - asked for)
@@ -6462,7 +6472,7 @@ REX_HOOK_RAW(sub_8269BBA0) {
       ctx.r3.u64 = 0;
     else
       __imp__sub_8269BBA0(ctx, base);
-    if (!ctx.r3.u32) ctx.r3.u64 = svr2011::LoaderCacheFallback(size);
+    if (!ctx.r3.u32) ctx.r3.u64 = svr2011::LoaderCacheFallback(base, size);
     return;
   }
   __imp__sub_8269BBA0(ctx, base);

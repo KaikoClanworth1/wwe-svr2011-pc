@@ -25,6 +25,7 @@
 #include "tool_run.h"
 #include "../launcher/report_send.h"
 #include "../launcher/report_urls.h"
+#include "../launcher/report_english.h"
 #include "../launcher/update_log.h"
 #include "../launcher/report_receipts.h"
 
@@ -873,6 +874,8 @@ void Window() {
         else if (std::strncpy(g_contact, name, sizeof g_contact - 1), (g_signed_in = !ReportToken().empty()), !g_signed_in)
           g_why = "Sign in on the launcher's Online tab first (Sign in or Create account), then send.";
       }
+      if (!has_url && g_why.empty() && (!report_text_is_english(g_what) || !report_text_is_english(g_before)))
+        g_why = REPORT_NOT_ENGLISH;  // (English only - the server refuses the rest)
       if (!has_url && g_why.empty()) {
         g_description = Describe();
         g_sent_done = false;
@@ -986,6 +989,18 @@ void Tick() {
         std::fclose(f);
       }
       if (!g_pic_why.empty()) Log("report test: picture refused - " + g_pic_why);
+      // (the Send button's checks: no web addresses, English only - unless the test wants the server's own refusal)
+      if (!std::getenv("SVR2011_REPORT_ANY_CONTACT")) {
+        const char* why = report_text_has_url(g_what) || report_text_has_url(g_before) ? REPORT_NO_URLS
+                          : !report_text_is_english(g_what) || !report_text_is_english(g_before) ? REPORT_NOT_ENGLISH
+                                                                                                    : nullptr;
+        if (why) {
+          Log(std::string("report test: not sent - ") + why);
+          PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+          Window();
+          return;
+        }
+      }
       {  // (the Send button's checks: the Discord name, then the sign-in)
         char name[80];
         WCHAR why[200];
