@@ -2218,10 +2218,22 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
   // (SVR2011_TEST_MATCH arena=<that base> plays it); SVR2011_TEST_ARENA_TILE=<n> - on arena n's tile instead (as on
   // a page where it sits on another arena's tile: SVR2011_TEST_MATCH arena=<n>). Tile 0 crashes at the load with a mod
   // (FATAL call 0xA9AAAAAA, 2.1.8 too; a real pick on tile 0 plays) - use another tile.
+  // Trap (23 Nov): a base-0 mod (it plays as arena 0) can't be tested this way at all - on tile 0 it crashes as
+  // above, on any other tile the main menu never comes (plays-as arena 0 set at boot). Players can't hit either: a
+  // real pick on the arena select plays, back to the main menu too. So it is refused here: test it with a script
+  // that picks it (svrtest script ... arena select page 2, RIGHT until "arena select: <NAME> on", A).
   if (const char* v = std::getenv("SVR2011_TEST_ARENA_MOD"); v && *v) {
     const char* t = std::getenv("SVR2011_TEST_ARENA_TILE");
     for (const auto& c : g_customs)
       if (c.id == v) {
+        if (c.base_arena == 0) {
+          REXLOG_WARN("[svr2011] arena mods: test - {} not picked: its base is arena 0, and a base-0 mod picked at "
+                      "boot crashes on tile 0 or stops the main menu on another tile ({}); pick it on the arena "
+                      "select instead (a script: page 2, RIGHT until \"arena select: {} on\", A)",
+                      c.name, t && *t ? std::string("SVR2011_TEST_ARENA_TILE=") + t : std::string("no tile given"),
+                      c.name);
+          continue;
+        }
         PointAt(&c, t && *t ? std::atoi(t) : c.base_arena >= 0 ? c.base_arena : 1);
         REXLOG_INFO("[svr2011] arena mods: test - {} picked on arena {}'s tile (plays as arena {})", c.name,
                     g_redirected_host, g_redirected_file);
