@@ -996,6 +996,18 @@ void CheckBackgrounds(const fs::path& dir, std::vector<Problem>& p) {
   if (!n) p.push_back(Error("There are no pictures in it: the launcher won't install it.").With("Turn it off", TurnOff(dir)));
 }
 
+// A Universe show (docs/EXTRA_UNIVERSE.md 15-17): a base show, and its pictures at their sizes.
+void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
+  const Manifest m = ReadManifest(dir);
+  const std::string base = Lower(Trim(m.Get("base")));
+  if (base != "raw" && base != "smackdown" && base != "superstars")
+    p.push_back(Error("It has no base show (base=raw, smackdown or superstars): the game leaves it out.").With(kOpen, OpenIt(dir)));
+  if (Trim(m.Get("name")).find(',') != std::string::npos)
+    p.push_back(Warning("Its name has a comma: the Universe plan can't name it. Remove the comma.").With(kOpen, OpenIt(dir)));
+  if (const std::string mod = Trim(m.Get("arena_mod")); !mod.empty() && !Exists(dir.parent_path().parent_path() / "Arenas" / fs::u8path(mod)))
+    p.push_back(Warning("Its arena mod \"" + mod + "\" isn't installed: the show plays in its base show's arena."));
+}
+
 // A staff mod (the referee / ring announcer an arena brings - svrfmt/staff_limits.h): a role the game serves and a
 // body model no bigger than the role's own (the game leaves a bigger one out: it crashed the match load).
 void CheckStaff(const fs::path& dir, std::vector<Problem>& p) {
@@ -1087,6 +1099,7 @@ std::string KindOfType(const std::string& type) {
   if (t == "title") return "Titles";
   if (t == "cawpart") return "CawParts";
   if (t == "staff") return "Staff";
+  if (t == "show") return "Shows";
   return "";
 }
 
@@ -1105,6 +1118,7 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "MatchTypes") CheckMatchType(dir, p);
   else if (kind == "Titles") CheckTitle(dir, p);
   else if (kind == "Staff") CheckStaff(dir, p);
+  else if (kind == "Shows") CheckShow(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {
       std::error_code ec;
