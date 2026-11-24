@@ -208,6 +208,11 @@ final class SuggestionsList {
                 error.setVisibility(View.VISIBLE);
                 return;
             }
+            if (!ReportEnglish.isEnglish(t) || !ReportEnglish.isEnglish(w)) {  // (English only)
+                error.setText(ReportEnglish.REFUSAL_SUGGESTION);
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
             String[] name = new String[1];
             String bad = ReportSend.discordWhy(discord.getText().toString(), name);
             if (bad != null) {

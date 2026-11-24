@@ -203,6 +203,12 @@ final class ReportsList {
                 error.setVisibility(View.VISIBLE);
                 return;
             }
+            if (!ReportEnglish.isEnglish(t)) {  // (English only: answers and changes too)
+                error.setTextColor(LauncherActivity.kRed);
+                error.setText(ReportEnglish.REFUSAL);
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
             b.setEnabled(false);
             addPics.setEnabled(false);
             error.setTextColor(LauncherActivity.kDim);
@@ -260,6 +266,12 @@ final class ReportsList {
             if (ReportSend.hasUrl(t)) {
                 error.setTextColor(LauncherActivity.kRed);
                 error.setText(ReportSend.kNoUrls);
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (!ReportEnglish.isEnglish(t)) {  // (English only: answers and changes too)
+                error.setTextColor(LauncherActivity.kRed);
+                error.setText(ReportEnglish.REFUSAL);
                 error.setVisibility(View.VISIBLE);
                 return;
             }

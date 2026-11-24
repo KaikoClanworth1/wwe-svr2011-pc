@@ -8,6 +8,7 @@
 
 #include "android_perf.h"
 #include "frame_rate.h"
+#include "png_write.h"
 #include "native/native_renderer.h"
 
 #include <algorithm>
@@ -5777,7 +5778,8 @@ void OnPresent(uint32_t front_buffer) {
                    (!frame_shot_on_2d || g_flat_frame_seen);
   if (frame_shot_on_2d && g_match_scene.load() && Be32(Virtual(0x82E3CD0C)) <= frame_shot_at) g_flat_frame_seen = false;
   // Test aid: SVR2011_TEST_SHOT_REQUEST=<file> - whenever that file appears (anywhere: menus, story walks), the next
-  // frame is shot to the .ppm named in it and the file is removed (a hidden test game has no window to capture).
+  // frame is shot to the file named in it (a .png, at most 1920 wide; a .ppm name: the .png beside it - test frame
+  // shot below) and the request file is removed (a hidden test game has no window to capture).
   static const std::string shot_request = [] {
     char* v = nullptr;
     size_t n = 0;
@@ -5888,8 +5890,8 @@ void OnPresent(uint32_t front_buffer) {
       g_capture = std::move(rgb), g_capture_w = g_out_w, g_capture_h = g_out_h;
     }
   } else if (shot && test_shot && WaitForFrame(r, r->back_index, "test frame shot")) {
-    if (const auto* px = static_cast<const uint8_t*>(shot->map())) {
-      if (FILE* f = std::fopen(shot_file.c_str(), "wb")) {  // (binary PPM, RGB)
+    if (const auto* px = static_cast<const uint8_t*>(shot->map()); px && requested_file.empty()) {
+      if (FILE* f = std::fopen(shot_file.c_str(), "wb")) {  // (SVR2011_TEST_FRAME_SHOT: binary PPM, RGB, full size)
         std::fprintf(f, "P6\n%u %u\n255\n", g_out_w, g_out_h);
         std::vector<uint8_t> row(size_t(g_out_w) * 3);
         for (uint32_t y = 0; y < g_out_h; ++y) {
@@ -5902,6 +5904,40 @@ void OnPresent(uint32_t front_buffer) {
                     g_jitter[0], g_jitter[1]);
       }
       shot->unmap();
+    } else if (px) {
+      // (SVR2011_TEST_SHOT_REQUEST: a PNG, shrunk by a whole factor to at most 1920 wide - a raw 4320x2700 .ppm was
+      // 31 MB and long shot runs filled the disk. SVR2011_TEST_SHOT_SIZE=full keeps the frame's size, =<width> another
+      // limit. A name asked for as .ppm is written as .png beside it - the log line names the file)
+      static const uint32_t max_w = [] {
+        char* v = nullptr;
+        size_t n = 0;
+        std::string s;
+        if (_dupenv_s(&v, &n, "SVR2011_TEST_SHOT_SIZE") == 0 && v) s = v, free(v);
+        if (s.empty()) return 1920u;
+        if (s == "full") return 0u;
+        return uint32_t(std::max(0, std::atoi(s.c_str())));
+      }();
+      std::vector<uint8_t> rgb(size_t(g_out_w) * g_out_h * 3);
+      for (uint32_t y = 0; y < g_out_h; ++y) {
+        const uint8_t* s = px + size_t(y) * shot_row * 4;
+        uint8_t* d = rgb.data() + size_t(y) * g_out_w * 3;
+        for (uint32_t x = 0; x < g_out_w; ++x) std::memcpy(d + size_t(x) * 3, s + size_t(x) * 4, 3);
+      }
+      shot->unmap();
+      uint32_t w = g_out_w, h = g_out_h;
+      svr2011::png::Shrink(rgb, w, h, max_w);
+      std::string file = shot_file;
+      if (const size_t dot = file.rfind('.');
+          dot != std::string::npos && file.find_first_of("/\\", dot) == std::string::npos) {
+        std::string ext = file.substr(dot);
+        for (char& ch : ext) ch = char(std::tolower(uint8_t(ch)));
+        if (ext == ".ppm") file.replace(dot, std::string::npos, ".png");
+      }
+      if (svr2011::png::Write(std::filesystem::path(file), rgb, w, h))
+        REXLOG_INFO("native renderer: test frame shot {}x{} -> {} (frame {}x{}, jitter {} {})", w, h, file, g_out_w,
+                    g_out_h, g_jitter[0], g_jitter[1]);
+      else
+        REXLOG_WARN("native renderer: test frame shot - {} not written", file);
     }
   }
 #if SVR2011_FSR2

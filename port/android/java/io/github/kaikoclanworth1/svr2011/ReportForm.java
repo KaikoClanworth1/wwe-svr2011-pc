@@ -262,6 +262,12 @@ final class ReportForm {
                 (ReportSend.hasUrl(ans.what) ? what : before).requestFocus();
                 return;
             }
+            if (!ReportEnglish.isEnglish(ans.what) || !ReportEnglish.isEnglish(ans.before)) {  // (English only)
+                status.setText(ReportEnglish.REFUSAL);
+                status.setVisibility(View.VISIBLE);
+                (ReportEnglish.isEnglish(ans.what) ? before : what).requestFocus();
+                return;
+            }
             String[] name = new String[1];
             String bad = ReportSend.discordWhy(contact.getText().toString(), name);
             if (bad != null) {
