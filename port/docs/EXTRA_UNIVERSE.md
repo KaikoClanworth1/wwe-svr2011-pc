@@ -1056,3 +1056,9 @@ Three hidden launches (NXT on Tuesday with ITS OWN): the state made as in 34.6 (
 - The second launch missed the page (the left menu took one more step to TEAMS on a save loaded on a custom show's day than on a new save, so the route's count opened EDIT SHOWS); the third used a new test aid instead of counting.
 - **Test aid `SVR2011_TEST_EDIT_GOTO=<create | schedule | shows | championships | rankings>`**: once, when the game's cursor comes onto TEAMS, the cursor is put on that row of ours (rankings: the page opened). A route uses `pressuntil DOWN universe edit: test - gone to` and starts from a sure place. For the guide's notes (34.5): the count of steps to TEAMS is not the same in every state of the hub - do not count them.
 - Not seen: a show's name in the SHOW row on another day (the set of a show that is not the day's); the title changed with another show's order showing; a move tried on another show's order (the help line says it is not possible there).
+
+### 33.3 LOOK part (a): seen on the screen (24 November 2026)
+
+One hidden run (a new save; NXT on Tuesday with `look=paint:1` in its manifest; RAW simulated, "next show"): the hub on NXT's day shows **the Paint Tool picture as the show's logo**, in the logo's place between the two superstars, with NXT's own banner behind it - the banner stayed, as decided (`proof\look\hub_with_paint_tool_look.png`). The log: "NXT (nxt, 4 pictures, look paint:1)", "pictures - NXT, 4". 0 errors.
+- The picture comes as it was painted: this one has a white ground, so the logo is a white square with the drawing on it. A Paint Tool image drawn on a see-through ground would sit on the banner like the game's own logos; the port does not cut a ground away.
+- Not seen: the SCHEDULE page's tile; another show mod's look; ITS OWN again after a pick; a slot of pages 2-10; Vulkan / Direct3D 11 / Android.
