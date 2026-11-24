@@ -164,6 +164,24 @@ bool ExtraUniverseRankSwap(void* guest_context, uint8_t* base, int title, const 
 // The RANKINGS page's SHOW row (item 11): the sets of points to look at - "" the one in the save (the day's show),
 // "*base" the base shows' while a show's own is in, then the shows with a set of their own - and a title's list by one.
 std::vector<std::string> ExtraUniverseRankSets();
+// Tournaments (items 6 and 5; EXTRA_UNIVERSE.md 36): a bracket of 4 or 8 on a weekly show, a round a week as that
+// night's added matches, the final a "#1 contender's" match or a title match for a vacant belt.
+struct ExtraTournament {
+  std::string name, show;  // (show: raw, smackdown, superstars, show:<folder>)
+  int title = 0, prize = 0, size = 4;
+  bool qualifying = false, started = false;
+  int stage = 0, pos = 0, winner = -1;
+  std::vector<int> alive, winners;        // (this stage's people pair by pair; those through so far)
+  std::vector<std::string> alive_names;
+  std::string winner_name;
+};
+std::vector<ExtraTournament> ExtraUniverseTournaments(uint8_t* base);
+// "" when made, else the reason in the page's words.
+std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int title,
+                                       int prize, int size, bool qualifying);
+bool ExtraUniverseCancelTournament(int index);
+bool ExtraUniverseTournamentSwap(void* guest_context, uint8_t* base, int index, int slot, int step);
+
 // Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
 bool ExtraUniverseTeamsLast();
 void ExtraUniverseSetTeamsLast(bool last);

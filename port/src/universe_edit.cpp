@@ -57,16 +57,28 @@ constexpr int kRows = 5;
 const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
 // CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
-constexpr int kCreateRows = 1;
+constexpr int kCreateRows = 3;
 const char* const kCreateTitle = "CREATE";
-const char* const kCreateText[kCreateRows] = {"CREATE SHOW"};
+const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS"};
 
 rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
 bool g_wait_release = false;
 int g_row = 0;
 int g_menu = 0;             // (the heading the cursor is in: 0 CREATE, 1 EDIT UNIVERSE)
-bool g_creating = false;    // (CREATE SHOW: the keyboard is up for the new show's name)
+int g_creating = 0;         // (the keyboard is up for a new thing's name: 1 CREATE SHOW's, 2 CREATE TOURNAMENT's)
+// CREATE TOURNAMENT (page 30: NAME, SHOW, TITLE, PRIZE, SIZE, QUALIFYING, START) and TOURNAMENTS (page 31: the
+// bracket - its first row the tournament, then this stage's people pair by pair; 32: "cancel it?")
+struct NewTour {
+  std::string name;
+  int show = 0, title = 0, prize = 0, size = 4;
+  bool qualifying = false;
+};
+NewTour g_new_tour;
+std::vector<ExtraShow> g_tour_shows;   // (the weekly shows a tournament can be on)
+std::string g_tour_message;            // (why START did not make it)
+std::vector<ExtraTournament> g_tours;
+int g_tour_at = 0, g_tour_row = 0;
 bool g_from_create = false; // (the show's page was opened by CREATE SHOW: B goes back there)
 std::vector<ExtraLook> g_looks;  // (a custom show's LOOK row: the looks to pick from, read as its page opens)
 int g_show_day = -1, g_show_day_was = -1;  // (a custom show's DAY row: -1 not on the schedule, 0 Monday .. 6 Sunday)
@@ -364,8 +376,24 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (ExtraUniverseTyping()) {
       std::string typed;
       if (ExtraUniverseTyped(guest_context, base, &typed)) {
-        if (g_creating) {  // (CREATE SHOW: a name - the show is made and its page opened; cancelled - nothing)
-          g_creating = false;
+        if (g_creating == 2) {  // (CREATE TOURNAMENT: a name - its page; cancelled - nothing)
+          g_creating = 0;
+          if (!typed.empty()) {
+            g_new_tour = NewTour{};
+            g_new_tour.name = typed;
+            g_tour_shows.clear();
+            for (const ExtraShow& show : ExtraUniverseShows())
+              if (show.stock != "ppv") g_tour_shows.push_back(show);
+            g_belts = ExtraUniverseTitles();
+            g_new_tour.title = g_belts[0];
+            g_tour_message.clear();
+            g_page = 30, g_page_row = 1;
+            REXLOG_INFO("[svr2011] universe edit: CREATE TOURNAMENT \"{}\" - its page", typed);
+          } else {
+            REXLOG_INFO("[svr2011] universe edit: CREATE TOURNAMENT - cancelled, nothing made");
+          }
+        } else if (g_creating) {  // (CREATE SHOW: a name - the show is made and its page opened; cancelled - nothing)
+          g_creating = 0;
           if (!typed.empty()) {
             const std::string made = ExtraUniverseNewShow(base, typed);
             g_shows = ExtraUniverseShows();
@@ -383,6 +411,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           }
         } else if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) {
           g_show.name = typed, g_page_changed = true;
+        } else if (!typed.empty() && g_page == 30) {
+          g_new_tour.name = typed;
         }
         g_wait_release = true;
         // (the press that closed the keyboard - B, START - is still down: the hub under it must not get it too.
@@ -420,7 +450,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
     }
 
-    // Test aid SVR2011_TEST_EDIT_GOTO=<create | schedule | shows | championships | rankings>: once, when the game's
+    // Test aid SVR2011_TEST_EDIT_GOTO=<create | tournament | tournaments | schedule | shows | championships | rankings>: once, when the game's
     // cursor comes onto TEAMS (the row ours hang under), the cursor is put on that row of ours (rankings: the
     // RANKINGS page opened) - a route presses down until the log says so ("pressuntil DOWN universe edit: test -
     // gone to") instead of counting steps: the count to TEAMS is not the same in every state of the hub.
@@ -430,8 +460,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       went = true;
       const std::string where = go_to;
       g_active = true, g_page = -1;
-      g_menu = where == "create" ? 0 : 1;
-      g_row = where == "shows" ? 1 : where == "championships" || where == "rankings" ? 2 : 0;
+      g_menu = where == "create" || where == "tournament" || where == "tournaments" ? 0 : 1;
+      g_row = where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -461,11 +491,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         else g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
       }
       if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
-      if (g_active && g_menu == 0 && (pressed & X_INPUT_GAMEPAD_A)) {
-        // CREATE SHOW: its name first, typed with the game's keyboard; the show is made when the name comes back
+      if (g_active && g_menu == 0 && g_row == 2 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // TOURNAMENTS: the brackets
+        g_tours = ExtraUniverseTournaments(base);
+        g_tour_at = std::max(0, int(g_tours.size()) - 1), g_tour_row = 0;
+        g_page = 31;
+        g_wait_release = true;
+        REXLOG_INFO("[svr2011] universe edit: TOURNAMENTS chosen ({})", g_tours.size());
+      } else if (g_active && g_menu == 0 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // CREATE SHOW / CREATE TOURNAMENT: the name first, typed with the game's keyboard; made when it comes back
         if (ExtraUniverseTypeStart(guest_context, base, std::string())) {
-          g_creating = true;
-          REXLOG_INFO("[svr2011] universe edit: CREATE SHOW chosen");
+          g_creating = g_row == 1 ? 2 : 1;
+          REXLOG_INFO("[svr2011] universe edit: {} chosen", kCreateText[g_row]);
           return;
         }
       } else if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
@@ -480,6 +517,89 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
       }
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else if (g_page == 30) {
+      // CREATE TOURNAMENT: up / down a row, left / right its value, A on START makes it, B leaves without
+      // (rows: 0 NAME - Y types it again, 1 SHOW, 2 TITLE, 3 PRIZE, 4 SIZE, 5 QUALIFYING, 6 START)
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 6);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      const int shows = std::max(1, int(g_tour_shows.size()));
+      // (the singles titles the show's superstars go after: its base brand's world, mid-card and women's - both
+      // brands' for Superstars)
+      auto titles_of = [&]() {
+        std::vector<int> out;
+        const int b = g_new_tour.show < int(g_tour_shows.size()) ? g_tour_shows[size_t(g_new_tour.show)].base : 1;
+        if (b != 2) out.insert(out.end(), {g_belts[0], g_belts[2], g_belts[3]});
+        if (b != 1) out.insert(out.end(), {g_belts[4], g_belts[6], g_belts[7]});
+        return out;
+      };
+      if (step && g_page_row == 1) {
+        g_new_tour.show = (g_new_tour.show + step + shows) % shows;
+        g_new_tour.title = titles_of()[0];
+      } else if (step && g_page_row == 2) {
+        const std::vector<int> t = titles_of();
+        int at = 0;
+        for (int i = 0; i < int(t.size()); ++i)
+          if (t[size_t(i)] == g_new_tour.title) at = i;
+        g_new_tour.title = t[size_t((at + step + int(t.size())) % int(t.size()))];
+      } else if (step && g_page_row == 3) {
+        g_new_tour.prize ^= 1;
+      } else if (step && g_page_row == 4) {
+        g_new_tour.size = g_new_tour.size == 4 ? 8 : 4;
+      } else if (step && g_page_row == 5) {
+        g_new_tour.qualifying = !g_new_tour.qualifying;
+      }
+      if (step) g_tour_message.clear();
+      if (g_page_row == 0 && (pressed & X_INPUT_GAMEPAD_Y) && ExtraUniverseTypeStart(guest_context, base, g_new_tour.name)) return;
+      if (g_page_row == 6 && (pressed & X_INPUT_GAMEPAD_A)) {
+        const ExtraShow show = g_new_tour.show < int(g_tour_shows.size()) ? g_tour_shows[size_t(g_new_tour.show)] : ExtraShow{};
+        const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
+        g_tour_message = ExtraUniverseNewTournament(guest_context, base, g_new_tour.name, key, g_new_tour.title, g_new_tour.prize, g_new_tour.size,
+                                                    g_new_tour.qualifying);
+        REXLOG_INFO("[svr2011] universe edit: CREATE TOURNAMENT - START: {}", g_tour_message.empty() ? "made" : g_tour_message);
+        if (g_tour_message.empty()) {
+          g_tours = ExtraUniverseTournaments(base);
+          g_tour_at = std::max(0, int(g_tours.size()) - 1), g_tour_row = 0;
+          g_page = 31;
+        }
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 31) {
+      // TOURNAMENTS: row 0 the tournament (left / right: another), then this stage's people - left / right on one,
+      // before the first night: another superstar of the title's ranking in the place. X: cancel it (asked). B back.
+      const int count = int(g_tours.size());
+      const ExtraTournament* t = g_tour_at < count ? &g_tours[size_t(g_tour_at)] : nullptr;
+      const int people = t ? int(t->alive.size()) : 0;
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_tour_row = std::min(g_tour_row + 1, people);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_tour_row = std::max(g_tour_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (step && g_tour_row == 0 && count > 1) {
+        g_tour_at = (g_tour_at + step + count) % count;
+      } else if (step && t && g_tour_row >= 1 && !t->started && t->winner < 0) {
+        if (ExtraUniverseTournamentSwap(guest_context, base, g_tour_at, g_tour_row - 1, step)) g_tours = ExtraUniverseTournaments(base);
+      }
+      if (t && (pressed & X_INPUT_GAMEPAD_X)) {
+        g_page = 32;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 32) {
+      // a tournament's "cancel it?": A takes it off the list, B back to the bracket
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        ExtraUniverseCancelTournament(g_tour_at);
+        g_tours = ExtraUniverseTournaments(base);
+        g_tour_at = std::clamp(g_tour_at, 0, std::max(0, int(g_tours.size()) - 1)), g_tour_row = 0;
+        g_page = 31;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 31;
+        g_wait_release = true;
+      }
     } else if (g_page == 4) {
       // RESET UNIVERSE: A does it, B leaves it
       if (pressed & X_INPUT_GAMEPAD_A) {
@@ -801,8 +921,8 @@ pad_done:
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
-  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : 9;
-  const char* const page_title = prow == 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
+  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : (g_page == 31 || g_page == 32) ? 31 : 9;
+  const char* const page_title = prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -820,9 +940,78 @@ pad_done:
     if (of != folder) of = folder, name = ExtraUniverseArenaModName(folder);
     return name;
   };
-  if (prow == 9) {
-    rows.push_back({"CREATE SHOW", ""});
-    help = {"A NEW SHOW OF YOUR OWN.", "ITS NAME FIRST, THEN ITS DAY AND BASE SHOW."};
+  static const char* const kStage[5] = {"", "", "THE FINAL", "", "SEMI-FINALS"};
+  auto stage_name = [](const ExtraTournament& t) {
+    if (t.winner >= 0) return std::string("OVER");
+    if (t.qualifying && t.stage == 0) return std::string("QUALIFYING NIGHT");
+    return std::string(t.alive.size() == 2 ? "THE FINAL" : t.alive.size() == 4 ? "SEMI-FINALS" : "QUARTER-FINALS");
+  };
+  (void)kStage;
+  if (prow == 30) {
+    static const char* const kNewRow[7] = {"NAME", "SHOW", "TITLE", "PRIZE", "SIZE", "QUALIFYING", "START"};
+    const std::string show = g_new_tour.show < int(g_tour_shows.size()) ? upper(g_tour_shows[size_t(g_new_tour.show)].name) : std::string();
+    rows.push_back({kNewRow[0], upper(g_new_tour.name)});
+    rows.push_back({kNewRow[1], show});
+    rows.push_back({kNewRow[2], ExtraUniverseTitleName(g_new_tour.title)});
+    rows.push_back({kNewRow[3], g_new_tour.prize ? "THE TITLE (VACANT)" : "#1 CONTENDER"});
+    rows.push_back({kNewRow[4], std::to_string(g_new_tour.size)});
+    rows.push_back({kNewRow[5], g_new_tour.qualifying ? "A NIGHT BEFORE IT" : "NONE"});
+    rows.push_back({kNewRow[6], ""});
+    bar_row = g_page_row;
+    if (!g_tour_message.empty()) help = {g_tour_message};
+    else switch (g_page_row) {
+      case 0: help = {"Y: TYPE THE NAME AGAIN."}; break;
+      case 1: help = {"THE WEEKLY SHOW IT IS HELD ON, A ROUND A WEEK."}; break;
+      case 2: help = {"ITS PEOPLE: THE TOP OF THIS TITLE'S RANKING."}; break;
+      case 3: help = {"THE WINNER: #1 CONTENDER, OR CHAMPION OF A", "TITLE THAT HAS NONE."}; break;
+      case 4: help = {"4 OR 8 SUPERSTARS IN THE BRACKET."}; break;
+      case 5: help = {"A NIGHT OF MATCHES FOR THE BRACKET'S PLACES:", "TWICE AS MANY SUPERSTARS TAKE PART."}; break;
+      default: help = {"A: IT STARTS WITH THE SHOW'S NEXT NIGHT."}; break;
+    }
+  } else if (prow == 31 && g_page == 32) {
+    rows.push_back({"CANCEL " + (g_tour_at < int(g_tours.size()) ? upper(g_tours[size_t(g_tour_at)].name) : std::string()) + "?", ""});
+    rows.push_back({"A: CANCEL IT", ""});
+    rows.push_back({"B: KEEP IT", ""});
+    help = {"ITS MATCHES ALREADY ON A CARD STAY FOR THE NIGHT."};
+  } else if (prow == 31) {
+    if (g_tours.empty()) {
+      rows.push_back({"NO TOURNAMENT YET", ""});
+      help = {"CREATE - CREATE TOURNAMENT MAKES ONE."};
+    } else {
+      const ExtraTournament& t = g_tours[size_t(std::clamp(g_tour_at, 0, int(g_tours.size()) - 1))];
+      rows.push_back({upper(t.name), stage_name(t)});
+      if (t.winner >= 0) {
+        rows.push_back({"WINNER", upper(t.winner_name)});
+        bar_row = 0;
+      } else {
+        // (the people one a row, a pair's second marked; a window of the list that keeps the cursor's row in sight)
+        const int count = int(t.alive.size()), lines = kListRows - 1;
+        const int first = std::clamp(g_tour_row - 1 - (lines - 1), 0, std::max(0, count - lines));
+        for (int i = first; i < count && i < first + lines; ++i) {
+          const bool fought = i / 2 < t.pos;
+          bool through = false;
+          for (const int id : t.winners) through |= id == t.alive[size_t(i)];
+          rows.push_back({std::string(i % 2 ? "   VS " : "") + upper(t.alive_names[size_t(i)]), fought ? (through ? "THROUGH" : "OUT") : std::string()});
+        }
+        bar_row = g_tour_row == 0 ? 0 : 1 + (g_tour_row - 1 - first);
+      }
+      help = {g_tour_row == 0 ? std::string(t.prize ? "FOR THE VACANT " : "FOR THE #1 CONTENDER'S PLACE: ") + ExtraUniverseTitleName(t.title) + (t.prize ? " TITLE." : ".")
+              : !t.started ? std::string("LEFT / RIGHT: ANOTHER SUPERSTAR IN THIS PLACE.") : std::string("UNDER WAY: THE PLACES ARE SET."),
+              "X: CANCEL THE TOURNAMENT."};
+    }
+  } else if (prow == 9) {
+    if (g_row == 1) {
+      rows.push_back({"CREATE TOURNAMENT", ""});
+      help = {"A BRACKET OF 4 OR 8 ON A WEEKLY SHOW,", "FOR A #1 CONTENDER'S PLACE OR A VACANT TITLE."};
+    } else if (g_row == 2) {
+      const std::vector<ExtraTournament> all = ExtraUniverseTournaments(base);
+      for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), stage_name(all[i])});
+      if (all.empty()) rows.push_back({"NO TOURNAMENT YET", ""});
+      help = {"THE BRACKETS: WHO IS THROUGH, WHO IS NEXT."};
+    } else {
+      rows.push_back({"CREATE SHOW", ""});
+      help = {"A NEW SHOW OF YOUR OWN.", "ITS NAME FIRST, THEN ITS DAY AND BASE SHOW."};
+    }
   } else if (prow == 1 && g_page == 11) {
     rows.push_back({"DELETE " + upper(g_show.name) + "?", ""});
     rows.push_back({"A: DELETE", ""});
@@ -922,7 +1111,8 @@ pad_done:
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
-  const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1);  // (left / right changes the cursor's value)
+  const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
+                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {
