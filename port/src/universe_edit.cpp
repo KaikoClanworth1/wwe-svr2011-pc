@@ -660,6 +660,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         for (int i = 0; i < int(t.size()); ++i)
           if (t[size_t(i)] == g_new_tour.title) at = i;
         g_new_tour.title = t[size_t((at + step + int(t.size())) % int(t.size()))];
+        g_new_tour.prize = ExtraUniverseTitleHeld(base, g_new_tour.title) ? 0 : 1;  // (a title without a champion: the belt itself)
       } else if (step && g_page_row == 3) {
         g_new_tour.prize ^= 1;
       } else if (step && g_page_row == 4) {

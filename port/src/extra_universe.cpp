@@ -222,6 +222,7 @@ uint32_t g_own_rows = 0;  // (guest memory: 14 titles x two contender places of 
 // An own belt's typed name (CREATE BELT): extra_titles.txt lines name:<KEY>=<text>. It is the title's name in the
 // game's own texts while the title is a show's belt (TitleModOutsideName - a title mod on the title wins).
 std::array<std::string, 14> g_belt_names;
+std::array<std::string, 14> g_belt_names_shown;  // (in capitals, for our pages: "" - the game's name of the title)
 void TakeShowBelts() {
   for (auto& c : g_own_class) c = -1;
   bool any = false;
@@ -230,7 +231,13 @@ void TakeShowBelts() {
       if (belts[size_t(cls)] >= 0 && belts[size_t(cls)] <= 13) g_own_class[size_t(belts[size_t(cls)])] = cls, any = true;
   g_own_any = any;
   // (the names: only a show's own belt carries one; the Unified tag team title has no entry in the title mods' table)
-  for (int title = 0; title < 14; ++title) TitleModOutsideName(kTitleWords[title].key, g_own_class[size_t(title)] >= 0 ? g_belt_names[size_t(title)] : std::string());
+  for (int title = 0; title < 14; ++title) {
+    const std::string name = g_own_class[size_t(title)] >= 0 ? g_belt_names[size_t(title)] : std::string();
+    TitleModOutsideName(kTitleWords[title].key, name);
+    std::string shown = name;
+    for (char& ch : shown) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    g_belt_names_shown[size_t(title)] = shown;
+  }
 }
 bool BeltsActive() { return g_belts_own || g_own_any; }
 constexpr uint32_t kRowsMagic = 0x58525731;  // "XRW1": the own belts' contender rows, last in the side file
@@ -888,7 +895,11 @@ std::array<int, 8> ExtraUniverseTitles() {
   return out;
 }
 
-const char* ExtraUniverseTitleName(int title) { return title >= 0 && title <= 13 ? kTitleWords[title].name : "NONE"; }
+// (an own belt's typed name where it has one; the text stays until the name is changed - the pages' thread alone)
+const char* ExtraUniverseTitleName(int title) {
+  if (title < 0 || title > 13) return "NONE";
+  return g_belt_names_shown[size_t(title)].empty() ? kTitleWords[title].name : g_belt_names_shown[size_t(title)].c_str();
+}
 
 // (a show's own belt is no choice for a brand's place: EDIT CHAMPIONSHIPS passes over it)
 bool ExtraUniverseTitleFits(int title, int slot) { return BeltFits(title, slot) && g_own_class[size_t(title)] < 0; }
@@ -3447,6 +3458,19 @@ std::vector<ExtraTournament> ExtraUniverseTournaments(uint8_t* base) {
 
 // A new tournament: its people from the title's ranking as the game lists it now (the champion left out) - `size`
 // of them, twice as many with a qualifying night. "" when made; else why not.
+// The title whose ranking gives a tournament its people: the title's own - but the game ranks nobody for a title
+// outside the brands' table (seen: 0 superstars for a show's own belt), so for an own belt the belt of its show's
+// base brand in the same place.
+int TournamentRankTitle(int title) {
+  std::lock_guard lock(g_mutex);
+  if (title < 0 || title > 13 || g_own_class[size_t(title)] < 0) return title;
+  const int cls = g_own_class[size_t(title)];
+  for (const auto& [folder, own] : g_show_belts)
+    if (own[size_t(cls)] == title)
+      if (const ShowMod* m = FindShowMod(folder); m && (m->base == 1 || m->base == 2)) return g_belts[size_t(m->base - 1) * 4 + size_t(cls)];
+  return title;
+}
+
 std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int title,
                                        int prize, int size, bool qualifying) {
   if (name.empty() || name.find('|') != std::string::npos) return "A NAME, PLEASE.";
@@ -3455,7 +3479,7 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
     if (RunningOn(show)) return "THAT SHOW HAS A TOURNAMENT RUNNING.";
   }
   if (prize == 1 && ExtraUniverseTitleHeld(base, title)) return "THE TITLE HAS A CHAMPION: A #1 CONTENDER'S TOURNAMENT.";
-  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, title);  // (not under the lock)
+  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, TournamentRankTitle(title));  // (not under the lock)
   std::vector<int> people;
   const size_t need = size_t(size == 8 ? 8 : 4) * (qualifying ? 2 : 1);
   for (const ExtraRank& r : ranking)
@@ -3505,7 +3529,7 @@ bool ExtraUniverseTournamentSwap(void* guest_context, uint8_t* base, int index, 
     if (t.winner >= 0 || t.stage > 0 || t.pos > 0 || t.placed_day != 0 || slot < 0 || slot >= int(t.alive.size())) return false;
     title = t.title, in = t.alive;
   }
-  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, title);
+  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, TournamentRankTitle(title));
   std::vector<int> free;  // (the ranking's people who are not in it, and the one at the slot, in the ranking's order)
   for (const ExtraRank& r : ranking)
     if (r.value < 1000 && (r.id == in[size_t(slot)] || std::find(in.begin(), in.end(), r.id) == in.end())) free.push_back(r.id);
