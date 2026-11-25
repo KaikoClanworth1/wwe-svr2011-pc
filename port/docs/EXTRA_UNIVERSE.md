@@ -1796,3 +1796,20 @@ Each keeper below, and whether it breaks with more than 8 (a "row" past 7 = card
 **So**: five break with a count above 8 (1, 3, 4, 5, 7). One is safe but couldn't remove our cards (2). One is safe but leaves our cards out of a record (6). All seven become native ones that walk the rows through one row function of ours: the game's eight, then our table's. Each would be compared with the game's own on a show of 8 or fewer (the same answers) before any show passes 8, as 32.1 stage 2 says. None of the seven writes a result. The writes are 2's emptying a card, 3's stack table, and 7's slot byte +7 and bit sets.
 
 Still to read before any code (32.1 stages 3 and 4): `sub_825B1C90` and the after-match pass with an index of 8+ (30.4's crash), and the hub list's widgets past 8 rows. **Questions for Main / the user:** should a show's extra matches count in a superstar's monthly record (6)? Is the order of work OK: stage 1 (our table, the count and row i past 8), then these seven one at a time with the 8-row comparison, then stages 3 and 4, and only then a show above 8?
+
+### 32.3 More than 8 matches: the after-match pass and the other readers (25 November 2026; read, nothing built)
+
+Main (the user's line): extra matches past 8 **count in a superstar's monthly record** (keeper 6 goes native too). The order is approved: our table inert first, then the seven one at a time with the 8-row comparison, then the after-match pass and the hub list, then a show above 8.
+
+**The after-match pass `sub_825B4E38(this, match, r14)`**: every use of the match index goes through **row i's card** (`sub_825AC5D0` -> `sub_825ABE98`). That includes its helpers `sub_825B1A70`, `sub_825B4328`, `sub_825B1BB0`, `sub_825C1C48`, the relationship pass `sub_825C3D70`, `sub_825B3E30` (through `sub_825AC640` / `sub_825ADED8` / `sub_825AE098`, each of them `sub_825ABE98`) and the title hand-over `sub_825B2710` (its one "8" is a two-step loop of 4 bytes, not a match). **None keeps an 8-row list or a table by match.** The result writer `sub_825AE520`, the card write-back `sub_825AE4B8` and a person's slot `sub_825AE108` go through `sub_825ABE98` too.
+- **`sub_825B1C90(this, i)`** ("is every match but i played", from the after-match pass): walks the count, takes each card through `sub_825AC5D0` **with no check** - row 8+ = card 0, then byte 3 near 0: **30.4's crash**. Once `sub_825ABE98` answers rows past 8 with our cards (stage 1), it reads real cards: **nothing of its own to replace.**
+
+**The other readers of the show record** (not the seven; they take the count and the rows another way):
+- `sub_825ABBC8(record)` - a record's count (as `sub_825AC908`, for any show and week). It needs ours added, as the count does.
+- Three loops on that count that take each card through `sub_825AC520` (-> `sub_825ABE98`) **with no check**: `sub_825CCDD8` (the booking job: has a played kind-10 match for the tag team title, any show, any week of the month), `sub_825CD0F8` (the booking job), `sub_825AA2C8` (a screen, 530 lines). Past 8, **the same crash as `sub_825B1C90`, and the same cure**: stage 1's row answer.
+- `sub_825AC060(record, i)`: row i's regular number, -1 for an added card - through `sub_825ABE98`, so ours read as added (-1). Safe.
+- `sub_825AC0E8` / `sub_825AD240`: the game's own "add a match" - the first free slot among the save's four, an 88-byte copy into it. It only knows those four: when they're full it adds nothing (returns 0). Safe. Our cards past the fourth are written by the port, not by this.
+
+So **stage 1 is the cure for everything that goes through `sub_825ABE98`**: the after-match pass, the result writer, the hub's rows, the booking job's checks. That's two counts (`sub_825AC908`, `sub_825ABBC8`) and one row answer (`sub_825ABE98`) taking our table. **Only the seven keepers have their own 8-row buffer** and must be replaced one by one. Stage 1 stays inert while no show is above 8: our table is empty, the counts and rows are the game's.
+
+Next to read: stage 4, the hub's match list widgets past 8 rows.
