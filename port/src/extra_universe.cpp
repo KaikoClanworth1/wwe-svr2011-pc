@@ -3917,7 +3917,42 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
       else card.people = {{r.a, 0, 0}, {r.b, 1, 0}};
     } else {
       if (busy) {
-        REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: one of the two is on the game's card already, no match of ours tonight", r.name, key, day);
+        // (one of the two is on the game's card already. The user's word: when that is a plain one-on-one match it
+        // becomes the rivalry's - the rival in the other man's place - unless the rival is on another card himself,
+        // or the two are on one card already: then that is their match of the week)
+        int at = -1, kept = -1, cards_with = 0;
+        bool together = false;
+        for (int i = 0; i < regular; ++i) {
+          UniverseCard own;
+          if (!ExtraUniverseReadCard(ExtraUniverseCardAt(base, table, week, uint32_t(i)), &own)) continue;
+          bool has_a = false, has_b = false;
+          for (const auto& person : own.people) has_a |= person.id == r.a, has_b |= person.id == r.b;
+          if (!has_a && !has_b) continue;
+          ++cards_with;
+          together |= has_a && has_b;
+          if (own.people.size() == 2 && !(own.flags & 3) && own.kind != 10 && own.state == 1 && at < 0) at = i, kept = has_a ? r.a : r.b;
+        }
+        if (together) {
+          RivalryPlaced(r.name, day, false);
+          REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: the game has the two in one match tonight already", r.name, key, day);
+        } else if (at >= 0 && cards_with == 1) {
+          uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(at));
+          UniverseCard own;
+          ExtraUniverseReadCard(c, &own);
+          const int rival = kept == r.a ? r.b : r.a;
+          int out = -1;
+          for (auto& person : own.people)
+            if (person.id != kept) out = person.id, person.id = rival;
+          own.after = -1;
+          if (ExtraUniverseWriteCard(c, own)) {
+            on_card.push_back(rival);
+            RivalryPlaced(r.name, day, false);
+            REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {} match {}: the game's one on one for {} made theirs - {} in {}'s place", r.name, key, day, at + 1, kept, rival, out);
+          }
+        } else {
+          REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: no match of theirs tonight ({})", r.name, key, day,
+                      cards_with > 1 ? "both are on the game's card, in different matches" : "the one on the game's card is in a title, contender's or team match");
+        }
         continue;
       }
       taken.push_back(r.a), taken.push_back(r.b);
