@@ -1620,3 +1620,69 @@ Two hidden launches in `runs\svrtest\game` (`proof\division\page_and_night.txt` 
 - The game asked, for its United States title's contender list (from `825AF1CC`, `sub_825AF0F0`), about the brand's people one by one: "person 110 is not for title 5 (the title is a division's, he is not in it)" for everybody outside the division - the members were not refused.
 - The extra matches: "a match of a division: 218 against 175", then a tag team match of two teams. The night simulated without error.
 - Not seen: what the game's own booking does for the title over weeks (its contender's matches between members only); a closed division (its members gone from the other rankings); a women's division; a tournament for a division's title (the division's ranking); a division on a custom show with an own belt; changing and removing a division on the page.
+
+### 33.4 LOOK part (b): the stock shows' looks - a plan for Rendering's review (25 November 2026; nothing built)
+
+What it is for: on a custom show's page, LOOK offers today ITS OWN, other show mods' pictures and Paint Tool images (part (a), in main). Part (b) adds **RAW / SMACKDOWN / SUPERSTARS**: a SmackDown-based show wearing RAW's logo and banner, and so on. The user's word: logos and banners (and the tile if it fits), no pay-per-view logos, through the run-time override path.
+
+The difficulty: the override path takes **a picture file** (`SetOverride(hash, file)`), and the stock shows' pictures are not files - they are textures inside the game's data. Two ways to get a file, on the player's machine from their own game (nothing of the game's into the repository or a release):
+
+**Way 1 - the renderer keeps a copy the first time it uploads one** (the one asking for Rendering's review):
+- A short wanted list in `texture_packs`: `KeepCopy(hash, file)` - the content hashes of the three shows' hub logos (256x128) and panels (512x128) already in `kBasePictures` (nine logos, three panels: Superstars has six logo variants), each with the PNG it is to become in `Saves\.universe\looks\` (`stock_raw_logo.png` ...). A hash is taken off the list once its file exists (at start, or once written).
+- In `textures.cpp`, at the place a hashed upload's content hash is known (beside `WantDump` / `Dump`, line ~1029): `if (tag && h && texture_packs::WantCopy(h)) texture_packs::Copy(h, width, height, DumpPixels(...))` - the same top-level RGBA8 the dumps take, the same swizzle.
+- The PNG written on the **dumps' writer thread** (`DumpThread`, its queue), not the upload's.
+- Cost: those sizes are hashed already whenever the option is on (KeepSize, 27.2); `WantCopy` is a check of a short list, nothing at all once every copy exists, nothing with the option off. One `DumpPixels` (one level, 256x128 or 512x128) per copy, once per player.
+- Limit: a stock show's look can be picked only once that show's hub has been on screen once (the copy is made then). The page says so ("RAW'S LOOK: AFTER RAW HAS BEEN ON ONCE").
+
+**Way 2 - from the data files, no renderer change**: the pictures are named textures in `menuHD.pac` (`menuHD_PPV_rawHD2` and the like); the Mod Maker's texture tools could write the three shows' logos and banners to `Saves\.universe\looks\` from the player's game folder at first setup. No upload-time code, but it decodes the textures our own way (not as the game shows them) and needs the names found for all twelve pictures; the menuSD variants are other names again.
+
+What the port side does either way (part (a)'s code): LOOK's choices gain RAW / SMACKDOWN / SUPERSTARS (not the show's own base - that is ITS OWN) when their files exist; the manifest line `look=stock:<raw|smackdown|superstars>`; the show's day then overrides its base show's logo and banner hashes with those files, as a show mod's pictures do. The calendar tile: the stock shows' tiles are not among the measured textures - the logo stands in, as for a show without `calendar.png`.
+
+Questions for Rendering:
+1. Way 1 or Way 2? (Mine: Way 1 - the game's own pixels, a few lines beside the dumps.)
+2. Way 1: is the dumps' writer thread and queue the right place for these writes, also when dumping is off (the thread is started only with dumping or packs today)?
+3. Way 1: `DumpPixels` on the upload thread once per copy (two textures, ~0.2 MB) - acceptable, or should the blocks be queued and decoded on the writer?
+4. The menuSD variants (a lower picture setting) have other hashes and sizes, unmeasured: copy those too when seen, or HD only and say so?
+5. Android and the other backends: anything in their texture paths that makes this differ (the overrides themselves are seen on Direct3D 12 only)?
+
+### 33.5 Rendering's answer and LOOK part (b) as built (25 November 2026; built, not run)
+
+Rendering (on 33.4): **Way 1**, I build both sides, it reviews the diff; with conditions, all followed:
+- **Its own writer, not the dumps'**: `texture_packs` has a copy queue and thread of its own (`KeepCopy` / `WantCopy` / `Copy`, the thread started by the first `KeepCopy`, low priority as the loader); `EncodePng` and `WriteAll` reused; written to `<file>.tmp` and renamed; a hash leaves the wanted list only once the rename has worked - a failed write logs one line and stays wanted.
+- **The upload path**: in `textures.cpp`, beside the dumps: `WantCopy` before decoding - an atomic count first (0: one load, no lock); a texture both dumped and copied is decoded once.
+- **menuSD too, never across variants**: the names index says which of `kBasePictures`' hashes are menuSD (RAW's and SmackDown's second logo, three of Superstars' six; the banners are menuHD only) - a stock look puts a copy on a picture of the same variant, the first copy of that show's that exists. **But the SD sizes are unmeasured and not in the kept sizes** - an SD menu's logos and panels may never be hashed, so neither the copies nor today's `logo.png` / `banner.png` would reach them: a measure is the first launch asked for (the game uses its SD menus when the video mode is below 1280 wide and 720 high - `is_hi_def` in the kernel's video mode - so low phone resolutions and small windows are the players concerned).
+- **The pictures in `Saves\.universe\looks\`**, never at the folder's top level: the three problem reports (launcher `report.c`, Android `ProblemReport.java`, Switch `nx_report.cpp` - its `List(dir, false)` checked: files only) take the folder's top-level files; a comment at the write says so. The other readers of `.universe` (save cleaners, the mods' Universe files) name their own files.
+
+The Universe side: every stock logo and panel hash is wanted at start when the option is on (`stock_<hash>.png`); the LOOK row lists RAW / SMACKDOWN / SUPERSTARS (not the show's own base), with "(SEEN ONCE FIRST)" while that show's pictures have no copy yet; `look=stock:<show>`; a picture of the base with no copy in its variant keeps the show's own picture (or the game's). The tile: the show's own, else the stock show's HD logo.
+
+Limits: a stock look needs that show's hub seen once; a copy made after the plan was read is taken at the next start or the next change on the page; Superstars' three HD logos (two PPV_super, one PPV_super2) - the first copy that exists is used, which is the one the hub drew.
+
+### 33.6 LOOK part (b): the launches (25 November 2026)
+
+In `runs\svrtest\game` (`proof\look\launches.txt`, `nxt_wearing_smackdown.png`, `sd_measure_hash_log.txt`):
+- **The copies**: RAW, Superstars and SmackDown simulated - "texture copies:" for each show's hub logo (256x128) and panel (512x128) as the hub showed it: RAW `db0b5805...` and `65717fca...`, Superstars `85aeab60...` (PPV_super2) and `3aaf8f7f...`, SmackDown `fddcf97f...` and `923fe2d9...` (the second of its two panel hashes). Six PNGs in `Saves\.universe\looks\`, 21-106 KB each.
+- **A stock look on the screen**: the copies kept, NXT (built on RAW) on Monday with `look=stock:smackdown` - the hub shows **SmackDown's blue "X" panel and its SMACKDOWN HD logo** on NXT's night (`nxt_wearing_smackdown.png`).
+- **The SD menus: not reached.** Two hub launches with the video mode 854x480 - the second with the window 854x480 as well (the log's settings line says so) and the texture hash log kept: the hub drew the **menuHD** pictures (RAW's `db0b5805...` copied again) and **none of the five menuSD hashes** in 200 hashed uploads. So a window or video mode under 1280x720 does not make this game use its SD menus here; what does (something read once at boot, or never on these builds) is not found. Since no player is known to get them, the SD-size gap Rendering named has no case to fix yet: the copies wait for SD pictures as written, and the kept sizes stay as they are until an SD menu is seen.
+- Android passes no window or video-mode size, and a fresh config's preset is 720p: phones get the HD menus as the PC does.
+
+### 32.1 More than 8 matches: the second reading (25 November 2026; nothing built)
+
+**Who uses the list** (callers counted in the recompiled code):
+- `sub_825AC908`, the show's match count: 27 callers - the hub's screens, the booking, the after-match pass, the results.
+- `sub_825ABE98(show, i)`, row i's card: 14 callers, `sub_825AC5D0` (today's show's row i) among them with 33 of its own. These go through one place: answered by the port for i >= 8, they reach a card of ours.
+- **The seven that keep the list themselves** all have one shape (read in `sub_825AC9C0`, `ACE50`, `ACD18`, `AE198`, `AEF60`): a loop from 0 to the count, the list built again into an 8-row buffer on the stack, and **row i taken only while i < 8 - else the card pointer is 0**, and the loop reads the card's byte +3 (or more) at guest address 0 + offset. That is the crash of 30.4 (`sub_825B1C90` reading a ninth row) in seven more places: **with a count above 8, every one of them reads guest memory near 0.**
+  - `sub_825AC9C0` (108 lines): how many of today's matches are played or booked (+3 not 0) - asked by the hub (`824967A8`), `825A56A0`, `825A9318`, `825AB160`.
+  - `sub_825ACE50` (189), `sub_825ACD18` (182: the match set-up screen's caller `8245B948`), `sub_825AE198` (317: the hub's superstar pages, a person's results tonight - `sub_825C0EB0` the finishing place), `sub_825AEF60` (228: from `825B3980`, writes people through `sub_825B6968`), `sub_825ABF10` (165: the booking poll `825B3738`), `sub_825AC288` (288: the booking job's build-a-match and `825A4E90`).
+
+**So the work, in stages** (each its own launches):
+1. A table of the port's own for a show's matches past the fourth added card (guest memory; with each save in the side file, cleared when the game clears its added slots), and `sub_825AC908` / `sub_825ABE98` answering past 8.
+2. **The seven keepers replaced by native ones** that walk the rows through `sub_825ABE98` - each read whole first (what it returns, what it writes), then written again, then compared with the game's own on an 8-row show (the same answers) before any show goes past 8.
+3. `sub_825B1C90` and the after-match pass with a match index of 8 and more (30.4's crash) - read.
+4. The hub's match list screen: whether its widgets scroll past 8 rows (it scrolls from the fourth today) or have 8 slots of their own.
+5. Then 10 on a pay-per-view, then 12 / 24 a show (the user's stage (i)).
+
+Not known yet: which of the seven run while a match is played (the after-match path) - a wrong answer there loses a result, not just a line on a screen; whether anything outside these keeps a match index in a byte or a field of 3 bits; a save written with more than 8 matches read by a build without this.
+
+### 33.7 LOOK part (b): Rendering's review (25 November 2026)
+
+The renderer part (`port/src/native`) is OK to merge (read, not run). Its two nits, done: the menuSD hashes are not asked for at all until an SD menu is known to be shown (wanted for ever, they would keep a lock check on the upload path in every session); a failed copy is tried again when the texture is next uploaded - usually the next start - and the log says so. SD menus were never seen: looked for with the video mode and the window at 854x480 and the texture hash log (no menuSD hash among 200 hashed uploads). Still unrun: copies and overrides on Vulkan, Direct3D 11 or a phone.

@@ -78,6 +78,15 @@ void ClearOverride(uint64_t hash);
 uint32_t OverrideGeneration();
 uint32_t OverrideStamp(uint64_t hash);
 
+// Copies (Extra Universe Mode's LOOK: a stock show's look - EXTRA_UNIVERSE.md 33.4): the first time a texture with a
+// wanted content hash is uploaded, its top level is written as a PNG to the file given - on the player's machine, from
+// their own game. A hash leaves the list once its file is written (or exists at KeepCopy). Nothing is checked while
+// nothing is wanted (an atomic count); while a hash is wanted, each hashed upload takes the lock once to look. The writes have their own low-priority thread, started by the first KeepCopy.
+//   WantCopy: call before decoding (cheap); Copy: the decoded top level (RGBA8 rows, the swizzle applied - DumpPixels).
+void KeepCopy(uint64_t hash, const std::filesystem::path& file);
+bool WantCopy(uint64_t hash);
+void Copy(uint64_t hash, uint32_t width, uint32_t height, std::vector<uint8_t> rgba);
+
 // PNG (8-bit RGBA, deflate) - the dumps' writer.
 std::vector<uint8_t> EncodePng(const uint8_t* rgba, uint32_t width, uint32_t height);
 

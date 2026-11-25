@@ -1026,8 +1026,15 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
                     uint32_t(format), width, height, guest_levels, uint32_t(fetch.tiled),
                     uint32_t(fetch.endianness), base_page << 12);
       }
-      if (tag && h && texture_packs::WantDump(h))
-        texture_packs::Dump(h, width, height, DumpPixels(blocks, format, width, height, fetch.swizzle), tag);
+      // (a dump, a copy - texture_packs' KeepCopy, a stock show's look - or both: decoded once)
+      const bool want_dump = tag && h && texture_packs::WantDump(h);
+      const bool want_copy = tag && h && texture_packs::WantCopy(h);
+      if (want_dump || want_copy) {
+        std::vector<uint8_t> pixels = DumpPixels(blocks, format, width, height, fetch.swizzle);
+        if (want_copy && want_dump) texture_packs::Copy(h, width, height, pixels);
+        else if (want_copy) texture_packs::Copy(h, width, height, std::move(pixels));
+        if (want_dump) texture_packs::Dump(h, width, height, std::move(pixels), tag);
+      }
       if (tag && h) {
         e.content = h;
         e.override_gen = texture_packs::OverrideGeneration();

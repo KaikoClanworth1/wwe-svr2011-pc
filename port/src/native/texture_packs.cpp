@@ -93,6 +93,19 @@ std::unordered_set<uint64_t> g_dumped;
 std::deque<DumpItem> g_dump_queue;
 size_t g_dump_queue_bytes = 0;
 uint32_t g_dump_dropped = 0;
+// copies (KeepCopy): wanted hash -> file; the queue to their writer; a count for the upload path's cheap check
+struct CopyItem {
+  uint64_t hash;
+  uint32_t width, height;
+  std::vector<uint8_t> rgba;
+  fs::path file;
+};
+std::unordered_map<uint64_t, fs::path> g_copy_wanted;  // (g_mutex)
+std::unordered_set<uint64_t> g_copy_queued;            // (g_mutex: on its way to the writer)
+std::deque<CopyItem> g_copy_queue;                     // (g_mutex)
+std::condition_variable g_copy_cv;
+std::atomic<uint32_t> g_copy_count{0};  // (wanted and not written: 0 - nothing to check)
+bool g_copier_started = false;          // (g_mutex)
 // names (owner, name) by hash, once the index is ready
 std::unordered_map<uint64_t, std::pair<std::string, std::string>> g_names;
 bool g_names_ready = false;
@@ -562,6 +575,38 @@ void NamesThread() {
 }
 
 // ---------------------------------------------------------------------------
+// copies (KeepCopy)
+
+void CopyThread() {
+  rex::thread::set_current_thread_name("texture copy");
+  LowPriority();
+  for (;;) {
+    CopyItem item;
+    {
+      std::unique_lock lock(g_mutex);
+      g_copy_cv.wait(lock, [] { return !g_copy_queue.empty(); });
+      item = std::move(g_copy_queue.front());
+      g_copy_queue.pop_front();
+    }
+    // (written beside and renamed: a crash never leaves half a PNG that "exists" and stops the copy for good)
+    fs::path part = item.file;
+    part += ".tmp";
+    std::error_code ec;
+    bool ok = WriteAll(part, EncodePng(item.rgba.data(), item.width, item.height));
+    if (ok) fs::rename(part, item.file, ec), ok = !ec;
+    if (!ok) fs::remove(part, ec);
+    {
+      std::lock_guard lock(g_mutex);
+      g_copy_queued.erase(item.hash);
+      if (ok) g_copy_wanted.erase(item.hash);  // (only once it is there; a failed write stays wanted - tried again when the texture is next uploaded, usually the next start)
+      g_copy_count.store(uint32_t(g_copy_wanted.size()), std::memory_order_relaxed);
+    }
+    if (ok) REXLOG_INFO("texture copies: {:016x} {}x{} -> {}", item.hash, item.width, item.height, item.file.string());
+    else REXLOG_WARN("texture copies: {:016x} could not be written to {} - tried again when the texture is next uploaded (usually the next start)", item.hash, item.file.string());
+  }
+}
+
+// ---------------------------------------------------------------------------
 // dumps
 
 fs::path DumpPath(uint64_t hash, uint32_t w, uint32_t h, const std::string& format, bool* named) {
@@ -805,6 +850,30 @@ uint32_t OverrideStamp(uint64_t hash) {
   std::lock_guard lock(g_mutex);
   const auto it = g_override_stamps.find(hash);
   return it == g_override_stamps.end() ? 0 : it->second;
+}
+
+void KeepCopy(uint64_t hash, const fs::path& file) {
+  std::error_code ec;
+  if (!hash || file.empty() || fs::exists(file, ec)) return;
+  std::lock_guard lock(g_mutex);
+  g_copy_wanted[hash] = file;
+  g_copy_count.store(uint32_t(g_copy_wanted.size()), std::memory_order_relaxed);
+  if (!g_copier_started) std::thread(CopyThread).detach();
+  g_copier_started = true;
+}
+
+bool WantCopy(uint64_t hash) {
+  if (!g_copy_count.load(std::memory_order_relaxed)) return false;  // (the normal path: one load)
+  std::lock_guard lock(g_mutex);
+  return g_copy_wanted.count(hash) && !g_copy_queued.count(hash);
+}
+
+void Copy(uint64_t hash, uint32_t width, uint32_t height, std::vector<uint8_t> rgba) {
+  std::lock_guard lock(g_mutex);
+  const auto it = g_copy_wanted.find(hash);
+  if (it == g_copy_wanted.end() || !g_copy_queued.insert(hash).second || rgba.size() != size_t(width) * height * 4) return;
+  g_copy_queue.push_back({hash, width, height, std::move(rgba), it->second});
+  g_copy_cv.notify_one();
 }
 
 bool WantDump(uint64_t hash) {
