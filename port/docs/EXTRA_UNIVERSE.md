@@ -1813,3 +1813,19 @@ Main (the user's line): extra matches past 8 **count in a superstar's monthly re
 So **stage 1 is the cure for everything that goes through `sub_825ABE98`**: the after-match pass, the result writer, the hub's rows, the booking job's checks. That's two counts (`sub_825AC908`, `sub_825ABBC8`) and one row answer (`sub_825ABE98`) taking our table. **Only the seven keepers have their own 8-row buffer** and must be replaced one by one. Stage 1 stays inert while no show is above 8: our table is empty, the counts and rows are the game's.
 
 Next to read: stage 4, the hub's match list widgets past 8 rows.
+
+### 32.4 More than 8 matches: the hub's MATCHES page (25 November 2026; read, nothing built) - a blocker
+
+The hub page object (the one whose +52 is the button bar's layout, section 24.1) is built for 8 matches:
+- **+3984: eight card copies of 88 bytes** (to +4688), filled by **`sub_824967A8`** (from `82497E08`, `824980A0`, `824983A8`, `8249895C`), which copies **every card of the count** (`sub_825AC640(i)` into +3984 + 88 x i) **with no cap**. Right after them: +4688 the count, +4700 the month, +4704, +4720, +4728, and **+4732 the list of 8 match numbers**, then +4764 / +4768.
+- **`sub_82497B38`** fills the list at +4732 with the booked matches, **at most 8** (the rest left out), and puts its length in +60. The cursor is +56.
+- Readers of the copies (+3984 + 88 x i, +3987 the state): `sub_824965B8`, `sub_824977C0`, `sub_824990E8` (786 lines), `sub_82495F48`, `sub_82498A68`, `sub_82497CD0`, `sub_82498988`. Readers of the list: `sub_82497CD0` and `sub_82498988` (the cursor's row by match number, a loop of 8).
+
+**With a count of 9 or more, `sub_824967A8` writes past the 8 copies, over the page's own count, month and match list. 24 would run about 1.4 KB past the list, maybe past the page object itself.** It's a write into the page, not a read near 0, so the result is unpredictable rather than an at-once crash. Today's limit of 8 (the MATCHES row: 5-8 a show, 7-8 the pay-per-view) is exactly what fits.
+
+The ways past it, each to be read further before choosing:
+- **A. The hub shows 8 at a time**: the copy loop capped at 8, and the hub's page of matches moved by a window (e.g. LEFT / RIGHT on the MATCHES list switches between matches 1-8, 9-16, 17-24). The page's copies and list are refilled for the window; everything outside the hub keeps true match numbers. Needs: every hub reader above to turn a row of the window into the true match number when it calls the game's match functions (play, simulate, pick the winner). The calls from the page with a match number have to be found and read first.
+- **B. A bigger page**: the page object's allocation made larger, with the copies and list moved to the end. Every reader above uses fixed offsets (+3984, +4688, +4732 ...), so all of them would change: by far the largest, and touching UI code that runs every frame.
+- **C. Matches past 8 aren't on the hub list**: the hub lists 8; the rest of the night (9-24) is simulated by the port when the day is left, with the results written through the game's own result writer (the same as the hub's SIMULATE), and seen in the news and records. Smallest, but the player can't play or pick those matches.
+
+**Question for Main / the user:** which way (A, B or C)? A is the likely one if the player should play matches 9-24. C if a show of 12 / 24 is mostly for a fuller card. The seven keepers (32.2) and stage 1 (32.3) are needed in every case.
