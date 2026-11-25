@@ -1620,3 +1620,27 @@ Two hidden launches in `runs\svrtest\game` (`proof\division\page_and_night.txt` 
 - The game asked, for its United States title's contender list (from `825AF1CC`, `sub_825AF0F0`), about the brand's people one by one: "person 110 is not for title 5 (the title is a division's, he is not in it)" for everybody outside the division - the members were not refused.
 - The extra matches: "a match of a division: 218 against 175", then a tag team match of two teams. The night simulated without error.
 - Not seen: what the game's own booking does for the title over weeks (its contender's matches between members only); a closed division (its members gone from the other rankings); a women's division; a tournament for a division's title (the division's ranking); a division on a custom show with an own belt; changing and removing a division on the page.
+
+### 33.4 LOOK part (b): the stock shows' looks - a plan for Rendering's review (25 November 2026; nothing built)
+
+What it is for: on a custom show's page, LOOK offers today ITS OWN, other show mods' pictures and Paint Tool images (part (a), in main). Part (b) adds **RAW / SMACKDOWN / SUPERSTARS**: a SmackDown-based show wearing RAW's logo and banner, and so on. The user's word: logos and banners (and the tile if it fits), no pay-per-view logos, through the run-time override path.
+
+The difficulty: the override path takes **a picture file** (`SetOverride(hash, file)`), and the stock shows' pictures are not files - they are textures inside the game's data. Two ways to get a file, on the player's machine from their own game (nothing of the game's into the repository or a release):
+
+**Way 1 - the renderer keeps a copy the first time it uploads one** (the one asking for Rendering's review):
+- A short wanted list in `texture_packs`: `KeepCopy(hash, file)` - the content hashes of the three shows' hub logos (256x128) and panels (512x128) already in `kBasePictures` (nine logos, three panels: Superstars has six logo variants), each with the PNG it is to become in `Saves\.universe\looks\` (`stock_raw_logo.png` ...). A hash is taken off the list once its file exists (at start, or once written).
+- In `textures.cpp`, at the place a hashed upload's content hash is known (beside `WantDump` / `Dump`, line ~1029): `if (tag && h && texture_packs::WantCopy(h)) texture_packs::Copy(h, width, height, DumpPixels(...))` - the same top-level RGBA8 the dumps take, the same swizzle.
+- The PNG written on the **dumps' writer thread** (`DumpThread`, its queue), not the upload's.
+- Cost: those sizes are hashed already whenever the option is on (KeepSize, 27.2); `WantCopy` is a check of a short list, nothing at all once every copy exists, nothing with the option off. One `DumpPixels` (one level, 256x128 or 512x128) per copy, once per player.
+- Limit: a stock show's look can be picked only once that show's hub has been on screen once (the copy is made then). The page says so ("RAW'S LOOK: AFTER RAW HAS BEEN ON ONCE").
+
+**Way 2 - from the data files, no renderer change**: the pictures are named textures in `menuHD.pac` (`menuHD_PPV_rawHD2` and the like); the Mod Maker's texture tools could write the three shows' logos and banners to `Saves\.universe\looks\` from the player's game folder at first setup. No upload-time code, but it decodes the textures our own way (not as the game shows them) and needs the names found for all twelve pictures; the menuSD variants are other names again.
+
+What the port side does either way (part (a)'s code): LOOK's choices gain RAW / SMACKDOWN / SUPERSTARS (not the show's own base - that is ITS OWN) when their files exist; the manifest line `look=stock:<raw|smackdown|superstars>`; the show's day then overrides its base show's logo and banner hashes with those files, as a show mod's pictures do. The calendar tile: the stock shows' tiles are not among the measured textures - the logo stands in, as for a show without `calendar.png`.
+
+Questions for Rendering:
+1. Way 1 or Way 2? (Mine: Way 1 - the game's own pixels, a few lines beside the dumps.)
+2. Way 1: is the dumps' writer thread and queue the right place for these writes, also when dumping is off (the thread is started only with dumping or packs today)?
+3. Way 1: `DumpPixels` on the upload thread once per copy (two textures, ~0.2 MB) - acceptable, or should the blocks be queued and decoded on the writer?
+4. The menuSD variants (a lower picture setting) have other hashes and sizes, unmeasured: copy those too when seen, or HD only and say so?
+5. Android and the other backends: anything in their texture paths that makes this differ (the overrides themselves are seen on Direct3D 12 only)?
