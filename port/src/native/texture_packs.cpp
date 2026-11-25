@@ -598,11 +598,11 @@ void CopyThread() {
     {
       std::lock_guard lock(g_mutex);
       g_copy_queued.erase(item.hash);
-      if (ok) g_copy_wanted.erase(item.hash);  // (only once it is there; a failed write stays wanted - tried again when shown)
+      if (ok) g_copy_wanted.erase(item.hash);  // (only once it is there; a failed write stays wanted - tried again when the texture is next uploaded, usually the next start)
       g_copy_count.store(uint32_t(g_copy_wanted.size()), std::memory_order_relaxed);
     }
     if (ok) REXLOG_INFO("texture copies: {:016x} {}x{} -> {}", item.hash, item.width, item.height, item.file.string());
-    else REXLOG_WARN("texture copies: {:016x} could not be written to {} - tried again when it is shown", item.hash, item.file.string());
+    else REXLOG_WARN("texture copies: {:016x} could not be written to {} - tried again when the texture is next uploaded (usually the next start)", item.hash, item.file.string());
   }
 }
 

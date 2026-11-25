@@ -916,10 +916,13 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   static const bool no_256 = std::getenv("SVR2011_TEST_EXTRA_NO_256") != nullptr;
   for (const auto& size : kPictureSizes)
     if (!(no_256 && size[0] == 256 && size[1] == 256)) native::texture_packs::KeepSize(size[0], size[1]);
-  // (LOOK: the stock shows' hub logos and panels, kept once each the first time the game shows them)
+  // (LOOK: the stock shows' hub logos and panels, kept once each the first time the game shows them. The menuSD
+  // ones only once an SD menu is known to be shown - never seen, EXTRA_UNIVERSE.md 33.6: wanted forever, they would
+  // keep the upload path's lock check on for every session)
   for (const BasePictures& b : kBasePictures)
     for (const auto* list : {&b.logo, &b.banner})
-      for (const uint64_t h : *list) native::texture_packs::KeepCopy(h, StockCopyFile(h));
+      for (const uint64_t h : *list)
+        if (!IsSdPicture(h)) native::texture_packs::KeepCopy(h, StockCopyFile(h));
   if (const char* more = std::getenv("SVR2011_TEST_EXTRA_KEEP_SIZE")) {
     for (const char* at = more; at && *at;) {
       unsigned w = 0, h = 0;
