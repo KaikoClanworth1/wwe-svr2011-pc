@@ -3934,8 +3934,13 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     ++used_slots;
     for (const auto& person : card.people) on_card.push_back(person.id);
     RivalryPlaced(r.name, day, r.final);
-    std::string who;
-    for (const auto& person : card.people) who += fmt::format("{}{}", who.empty() ? "" : (person.side ? " / " : " & "), person.id);
+    std::string who;  // ("a & partner against b & partner")
+    for (const int side : {0, 1}) {
+      if (side) who += " against ";
+      bool first = true;
+      for (const auto& person : card.people)
+        if (person.side == side) who += fmt::format("{}{}", first ? "" : " & ", person.id), first = false;
+    }
     REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: {} (rule {:02X}{}) - {}", r.name, key, day,
                 r.final ? "the final" : card.people.size() == 4 ? "a tag team match" : "one on one", card.rule, card.flags & 1 ? fmt::format(", for title {}", card.title) : std::string(), who);
   }

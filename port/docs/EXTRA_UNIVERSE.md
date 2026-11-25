@@ -1546,3 +1546,19 @@ Built:
 - The final's types: ONE ON ONE, EXTREME RULES, STEEL CAGE, HELL IN A CELL, LAST MAN STANDING, LADDER, TLC, TABLE, FIRST BLOOD, INFERNO, IRON MAN.
 - Test aids: `SVR2011_TEST_EDIT_GOTO=rivalry | rivalries`.
 - Not known until run: seven rows in CREATE's frame; a card with a gimmick rule on a pay-per-view (simulated, then played); how often "one of the two is on the game's card" leaves a week without their match; whether the game itself books the two together once they are enemies.
+
+### 39.6 CREATE RIVALRY: the first launches (25 November 2026)
+
+Two hidden launches in `runs\svrtest\game` (`proof\rivalry\page_and_month.txt`), both as expected.
+
+**The page** (`create_rivalry_page.png`, `rivalries_page.png`): CREATE's frame holds seven rows. CREATE RIVALRY, "Blood Feud" typed, its page - NAME, SHOW RAW, DIVISION MEN'S, SUPERSTAR JOHN CENA, AGAINST THE MIZ (the first two of RAW's merged rankings: 28 superstars), FINAL MATCH STEEL CAGE, FOR THE TITLE "YES: WWE", START. After A: "rivalry "Blood Feud" made - raw: 139 against 218, enemies now; the final on day 111 (rule 3C, for the title)", and the RIVALRIES page: BLOOD FEUD - WEEK 1, 27 DAYS LEFT, "JOHN CENA AGAINST THE MIZ. THE FINAL: STEEL CAGE, FOR THE TITLE.  X: END IT."
+
+**The month by simulation**, the files as the page left them:
+- RAW, day 91: "one on one (rule 00) - 139 / 218" - a fifth match on the card.
+- RAW, day 98: "one of the two is on the game's card already, no match of ours tonight".
+- RAW, day 105: "a tag team match (rule 03)" - 139 and 102 against 218 and 271.
+- The pay-per-view, day 111: "match 6: the final, for title 0 - champion 139 against 218 (rule 3C; the card's title match made theirs)" - the main event a steel cage match for the WWE title between the two; simulated without error.
+- The day after: "rivalry "Blood Feud" is over - 139 beat 218 in the final".
+- One week of three without their match, then (the rule of 39.5). Not seen that the game itself booked the two together.
+- Changed after: a tag team match's people were logged in a muddled order - "a & partner against b & partner" now.
+- Not seen: a played final in a gimmick rule (only simulated), a final that is not for a title (an added match on the pay-per-view), the title changing hands in the final, a women's rivalry, two rivalries on one show, X on the RIVALRIES page, a rivalry through a save and a load (the files are the tournaments', whose path is seen), a rivalry on a custom show, the ended one's line "OVER: ... WON" on the page.
