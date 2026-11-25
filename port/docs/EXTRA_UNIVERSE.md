@@ -1359,3 +1359,24 @@ The same month once more (`proof\ppv\month_smackdown_event_2.txt`), as expected,
 - Seen in passing: the two tag team contenders (131, 321), free that night, were put against each other in a match by ranking. Nothing wrong for the game; a team's two members could be kept apart from each other in these matches - not done.
 
 **The event-name strings** (test aid `SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>,...`, log only): a show's name in text is one private-use character and words - U+E145 RAW, U+E146 SmackDown, U+E147 Superstars, U+E148 to U+E153 the twelve events from month 3 on (the font draws the logo for it). 27100-27114 are "<logo> TONIGHT", 27120-27131 "<logo> THIS SUNDAY" and 27220-27231 "<logo> %d WEEKS AWAY", the last two in the order month 3, 4 ... 11, 0, 1, 2. So an event's typed name can stand in the logo character's place in these 36 strings (the ticker); the hub's logo picture, the loading picture and the arena stay the month's.
+
+### 37.10 CREATE PAY-PER-VIEW as built (25 November 2026; built, not run)
+
+The user's reading (a): the month's own event renamed and set up.
+- **The row**: CREATE has a fourth row, CREATE PAY-PER-VIEW. A opens the pay-per-view's page (the one EDIT SHOWS has) under that title, the cursor on the first event.
+- **An event's row**: left / right whose night it is (37.6); **Y types its name** with the game's keyboard, starting from the name it has; X gives it the game's own name back. The row shows the typed name, and the help line the game's own while one is typed. Written on leaving the page: `extra_matches.txt`, a line `ppv-name-<month>=<text>` an event (upper case, 24 characters).
+- **Where the name shows**: in the 36 strings of 37.9 - "<name> TONIGHT", "<name> THIS SUNDAY", "<name> %d WEEKS AWAY" - in the logo character's place (the string lookup's hook, the option alone). The hub's logo picture, the loading picture and the arena stay the month's, by the user's word.
+- The number of matches stays one setting for every event (the page's MATCHES row).
+- Test aid: `SVR2011_TEST_EDIT_GOTO=ppv`.
+- To see: the row in the menu (four rows in CREATE's frame), the page's title, typing, the ticker with the name, and whether a line already on screen changes at once or with the next time the hub builds it.
+
+### 37.11 CREATE PAY-PER-VIEW: the first launch, and team-mates kept apart (25 November 2026)
+
+**Team-mates apart** (Main's word after 37.9): in the port's one-on-one matches by ranking - an exclusive night's and a show's added matches - the second superstar is never of a tag team the first is in (the save's team table). Built, not run.
+
+**The launch** in `runs\svrtest\game`, then one short one for the ticker (`proof\ppv\create_ppv_launches.txt`):
+- CREATE shows four rows, CREATE PAY-PER-VIEW the last (`create_menu_four_rows.png`); A: "CREATE PAY-PER-VIEW chosen", the page under that title with the cursor on the first event.
+- Y, "Night of Glory" typed with the scripted keyboard, ENTER, right: the row reads NIGHT OF GLORY - < RAW >, the help "Y: NAME THE EVENT.  X: ITS OWN NAME: BACKLASH" (`create_ppv_page_named.png`; the three "PPV " prefixes are gone too). On leaving: "pay-per-view of month 3 - named "NIGHT OF GLORY"", the brands' line, and the file has `ppv-name-3=NIGHT OF GLORY`.
+- **The ticker - not seen yet.** After the name was written the ticker went on showing the Backlash logo and "4 WEEKS AWAY": the hub builds that line when it opens, before the name. In the second launch, the name in the file from the start, the log has "string 27220 asked: month 3's event, its typed name" five times as the hub opened - the game asked for the line and got the name - but the shots were taken with the match list open, where the ticker shows only the match under the cursor. So: the lookup works; the line on screen is still to be seen; and a name typed in the hub shows in the ticker from the next time the hub is opened.
+- Seen and changed after: with the cursor on the new row the panel showed CREATE SHOW's description - it has its own now ("A MONTH'S EVENT MADE YOURS: ITS NAME, WHOSE NIGHT IT IS. / ITS LOGO AND ARENA STAY THE GAME'S."; not seen).
+- **The ticker, seen** (one more short launch, the name in the file, the cursor in CREATE where the ticker goes through its lines): **"NIGHT OF GLORY 4 WEEKS AWAY"** in the ticker's own lettering, between the main event's line and "RAW TONIGHT" (`ticker_typed_name.png`). The new row's own description shows in the panel too. By Main's word a name typed in the hub showing from the next time the hub opens is fine for now; a cheap way to build the line again at once is to be taken if one turns up. Not seen: "<name> TONIGHT" and "THIS SUNDAY" (the event's own day and week), X on an event's row, a name of the full 24 characters.

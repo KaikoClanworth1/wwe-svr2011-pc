@@ -1030,6 +1030,29 @@ std::atomic<bool> g_teams_last{false};  // (the file's line "tag-teams=last": th
 // Brand-exclusive pay-per-views (EXTRA_UNIVERSE.md 37): the file's line "ppv-brands=" - twelve words, a month each
 // (the month of the day counter, 28 days a month): both, raw, smackdown or show:<folder> (the show's base brand).
 std::array<std::string, 12> g_ppv_brand;  // ("" both)
+// An event's typed name (CREATE PAY-PER-VIEW): the file's lines "ppv-name-<month>=<text>". The game writes an event's
+// name as one private-use character its font draws as the logo, in 36 strings - "<logo> TONIGHT" 27103-27114 (months
+// 3-11, then 0-2), "<logo> THIS SUNDAY" 27120-27131 and "<logo> %d WEEKS AWAY" 27220-27231 (both from month 3 on):
+// a named event's strings are the name and the same words, kept as game strings in guest memory.
+std::array<std::string, 12> g_ppv_name;
+std::array<std::array<uint32_t, 3>, 12> g_ppv_text{};
+std::atomic<bool> g_ppv_named{false};  // (any name at all: the string lookup's quick way out)
+void MakePpvTexts() {
+  static const char* const kWords[3] = {" TONIGHT", " THIS SUNDAY", " %d WEEKS AWAY"};
+  bool any = false;
+  for (size_t m = 0; m < 12; ++m)
+    for (size_t k = 0; k < 3; ++k) {
+      g_ppv_text[m][k] = 0;
+      if (g_ppv_name[m].empty() || !g_memory) continue;
+      const std::string text = g_ppv_name[m] + kWords[k];
+      const uint32_t at = g_memory->SystemHeapAlloc(uint32_t(text.size() + 1));  // (a few bytes a change of name, never freed: the game may hold the old one)
+      if (!at) continue;
+      std::memcpy(g_memory->TranslateVirtual<char*>(at), text.c_str(), text.size() + 1);
+      g_ppv_text[m][k] = at;
+      any = true;
+    }
+  g_ppv_named = any;
+}
 uint32_t Month(uint32_t day) { return (day / 28) % 12; }
 int EventBrand(uint32_t month) {  // (0 both, 1 RAW, 2 SmackDown)
   const std::string& w = g_ppv_brand[month % 12];
@@ -1048,6 +1071,21 @@ int BrandOf(uint8_t* base, int id) {
   if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return 0;
   return r[17] == 0 ? 1 : r[17] == 1 ? 2 : 0;
 }
+// Two superstars of one tag team (the save's team table: 70 records of 270 bytes at save + 0xF5C8 - a count, five
+// ids, 512 none): our one-on-one matches by ranking never put a team's members against each other.
+bool TeamMates(uint8_t* base, int a, int b) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  for (uint32_t t = 0; save && a != b && t < 70; ++t) {
+    const uint8_t* r = base + save + 0xF5C8 + t * 270;
+    bool has_a = false, has_b = false;
+    for (int m = 0; m < 5; ++m) {
+      const int id = int(r[2 + m * 2] << 8 | r[3 + m * 2]);
+      has_a |= id == a, has_b |= id == b;
+    }
+    if (has_a && has_b) return true;
+  }
+  return false;
+}
 const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
 const char* const kContenderWord[3] = {"game", "shown", "none"};
 fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
@@ -1056,12 +1094,22 @@ void ReadMatches() {
   g_matches.clear();
   g_teams_last = false;
   g_ppv_brand = {};
+  g_ppv_name = {};
+  struct Texts {  // (the names' game strings: made once the file is read)
+    ~Texts() { MakePpvTexts(); }
+  } texts;
   std::ifstream in(MatchesFile());
   std::string line;
   while (std::getline(in, line)) {
     line = Trim(line);
     if (Lower(line) == "tag-teams=last") {
       g_teams_last = true;
+      continue;
+    }
+    if (Lower(line).rfind("ppv-name-", 0) == 0) {
+      const size_t eq = line.find('=');
+      const int m = std::atoi(line.c_str() + 9);
+      if (eq != std::string::npos && m >= 0 && m < 12) g_ppv_name[size_t(m)] = Trim(line.substr(eq + 1)).substr(0, 24);
       continue;
     }
     if (Lower(line).rfind("ppv-brands=", 0) == 0) {
@@ -1132,6 +1180,24 @@ void ExtraUniverseSetPpvBrands(const std::array<std::string, 12>& brands) {
   REXLOG_INFO("[svr2011] extra universe: pay-per-view brands - {} (written by the editor)", all);
 }
 
+std::array<std::string, 12> ExtraUniversePpvNames() {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  return g_ppv_name;
+}
+void ExtraUniverseSetPpvNames(const std::array<std::string, 12>& names) {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  for (size_t m = 0; m < 12; ++m) {
+    std::string n = Trim(names[m]).substr(0, 24);
+    for (char& ch : n) ch = ch == '%' || static_cast<unsigned char>(ch) < 0x20 ? ' ' : char(std::toupper(static_cast<unsigned char>(ch)));
+    if (n != g_ppv_name[m]) REXLOG_INFO("[svr2011] extra universe: pay-per-view of month {} - {} (written by the editor)", m, n.empty() ? std::string("the game's own name") : "named \"" + n + "\"");
+    g_ppv_name[m] = n;
+  }
+  MakePpvTexts();
+  WriteMatches();
+}
+
 // (for the advance hook: the day's month's event brand - the lock held; a title's contender row in the save)
 int ExtraUniverseEventBrand(uint32_t day) {
   if (!g_matches_read) ReadMatches();
@@ -1156,6 +1222,8 @@ void WriteMatches() {
     for (int m = 0; m < 12; ++m) out << (m ? "," : "") << (g_ppv_brand[size_t(m)].empty() ? "both" : g_ppv_brand[size_t(m)]);
     out << "\n";
   }
+  for (int m = 0; m < 12; ++m)
+    if (!g_ppv_name[size_t(m)].empty()) out << "ppv-name-" << m << "=" << g_ppv_name[size_t(m)] << "\n";
   for (const auto& [key, m] : g_matches)
     if (m.titles || m.contenders || m.matches || m.own_rankings) {
       out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
@@ -1375,7 +1443,26 @@ bool ExtraUniverseReset(uint8_t* base) {
 }
 
 uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
-  if (!t_in_name || id < 27100 || id > 27102 || !On()) return 0;
+  if (id < 27100 || id > 27231) return 0;
+  if (id >= 27103) {  // (a named pay-per-view's lines: the option alone, no week plan needed)
+    if (!REXCVAR_GET(extra_universe)) return 0;
+    {
+      std::lock_guard lock(g_mutex);
+      if (!g_matches_read) ReadMatches();
+    }
+    if (!g_ppv_named) return 0;
+    const int kind = id <= 27114 ? 0 : id >= 27120 && id <= 27131 ? 1 : id >= 27220 ? 2 : -1;
+    if (kind < 0) return 0;
+    const uint32_t month = kind == 0 ? (id >= 27112 ? id - 27112 : id - 27100) : (3 + id - (kind == 1 ? 27120u : 27220u)) % 12;
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    static std::atomic<uint32_t> told{0};
+    if (log && told < 12) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe log: test - string {} asked: month {}'s event, {}", id, month, g_ppv_text[month][size_t(kind)] ? "its typed name" : "the game's own");
+    }
+    return g_ppv_text[month][size_t(kind)];
+  }
+  if (!t_in_name || !On()) return 0;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
   const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
@@ -3190,9 +3277,9 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
   for (size_t line = 0; line < 50; ++line)
     for (const auto& list : lists)
       if (line < list.size() && is_free(list[line].id) && std::find(pool.begin(), pool.end(), list[line].id) == pool.end()) pool.push_back(list[line].id);
-  auto next = [&]() {
+  auto next = [&](int against = -1) {  // (the next of the ranking - not a team-mate of the one he meets)
     for (const int id : pool)
-      if (is_free(id)) {
+      if (is_free(id) && (against < 0 || !TeamMates(base, against, id))) {
         on_card.push_back(id);
         return id;
       }
@@ -3236,7 +3323,8 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
     card.rule = 0;
     if (contender) card.title = world, card.flags = 2, card.kind = 10;
     else card.title = 255, card.flags = 0, card.kind = 1;
-    const int a = next(), b = next();
+    const int a = next();
+    const int b = a < 0 ? -1 : next(a);
     if (a < 0 || b < 0) break;
     card.people.push_back({a, 0, 0}), card.people.push_back({b, 1, 0});
     const uint32_t place = moved[at];
@@ -3350,9 +3438,9 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   // bytes at save + 0xF5C8 - a count, five ids, 512 none.)
   std::vector<int> taken;
   auto is_free = [&](int id) { return std::find(pool.begin(), pool.end(), id) != pool.end() && std::find(taken.begin(), taken.end(), id) == taken.end(); };
-  auto single = [&]() {
+  auto single = [&](int against = -1) {  // (the next of the ranking - not a team-mate of the one he meets)
     for (const int id : pool)
-      if (is_free(id)) {
+      if (is_free(id) && (against < 0 || !TeamMates(base, against, id))) {
         taken.push_back(id);
         return id;
       }
@@ -3386,7 +3474,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     int a0 = -1, a1 = -1, b0 = -1, b1 = -1;
     bool team_a = false, team_b = false;
     if (tag) team_a = team(&a0, &a1), team_b = team(&b0, &b1);
-    else a0 = single(), b0 = single();
+    else a0 = single(), b0 = a0 < 0 ? -1 : single(a0);
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});

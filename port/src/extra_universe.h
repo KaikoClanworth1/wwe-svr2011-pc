@@ -132,6 +132,10 @@ uint8_t* ExtraUniverseCardAt(uint8_t* base, int table, uint32_t week, uint32_t i
 // its titles on its weekly show in the event's week.
 std::array<std::string, 12> ExtraUniversePpvBrands();
 void ExtraUniverseSetPpvBrands(const std::array<std::string, 12>& brands);
+// An event's typed name by month ("" the game's own: its logo): in the ticker's lines in place of the logo. The hub's
+// logo picture, the loading picture and the arena stay the month's. Lines "ppv-name-<month>=" of the same file.
+std::array<std::string, 12> ExtraUniversePpvNames();
+void ExtraUniverseSetPpvNames(const std::array<std::string, 12>& names);
 int ExtraUniverseEventBrand(uint32_t day);                    // (0 both, 1 RAW, 2 SmackDown; the lock held)
 uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title);  // (the title's row in the save, null: none)
 
