@@ -1839,3 +1839,10 @@ Stage 1, **inert while empty**:
 - **The answers**: `sub_825AC908` (today's count) and `sub_825ABBC8` (a record's count) add the show's cards in use. `sub_825ABE98` (row i's card) answers a row past the game's rows (regular + the save's added in use, at most 8) with our card i - rows. The show of a record is found from its +12, the save's added table of that show, which the record only has for the current week. With the table empty every show, each costs one atomic load and gives the game's own answer.
 - **With the save**: the side file gets a section "XEX1" after the own belts' rows (the four week stamps and the cards). It's read back with the save; a side file without it means none. An older build stops reading before it.
 - Nothing writes into the table yet: the MATCHES row still offers 5-8. The seven keepers (32.2) come next, one at a time, each compared with the game's own on a show of 8 or fewer.
+
+### 32.6 Stage 1 inert + keepers 1, 4, 5 compared (25 November 2026)
+
+Two hidden launches in `runs\svrtest\game`, the months-in save's copy (day 168, RAW), `SVR2011_TEST_KEEPERS` on (`proof\keepers`):
+- **No "DIFFERS"** in either. Keeper 1 (booked count) agreed with the game's own 23 and 31 times, keeper 5 (a row's place) 21 and 29 times. The match was played as before (with the game's own run-in in the second), and the second launch simulated the rest of the night, left the day (168 -> 171) and saved. **The side file had no XEX1 section** (the table empty) in both.
+- **Keeper 4 (night over) was never called**: its one caller in the match set-up screen asks only on one path (`sub_825A6CD0` = 1 and +1956 = 0) that neither route took. Main: not hunted with more runs; compared once a show above 8 exists.
+- The first launch's route didn't get back to the hub after the match (its own fault: too short a wait before A on EXIT); the second's did.
