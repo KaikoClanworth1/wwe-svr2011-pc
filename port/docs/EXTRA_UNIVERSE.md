@@ -1380,3 +1380,43 @@ The user's reading (a): the month's own event renamed and set up.
 - **The ticker - not seen yet.** After the name was written the ticker went on showing the Backlash logo and "4 WEEKS AWAY": the hub builds that line when it opens, before the name. In the second launch, the name in the file from the start, the log has "string 27220 asked: month 3's event, its typed name" five times as the hub opened - the game asked for the line and got the name - but the shots were taken with the match list open, where the ticker shows only the match under the cursor. So: the lookup works; the line on screen is still to be seen; and a name typed in the hub shows in the ticker from the next time the hub is opened.
 - Seen and changed after: with the cursor on the new row the panel showed CREATE SHOW's description - it has its own now ("A MONTH'S EVENT MADE YOURS: ITS NAME, WHOSE NIGHT IT IS. / ITS LOGO AND ARENA STAY THE GAME'S."; not seen).
 - **The ticker, seen** (one more short launch, the name in the file, the cursor in CREATE where the ticker goes through its lines): **"NIGHT OF GLORY 4 WEEKS AWAY"** in the ticker's own lettering, between the main event's line and "RAW TONIGHT" (`ticker_typed_name.png`). The new row's own description shows in the panel too. By Main's word a name typed in the hub showing from the next time the hub opens is fine for now; a cheap way to build the line again at once is to be taken if one turns up. Not seen: "<name> TONIGHT" and "THIS SUNDAY" (the event's own day and week), X on an event's row, a name of the full 24 characters.
+
+## 38. Own belts and CREATE BELT - what the code says, a fault found on the way, and the build plan (25 November 2026; read, the fault's fix built, not run)
+
+### 38.1 How the game finds a title's contender row (read from the code)
+
+`sub_825B6BE0(list, title, slot)` is `list + 4 * sub_825B6B68(-, title, slot)`, and `sub_825B6B68` is short: **title 12 with slot 1 is row 7; any other title's row is its place among the titles 0-13 for which `sub_828BDA98` says "one of Universe's"**; -1 (no row) for a title that is not. Stock: 0, 1, 4, 5, 7, 11, 12 - rows 0-6, and 7 for the tag team title's second contender. Eight rows of four bytes in the save, nothing checks the eighth.
+
+What follows from it, with EDIT CHAMPIONSHIPS' own belts (where `sub_828BDA98` answers from our table):
+- **The rows move with the table.** RAW's mid-card belt set to Hardcore (8) in place of United States (5): the Universe titles are 0, 1, 4, 7, 8, 11, 12 - the Women's title is row 3 now, Hardcore row 4.
+- **A tag team title other than 12 has one row**: its second slot is its first again (both contenders written to one place).
+- **Two different tag team titles make eight titles**: title 12's own row is then 7 - the same as its second contender's. And a ninth would be past the table: not possible today (eight places), **but every own belt counted as "one of Universe's" would be** - section 20's point 2 as written would write past the save's rows.
+
+### 38.2 The fault (in main since stage (b)), and its fix
+
+The port's own reading of the rows used a fixed list (WWE 0, World 1, Intercontinental 2, United States 3, Women's 4, Divas 5, tag 6 and 7). With moved belts that is **another title's row**: a weekly title match "against the number one contender" (23), and now an exclusive night's and its week's title matches (37), would take the contender of a different title - held back only by the checks that he is not the champion. With the game's own belts the fixed list is right, which is why no run showed it (every run of those had stock belts).
+
+Potential fix, built, not run: one function gives a title's row as the game does (the place among the table's titles, row 7 for title 12's second, none for another tag team title's second), and every reader and writer of ours uses it - `ExtraUniverseMatchesTick`, the exclusive night, the kept contenders. A tag team title other than 12 gets no title match "against the number one contenders" from us (one row cannot hold a team); it keeps the booked challengers.
+
+### 38.3 Own belts - the build plan
+
+A custom show's own belt must not be "one of Universe's" for the row count (38.1), yet it needs contenders, rankings and title matches. So:
+
+1. **The list**: `extra_titles.txt` gets a line a show, `show:<folder>=<world>,<tag team>,<mid-card>,<women's>` with `-` for "the base brand's". A title may be in one place only (the brands' table counts). CREATE BELT writes it.
+2. **Rows of their own**: the game's row lookup is hooked already for the new-title mods (`sub_825B6BE0`, title_new.cpp); an own belt's title gets a row in guest memory there (two ids - so a tag team belt of a show has both contenders, which the game's own rows cannot give it), kept in the shows' side file with each save. The brands' eight rows stay exactly the game's.
+3. **Defended on its show**: while the show is the day's show, the two table readers and the booking's title code answer with the show's belt in a place that has one (the switch made where the cards and the rankings change over - arrival, the advance, save and load). `sub_828BDA98` and the class function say yes / the class for an own belt at all times, the row count apart (it is done in our hook of the lookup, not by the game's loop).
+4. **Vacant at first**: the holder table has all fourteen titles; a created belt's holders are emptied (asked first when the title has a champion from outside Universe). CREATE BELT ends by offering CREATE TOURNAMENT for it (prize: the belt) - the crowning is built (36).
+5. **Its name**: typed; shown through the title mods' string table for that title (name, "<name> CHAMPION" forms) - the same route a title mod's `name=` takes; a title mod on the same title wins.
+6. **Its big nights**: the show's TITLE MATCHES setting, and the pay-per-views set to that show (37) - there the show's belts are "the brand's".
+7. **CREATE BELT's page**: SHOW, PLACE, TITLE (the free ones), NAME (typed), then MAKE; a list of the show's belts with X to give one back.
+
+Order: 2 and 3 with a test aid first (one show, one belt, seen booked and defended; rows and save / load), then 4 and the page, then 5, then 6. Risks to watch from the first launch: the hand-over after a match and the "no holder" pass run on the table of the day; the rankings screen's fixed four rows a brand; a belt of a show that is not on that day must be left alone by both.
+
+Open questions for Main / the user: none needed to start - the user's answers of 37.6 cover it (one of the seven unused titles, a typed name, vacant, crowned by a tournament).
+
+### 38.5 The contender rows with a moved belt: seen (25 November 2026)
+
+On a branch with this fix alone (off main), one hidden launch in `runs\svrtest\game` - RAW's mid-card belt the Million Dollar title (held by 261 in the test save), `raw=weekly`, RAW's four cards about that title (the card aid), and a test aid `SVR2011_TEST_CONTENDER=<title>:<id>` that writes a contender once the hub is up and logs, for every title, the row the game's own lookup gives (`sub_825B6BE0`, asked from the game) beside the port's (`proof\rows\moved_belt_rows.txt`):
+- **The rows agree**, title by title: WWE 0, World Heavyweight 1, Intercontinental 2, Women's 3, Divas 4, the tag team title 5 and 7, Million Dollar 6; no row for the titles outside the table. (The fixed list had Women's 4, Divas 5, the tag team title 6 and none for Million Dollar.)
+- **The weekly title match takes the right contender**: "raw day 84 match 1 - a title match for title 13: champion 261 against the number one contender 104", the row read back as 104 at place 6 beside the Divas contender at 4.
+- Two launches: in the first the aid wrote the contender before the save was loaded (the load wrote over it; the aid waits for the hub now) - the rows already agreed there. In the second the game started late and the title screen's step took over a minute; its log's line of the hub's match preview looked like a match under way and the game was stopped by its PID before the route's last wait - after every line above was in the log. Nothing of the fix was off.
