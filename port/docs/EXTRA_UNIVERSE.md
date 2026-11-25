@@ -1567,6 +1567,8 @@ Two hidden launches in `runs\svrtest\game` (`proof\rivalry\page_and_month.txt`),
 
 The user's word on 39.6's skipped week: when one of the two is on the game's card in a plain one-on-one, that match becomes the rivalry's - the rival in the other man's place. Built so, with its limits: not when that match is a title match, a "#1 contender's" match or a team match; not when the rival is on a different card himself (both would be taken out of the game's bookings); and when the game has the two in one match already, that is their match of the week. Each case says so in the log.
 
+Seen (one hidden launch in `runs\svrtest\game`, `proof\rivalry\game_match_made_theirs.txt` and `.png`): a rivalry between John Cena and The Miz from the day before, RAW's first night, where the test save has Sheamus against John Cena - "raw day 84 match 3: the game's one on one for 139 made theirs - 218 in 279's place", and the hub's list reads MATCH #3 THE MIZ VS JOHN CENA. Not seen: the other cases (a title or team match, both on different cards, the two together already).
+
 ## 40. CREATE DIVISION - a design from what is built (nothing built; 25 November 2026)
 
 ### 40.1 What there is
