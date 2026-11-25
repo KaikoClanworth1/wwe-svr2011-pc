@@ -57,9 +57,9 @@ constexpr int kRows = 5;
 const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
 // CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
-constexpr int kCreateRows = 5;
+constexpr int kCreateRows = 7;
 const char* const kCreateTitle = "CREATE";
-const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW", "CREATE BELT"};
+const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW", "CREATE BELT", "CREATE RIVALRY", "RIVALRIES"};
 
 rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
@@ -76,6 +76,31 @@ struct NewTour {
 };
 NewTour g_new_tour;
 std::vector<ExtraShow> g_tour_shows;   // (the weekly shows a tournament can be on)
+// (CREATE RIVALRY, page 50: a name, a show, two of its superstars, the final's match; RIVALRIES, page 51 / 52)
+struct NewRivalry {
+  std::string name;
+  int show = 0, a = 0, b = 1, rule = 0;
+  bool women = false, for_title = false;
+};
+NewRivalry g_new_riv;
+std::vector<ExtraRank> g_riv_people;
+std::vector<ExtraRivalry> g_rivs;
+int g_riv_row = 0;
+std::string g_riv_message;
+struct FinalRule {
+  int rule;
+  const char* name;
+};
+// (the game's one-on-one rules a final can be: docs/MATCH_TYPES_RESEARCH.md)
+constexpr FinalRule kFinalRules[] = {{0x00, "ONE ON ONE"},   {0x4D, "EXTREME RULES"},    {0x3C, "STEEL CAGE"}, {0x31, "HELL IN A CELL"},
+                                     {0x3B, "LAST MAN STANDING"}, {0x37, "LADDER"},      {0x48, "TLC"},        {0x44, "TABLE"},
+                                     {0x29, "FIRST BLOOD"},  {0x51, "INFERNO"},          {0x36, "IRON MAN"}};
+constexpr int kFinalRuleCount = int(sizeof(kFinalRules) / sizeof(kFinalRules[0]));
+std::string RivShowKey() {
+  if (g_new_riv.show >= int(g_tour_shows.size())) return "raw";
+  const ExtraShow& show = g_tour_shows[size_t(g_new_riv.show)];
+  return show.stock.empty() ? "show:" + show.folder : show.stock;
+}
 std::string g_tour_message;            // (why START did not make it)
 // (CREATE BELT, page 40: one of the player's shows on RAW or SmackDown, a place, a title no brand or show uses)
 std::vector<ExtraShow> g_belt_shows;
@@ -405,7 +430,22 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (ExtraUniverseTyping()) {
       std::string typed;
       if (ExtraUniverseTyped(guest_context, base, &typed)) {
-        if (g_creating == 2) {  // (CREATE TOURNAMENT: a name - its page; cancelled - nothing)
+        if (g_creating == 3) {  // (CREATE RIVALRY: a name - its page; cancelled - nothing)
+          g_creating = 0;
+          if (!typed.empty()) {
+            g_new_riv = NewRivalry{};
+            g_new_riv.name = typed;
+            g_tour_shows.clear();
+            for (const ExtraShow& show : ExtraUniverseShows())
+              if (show.stock != "ppv") g_tour_shows.push_back(show);
+            g_riv_people = ExtraUniverseRivalryPeople(guest_context, base, RivShowKey(), false);
+            g_riv_message.clear();
+            g_page = 50, g_page_row = 1;
+            REXLOG_INFO("[svr2011] universe edit: CREATE RIVALRY \"{}\" - its page ({} superstars)", typed, g_riv_people.size());
+          } else {
+            REXLOG_INFO("[svr2011] universe edit: CREATE RIVALRY - cancelled, nothing made");
+          }
+        } else if (g_creating == 2) {  // (CREATE TOURNAMENT: a name - its page; cancelled - nothing)
           g_creating = 0;
           if (!typed.empty()) {
             g_new_tour = NewTour{};
@@ -440,6 +480,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           }
         } else if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) {
           g_show.name = typed, g_page_changed = true;
+        } else if (!typed.empty() && g_page == 50) {
+          g_new_riv.name = typed;
         } else if (!typed.empty() && g_page == 30) {
           g_new_tour.name = typed;
         } else if (!typed.empty() && g_page == 40 && g_belt_show < int(g_belt_shows.size())) {
@@ -494,8 +536,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       went = true;
       const std::string where = go_to;
       g_active = true, g_page = -1;
-      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" ? 0 : 1;
-      g_row = where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
+      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" || where == "rivalry" || where == "rivalries" ? 0 : 1;
+      g_row = where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -525,7 +567,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         else g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
       }
       if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
-      if (g_active && g_menu == 0 && g_row == 2 && (pressed & X_INPUT_GAMEPAD_A)) {
+      if (g_active && g_menu == 0 && g_row == 6 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // RIVALRIES: the list
+        g_rivs = ExtraUniverseRivalries(base);
+        g_riv_row = 0;
+        g_page = 51;
+        g_wait_release = true;
+        REXLOG_INFO("[svr2011] universe edit: RIVALRIES chosen ({})", g_rivs.size());
+      } else if (g_active && g_menu == 0 && g_row == 2 && (pressed & X_INPUT_GAMEPAD_A)) {
         // TOURNAMENTS: the brackets
         g_tours = ExtraUniverseTournaments(base);
         g_tour_at = std::max(0, int(g_tours.size()) - 1), g_tour_row = 0;
@@ -570,7 +619,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       } else if (g_active && g_menu == 0 && (pressed & X_INPUT_GAMEPAD_A)) {
         // CREATE SHOW / CREATE TOURNAMENT: the name first, typed with the game's keyboard; made when it comes back
         if (ExtraUniverseTypeStart(guest_context, base, std::string())) {
-          g_creating = g_row == 1 ? 2 : 1;
+          g_creating = g_row == 5 ? 3 : g_row == 1 ? 2 : 1;
           REXLOG_INFO("[svr2011] universe edit: {} chosen", kCreateText[g_row]);
           return;
         }
@@ -586,6 +635,87 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
       }
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else if (g_page == 50) {
+      // CREATE RIVALRY: rows 0 NAME (Y types it again), 1 SHOW, 2 DIVISION, 3 SUPERSTAR, 4 AGAINST, 5 FINAL MATCH,
+      // 6 FOR THE TITLE, 7 START. Left / right a value; A on START makes it; B leaves without.
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 7);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      const int shows = std::max(1, int(g_tour_shows.size())), people = int(g_riv_people.size());
+      auto reload = [&] {
+        g_riv_people = ExtraUniverseRivalryPeople(guest_context, base, RivShowKey(), g_new_riv.women);
+        g_new_riv.a = 0, g_new_riv.b = 1, g_new_riv.for_title = false;
+      };
+      auto champion = [&] {  // (the title one of the two holds, -1 none)
+        for (const int at : {g_new_riv.a, g_new_riv.b})
+          if (at < int(g_riv_people.size()))
+            if (const int t = ExtraUniverseTitleOf(base, g_riv_people[size_t(at)].id); t >= 0) return t;
+        return -1;
+      };
+      if (step && g_page_row == 1) {
+        g_new_riv.show = (g_new_riv.show + step + shows) % shows;
+        reload();
+      } else if (step && g_page_row == 2) {
+        g_new_riv.women = !g_new_riv.women;
+        reload();
+      } else if (step && g_page_row == 3 && people > 1) {
+        do g_new_riv.a = (g_new_riv.a + step + people) % people;
+        while (g_new_riv.a == g_new_riv.b);
+        g_new_riv.for_title = false;
+      } else if (step && g_page_row == 4 && people > 1) {
+        do g_new_riv.b = (g_new_riv.b + step + people) % people;
+        while (g_new_riv.b == g_new_riv.a);
+        g_new_riv.for_title = false;
+      } else if (step && g_page_row == 5) {
+        g_new_riv.rule = (g_new_riv.rule + step + kFinalRuleCount) % kFinalRuleCount;
+      } else if (step && g_page_row == 6) {
+        g_new_riv.for_title = champion() >= 0 && !g_new_riv.for_title;
+      }
+      if (step) g_riv_message.clear();
+      if (g_page_row == 0 && (pressed & X_INPUT_GAMEPAD_Y) && ExtraUniverseTypeStart(guest_context, base, g_new_riv.name)) return;
+      if (g_page_row == 7 && (pressed & X_INPUT_GAMEPAD_A)) {
+        if (people < 2 || g_new_riv.a >= people || g_new_riv.b >= people) {
+          g_riv_message = "THE SHOW HAS NOBODY FREE FOR A RIVALRY.";
+        } else {
+          g_riv_message = ExtraUniverseNewRivalry(guest_context, base, g_new_riv.name, RivShowKey(), g_riv_people[size_t(g_new_riv.a)].id,
+                                                  g_riv_people[size_t(g_new_riv.b)].id, kFinalRules[g_new_riv.rule].rule, g_new_riv.for_title);
+        }
+        REXLOG_INFO("[svr2011] universe edit: CREATE RIVALRY - START: {}", g_riv_message.empty() ? "made" : g_riv_message);
+        if (g_riv_message.empty()) {
+          g_rivs = ExtraUniverseRivalries(base);
+          g_riv_row = std::max(0, int(g_rivs.size()) - 1);
+          g_page = 51;
+        }
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 51) {
+      // RIVALRIES: up / down a rivalry; X ends it (asked first, page 52); B back
+      const int count = int(g_rivs.size());
+      g_riv_row = std::clamp(g_riv_row, 0, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_riv_row = std::min(g_riv_row + 1, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_riv_row = std::max(g_riv_row - 1, 0);
+      if (count && (pressed & X_INPUT_GAMEPAD_X)) {
+        g_page = 52;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 52) {
+      // a rivalry's "end it?": A takes it off the list, B back
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        ExtraUniverseEndRivalry(g_riv_row);
+        g_rivs = ExtraUniverseRivalries(base);
+        g_riv_row = std::clamp(g_riv_row, 0, std::max(0, int(g_rivs.size()) - 1));
+        g_page = 51;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 51;
+        g_wait_release = true;
+      }
     } else if (g_page == 40) {
       // CREATE BELT: rows 0 SHOW, 1 PLACE, 2 TITLE (left / right), 3 make it the show's belt - or, when the show has
       // one of its own in the place, give the place back. B leaves. Y on a place with an own belt: its name, typed.
@@ -1078,8 +1208,8 @@ pad_done:
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
-  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : (g_page == 31 || g_page == 32) ? 31 : 9;
-  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
+  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 31 || g_page == 32) ? 31 : 9;
+  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 50 ? kCreateText[5] : prow == 52 ? kCreateText[6] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -1104,7 +1234,55 @@ pad_done:
     return std::string(t.alive.size() == 2 ? "THE FINAL" : t.alive.size() == 4 ? "SEMI-FINALS" : "QUARTER-FINALS");
   };
   (void)kStage;
-  if (prow == 40) {
+  if (prow == 50) {
+    const int people = int(g_riv_people.size());
+    auto person = [&](int at) { return at < people ? upper(g_riv_people[size_t(at)].name) : std::string("NOBODY"); };
+    int title = -1;
+    for (const int at : {g_new_riv.a, g_new_riv.b})
+      if (at < people && title < 0) title = ExtraUniverseTitleOf(base, g_riv_people[size_t(at)].id);
+    rows.push_back({"NAME", upper(g_new_riv.name)});
+    rows.push_back({"SHOW", g_new_riv.show < int(g_tour_shows.size()) ? upper(g_tour_shows[size_t(g_new_riv.show)].name) : std::string("RAW")});
+    rows.push_back({"DIVISION", g_new_riv.women ? "WOMEN'S" : "MEN'S"});
+    rows.push_back({"SUPERSTAR", person(g_new_riv.a)});
+    rows.push_back({"AGAINST", person(g_new_riv.b)});
+    rows.push_back({"FINAL MATCH", kFinalRules[g_new_riv.rule].name});
+    rows.push_back({"FOR THE TITLE", title < 0 ? std::string("NEITHER IS A CHAMPION") : g_new_riv.for_title ? std::string("YES: ") + ExtraUniverseTitleName(title) : std::string("NO")});
+    rows.push_back({"START", ""});
+    if (!g_riv_message.empty()) help = {g_riv_message};
+    else switch (g_page_row) {
+      case 0: help = {"Y: TYPE THE NAME AGAIN."}; break;
+      case 1: help = {"THE SHOW THEY MEET ON EVERY WEEK."}; break;
+      case 5: help = {"THE MATCH THAT ENDS IT, AT THE NEXT PAY-PER-VIEW", "THEIR BRAND IS ON."}; break;
+      case 6: help = {"THE FINAL FOR THE TITLE ONE OF THEM HOLDS."}; break;
+      case 7: help = {"A: THEY ARE ENEMIES FROM NOW. A MATCH A WEEK,", "THEN THE FINAL. THEY STAY ENEMIES AFTER IT."}; break;
+      default: help = {"THE SHOW'S SUPERSTARS BY RANKING,", "WITHOUT THOSE ALREADY IN A RIVALRY."}; break;
+    }
+    bar_row = g_page_row;
+  } else if (prow == 52 && g_page == 52) {
+    rows.push_back({"END " + (g_riv_row < int(g_rivs.size()) ? upper(g_rivs[size_t(g_riv_row)].name) : std::string()) + "?", ""});
+    rows.push_back({"A: END IT", ""});
+    rows.push_back({"B: KEEP IT", ""});
+    help = {"IT LEAVES THE LIST. THE TWO STAY ENEMIES."};
+  } else if (prow == 52) {
+    if (g_rivs.empty()) {
+      rows.push_back({"NO RIVALRY YET", ""});
+      help = {"CREATE - CREATE RIVALRY MAKES ONE."};
+    } else {
+      const int count = int(g_rivs.size());
+      const int first = std::clamp(g_riv_row - (kListRows - 1), 0, std::max(0, count - kListRows));
+      for (int i = first; i < count && i < first + kListRows; ++i) {
+        const ExtraRivalry& r = g_rivs[size_t(i)];
+        rows.push_back({upper(r.name), r.state == 2 ? (r.winner_name.empty() ? std::string("OVER") : "OVER: " + upper(r.winner_name) + " WON")
+                                       : r.state == 1 ? std::string("THE FINAL IS TONIGHT") : "WEEK " + std::to_string(r.weeks + 1) + ", " + std::to_string(r.days_left) + " DAYS LEFT"});
+      }
+      const ExtraRivalry& r = g_rivs[size_t(std::clamp(g_riv_row, 0, count - 1))];
+      std::string final = "ONE ON ONE";
+      for (const FinalRule& f : kFinalRules)
+        if (f.rule == r.rule) final = f.name;
+      help = {upper(r.a_name) + " AGAINST " + upper(r.b_name) + ".", "THE FINAL: " + final + (r.for_title ? ", FOR THE TITLE." : ".") + "   X: END IT."};
+      bar_row = g_riv_row - first;
+    }
+  } else if (prow == 40) {
     static const char* const kPlace[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
     if (g_belt_shows.empty()) {
       rows.push_back({"NO SHOW OF YOURS ON RAW OR SMACKDOWN", ""});
@@ -1184,6 +1362,14 @@ pad_done:
       for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), stage_name(all[i])});
       if (all.empty()) rows.push_back({"NO TOURNAMENT YET", ""});
       help = {"THE BRACKETS: WHO IS THROUGH, WHO IS NEXT."};
+    } else if (g_row == 5) {
+      rows.push_back({"CREATE RIVALRY", ""});
+      help = {"TWO SUPERSTARS OF A SHOW MADE ENEMIES: A MATCH A WEEK,", "A FINAL AT THE NEXT PAY-PER-VIEW."};
+    } else if (g_row == 6) {
+      const std::vector<ExtraRivalry> all = ExtraUniverseRivalries(base);
+      for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), all[i].state == 2 ? "OVER" : "RUNNING"});
+      if (all.empty()) rows.push_back({"NO RIVALRY YET", ""});
+      help = {"THE RIVALRIES: WHO, HOW LONG, HOW THEY ENDED."};
     } else if (g_row == 4) {
       rows.push_back({"CREATE BELT", ""});
       help = {"A BELT OF ITS OWN FOR ONE OF YOUR SHOWS:", "A TITLE NO BRAND USES, VACANT UNTIL A TOURNAMENT."};
@@ -1307,7 +1493,7 @@ pad_done:
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
   const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
-                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
+                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {
