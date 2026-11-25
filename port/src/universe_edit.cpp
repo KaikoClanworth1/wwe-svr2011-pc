@@ -57,9 +57,10 @@ constexpr int kRows = 5;
 const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
 // CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
-constexpr int kCreateRows = 7;
+constexpr int kCreateRows = 8;
+constexpr int kMenuShown = 7;  // (rows in sight in the left menu's open heading: more scroll - an eighth would reach the ticker)
 const char* const kCreateTitle = "CREATE";
-const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW", "CREATE BELT", "CREATE RIVALRY", "RIVALRIES"};
+const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW", "CREATE BELT", "CREATE RIVALRY", "RIVALRIES", "CREATE DIVISION"};
 
 rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
@@ -83,6 +84,14 @@ struct NewRivalry {
   bool women = false, for_title = false;
 };
 NewRivalry g_new_riv;
+// (CREATE DIVISION: page 62 the divisions and NEW DIVISION, 63 "remove?", 60 a division's rows, 61 its members)
+ExtraDivision g_div;
+std::string g_div_was;  // (the division's name before: "" a new one)
+int g_div_show = 0, g_div_title_at = 0, g_div_row = 0, g_div_person = 0;
+std::vector<ExtraShow> g_div_shows;
+std::vector<ExtraDivision> g_divs;
+std::vector<ExtraRank> g_div_people;
+std::string g_div_message;
 std::vector<ExtraRank> g_riv_people;
 std::vector<ExtraRivalry> g_rivs;
 int g_riv_row = 0;
@@ -96,6 +105,27 @@ constexpr FinalRule kFinalRules[] = {{0x00, "ONE ON ONE"},   {0x4D, "EXTREME RUL
                                      {0x3B, "LAST MAN STANDING"}, {0x37, "LADDER"},      {0x48, "TLC"},        {0x44, "TABLE"},
                                      {0x29, "FIRST BLOOD"},  {0x51, "INFERNO"},          {0x36, "IRON MAN"}};
 constexpr int kFinalRuleCount = int(sizeof(kFinalRules) / sizeof(kFinalRules[0]));
+std::string DivShowKey() {
+  if (g_div_show >= int(g_div_shows.size())) return "raw";
+  const ExtraShow& show = g_div_shows[size_t(g_div_show)];
+  return show.stock.empty() ? "show:" + show.folder : show.stock;
+}
+// (a division's titles on its show: the base brand's world, mid-card and women's - both brands' for Superstars - a show's
+// own belt in a place it has one; the women's are every third)
+std::vector<int> DivTitles() {
+  std::vector<int> out;
+  const std::array<int, 8> belts = ExtraUniverseTitles();
+  const int b = g_div_show < int(g_div_shows.size()) ? g_div_shows[size_t(g_div_show)].base : 1;
+  for (int brand = 1; brand <= 2; ++brand)
+    if (b == brand || b == 4) out.insert(out.end(), {belts[size_t(brand - 1) * 4], belts[size_t(brand - 1) * 4 + 2], belts[size_t(brand - 1) * 4 + 3]});
+  if (g_div_show < int(g_div_shows.size()) && g_div_shows[size_t(g_div_show)].stock.empty() && out.size() == 3) {
+    const std::array<int, 4> own = ExtraUniverseShowBelts(g_div_shows[size_t(g_div_show)].folder);
+    static const int kPlaceOf[3] = {0, 2, 3};
+    for (size_t i = 0; i < 3; ++i)
+      if (own[size_t(kPlaceOf[i])] >= 0) out[i] = own[size_t(kPlaceOf[i])];
+  }
+  return out;
+}
 std::string RivShowKey() {
   if (g_new_riv.show >= int(g_tour_shows.size())) return "raw";
   const ExtraShow& show = g_tour_shows[size_t(g_new_riv.show)];
@@ -430,7 +460,24 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     if (ExtraUniverseTyping()) {
       std::string typed;
       if (ExtraUniverseTyped(guest_context, base, &typed)) {
-        if (g_creating == 3) {  // (CREATE RIVALRY: a name - its page; cancelled - nothing)
+        if (g_creating == 4) {  // (CREATE DIVISION: a name - its page; cancelled - nothing)
+          g_creating = 0;
+          if (!typed.empty()) {
+            g_div = ExtraDivision{};
+            g_div.name = typed;
+            g_div_was.clear();
+            g_div_show = 0, g_div_title_at = 0, g_div_person = 0;
+            const std::vector<int> titles = DivTitles();
+            g_div.title = titles.empty() ? 0 : titles[0];
+            g_div.show = DivShowKey();
+            g_div_people = ExtraUniverseRivalryPeople(guest_context, base, g_div.show, false, false);
+            g_div_message.clear();
+            g_page = 60, g_page_row = 1;
+            REXLOG_INFO("[svr2011] universe edit: CREATE DIVISION \"{}\" - its page ({} superstars)", typed, g_div_people.size());
+          } else {
+            REXLOG_INFO("[svr2011] universe edit: CREATE DIVISION - cancelled, nothing made");
+          }
+        } else if (g_creating == 3) {  // (CREATE RIVALRY: a name - its page; cancelled - nothing)
           g_creating = 0;
           if (!typed.empty()) {
             g_new_riv = NewRivalry{};
@@ -480,6 +527,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           }
         } else if (!typed.empty() && g_page == 10 && g_show.stock.empty() && typed != g_show.name) {
           g_show.name = typed, g_page_changed = true;
+        } else if (!typed.empty() && g_page == 60) {
+          g_div.name = typed;
         } else if (!typed.empty() && g_page == 50) {
           g_new_riv.name = typed;
         } else if (!typed.empty() && g_page == 30) {
@@ -536,8 +585,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       went = true;
       const std::string where = go_to;
       g_active = true, g_page = -1;
-      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" || where == "rivalry" || where == "rivalries" ? 0 : 1;
-      g_row = where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
+      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" || where == "rivalry" || where == "rivalries" || where == "division" ? 0 : 1;
+      g_row = where == "division" ? 7 : where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -567,7 +616,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         else g_active = false, g_wait_release = true;  // (back up to TEAMS, where the game's cursor still is)
       }
       if (pressed & X_INPUT_GAMEPAD_B) g_active = false, g_wait_release = true;
-      if (g_active && g_menu == 0 && g_row == 6 && (pressed & X_INPUT_GAMEPAD_A)) {
+      if (g_active && g_menu == 0 && g_row == 7 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // CREATE DIVISION: the divisions made so far and NEW DIVISION
+        g_divs = ExtraUniverseDivisionsList();
+        g_div_row = int(g_divs.size());
+        g_div_shows.clear();
+        for (const ExtraShow& show : ExtraUniverseShows())
+          if (show.stock != "ppv") g_div_shows.push_back(show);
+        g_div_message.clear();
+        g_page = 62;
+        g_wait_release = true;
+        REXLOG_INFO("[svr2011] universe edit: CREATE DIVISION chosen ({} divisions)", g_divs.size());
+      } else if (g_active && g_menu == 0 && g_row == 6 && (pressed & X_INPUT_GAMEPAD_A)) {
         // RIVALRIES: the list
         g_rivs = ExtraUniverseRivalries(base);
         g_riv_row = 0;
@@ -635,6 +695,117 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
       }
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else if (g_page == 62) {
+      // the divisions: up / down; A on one opens it, on NEW DIVISION types a name; X removes one (asked); B leaves
+      const int count = int(g_divs.size());
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_div_row = std::min(g_div_row + 1, count);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_div_row = std::max(g_div_row - 1, 0);
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        if (g_div_row >= count) {
+          if (ExtraUniverseTypeStart(guest_context, base, std::string())) {
+            g_creating = 4;
+            return;
+          }
+        } else {
+          g_div = g_divs[size_t(g_div_row)];
+          g_div_was = g_div.name;
+          g_div_show = 0;
+          for (int i = 0; i < int(g_div_shows.size()); ++i) {
+            const ExtraShow& show = g_div_shows[size_t(i)];
+            if ((show.stock.empty() ? "show:" + show.folder : show.stock) == g_div.show) g_div_show = i;
+          }
+          const std::vector<int> titles = DivTitles();
+          g_div_title_at = 0;
+          for (int i = 0; i < int(titles.size()); ++i)
+            if (titles[size_t(i)] == g_div.title) g_div_title_at = i;
+          g_div_people = ExtraUniverseRivalryPeople(guest_context, base, g_div.show, g_div_title_at % 3 == 2, false);
+          g_div_message.clear();
+          g_page = 60, g_page_row = 0;
+        }
+        g_wait_release = true;
+      } else if (count && g_div_row < count && (pressed & X_INPUT_GAMEPAD_X)) {
+        g_page = 63;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 63) {
+      // a division's "remove?": A removes it, B back
+      if (pressed & X_INPUT_GAMEPAD_A) {
+        if (g_div_row < int(g_divs.size())) ExtraUniverseRemoveDivision(g_divs[size_t(g_div_row)].name);
+        g_divs = ExtraUniverseDivisionsList();
+        g_div_row = std::min(g_div_row, int(g_divs.size()));
+        g_page = 62;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 62;
+        g_wait_release = true;
+      }
+    } else if (g_page == 60) {
+      // a division: rows 0 NAME (Y types it again), 1 SHOW, 2 TITLE, 3 CLOSED, 4 MATCHES AMONG ITS OWN, 5 MEMBERS (A: the
+      // list), 6 SAVE. Left / right a value; B back to the divisions without saving.
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 6);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      auto reload = [&](bool keep_members) {
+        const std::vector<int> titles = DivTitles();
+        g_div_title_at = std::clamp(g_div_title_at, 0, std::max(0, int(titles.size()) - 1));
+        g_div.title = titles.empty() ? 0 : titles[size_t(g_div_title_at)];
+        g_div.show = DivShowKey();
+        g_div_people = ExtraUniverseRivalryPeople(guest_context, base, g_div.show, g_div_title_at % 3 == 2, false);
+        if (!keep_members) g_div.members.clear();
+        g_div_person = 0;
+      };
+      if (step && g_page_row == 1 && !g_div_shows.empty()) {
+        g_div_show = (g_div_show + step + int(g_div_shows.size())) % int(g_div_shows.size());
+        g_div_title_at = 0;
+        reload(false);
+      } else if (step && g_page_row == 2) {
+        const int n = int(DivTitles().size());
+        const bool was_women = g_div_title_at % 3 == 2;
+        g_div_title_at = (g_div_title_at + step + std::max(1, n)) % std::max(1, n);
+        reload(was_women == (g_div_title_at % 3 == 2));  // (men's to women's: the members go)
+      } else if (step && g_page_row == 3) {
+        g_div.closed = !g_div.closed;
+      } else if (step && g_page_row == 4) {
+        g_div.matches = !g_div.matches;
+      }
+      if (step) g_div_message.clear();
+      if (g_page_row == 0 && (pressed & X_INPUT_GAMEPAD_Y) && ExtraUniverseTypeStart(guest_context, base, g_div.name)) return;
+      if (g_page_row == 5 && (pressed & X_INPUT_GAMEPAD_A)) {
+        g_page = 61, g_div_person = 0;
+        g_wait_release = true;
+      } else if (g_page_row == 6 && (pressed & X_INPUT_GAMEPAD_A)) {
+        g_div_message = ExtraUniverseSaveDivision(g_div, g_div_was);
+        REXLOG_INFO("[svr2011] universe edit: CREATE DIVISION - SAVE: {}", g_div_message.empty() ? "written" : g_div_message);
+        if (g_div_message.empty()) {
+          g_divs = ExtraUniverseDivisionsList();
+          g_div_row = 0;
+          for (int i = 0; i < int(g_divs.size()); ++i)
+            if (g_divs[size_t(i)].name == g_div.name) g_div_row = i;
+          g_page = 62;
+        }
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 62;
+        g_wait_release = true;
+      }
+    } else if (g_page == 61) {
+      // a division's members: up / down the show's superstars, A in or out, B back to the division
+      const int count = int(g_div_people.size());
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_div_person = std::min(g_div_person + 1, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_div_person = std::max(g_div_person - 1, 0);
+      if (count && (pressed & X_INPUT_GAMEPAD_A)) {
+        const int id = g_div_people[size_t(g_div_person)].id;
+        const auto it = std::find(g_div.members.begin(), g_div.members.end(), id);
+        if (it == g_div.members.end()) g_div.members.push_back(id);
+        else g_div.members.erase(it);
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 60;
+        g_wait_release = true;
+      }
     } else if (g_page == 50) {
       // CREATE RIVALRY: rows 0 NAME (Y types it again), 1 SHOW, 2 DIVISION, 3 SUPERSTAR, 4 AGAINST, 5 FINAL MATCH,
       // 6 FOR THE TITLE, 7 START. Left / right a value; A on START makes it; B leaves without.
@@ -1175,7 +1346,9 @@ pad_done:
       }
       // (the heading the cursor is in drawn open - a frame with its rows; the other one as a closed bar: CREATE
       // above the frame, EDIT UNIVERSE under it)
-      const int n = g_menu == 0 ? kCreateRows : kRows;
+      const int all = g_menu == 0 ? kCreateRows : kRows;
+      const int n = std::min(all, kMenuShown);                       // (the rows in sight)
+      const int shown_from = std::clamp(g_row - (n - 1), 0, all - n);  // (a window that keeps the cursor's row in sight)
       auto closed = [&](float y, uint32_t text) {
         Add(base, c, wwe + 0 * kRec, y);
         const uint32_t t = AddText(base, c, wwe + 15 * kRec, y, text, lit);
@@ -1189,9 +1362,10 @@ pad_done:
       Add(base, c, wwe + 6 * kRec, top + 50 + 18.0f * float(n - 2));  // bottom
       AddText(base, c, wwe + 15 * kRec, top + 1, g_menu == 0 ? g_create_title_text : g_title_text, lit);
       for (int i = 0; i < n; ++i) {
+        const int row = shown_from + i;
         const float y = top + 17 + 18.0f * float(i);
-        Add(base, c, wwe + (i == g_row ? 9u : 7u) * kRec, y);  // (the selected row's bar, or a row's)
-        AddText(base, c, wwe + 16 * kRec, y, g_menu == 0 ? g_create_text[size_t(i)] : g_row_text[size_t(i)], lit);
+        Add(base, c, wwe + (row == g_row ? 9u : 7u) * kRec, y);  // (the selected row's bar, or a row's)
+        AddText(base, c, wwe + 16 * kRec, y, g_menu == 0 ? g_create_text[size_t(row)] : g_row_text[size_t(row)], lit);
       }
       if (g_menu == 0) closed(top + 42.0f + 18.0f * float(n - 1), g_title_text);
     }
@@ -1208,8 +1382,8 @@ pad_done:
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
-  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 31 || g_page == 32) ? 31 : 9;
-  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 50 ? kCreateText[5] : prow == 52 ? kCreateText[6] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
+  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 60 || g_page == 61) ? 60 : (g_page == 62 || g_page == 63) ? 62 : (g_page == 31 || g_page == 32) ? 31 : 9;
+  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 50 ? kCreateText[5] : prow == 52 ? kCreateText[6] : prow >= 60 && prow <= 62 ? kCreateText[7] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -1234,7 +1408,54 @@ pad_done:
     return std::string(t.alive.size() == 2 ? "THE FINAL" : t.alive.size() == 4 ? "SEMI-FINALS" : "QUARTER-FINALS");
   };
   (void)kStage;
-  if (prow == 50) {
+  if (prow == 62 && g_page == 63) {
+    rows.push_back({"REMOVE " + (g_div_row < int(g_divs.size()) ? upper(g_divs[size_t(g_div_row)].name) : std::string()) + "?", ""});
+    rows.push_back({"A: REMOVE IT", ""});
+    rows.push_back({"B: KEEP IT", ""});
+    help = {"ITS TITLE IS OPEN TO EVERYBODY AGAIN."};
+  } else if (prow == 62) {
+    const int count = int(g_divs.size());
+    const int first = std::clamp(g_div_row - (kListRows - 1), 0, std::max(0, count + 1 - kListRows));
+    for (int i = first; i < count + 1 && i < first + kListRows; ++i) {
+      if (i == count) {
+        rows.push_back({"NEW DIVISION", ""});
+        continue;
+      }
+      const ExtraDivision& d = g_divs[size_t(i)];
+      rows.push_back({upper(d.name), std::string(ExtraUniverseTitleName(d.title)) + ", " + std::to_string(d.members.size())});
+    }
+    help = g_div_row < count ? std::vector<std::string>{"A: CHANGE IT.   X: REMOVE IT."} : std::vector<std::string>{"A: A NEW ONE - ITS NAME FIRST.", "ONLY A DIVISION'S MEMBERS GO AFTER ITS TITLE."};
+    bar_row = g_div_row - first;
+  } else if (prow == 60 && g_page == 61) {
+    const int count = int(g_div_people.size());
+    const int first = std::clamp(g_div_person - (kListRows - 1), 0, std::max(0, count - kListRows));
+    for (int i = first; i < count && i < first + kListRows; ++i) {
+      const ExtraRank& r = g_div_people[size_t(i)];
+      rows.push_back({upper(r.name), std::find(g_div.members.begin(), g_div.members.end(), r.id) != g_div.members.end() ? "IN" : ""});
+    }
+    if (!count) rows.push_back({"THE SHOW HAS NOBODY FOR IT", ""});
+    help = {"A: IN OR OUT.   B: BACK.", std::to_string(g_div.members.size()) + " MEMBERS."};
+    bar_row = g_div_person - first;
+  } else if (prow == 60) {
+    rows.push_back({"NAME", upper(g_div.name)});
+    rows.push_back({"SHOW", g_div_show < int(g_div_shows.size()) ? upper(g_div_shows[size_t(g_div_show)].name) : std::string("RAW")});
+    rows.push_back({"TITLE", ExtraUniverseTitleName(g_div.title)});
+    rows.push_back({"CLOSED", g_div.closed ? "YES" : "NO"});
+    rows.push_back({"MATCHES AMONG ITS OWN", g_div.matches ? "YES" : "NO"});
+    rows.push_back({"MEMBERS", std::to_string(g_div.members.size())});
+    rows.push_back({"SAVE", ""});
+    if (!g_div_message.empty()) help = {g_div_message};
+    else switch (g_page_row) {
+      case 0: help = {"Y: TYPE THE NAME AGAIN."}; break;
+      case 2: help = {"ONLY ITS MEMBERS GO AFTER THIS TITLE."}; break;
+      case 3: help = {"CLOSED: ITS MEMBERS GO AFTER NO OTHER SINGLES TITLE.", "ONE CLOSED DIVISION A SUPERSTAR."}; break;
+      case 4: help = {"THE SHOW'S EXTRA MATCHES PUT MEMBERS", "AGAINST MEMBERS."}; break;
+      case 5: help = {"A: PICK THEM."}; break;
+      case 6: help = {"A: WRITE IT.   B: LEAVE WITHOUT."}; break;
+      default: help = {"THE SHOW ITS MEMBERS ARE ON."}; break;
+    }
+    bar_row = g_page_row;
+  } else if (prow == 50) {
     const int people = int(g_riv_people.size());
     auto person = [&](int at) { return at < people ? upper(g_riv_people[size_t(at)].name) : std::string("NOBODY"); };
     int title = -1;
@@ -1362,6 +1583,9 @@ pad_done:
       for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), stage_name(all[i])});
       if (all.empty()) rows.push_back({"NO TOURNAMENT YET", ""});
       help = {"THE BRACKETS: WHO IS THROUGH, WHO IS NEXT."};
+    } else if (g_row == 7) {
+      rows.push_back({"CREATE DIVISION", ""});
+      help = {"A NAMED GROUP AROUND ONE TITLE OF A SHOW:", "ONLY ITS MEMBERS GO AFTER IT."};
     } else if (g_row == 5) {
       rows.push_back({"CREATE RIVALRY", ""});
       help = {"TWO SUPERSTARS OF A SHOW MADE ENEMIES: A MATCH A WEEK,", "A FINAL AT THE NEXT PAY-PER-VIEW."};
@@ -1493,7 +1717,7 @@ pad_done:
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
   const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
-                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
+                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 60 && g_page_row >= 1 && g_page_row <= 4) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {

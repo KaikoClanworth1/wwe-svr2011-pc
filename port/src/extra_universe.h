@@ -215,7 +215,8 @@ struct ExtraRivalry {
   int month = 0, days_left = 0;  // (the pay-per-view that ends it: its month; days until it)
 };
 std::vector<ExtraRivalry> ExtraUniverseRivalries(uint8_t* base);
-std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women);
+// (free_only: without those in a running rivalry - CREATE RIVALRY's list; false - everybody, CREATE DIVISION's)
+std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women, bool free_only = true);
 int ExtraUniverseTitleOf(uint8_t* base, int id);  // (the singles title the superstar holds, -1 none)
 // "" when made, else the reason in the page's words.
 std::string ExtraUniverseNewRivalry(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int a, int b, int rule, bool for_title);
@@ -231,6 +232,23 @@ struct RivalNight {
 std::vector<RivalNight> RivalryTonight(const std::string& key, uint32_t day);
 void RivalryPlaced(const std::string& name, uint32_t day, bool final);
 void RivalryResults(uint8_t* base, uint32_t day);  // (the lock held)
+
+// Created divisions (CREATE DIVISION; EXTRA_UNIVERSE.md 40): a named group of a show's superstars around one singles
+// title - only members go after it; closed: members go after no other singles title; matches: the show's extra
+// matches put members against members. Saves\.universe\extra_divisions.txt, beside the per-superstar lines.
+struct ExtraDivision {
+  std::string name, show;
+  int title = -1;
+  bool closed = false, matches = true;
+  std::vector<int> members;
+};
+std::vector<ExtraDivision> ExtraUniverseDivisionsList();
+// "" when written (made, or `was` - its name before - changed), else the reason in the page's words.
+std::string ExtraUniverseSaveDivision(const ExtraDivision& division, const std::string& was);
+bool ExtraUniverseRemoveDivision(const std::string& name);
+// A division's members by points (the title's holder left out); empty when no division has the title.
+std::vector<ExtraRank> ExtraUniverseDivisionRanking(void* guest_context, uint8_t* base, int title);
+std::vector<std::vector<int>> ExtraUniverseMatchGroups(const std::string& show);  // (members' lists, MATCHES on)
 
 // Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
 bool ExtraUniverseTeamsLast();

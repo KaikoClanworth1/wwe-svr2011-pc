@@ -1596,3 +1596,27 @@ A named group of superstars around one title of a show:
 5. For a show's own belt: is "the division's members, ordered by their points" the ranking you want for it - for tournaments and the port's own picks, the game's RANKINGS screen left alone for now? (Proposed: yes.)
 6. Tag team and women's divisions: needed now, or singles men's and women's first and tag teams later? (Proposed: singles first.)
 7. What becomes of EDIT CHAMPIONSHIPS -> DIVISIONS (the fixed WORLD / MID-CARD per superstar): keep it beside the created divisions, or fold it into them? (Proposed: keep it; a created division is one more rule on top.)
+
+### 40.4 The user's answers and CREATE DIVISION as built (25 November 2026; built, not run)
+
+The answers, all as proposed: a named group around one title of a show, only its members go after it; open by default with a CLOSED switch - several open divisions a superstar, one closed; the show's extra matches put members against members (a switch, on by default); for an own belt its members ordered by points are its ranking, the game's RANKINGS screen left alone; singles (men's and women's) first, tag teams later; EDIT CHAMPIONSHIPS -> DIVISIONS kept beside.
+
+Built:
+- **Stored** in `extra_divisions.txt` beside the per-superstar lines: `division:<name>|<show>|<title>|<closed>|<matches>|<members' ids>` - a settings file, not tied to a save.
+- **The rule** (the hook of `sub_828BD9D0`, the game's "may this person go after this title", for Universe's callers): a title that is a division's is refused to everybody who is in no division of that title; a closed division's members are refused every other singles title. **A title's holder is never refused** (the belt is his). Each refusal is logged with the test log on.
+- **A division's ranking**: `ExtraUniverseDivisionRanking` - its members by their points in the title's class, the holder left out. A tournament for a division's title takes its people from it (for a show's own belt in place of 38.9's base-brand ranking); its swaps too.
+- **Members against members**: on the show's night, a one-on-one extra match takes two free members of a division with MATCHES AMONG ITS OWN first; and a member drawn by ranking meets a fellow member before anybody else.
+- **Pages**: CREATE gets its eighth row, CREATE DIVISION - the left menu now shows seven rows at a time and scrolls with the cursor (an eighth would reach the ticker; 39.6 measured seven filling the space). The row opens the divisions made so far and NEW DIVISION (A: a name typed, then its page; A on a division: change it; X: remove it, asked). A division's page: NAME (Y), SHOW, TITLE (the show's world, mid-card and women's - its own belts in the places it has them), CLOSED, MATCHES AMONG ITS OWN, MEMBERS (A: the show's people - its brand's rankings, men's or women's by the title - each IN or not), SAVE.
+- Test aid: `SVR2011_TEST_EDIT_GOTO=division`.
+- To see: the scrolling menu; a division's refusals in the game's own lists and bookings (the title's ranking screen will show its members only); the contender rows for such a title; a closed division's members gone from the other rankings; a women's division; a tournament for a division's title.
+
+### 40.5 CREATE DIVISION: the first launches (25 November 2026)
+
+Two hidden launches in `runs\svrtest\game` (`proof\division\page_and_night.txt` and three shots), both as expected.
+
+**The page**: the left menu scrolled to its eighth row - CREATE SHOW out of sight, CREATE TOURNAMENT ... CREATE DIVISION in it, EDIT UNIVERSE under the frame clear of the ticker (`menu_scrolled_and_list.png`); the divisions' list with NEW DIVISION; "Cruiser Club" typed; RAW, the United States title; MEMBERS - the show's people by ranking with IN ticks (`members.png`); SAVE: "division "Cruiser Club" made - raw, title 5, open, matches among its own: 139,218,110,272", the list then reads CRUISER CLUB - UNITED STATES, 4 (`saved.png`); the file has the line.
+
+**RAW's night** with `division:Cruiser Club|raw|5|0|1|218,175,272,261,276` in the file and six matches:
+- The game asked, for its United States title's contender list (from `825AF1CC`, `sub_825AF0F0`), about the brand's people one by one: "person 110 is not for title 5 (the title is a division's, he is not in it)" for everybody outside the division - the members were not refused.
+- The extra matches: "a match of a division: 218 against 175", then a tag team match of two teams. The night simulated without error.
+- Not seen: what the game's own booking does for the title over weeks (its contender's matches between members only); a closed division (its members gone from the other rankings); a women's division; a tournament for a division's title (the division's ranking); a division on a custom show with an own belt; changing and removing a division on the page.
