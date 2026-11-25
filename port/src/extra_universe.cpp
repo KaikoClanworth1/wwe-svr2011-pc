@@ -2783,14 +2783,47 @@ namespace svr2011 {
 namespace {
 std::map<int, int> g_divisions;  // id -> 1 world, 2 mid-card
 bool g_divisions_read = false;
+// A created division (CREATE DIVISION; EXTRA_UNIVERSE.md 40): a named group of a show's superstars around one title
+// of the show - only its members go after that title; closed: its members go after no other singles title; matches:
+// the show's extra matches put members against members. Lines "division:<name>|<show>|<title>|<closed>|<matches>|<ids>".
+struct Division {
+  std::string name, show;
+  int title = -1;
+  bool closed = false, matches = true;
+  std::vector<int> members;
+};
+std::vector<Division> g_created_divisions;
 fs::path DivisionsFile() { return g_belts_file.parent_path() / "extra_divisions.txt"; }
+bool HasId(const std::vector<int>& v, int id) { return std::find(v.begin(), v.end(), id) != v.end(); }
 void ReadDivisions() {
   g_divisions_read = true;
   g_divisions.clear();
+  g_created_divisions.clear();
   std::ifstream in(DivisionsFile());
   std::string line;
   while (std::getline(in, line)) {
     line = Trim(line);
+    if (line.rfind("division:", 0) == 0) {
+      std::vector<std::string> f;
+      for (size_t at = 9;;) {
+        const size_t bar = line.find('|', at);
+        f.push_back(line.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
+        if (bar == std::string::npos) break;
+        at = bar + 1;
+      }
+      if (f.size() < 6) continue;
+      Division d;
+      d.name = f[0], d.show = f[1], d.title = std::atoi(f[2].c_str()), d.closed = f[3] == "1", d.matches = f[4] != "0";
+      for (const char* at = f[5].c_str(); *at;) {
+        const int id = std::atoi(at);
+        if (id >= 0 && id < 0x200 && !HasId(d.members, id)) d.members.push_back(id);
+        at = std::strchr(at, ',');
+        if (!at) break;
+        ++at;
+      }
+      if (!d.name.empty() && d.title >= 0 && d.title <= 13) g_created_divisions.push_back(std::move(d));
+      continue;
+    }
     const size_t eq = line.find('=');
     if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
     const std::string v = Lower(Trim(line.substr(eq + 1)));
@@ -2826,17 +2859,27 @@ std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base) {
   return out;
 }
 
+void WriteDivisionsFile();
 void ExtraUniverseSetDivision(int id, int division) {
   std::lock_guard lock(g_mutex);
   if (!g_divisions_read) ReadDivisions();
   if (division == 1 || division == 2) g_divisions[id] = division;
   else g_divisions.erase(id);
+  WriteDivisionsFile();
+}
+void WriteDivisionsFile() {  // (the lock held)
   std::error_code ec;
   fs::create_directories(DivisionsFile().parent_path(), ec);
   std::ofstream out(DivisionsFile(), std::ios::binary | std::ios::trunc);
   out << "# Extra Universe Mode - divisions (EDIT UNIVERSE -> EDIT CHAMPIONSHIPS -> DIVISIONS in the game):\n"
-         "# <superstar's id>=<world | mid-card> - the only singles title class the superstar goes after. Left out: both.\n";
+         "# <superstar's id>=<world | mid-card> - the only singles title class the superstar goes after. Left out: both.\n"
+         "# CREATE -> CREATE DIVISION: division:<name>|<show>|<title>|<closed 1>|<matches among its own 1>|<members' ids>\n";
   for (const auto& [who, d] : g_divisions) out << who << "=" << (d == 1 ? "world" : "mid-card") << "\n";
+  for (const Division& d : g_created_divisions) {
+    out << "division:" << d.name << "|" << d.show << "|" << d.title << "|" << (d.closed ? 1 : 0) << "|" << (d.matches ? 1 : 0) << "|";
+    for (size_t i = 0; i < d.members.size(); ++i) out << (i ? "," : "") << d.members[i];
+    out << "\n";
+  }
 }
 }  // namespace svr2011
 REX_HOOK_RAW(sub_828BD9D0) {
@@ -2845,11 +2888,37 @@ REX_HOOK_RAW(sub_828BD9D0) {
   __imp__sub_828BD9D0(ctx, base);
   if (!ctx.r3.u32 || from < 0x825A0000 || from >= 0x825D0000 || !REXCVAR_GET(extra_universe)) return;  // (Universe's code only)
   int division = 0;
+  bool out_of_division = false, closed_out = false;
   {
     std::lock_guard lock(g_mutex);
     if (!g_divisions_read) ReadDivisions();
     const auto it = g_divisions.find(int(person));
     if (it != g_divisions.end()) division = it->second;
+    // (the created divisions: a division's title is its members' alone; a closed division's members go after no other
+    // singles title. A title's holder is never refused: the belt is his)
+    if (title <= 13 && !g_created_divisions.empty()) {
+      const uint32_t save = Rd32(base + kSavePtr);
+      const uint8_t* h = save ? base + save + 0x7CD70 + title * 4 : nullptr;
+      const bool holder = h && ((h[0] << 8 | h[1]) == int(person) || (h[2] << 8 | h[3]) == int(person));
+      bool titled = false, member = false;
+      for (const Division& d : g_created_divisions) {
+        if (d.title == int(title)) titled = true, member |= HasId(d.members, int(person));
+        if (d.closed && d.title != int(title) && !kTitleWords[title].tag && HasId(d.members, int(person))) closed_out = true;
+      }
+      out_of_division = !holder && titled && !member;
+      closed_out = closed_out && !holder;
+    }
+  }
+  if (out_of_division || closed_out) {
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    static int told = 0;
+    if (log && told < 40) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe log: test - created division: person {} is not for title {} ({}; asked from {:08X})", person, title,
+                  out_of_division ? "the title is a division's, he is not in it" : "he is in a closed division for another title", from);
+    }
+    ctx.r3.u64 = 0;
+    return;
   }
   if (!division || title > 13) return;
   const int cls = DivisionClass(int(title));
@@ -3556,6 +3625,13 @@ int TournamentRankTitle(int title) {
   return title;
 }
 
+// (a tournament's people: a division's members by their points when the title is a division's, else the title's
+// ranking - for a show's own belt the base brand's)
+std::vector<ExtraRank> TournamentRanking(void* guest_context, uint8_t* base, int title) {
+  std::vector<ExtraRank> d = ExtraUniverseDivisionRanking(guest_context, base, title);
+  return d.empty() ? ExtraUniverseRanking(guest_context, base, TournamentRankTitle(title)) : d;
+}
+
 std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int title,
                                        int prize, int size, bool qualifying) {
   if (name.empty() || name.find('|') != std::string::npos) return "A NAME, PLEASE.";
@@ -3564,7 +3640,7 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
     if (RunningOn(show)) return "THAT SHOW HAS A TOURNAMENT RUNNING.";
   }
   if (prize == 1 && ExtraUniverseTitleHeld(base, title)) return "THE TITLE HAS A CHAMPION: A #1 CONTENDER'S TOURNAMENT.";
-  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, TournamentRankTitle(title));  // (not under the lock)
+  const std::vector<ExtraRank> ranking = TournamentRanking(guest_context, base, title);  // (not under the lock)
   std::vector<int> people;
   const size_t need = size_t(size == 8 ? 8 : 4) * (qualifying ? 2 : 1);
   for (const ExtraRank& r : ranking)
@@ -3615,7 +3691,7 @@ bool ExtraUniverseTournamentSwap(void* guest_context, uint8_t* base, int index, 
     if (t.winner >= 0 || t.stage > 0 || t.pos > 0 || t.placed_day != 0 || slot < 0 || slot >= int(t.alive.size())) return false;
     title = t.title, in = t.alive;
   }
-  const std::vector<ExtraRank> ranking = ExtraUniverseRanking(guest_context, base, TournamentRankTitle(title));
+  const std::vector<ExtraRank> ranking = TournamentRanking(guest_context, base, title);
   std::vector<int> free;  // (the ranking's people who are not in it, and the one at the slot, in the ranking's order)
   for (const ExtraRank& r : ranking)
     if (r.value < 1000 && (r.id == in[size_t(slot)] || std::find(in.begin(), in.end(), r.id) == in.end())) free.push_back(r.id);
@@ -3851,9 +3927,20 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   // (a tag match takes the brand's existing teams first - two of a team's members that are free - and only then
   // pairs by ranking: with tag teams that last, teams are seen together. The save's team table: 70 records of 270
   // bytes at save + 0xF5C8 - a count, five ids, 512 none.)
+  // (a division of the show with MATCHES AMONG ITS OWN: a member's opponent in a one on one is a fellow member first)
+  const std::vector<std::vector<int>> groups = ExtraUniverseMatchGroups(key);
   std::vector<int> taken;
   auto is_free = [&](int id) { return std::find(pool.begin(), pool.end(), id) != pool.end() && std::find(taken.begin(), taken.end(), id) == taken.end(); };
   auto single = [&](int against = -1) {  // (the next of the ranking - not a team-mate of the one he meets)
+    for (const auto& group : groups) {
+      if (against < 0 || !HasId(group, against)) continue;
+      for (const int id : group)
+        if (id != against && !HasId(on_card, id) && !HasId(taken, id) && !TeamMates(base, against, id)) {
+          taken.push_back(id);
+          REXLOG_INFO("[svr2011] extra universe: {} day {} - {} meets {}, of his division", key, day, against, id);
+          return id;
+        }
+    }
     for (const int id : pool)
       if (is_free(id) && (against < 0 || !TeamMates(base, against, id))) {
         taken.push_back(id);
@@ -3989,7 +4076,23 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     int a0 = -1, a1 = -1, b0 = -1, b1 = -1;
     bool team_a = false, team_b = false;
     if (tag) team_a = team(&a0, &a1), team_b = team(&b0, &b1);
-    else a0 = single(), b0 = a0 < 0 ? -1 : single(a0);
+    else {
+      // (a division with MATCHES AMONG ITS OWN that has two members free: they meet first)
+      for (const auto& group : groups) {
+        std::vector<int> free_members;
+        for (const int id : group)
+          if (!HasId(on_card, id) && !HasId(taken, id)) free_members.push_back(id);
+        for (size_t i = 0; a0 < 0 && i < free_members.size(); ++i)
+          for (size_t j = i + 1; a0 < 0 && j < free_members.size(); ++j)
+            if (!TeamMates(base, free_members[i], free_members[j])) a0 = free_members[i], b0 = free_members[j];
+      }
+      if (a0 >= 0) {
+        taken.push_back(a0), taken.push_back(b0);
+        REXLOG_INFO("[svr2011] extra universe: {} day {} - a match of a division: {} against {}", key, day, a0, b0);
+      } else {
+        a0 = single(), b0 = a0 < 0 ? -1 : single(a0);
+      }
+    }
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});
@@ -4229,7 +4332,7 @@ int ExtraUniverseTitleOf(uint8_t* base, int id) {
 
 // The superstars a rivalry on the show can be between: the rankings of the show's brand - world and mid-card, or the
 // women's - merged line by line, without those who are in a running rivalry.
-std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women) {
+std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women, bool free_only) {
   std::vector<int> titles;
   std::vector<int> busy;
   {
@@ -4242,7 +4345,7 @@ std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* 
       else titles.push_back(g_belts[size_t(b - 1) * 4]), titles.push_back(g_belts[size_t(b - 1) * 4 + 2]);
     }
     for (const Rivalry& r : g_rivalries)
-      if (r.state < 2) busy.push_back(r.a), busy.push_back(r.b);
+      if (free_only && r.state < 2) busy.push_back(r.a), busy.push_back(r.b);
   }
   std::vector<std::vector<ExtraRank>> lists;
   for (const int title : titles) lists.push_back(ExtraUniverseRanking(guest_context, base, title));
@@ -4315,5 +4418,107 @@ bool ExtraUniverseEndRivalry(int index) {
   g_rivalries.erase(g_rivalries.begin() + index);
   WriteTournaments();
   return true;
+}
+}  // namespace svr2011
+
+// ---- created divisions (CREATE DIVISION; EXTRA_UNIVERSE.md 40)
+namespace svr2011 {
+namespace {
+int TitleClassOf(int title) {  // (0 world, 1 tag team, 2 mid-card, 3 women's)
+  const int own = ExtraUniverseBeltClass(uint32_t(title));
+  if (own >= 0 && own < 4) return own;
+  return title == 0 || title == 1 ? 0 : title == 12 ? 1 : title == 7 || title == 11 ? 3 : 2;
+}
+}  // namespace
+
+std::vector<ExtraDivision> ExtraUniverseDivisionsList() {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  std::vector<ExtraDivision> out;
+  for (const Division& d : g_created_divisions) out.push_back({d.name, d.show, d.title, d.closed, d.matches, d.members});
+  return out;
+}
+
+std::string ExtraUniverseSaveDivision(const ExtraDivision& in, const std::string& was) {
+  if (in.name.empty() || in.name.find('|') != std::string::npos) return "A NAME, PLEASE.";
+  if (in.title < 0 || in.title > 13 || kTitleWords[in.title].tag) return "A SINGLES TITLE, PLEASE.";
+  if (in.members.size() < 2) return "TWO MEMBERS AT LEAST.";
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  for (const Division& d : g_created_divisions) {
+    if (d.name == was) continue;
+    if (d.name == in.name) return "A DIVISION HAS THAT NAME.";
+    if (in.closed && d.closed)
+      for (const int id : in.members)
+        if (HasId(d.members, id)) return "A MEMBER IS IN ANOTHER CLOSED DIVISION.";
+  }
+  Division d;
+  d.name = in.name, d.show = in.show, d.title = in.title, d.closed = in.closed, d.matches = in.matches, d.members = in.members;
+  bool replaced = false;
+  for (Division& o : g_created_divisions)
+    if (!was.empty() && o.name == was) o = d, replaced = true;
+  if (!replaced) g_created_divisions.push_back(d);
+  WriteDivisionsFile();
+  std::string ids;
+  for (const int id : d.members) ids += (ids.empty() ? "" : ",") + std::to_string(id);
+  REXLOG_INFO("[svr2011] extra universe: division \"{}\" {} - {}, title {}, {}{}: {}", d.name, replaced ? "changed" : "made", d.show, d.title,
+              d.closed ? "closed" : "open", d.matches ? ", matches among its own" : "", ids);
+  return {};
+}
+
+bool ExtraUniverseRemoveDivision(const std::string& name) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  const auto it = std::find_if(g_created_divisions.begin(), g_created_divisions.end(), [&](const Division& d) { return d.name == name; });
+  if (it == g_created_divisions.end()) return false;
+  g_created_divisions.erase(it);
+  WriteDivisionsFile();
+  REXLOG_INFO("[svr2011] extra universe: division \"{}\" removed", name);
+  return true;
+}
+
+// A division's members by their points in the title's class, the title's holder left out - the ranking a show's own
+// belt has none of in the game (38.9). Empty: no division has the title.
+std::vector<ExtraRank> ExtraUniverseDivisionRanking(void* guest_context, uint8_t* base, int title) {
+  std::vector<int> members;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_divisions_read) ReadDivisions();
+    for (const Division& d : g_created_divisions)
+      if (d.title == title)
+        for (const int id : d.members)
+          if (!HasId(members, id)) members.push_back(id);
+  }
+  std::vector<ExtraRank> out;
+  const uint32_t save = Rd32(base + kSavePtr);
+  const uint8_t* p = Block(base);
+  if (members.empty() || !guest_context || !save || !p) return out;
+  const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+  const int h0 = h[0] << 8 | h[1], h1 = h[2] << 8 | h[3];
+  static const uint32_t kOffset[4] = {0, 4, 2, 6};
+  const uint32_t at = kOffset[TitleClassOf(title) & 3];
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  for (const int id : members) {
+    if (id == h0 || id == h1) continue;
+    const int place = PlaceOf(ctx, base, id);
+    if (place < 0 || place >= 150) continue;
+    const uint8_t* e = p + 16 + uint32_t(place) * 24 + at;
+    ExtraRank r;
+    r.id = id, r.points = e[0] << 8 | e[1], r.value = r.points;
+    r.name = RosterNameOf(base, uint32_t(id));
+    if (r.name.empty()) r.name = fmt::format("#{}", id);
+    out.push_back(std::move(r));
+  }
+  std::stable_sort(out.begin(), out.end(), [](const ExtraRank& a, const ExtraRank& b) { return a.points > b.points; });
+  return out;
+}
+
+std::vector<std::vector<int>> ExtraUniverseMatchGroups(const std::string& show) {
+  std::lock_guard lock(g_mutex);
+  if (!g_divisions_read) ReadDivisions();
+  std::vector<std::vector<int>> out;
+  for (const Division& d : g_created_divisions)
+    if (d.matches && d.show == show) out.push_back(d.members);
+  return out;
 }
 }  // namespace svr2011
