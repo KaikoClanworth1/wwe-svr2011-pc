@@ -248,6 +248,27 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }
     }
   }
+  // Test aid SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>[,<from>-<to>...]: once, those strings as text and as bytes
+  // (to see what a pay-per-view's name strings are made of: a logo mark and words).
+  if (static const char* list = std::getenv("SVR2011_TEST_UNIVERSE_STRINGS"); list && guest_context) {
+    static bool done = false;
+    if (!done) {
+      done = true;
+      for (const char* at = list; *at;) {
+        char* end = nullptr;
+        const uint32_t from = uint32_t(std::strtoul(at, &end, 10));
+        const uint32_t to = *end == '-' ? uint32_t(std::strtoul(end + 1, &end, 10)) : from;
+        for (uint32_t id = from; id <= to && id < from + 200; ++id) {
+          const std::string t = GameString(*static_cast<PPCContext*>(guest_context), base, id);
+          std::string hex;
+          for (const char ch : t) hex += fmt::format("{:02X} ", static_cast<unsigned char>(ch));
+          REXLOG_INFO("[svr2011] universe edit: test - string {} = \"{}\" [{}]", id, t, hex);
+        }
+        at = *end == ',' ? end + 1 : end;
+        if (end == at && *at) break;
+      }
+    }
+  }
   int open = -1;  // the game's open item: 0 MATCHES ... 4 MY WWE
   for (int i = 0; i < 5; ++i)
     if (rd(flags + uint32_t(i) * kRec + 196) == 0) open = open < 0 ? i : 5;

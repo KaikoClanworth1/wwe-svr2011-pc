@@ -1350,3 +1350,12 @@ Two things it showed, changed after (built, not run):
 - **The main event was a plain match**: the game's last card was RAW's WWE title match, and a match by ranking was written there. Now, when the last place is one of the changed ones, the brand's world title match (else its last title match) changes places with it.
 - **The tag team contenders were not kept** (the belt is both brands', its champions RAW's, their match off the card): a both-brands belt with the other brand's champions is treated as that brand's for the keeping too.
 - Not seen: those two; an event set to a custom show; a played match on an exclusive night.
+
+### 37.9 The SmackDown month again, and the event-name strings (25 November 2026)
+
+The same month once more (`proof\ppv\month_smackdown_event_2.txt`), as expected, with the two changes of 37.8 seen:
+- **The main event**: after the four RAW title matches came off, "the title match of match 5 is the main event (it changed places with match 6)" - the World Heavyweight title match last, the match by ranking in its old place. The night simulated without error and the #1 contender's match set the row (176).
+- **The tag team contenders kept**: "title 12's number one contender 131 had no title match this month: kept for the month to come", beside the Divas contender (292) and the night's new World title contender; the rows the day after: 512 176 512 512 512 292 131 321.
+- Seen in passing: the two tag team contenders (131, 321), free that night, were put against each other in a match by ranking. Nothing wrong for the game; a team's two members could be kept apart from each other in these matches - not done.
+
+**The event-name strings** (test aid `SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>,...`, log only): a show's name in text is one private-use character and words - U+E145 RAW, U+E146 SmackDown, U+E147 Superstars, U+E148 to U+E153 the twelve events from month 3 on (the font draws the logo for it). 27100-27114 are "<logo> TONIGHT", 27120-27131 "<logo> THIS SUNDAY" and 27220-27231 "<logo> %d WEEKS AWAY", the last two in the order month 3, 4 ... 11, 0, 1, 2. So an event's typed name can stand in the logo character's place in these 36 strings (the ticker); the hub's logo picture, the loading picture and the arena stay the month's.
