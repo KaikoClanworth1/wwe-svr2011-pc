@@ -1864,6 +1864,25 @@ REX_HOOK_RAW(sub_825AFAC8) {
     if (const uint8_t* now = Block(base)) {
       const uint32_t today = Rd32(now + kDay);
       TournamentResults(base, today);
+      // Test aid (SVR2011_TEST_UNIVERSE_LOG): as a day is left, each finished "#1 contender's" match of the day's
+      // show - who was in it, who won, and what the title's row holds - so a row's value can be told from its match.
+      if (static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr; log) {
+        const int type = g_plan_ok ? PlanType(today) : StockType(today);
+        for (const int table : {type == 5 ? 3 : type, type == 1 ? 11 : type == 2 ? 12 : type == 4 ? 14 : 13})
+          for (uint32_t i = 0; i < 6; ++i) {
+            UniverseCard card;
+            const uint8_t* c = table == 1 || table == 2 || table == 4 || table == 3 || table >= 11 ? ExtraUniverseCardAt(base, table, Week(today), i) : nullptr;
+            if (!c || !ExtraUniverseReadCard(c, &card) || card.state != 2 || !(card.kind == 10 || (card.flags & 2))) continue;
+            std::string people;
+            int won = -1;
+            for (const auto& person : card.people) {
+              people += fmt::format("{}{}", people.empty() ? "" : ", ", person.id);
+              if (person.place == 1 || person.place == 3) won = person.id;
+            }
+            REXLOG_INFO("[svr2011] universe log: day {} left - a #1 contender's match for title {} (table {}, card {}; kind {}, flags {:02X}): {} - won by {}; the title's row holds {}",
+                        today, card.title, table, i, card.kind, card.flags, people, won, ContenderId(base, card.title, 0));
+          }
+      }
       ppv_left = today % 28 == 27;
       const int brand = today % 28 == 27 ? ExtraUniverseEventBrand(today) : 0;
       for (int cls = 0; brand && cls < 4; ++cls) {
