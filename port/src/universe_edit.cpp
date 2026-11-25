@@ -57,9 +57,9 @@ constexpr int kRows = 5;
 const char* const kTitle = "EDIT UNIVERSE";
 const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
 // CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
-constexpr int kCreateRows = 4;
+constexpr int kCreateRows = 5;
 const char* const kCreateTitle = "CREATE";
-const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW"};
+const char* const kCreateText[kCreateRows] = {"CREATE SHOW", "CREATE TOURNAMENT", "TOURNAMENTS", "CREATE PAY-PER-VIEW", "CREATE BELT"};
 
 rex::memory::Memory* g_memory = nullptr;
 std::atomic<bool> g_active{false};  // the cursor is in EDIT UNIVERSE
@@ -77,6 +77,10 @@ struct NewTour {
 NewTour g_new_tour;
 std::vector<ExtraShow> g_tour_shows;   // (the weekly shows a tournament can be on)
 std::string g_tour_message;            // (why START did not make it)
+// (CREATE BELT, page 40: one of the player's shows on RAW or SmackDown, a place, a title no brand or show uses)
+std::vector<ExtraShow> g_belt_shows;
+int g_belt_show = 0, g_belt_place = 0, g_belt_title = -1;
+std::string g_belt_message;
 std::vector<ExtraTournament> g_tours;
 int g_tour_at = 0, g_tour_row = 0;
 bool g_from_create = false; // (the show's page was opened by CREATE SHOW: B goes back there)
@@ -487,8 +491,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       went = true;
       const std::string where = go_to;
       g_active = true, g_page = -1;
-      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" ? 0 : 1;
-      g_row = where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
+      g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" ? 0 : 1;
+      g_row = where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -525,6 +529,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page = 31;
         g_wait_release = true;
         REXLOG_INFO("[svr2011] universe edit: TOURNAMENTS chosen ({})", g_tours.size());
+      } else if (g_active && g_menu == 0 && g_row == 4 && (pressed & X_INPUT_GAMEPAD_A)) {
+        // CREATE BELT: its page
+        g_belt_shows.clear();
+        for (const ExtraShow& show : ExtraUniverseShows())
+          if (show.stock.empty() && (show.base == 1 || show.base == 2)) g_belt_shows.push_back(show);
+        g_belt_show = 0, g_belt_place = 0;
+        g_belt_message.clear();
+        const std::vector<int> free_titles = ExtraUniverseFreeTitles(0);
+        g_belt_title = free_titles.empty() ? -1 : free_titles[0];
+        g_page = 40, g_page_row = 0;
+        g_wait_release = true;
+        REXLOG_INFO("[svr2011] universe edit: CREATE BELT chosen ({} shows)", g_belt_shows.size());
       } else if (g_active && g_menu == 0 && g_row == 3 && (pressed & X_INPUT_GAMEPAD_A)) {
         // CREATE PAY-PER-VIEW: the pay-per-view's page, the cursor on the first event (Y names it, left / right whose night)
         g_shows = ExtraUniverseShows();
@@ -567,6 +583,42 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
       }
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
+    } else if (g_page == 40) {
+      // CREATE BELT: rows 0 SHOW, 1 PLACE, 2 TITLE (left / right), 3 make it the show's belt - or, when the show has
+      // one of its own in the place, give the place back. B leaves.
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 3);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      const int shows = int(g_belt_shows.size());
+      const std::string folder = g_belt_show < shows ? g_belt_shows[size_t(g_belt_show)].folder : std::string();
+      auto first_free = [&] {
+        const std::vector<int> f = ExtraUniverseFreeTitles(g_belt_place);
+        g_belt_title = f.empty() ? -1 : f[0];
+      };
+      if (step && g_page_row == 0 && shows > 1) {
+        g_belt_show = (g_belt_show + step + shows) % shows;
+      } else if (step && g_page_row == 1) {
+        g_belt_place = (g_belt_place + step + 4) % 4;
+        first_free();
+      } else if (step && g_page_row == 2) {
+        const std::vector<int> f = ExtraUniverseFreeTitles(g_belt_place);
+        int at = 0;
+        for (int i = 0; i < int(f.size()); ++i)
+          if (f[size_t(i)] == g_belt_title) at = i;
+        if (!f.empty()) g_belt_title = f[size_t((at + step + int(f.size())) % int(f.size()))];
+      }
+      if (step) g_belt_message.clear();
+      if (g_page_row == 3 && (pressed & X_INPUT_GAMEPAD_A) && !folder.empty()) {
+        const bool has = ExtraUniverseShowBelts(folder)[size_t(g_belt_place)] >= 0;
+        const bool ok = (has || g_belt_title >= 0) && ExtraUniverseSetShowBelt(base, folder, g_belt_place, has ? -1 : g_belt_title);
+        g_belt_message = !ok ? "NOT POSSIBLE." : has ? "GIVEN BACK: THE BASE BRAND'S BELT AGAIN." : "MADE, AND VACANT: CREATE TOURNAMENT CROWNS IT.";
+        REXLOG_INFO("[svr2011] universe edit: CREATE BELT - {} place {}: {}", folder, g_belt_place, g_belt_message);
+        first_free();
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
     } else if (g_page == 30) {
       // CREATE TOURNAMENT: up / down a row, left / right its value, A on START makes it, B leaves without
       // (rows: 0 NAME - Y types it again, 1 SHOW, 2 TITLE, 3 PRIZE, 4 SIZE, 5 QUALIFYING, 6 START)
@@ -581,6 +633,13 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         const int b = g_new_tour.show < int(g_tour_shows.size()) ? g_tour_shows[size_t(g_new_tour.show)].base : 1;
         if (b != 2) out.insert(out.end(), {g_belts[0], g_belts[2], g_belts[3]});
         if (b != 1) out.insert(out.end(), {g_belts[4], g_belts[6], g_belts[7]});
+        // (one of the player's shows: its own belts in the places it has them)
+        if (g_new_tour.show < int(g_tour_shows.size()) && g_tour_shows[size_t(g_new_tour.show)].stock.empty() && out.size() == 3) {
+          const std::array<int, 4> own = ExtraUniverseShowBelts(g_tour_shows[size_t(g_new_tour.show)].folder);
+          static const int kPlaceOf[3] = {0, 2, 3};
+          for (size_t i = 0; i < 3; ++i)
+            if (own[size_t(kPlaceOf[i])] >= 0) out[i] = own[size_t(kPlaceOf[i])];
+        }
         return out;
       };
       if (step && g_page_row == 1) {
@@ -1009,8 +1068,8 @@ pad_done:
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
-  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : (g_page == 31 || g_page == 32) ? 31 : 9;
-  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
+  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : (g_page == 31 || g_page == 32) ? 31 : 9;
+  const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
   struct Row {
@@ -1035,7 +1094,23 @@ pad_done:
     return std::string(t.alive.size() == 2 ? "THE FINAL" : t.alive.size() == 4 ? "SEMI-FINALS" : "QUARTER-FINALS");
   };
   (void)kStage;
-  if (prow == 30) {
+  if (prow == 40) {
+    static const char* const kPlace[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
+    if (g_belt_shows.empty()) {
+      rows.push_back({"NO SHOW OF YOURS ON RAW OR SMACKDOWN", ""});
+      help = {"CREATE - CREATE SHOW MAKES ONE."};
+    } else {
+      const ExtraShow& show = g_belt_shows[size_t(std::clamp(g_belt_show, 0, int(g_belt_shows.size()) - 1))];
+      const int has = ExtraUniverseShowBelts(show.folder)[size_t(g_belt_place)];
+      rows.push_back({"SHOW", upper(show.name)});
+      rows.push_back({"PLACE", kPlace[g_belt_place & 3]});
+      rows.push_back({"TITLE", has >= 0 ? std::string(ExtraUniverseTitleName(has)) + " - ITS OWN" : g_belt_title >= 0 ? std::string(ExtraUniverseTitleName(g_belt_title)) : std::string("NONE FREE")});
+      rows.push_back({has >= 0 ? "GIVE THE PLACE BACK" : "MAKE IT THE SHOW'S BELT", ""});
+      if (!g_belt_message.empty()) help = {g_belt_message};
+      else help = {"A TITLE NO BRAND USES, DEFENDED ON THIS SHOW ONLY.", "IT STARTS VACANT: A TOURNAMENT CROWNS IT."};
+      bar_row = g_page_row;
+    }
+  } else if (prow == 30) {
     static const char* const kNewRow[7] = {"NAME", "SHOW", "TITLE", "PRIZE", "SIZE", "QUALIFYING", "START"};
     const std::string show = g_new_tour.show < int(g_tour_shows.size()) ? upper(g_tour_shows[size_t(g_new_tour.show)].name) : std::string();
     rows.push_back({kNewRow[0], upper(g_new_tour.name)});
@@ -1097,6 +1172,9 @@ pad_done:
       for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), stage_name(all[i])});
       if (all.empty()) rows.push_back({"NO TOURNAMENT YET", ""});
       help = {"THE BRACKETS: WHO IS THROUGH, WHO IS NEXT."};
+    } else if (g_row == 4) {
+      rows.push_back({"CREATE BELT", ""});
+      help = {"A BELT OF ITS OWN FOR ONE OF YOUR SHOWS:", "A TITLE NO BRAND USES, VACANT UNTIL A TOURNAMENT."};
     } else if (g_row == 3) {
       rows.push_back({"CREATE PAY-PER-VIEW", ""});
       help = {"A MONTH'S EVENT MADE YOURS: ITS NAME, WHOSE NIGHT IT IS.", "ITS LOGO AND ARENA STAY THE GAME'S."};
@@ -1217,7 +1295,7 @@ pad_done:
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
   const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
-                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
+                       (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
     if (Begin(base, c, rd(base_set + 192), 13)) {
