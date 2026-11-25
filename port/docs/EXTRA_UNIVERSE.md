@@ -1644,3 +1644,15 @@ Questions for Rendering:
 3. Way 1: `DumpPixels` on the upload thread once per copy (two textures, ~0.2 MB) - acceptable, or should the blocks be queued and decoded on the writer?
 4. The menuSD variants (a lower picture setting) have other hashes and sizes, unmeasured: copy those too when seen, or HD only and say so?
 5. Android and the other backends: anything in their texture paths that makes this differ (the overrides themselves are seen on Direct3D 12 only)?
+
+### 33.5 Rendering's answer and LOOK part (b) as built (25 November 2026; built, not run)
+
+Rendering (on 33.4): **Way 1**, I build both sides, it reviews the diff; with conditions, all followed:
+- **Its own writer, not the dumps'**: `texture_packs` has a copy queue and thread of its own (`KeepCopy` / `WantCopy` / `Copy`, the thread started by the first `KeepCopy`, low priority as the loader); `EncodePng` and `WriteAll` reused; written to `<file>.tmp` and renamed; a hash leaves the wanted list only once the rename has worked - a failed write logs one line and stays wanted.
+- **The upload path**: in `textures.cpp`, beside the dumps: `WantCopy` before decoding - an atomic count first (0: one load, no lock); a texture both dumped and copied is decoded once.
+- **menuSD too, never across variants**: the names index says which of `kBasePictures`' hashes are menuSD (RAW's and SmackDown's second logo, three of Superstars' six; the banners are menuHD only) - a stock look puts a copy on a picture of the same variant, the first copy of that show's that exists. **But the SD sizes are unmeasured and not in the kept sizes** - an SD menu's logos and panels may never be hashed, so neither the copies nor today's `logo.png` / `banner.png` would reach them: a measure is the first launch asked for (the game uses its SD menus when the video mode is below 1280 wide and 720 high - `is_hi_def` in the kernel's video mode - so low phone resolutions and small windows are the players concerned).
+- **The pictures in `Saves\.universe\looks\`**, never at the folder's top level: the three problem reports (launcher `report.c`, Android `ProblemReport.java`, Switch `nx_report.cpp` - its `List(dir, false)` checked: files only) take the folder's top-level files; a comment at the write says so. The other readers of `.universe` (save cleaners, the mods' Universe files) name their own files.
+
+The Universe side: every stock logo and panel hash is wanted at start when the option is on (`stock_<hash>.png`); the LOOK row lists RAW / SMACKDOWN / SUPERSTARS (not the show's own base), with "(SEEN ONCE FIRST)" while that show's pictures have no copy yet; `look=stock:<show>`; a picture of the base with no copy in its variant keeps the show's own picture (or the game's). The tile: the show's own, else the stock show's HD logo.
+
+Limits: a stock look needs that show's hub seen once; a copy made after the plan was read is taken at the next start or the next change on the page; Superstars' three HD logos (two PPV_super, one PPV_super2) - the first copy that exists is used, which is the one the hub drew.

@@ -393,6 +393,27 @@ const BasePictures kBasePictures[] = {
 // size many of the game's own textures have: measured before it went in, EXTRA_UNIVERSE.md 27.2. Test aid
 // SVR2011_TEST_EXTRA_NO_256: without it, for that measure.)
 constexpr uint32_t kPictureSizes[][2] = {{256, 128}, {512, 128}, {256, 256}};
+// The menuSD variants of the pictures above (texture names index: menuSD PPV_rawHD2, PPV_sdHD2, PPV_super x2, PPV_super2;
+// the banners are menuHD only). A stock show's look puts HD on HD and SD on SD, never across.
+constexpr uint64_t kSdPictures[] = {0xa39c8b69628d3f0dull, 0x1389bd3af81af6ecull, 0x4deac233b4bc8ad8ull, 0xa4b8bcbba70f16daull,
+                                    0xc95e0d1dadf541cbull};
+bool IsSdPicture(uint64_t h) { return std::find(std::begin(kSdPictures), std::end(kSdPictures), h) != std::end(kSdPictures); }
+const char* StockKey(int base) { return base == 1 ? "raw" : base == 2 ? "smackdown" : base == 4 ? "superstars" : ""; }
+// A stock show's picture, kept on the player's machine the first time the game shows it (texture_packs' KeepCopy).
+// In the looks\ SUBFOLDER on purpose: the problem reports take the top-level files of Saves\.universe (launcher,
+// Android, Switch) - these pictures are the game's and must stay out of them. Do not move them up a level.
+fs::path StockCopyFile(uint64_t hash) { return g_plan_file.parent_path() / "looks" / fmt::format("stock_{:016x}.png", hash); }
+// (a stock show's look for `kind` 0 logo / 1 banner in the variant of `target`: the first copy that exists)
+fs::path StockPicture(int base, int kind, uint64_t target) {
+  std::error_code ec;
+  for (const BasePictures& b : kBasePictures) {
+    if (b.base != base) continue;
+    for (const uint64_t h : kind ? b.banner : b.logo)
+      if (IsSdPicture(h) == IsSdPicture(target))
+        if (const fs::path f = StockCopyFile(h); fs::exists(f, ec)) return f;
+  }
+  return {};
+}
 bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
 // The textures' overrides set now (the show of the current day's).
 std::vector<uint64_t> g_look;
@@ -543,12 +564,17 @@ void ReadShowMods() {
       fs::path made_logo, made_tile;  // (a square picture: the logo and the tile; the banner stays)
       if (PaintLook(std::atoi(m.look.c_str() + 6), &made_logo, &made_tile)) logo = made_logo, tile = made_tile;
     }
+    const int stock = m.look == "stock:raw" ? 1 : m.look == "stock:smackdown" ? 2 : m.look == "stock:superstars" ? 4 : 0;
     for (const BasePictures& b : kBasePictures) {
       if (b.base != m.base) continue;
-      if (!logo.empty())
-        for (uint64_t h : b.logo) m.textures.emplace_back(h, logo);
-      if (!banner.empty())
-        for (uint64_t h : b.banner) m.textures.emplace_back(h, banner);
+      // (a stock show's look: each of the base's pictures takes that show's copy in its own variant, HD or SD; one not
+      // copied yet keeps the show's own picture, if it has one)
+      for (uint64_t h : b.logo)
+        if (const fs::path f = stock && stock != m.base ? StockPicture(stock, 0, h) : fs::path(); !f.empty() || !logo.empty()) m.textures.emplace_back(h, f.empty() ? logo : f);
+      for (uint64_t h : b.banner)
+        if (const fs::path f = stock && stock != m.base ? StockPicture(stock, 1, h) : fs::path(); !f.empty() || !banner.empty()) m.textures.emplace_back(h, f.empty() ? banner : f);
+      if (stock && stock != m.base && tile.empty() && logo.empty())  // (the tile: the stock show's HD logo stands in)
+        if (const fs::path f = StockPicture(stock, 0, b.logo.front()); !f.empty()) logo = f;
     }
     m.calendar = !tile.empty() ? tile : logo;
     names += fmt::format("{}\"{}\" ({}{}{})", names.empty() ? "" : ", ", m.name, m.folder,
@@ -890,6 +916,10 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   static const bool no_256 = std::getenv("SVR2011_TEST_EXTRA_NO_256") != nullptr;
   for (const auto& size : kPictureSizes)
     if (!(no_256 && size[0] == 256 && size[1] == 256)) native::texture_packs::KeepSize(size[0], size[1]);
+  // (LOOK: the stock shows' hub logos and panels, kept once each the first time the game shows them)
+  for (const BasePictures& b : kBasePictures)
+    for (const auto* list : {&b.logo, &b.banner})
+      for (const uint64_t h : *list) native::texture_packs::KeepCopy(h, StockCopyFile(h));
   if (const char* more = std::getenv("SVR2011_TEST_EXTRA_KEEP_SIZE")) {
     for (const char* at = more; at && *at;) {
       unsigned w = 0, h = 0;
@@ -1497,6 +1527,19 @@ std::vector<ExtraLook> ExtraUniverseLooks(const std::string& folder) {
   out.push_back({"own", "ITS OWN"});
   for (const ShowMod& m : g_show_mods)
     if (m.folder != folder && (!m.own_logo.empty() || !m.own_banner.empty() || !m.own_calendar.empty())) out.push_back({"show:" + Lower(m.folder), m.name});
+  // (the game's own shows - not the show's base: that is ITS OWN. Their pictures are copied the first time the game
+  // shows them, so a show not seen yet says so)
+  int base = 0;
+  for (const ShowMod& m : g_show_mods)
+    if (m.folder == folder) base = m.base;
+  static const char* const kName[5] = {"", "RAW", "SMACKDOWN", "", "SUPERSTARS"};
+  for (const int b : {1, 2, 4}) {
+    if (b == base) continue;
+    bool copied = false;
+    for (const BasePictures& p : kBasePictures)
+      if (p.base == b) copied = !StockPicture(b, 0, p.logo.front()).empty() || !StockPicture(b, 1, p.banner.front()).empty();
+    out.push_back({std::string("stock:") + StockKey(b), copied ? std::string(kName[b]) : std::string(kName[b]) + " (SEEN ONCE FIRST)"});
+  }
   for (int slot = 1; slot <= 200; ++slot) {  // (the used Paint Tool images: a look at each slot's used flag)
     std::vector<uint8_t> pixels;
     if (ReadPaintSlot(slot, &pixels)) out.push_back({"paint:" + std::to_string(slot), "PAINT TOOL " + std::to_string(slot)});
