@@ -65,6 +65,7 @@ struct Entry {
   int arena = -1;     // a custom show's arena (-1: its base show's)
   std::string arena_mod;  // an arena mod's folder (Mods/Arenas): its matches play there, on the arena's tile
   std::string referee, ring_announcer;  // its own staff (staff mods' folders; "" the arena's or the game's own)
+  fs::path loading;   // its loading picture ("" none)
   uint32_t text = 0;  // the name as a game string (guest memory)
   // its pictures: (the stock texture's content hash, the file) - shown in place of that texture on its day
   std::vector<std::pair<uint64_t, fs::path>> textures;
@@ -361,6 +362,7 @@ struct ShowMod {
   std::string look;
   fs::path own_logo, own_banner, own_calendar;
   std::string referee, ring_announcer;  // (its own staff: staff mods' folders, the manifest's referee= / ring_announcer=)
+  fs::path loading;  // its loading picture (EXTRA_UNIVERSE.md 42.1): the manifest's loading=<file>, else load.dds; 1024 x 512 DXT5
 };
 // The calendar tiles of custom shows are drawn with stand-in textures: menuHD's "cale_*" set, which the game has
 // but never shows (it draws "calender_*"). Each custom show in the plan gets one, and its picture replaces that
@@ -548,7 +550,9 @@ void ReadShowMods() {
       else if (key == "look") m.look = Lower(value);
       else if (key == "referee") m.referee = value;
       else if (key == "ring_announcer") m.ring_announcer = value;
+      else if (key == "loading" && !value.empty()) m.loading = f / value;
     }
+    if (m.loading.empty() && fs::exists(f / "load.dds", ec)) m.loading = f / "load.dds";
     if (type != "show") continue;
     if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
     if (m.name.empty() || m.name.find(',') != std::string::npos || m.base <= 0) {
@@ -642,7 +646,7 @@ void ReadPlan() {
     } else if (parts.size() == 1) {
       if (const ShowMod* m = FindShowMod(parts[0])) {
         e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures, e.arena_mod = m->arena_mod, e.calendar = m->calendar;
-        e.referee = m->referee, e.ring_announcer = m->ring_announcer;
+        e.referee = m->referee, e.ring_announcer = m->ring_announcer, e.loading = m->loading;
       } else {  // (not installed, switched off, Start Without Mods: the day is free)
         e.type = 0;
         REXLOG_INFO("[svr2011] extra universe: plan - no show mod \"{}\" (Mods/Shows), {} is free", parts[0], kDays[d]);
@@ -1908,7 +1912,7 @@ void ExtraUniverseTestTick(uint8_t* base) {
     std::lock_guard lock(g_mutex);
     uint8_t* p = Block(base);
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
-    if (!e) SetShowStaff("", "");  // (not a custom show's day: no show's staff)
+    if (!e) SetShowStaff("", ""), SetShowLoading("");  // (not a custom show's day: no show's staff, no show's loading picture)
     if (g_arena_mod_on && (!e || e->arena_mod.empty())) {  // (the show's day is left: its arena mod off the tile)
       UseArenaMod("", -1);
       g_arena_mod_on = false;
@@ -2144,6 +2148,7 @@ REX_HOOK_RAW(sub_825A6810) {
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
     if (e) arena = e->arena, arena_mod = e->arena_mod, show = e->show;
     SetShowStaff(e ? e->referee : std::string(), e ? e->ring_announcer : std::string());  // (its own referee / ring announcer)
+    SetShowLoading(e ? e->loading.string() : std::string());  // (its own loading picture: arena_mods.cpp)
     // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
     if (arena > 29) arena = -1;
     if (e && !arena_mod.empty()) {
@@ -4600,3 +4605,75 @@ std::string ExtraUniverseStaff(const char* role) {
   return std::string(role) == "referee" ? g_staff_referee : std::string(role) == "ring_announcer" ? g_staff_announcer : std::string();
 }
 }  // namespace svr2011
+
+// ---- test aid SVR2011_TEST_UNIVERSE_SCENES (EXTRA_UNIVERSE.md 43): log only - which of the game's three scene pickers
+// took what at each Universe match's set-up (sub_825AAE08 on G = *(0x82EC4B50)), the five scene slots and the scene
+// people after it, each scene object made (its UNVS number) and the separate 9000 / 9100 scenes. Nothing is changed.
+namespace svr2011 {
+namespace {
+bool ScenesLog() {
+  static const bool on = std::getenv("SVR2011_TEST_UNIVERSE_SCENES") != nullptr;
+  return on;
+}
+uint32_t SceneG(uint8_t* base) { return Rd32(base + 0x82EC4B50u); }
+}  // namespace
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825AAE08);
+REX_HOOK_RAW(sub_825AAE08) {
+  using namespace svr2011;
+  const uint32_t g = ctx.r3.u32;
+  const bool log = ScenesLog() && g && g == SceneG(base);
+  if (log)
+    REXLOG_INFO("[svr2011] universe scenes: set-up - match {}, G+28 {}, fixed-scene flag G+3028 {}, G+3036 {}", Rd32(base + g + 24),
+                Rd32(base + g + 28), Rd32(base + g + 3028), Rd32(base + g + 3036));
+  __imp__sub_825AAE08(ctx, base);
+  if (!log) return;
+  std::string slots, people;
+  for (uint32_t k = 0; k < 5; ++k) {
+    const uint32_t s = g + 36 + 408 * k;
+    if (Rd32(base + s + 404) || static_cast<int32_t>(Rd32(base + s + 4)) != -1)
+      slots += fmt::format(" [slot {}: +0 {}, entry {}, in use {}, kind byte {}]", k, Rd32(base + s), static_cast<int32_t>(Rd32(base + s + 4)),
+                           Rd32(base + s + 404), base[s + 159]);
+  }
+  for (uint32_t k = 0; k < 4; ++k) {
+    const uint32_t id = Rd32(base + g + 2080 + 40 * k);
+    if (id != 512) people += fmt::format(" {}", id);
+  }
+  REXLOG_INFO("[svr2011] universe scenes: set-up done -{} scene people:{}", slots.empty() ? " no slot filled;" : slots + ";",
+              people.empty() ? " none" : people);
+}
+
+REX_EXTERN(__imp__sub_825BC8F0);
+REX_HOOK_RAW(sub_825BC8F0) {
+  const uint32_t a = ctx.r4.u32, b = ctx.r5.u32;
+  __imp__sub_825BC8F0(ctx, base);
+  if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 1 (fixed scene {}, {}) -> {}", a, b, ctx.r3.u32);
+}
+REX_EXTERN(__imp__sub_825A4E90);
+REX_HOOK_RAW(sub_825A4E90) {
+  __imp__sub_825A4E90(ctx, base);
+  if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 2 (the booking script's scenes) -> {}", ctx.r3.u32);
+}
+REX_EXTERN(__imp__sub_825BC348);
+REX_HOOK_RAW(sub_825BC348) {
+  __imp__sub_825BC348(ctx, base);
+  if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 3 (free scenes) ran");
+}
+REX_EXTERN(__imp__sub_825A51D0);
+REX_HOOK_RAW(sub_825A51D0) {
+  if (svr2011::ScenesLog())
+    REXLOG_INFO("[svr2011] universe scenes: slot {} filled - entry {} (from {:08X})", ctx.r4.u32, static_cast<int32_t>(ctx.r5.u32), uint32_t(ctx.lr));
+  __imp__sub_825A51D0(ctx, base);
+}
+REX_EXTERN(__imp__sub_825CC230);
+REX_HOOK_RAW(sub_825CC230) {
+  if (svr2011::ScenesLog())
+    REXLOG_INFO("[svr2011] universe scenes: scene object - UNVS number {}, group {} (from {:08X})", ctx.r6.u32, ctx.r5.u32, uint32_t(ctx.lr));
+  __imp__sub_825CC230(ctx, base);
+}
+REX_EXTERN(__imp__sub_825BF4E0);
+REX_HOOK_RAW(sub_825BF4E0) {
+  if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: the 9000 / 9100 scenes (from {:08X})", uint32_t(ctx.lr));
+  __imp__sub_825BF4E0(ctx, base);
+}
