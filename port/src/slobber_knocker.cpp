@@ -329,16 +329,102 @@ REX_HOOK_RAW(sub_82736020) {
 
 // The Royal Rumble's manager, sub_8224C1B8(object): a state machine on +92 (0-16; 13, sub_8224BF08, unloads the
 // eliminated one's slot at +112). Research aid (with SVR2011_TEST_PEOPLE_LOG): each change of its state.
+//
+// The eliminated one's walk out, sub_822F4628(action): +48 the character, +64 the waypoint he walks to (0-5, from
+// the table at 0x82D3F850 by the side of the ring he left on); one reached (sub_8269EC10, the distance to it) is the
+// next; past the last (6) he has left - +476 0, his person into the list at 0x82E3BE54, 0x82E3BE2C + 1 - and the
+// manager unloads him and brings the next entrant. The waypoints are the Rumble arena's (22 and 9, the stage at
+// (-5, 0, 311)). In another arena (the arena picked for a Rumble - match_types.cpp) one can't be reached - the RAW
+// and WrestleMania 26 stages stopped them at (-3, -18, 288): no entrant came again and the last man stood alone, no
+// winner (Rumble arena tests, 21 Nov). There, one who hasn't moved for 3 s on his way out has reached his waypoint.
+// Test aid SVR2011_TEST_RUMBLE_LEFT_OLD=1: not.
+namespace {
+float RdFloat(const uint8_t* p) {
+  uint32_t u;
+  std::memcpy(&u, p, 4);
+  u = __builtin_bswap32(u);
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+
+bool RumbleInOtherArena(uint8_t* base) {
+  const uint32_t rule = base[kLive];
+  if (rule < 0x14 || rule > 0x18) return false;
+  const uint32_t rules = Rd32(base + 0x82EDE954);
+  return rules && Rd32(base + kLive + 0x40) != Rd32(base + rules + rule * 100 + 40);
+}
+
+struct WalkOut {
+  uint32_t character = 0, step = ~0u, since = 0;
+  float x = 0, z = 0;
+};
+std::mutex g_walk_mutex;
+std::map<uint32_t, WalkOut> g_walk_outs;  // the action -> where its man was when his step began / last moved
+}  // namespace
+
+thread_local bool t_walk_reached = false;  // (sub_822F4628 below: its distance test answers "there")
+
+REX_EXTERN(__imp__sub_822F4628);
+REX_HOOK_RAW(sub_822F4628) {
+  static const bool old = std::getenv("SVR2011_TEST_RUMBLE_LEFT_OLD") != nullptr;
+  const uint32_t action = ctx.r3.u32;
+  t_walk_reached = false;
+  if (!old && action && RumbleInOtherArena(base)) {
+    const uint32_t c = Rd32(base + action + 48), step = Rd32(base + action + 64), frames = Rd32(base + 0x82E3CD0C);
+    if (c && step < 6) {
+      const float x = RdFloat(base + c + 288), z = RdFloat(base + c + 296);
+      std::lock_guard lock(g_walk_mutex);
+      WalkOut& w = g_walk_outs[action];
+      if (w.character != c || w.step != step || frames < w.since || std::fabs(x - w.x) + std::fabs(z - w.z) > 1.f) {
+        w = {c, step, frames, x, z};
+      } else if (frames - w.since >= 180) {
+        t_walk_reached = true;
+        w = {};
+        REXLOG_INFO("rumble: person {} on his way out stood at ({:.0f}, {:.0f}, {:.0f}) for 3 s in arena {} - waypoint {} counted as reached",
+                    Rd32(base + c + 1156), x, RdFloat(base + c + 292), z, Rd32(base + kLive + 0x40), step);
+      }
+    }
+  }
+  __imp__sub_822F4628(ctx, base);
+  t_walk_reached = false;
+}
+
+// (the distance to the waypoint - sub_8269EC10, called from 0x822F4790: 0 for the one counted as there)
+REX_EXTERN(__imp__sub_8269EC10);
+REX_HOOK_RAW(sub_8269EC10) {
+  const uint32_t lr = uint32_t(ctx.lr);
+  __imp__sub_8269EC10(ctx, base);
+  if (t_walk_reached && lr == 0x822F4790) ctx.f1.f64 = 0.0;
+}
+
 REX_EXTERN(__imp__sub_8224C1B8);
 REX_HOOK_RAW(sub_8224C1B8) {
   static const bool log = std::getenv("SVR2011_TEST_PEOPLE_LOG") != nullptr;
   const uint32_t obj = ctx.r3.u32;
   const uint32_t before = log && obj ? Rd32(base + obj + 92) : 0;
   __imp__sub_8224C1B8(ctx, base);
+  // (state 0's tests - sub_8224ADE0 / sub_8224AE80: the next entry's countdown 0x82E3BE50 < 0, 0x82E3BE48 and
+  // 0x82E3BE2C not 0, 0x82D40D94 != +4, 0x82E3BE88 0; the watched slot 0x82E3BE54; +124 the next state)
+  const auto globals = [&] {
+    return fmt::format("BE50 {} BE48 {} BE2C {} D94 {}/{} BE88 {} slot {} +124 {}", int32_t(Rd32(base + 0x82E3BE50)),
+                       int32_t(Rd32(base + 0x82E3BE48)), int32_t(Rd32(base + 0x82E3BE2C)), int32_t(Rd32(base + 0x82D40D94)),
+                       int32_t(Rd32(base + 0x82D40D98)), int32_t(Rd32(base + 0x82E3BE88)), int32_t(Rd32(base + 0x82E3BE54)),
+                       int32_t(Rd32(base + obj + 124)));
+  };
   if (log && obj && Rd32(base + obj + 92) != before)
-    REXLOG_INFO("rumble manager {:08X}: state {} -> {} (+80 {:08X} +84 {:08X} +116 {} +112 {:08X}), frame {}", obj, before,
+    REXLOG_INFO("rumble manager {:08X}: state {} -> {} (+80 {:08X} +84 {:08X} +116 {} +112 {:08X}), frame {} | {}", obj, before,
                 Rd32(base + obj + 92), Rd32(base + obj + 80), Rd32(base + obj + 84), Rd32(base + obj + 116),
-                Rd32(base + obj + 112), Rd32(base + 0x82E3CD0C));
+                Rd32(base + obj + 112), Rd32(base + 0x82E3CD0C), globals());
+  // (and every 10 s while it waits in state 0)
+  if (log && obj && Rd32(base + obj + 92) == 0) {
+    static uint32_t last = 0;
+    const uint32_t f = Rd32(base + 0x82E3CD0C);
+    if (f < last || f - last >= 600) {
+      last = f;
+      REXLOG_INFO("rumble manager {:08X}: waits in state 0, frame {} | {}", obj, f, globals());
+    }
+  }
 }
 
 REX_EXTERN(__imp__sub_828061E8);
