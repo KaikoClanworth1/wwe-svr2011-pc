@@ -1562,3 +1562,35 @@ Two hidden launches in `runs\svrtest\game` (`proof\rivalry\page_and_month.txt`),
 - One week of three without their match, then (the rule of 39.5). Not seen that the game itself booked the two together.
 - Changed after: a tag team match's people were logged in a muddled order - "a & partner against b & partner" now.
 - Not seen: a played final in a gimmick rule (only simulated), a final that is not for a title (an added match on the pay-per-view), the title changing hands in the final, a women's rivalry, two rivalries on one show, X on the RIVALRIES page, a rivalry through a save and a load (the files are the tournaments', whose path is seen), a rivalry on a custom show, the ended one's line "OVER: ... WON" on the page.
+
+### 39.7 The user's (b): the game's own match made the rivalry's (25 November 2026; built, not run)
+
+The user's word on 39.6's skipped week: when one of the two is on the game's card in a plain one-on-one, that match becomes the rivalry's - the rival in the other man's place. Built so, with its limits: not when that match is a title match, a "#1 contender's" match or a team match; not when the rival is on a different card himself (both would be taken out of the game's bookings); and when the game has the two in one match already, that is their match of the week. Each case says so in the log.
+
+## 40. CREATE DIVISION - a design from what is built (nothing built; 25 November 2026)
+
+### 40.1 What there is
+
+- The game has no divisions of its own in Universe beyond what a title allows by itself (the women's titles for women, the cruiserweight title by weight): one function answers "may this person go after this title" (`sub_828BD9D0`, section 26).
+- EDIT CHAMPIONSHIPS -> DIVISIONS (stage (d), in main) hooks it: a superstar set to WORLD or MID-CARD is refused for the other class of his brand's titles. Two fixed divisions a brand, no names, no list of their own.
+- Own belts (38) showed what is missing for a title outside the brands' table: the game ranks nobody for it and names no contender by rank - its people have to come from us.
+
+### 40.2 What a created division could be
+
+A named group of superstars around one title of a show:
+1. **Its members**: picked from the show's people on a list page (a tick each), any number.
+2. **Its title**: one of the show's belts - a brand's, or a show's own (CREATE BELT). **Only its members go after that title**: the same "no" as today's divisions, for everybody else. Whether a member may still go after the show's other singles titles is a switch (a closed division, or an open one).
+3. **A ranking of its own for an own belt**: the members in the order of their points - what a tournament for the belt takes its people from (in place of 38.9's "the base brand's ranking for the place"), and what the port's own picks use. This is the "ranking of its own" the own belts wait for, without touching the game's RANKINGS screen.
+4. **Its matches**: the show's extra matches (the MATCHES setting) can prefer members against members when the division has a switch for it - so a division is seen on the show, not only in who challenges.
+- Kept in `extra_divisions.txt` beside the per-superstar lines (a block a division: name, show, title, switches, ids), a settings file like it - not tied to a save (a division is a rule, not a state).
+- Pages: CREATE DIVISION (the name typed; SHOW, TITLE, CLOSED / OPEN, MATCHES AMONG ITS OWN, then MEMBERS - the list with ticks) and the division in a DIVISIONS list to change or remove.
+
+### 40.3 Questions for the user
+
+1. Is that what a division is for you - a named group of superstars who alone go after one title of a show? Or something else (a weight class, a stable, a brand within a brand)?
+2. May a superstar be in more than one division? (Proposed: yes for open divisions, one only when a division is closed.)
+3. Closed or open: may a division's members still go after the show's other singles titles? (Proposed: a switch a division, open by default.)
+4. Should the show's extra matches put members against members (a switch a division)? (Proposed: yes.)
+5. For a show's own belt: is "the division's members, ordered by their points" the ranking you want for it - for tournaments and the port's own picks, the game's RANKINGS screen left alone for now? (Proposed: yes.)
+6. Tag team and women's divisions: needed now, or singles men's and women's first and tag teams later? (Proposed: singles first.)
+7. What becomes of EDIT CHAMPIONSHIPS -> DIVISIONS (the fixed WORLD / MID-CARD per superstar): keep it beside the created divisions, or fold it into them? (Proposed: keep it; a created division is one more rule on top.)
