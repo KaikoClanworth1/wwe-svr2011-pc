@@ -1706,3 +1706,12 @@ One hidden launch in `runs\svrtest\game` with the two kit staff mods passed by `
 - NXT on Monday with both in its manifest; RAW's first match of the night (DEFAULT against Chris Jericho) started from the hub: "the day's show's staff - referee staff_ref, ring announcer staff_ann", then **"staff mods: the show's referee is Test Referee (model EMD/00100100 for id 255)"** and **"the show's ring_announcer is Test Announcer (model EMD/00100000 for id 187)"**; the match ran with them and its result was written.
 - The shots were taken during the match's loading screen (RAW's own loading picture on NXT's night - `loading_screen_on_nxt_night.png`, the next task's subject), not of the ring: the referee and ring announcer are proven by the model lookups in the log, not on a picture.
 - Not seen: the two rows on the page; a show whose arena mod also names staff (the show's choice first); a staff mod uninstalled after it was picked; the page's scrolling past nine rows.
+- Main's note after the merge, done (built, not run): a show naming a staff mod that is not installed now falls back to its arena mod's choice, then the game's own - the log says which.
+
+## 42. A custom show's own loading picture - the measure (25 November 2026; nothing built)
+
+The user (via Main): a show's own loading picture in 2.2.7, through the override path, Rendering to review. Known: the loading screen before a Universe match is `/LOAD/UN13` (RAW), `UN14` (SmackDown), `UN15` (Superstars) - `sub_82595F38` / `sub_82595D10`; the texture names index lists the Universe loading pictures as pairs `LoadHD UNIV01` / `UNIV02` (15 of each, 30 hashes; no LoadSD ones).
+
+Two hidden launches in `runs\svrtest\game` with the texture hash log, RAW's first match started from the hub (`proof\loading\match_load_hash_log.txt`, every hashed upload from the match's start on):
+- The loading screen came up at 13:33:52 ("record: a match loads"). **None of the 30 UNIV01 / UNIV02 hashes was in the log**, in either launch; the only LoadHD textures hashed then were `wwelogo_move` and `wwelogo_text` (256x128). Around it: thirty-odd unnamed DXT1 (format 2) textures of 640x640 and 320x320 at 13:33:49-50, and one unnamed 1280x720 of format 6 at 13:34:00.
+- So the loading picture is either uploaded in a way the hash log does not see, or hashed to other values than the names index's. Not settled - a question for Rendering, whose code it is, before any measure of cost: where the big loading picture goes through the texture cache, and whether the 640x640 / 320x320 DXT1 set is it.
