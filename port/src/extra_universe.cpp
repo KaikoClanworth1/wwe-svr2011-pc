@@ -4828,3 +4828,110 @@ REX_HOOK_RAW(sub_825ABE98) {  // (row i's card: past the game's rows, ours in or
   game = std::min<uint32_t>(game, 8);
   if (i >= game) ctx.r3.u64 = svr2011::ExtraNth(base, cards, i - game);
 }
+
+
+// ---- more than 8 matches, stage 2 (EXTRA_UNIVERSE.md 32.2): the list keepers made native, walking the rows as the
+// game's list builder sub_825ABCB0 does, then our table's cards. Each keeper below gives the game's own answer while
+// no show has cards of ours; with SVR2011_TEST_KEEPERS set, the native one runs beside it and any difference is
+// logged (the 8-row comparison) - nothing is changed by the test aid.
+namespace svr2011 {
+namespace {
+// (show type 1 RAW, 2 SmackDown, 4 Superstars, 5 the pay-per-view: the regular cards of a week and their count)
+bool RegularCards(int type, uint32_t week, uint32_t* at, uint32_t* count) {
+  switch (type) {
+    case 1: *at = 16350 + week * 352, *count = 4; return true;
+    case 2: *at = 14942 + week * 352, *count = 4; return true;
+    case 4: *at = 17758 + week * 264, *count = 3; return true;
+    case 5: *at = 18814, *count = 6; return true;
+    default: return false;
+  }
+}
+// The rows of a show's week, as sub_825ABCB0 makes them (the regular cards; each of the save's added cards in use put
+// in after the row its +6 names, while that is below the rows so far and the list below 8), then - the current week -
+// our table's cards in use. Guest addresses of the cards.
+std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week) {
+  std::vector<uint32_t> rows;
+  uint8_t* p = Block(base);
+  uint32_t at = 0, count = 0;
+  if (!p || !RegularCards(type, week, &at, &count)) return rows;
+  const uint32_t P = uint32_t(p - base), day = Rd32(p + kDay);
+  for (uint32_t i = 0; i < count && rows.size() < 8; ++i) rows.push_back(P + at + i * kCard);
+  if (week != Week(day)) return rows;  // (the save's added cards are the current week's: sub_825ABAD0)
+  const int k = ExtraShowOfType(type);
+  if (k < 0) return rows;
+  const uint32_t added = P + kAddedAt[k];
+  for (uint32_t a = 0; a < 4; ++a) {
+    const uint8_t* c = base + added + a * kCard;
+    if (!c[3]) continue;
+    const int pos = int(static_cast<int8_t>(c[6]));
+    if (pos >= int(rows.size()) || pos + 1 >= 8) continue;  // (the game's: such a card is counted but not listed)
+    rows.insert(rows.begin() + (pos + 1), added + a * kCard);
+    if (rows.size() > 8) rows.resize(8);
+  }
+  const uint32_t mine = ExtraCardsOf(base, uint32_t(k));
+  for (uint32_t n = 0, c; (c = ExtraNth(base, mine, n)) != 0; ++n) rows.push_back(c);
+  return rows;
+}
+// (today's show: the block's day as the game reads it - sub_825B7788 / sub_825B7828)
+std::vector<uint32_t> TodayRows(uint8_t* base) {
+  uint8_t* p = Block(base);
+  if (!p) return {};
+  const uint32_t day = Rd32(p + kDay);
+  return ShowRows(base, StockType(day), Week(day));
+}
+// (today's show has cards of ours: the native keepers answer)
+bool TodayHasMine(uint8_t* base) {
+  if (!g_extra_any.load(std::memory_order_relaxed)) return false;
+  uint8_t* p = Block(base);
+  const int k = p ? ExtraShowOfType(StockType(Rd32(p + kDay))) : -1;
+  return k >= 0 && ExtraCardsOf(base, uint32_t(k)) != 0;
+}
+bool KeepersCompare() {
+  static const bool on = std::getenv("SVR2011_TEST_KEEPERS") != nullptr;
+  return on;
+}
+void KeeperLog(int keeper, uint64_t game, uint64_t native, uint32_t arg) {
+  static std::atomic<int> told{0}, diff{0};
+  if (game != native) {
+    if (diff++ < 60) REXLOG_WARN("[svr2011] extra universe: test - keeper {} DIFFERS (arg {}): game {} native {}", keeper, arg, game, native);
+  } else if (told++ < 60) {
+    REXLOG_INFO("[svr2011] extra universe: test - keeper {} same (arg {}): {}", keeper, arg, game);
+  }
+}
+// keeper 1, sub_825AC9C0: how many of today's cards are booked or played (+3 not 0)
+uint32_t NativeBooked(uint8_t* base) {
+  uint32_t n = 0;
+  for (const uint32_t c : TodayRows(base)) n += base[c + 3] != 0;
+  return n;
+}
+// keeper 4, sub_825ACD18: the night is over - some card booked, none still booked and not played (+3 = 1)
+uint32_t NativeNightOver(uint8_t* base) {
+  const std::vector<uint32_t> rows = TodayRows(base);
+  bool any = false;
+  for (const uint32_t c : rows) any |= base[c + 3] != 0;
+  if (!any) return 0;
+  for (const uint32_t c : rows)
+    if (base[c + 3] == 1) return 0;
+  return 1;
+}
+// keeper 5, sub_825ACE50: row i's place among the booked cards; 0 when row i is not booked (or none)
+uint32_t NativePlace(uint8_t* base, uint32_t i) {
+  const std::vector<uint32_t> rows = TodayRows(base);
+  if (i >= rows.size() || !base[rows[i] + 3]) return 0;
+  uint32_t place = 0;
+  for (uint32_t r = 0; r < i; ++r) place += base[rows[r] + 3] != 0;
+  return place;
+}
+}  // namespace
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825AC9C0);
+REX_HOOK_RAW(sub_825AC9C0) {
+  using namespace svr2011;
+  if (TodayHasMine(base)) {
+    ctx.r3.u64 = NativeBooked(base);
+    return;
+  }
+  __imp__sub_825AC9C0(ctx, base);
+  if (KeepersCompare()) KeeperLog(1, ctx.r3.u32, NativeBooked(base), 0);
+}
