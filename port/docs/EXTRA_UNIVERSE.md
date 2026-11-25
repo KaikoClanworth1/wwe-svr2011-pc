@@ -1664,3 +1664,21 @@ In `runs\svrtest\game` (`proof\look\launches.txt`, `nxt_wearing_smackdown.png`, 
 - **A stock look on the screen**: the copies kept, NXT (built on RAW) on Monday with `look=stock:smackdown` - the hub shows **SmackDown's blue "X" panel and its SMACKDOWN HD logo** on NXT's night (`nxt_wearing_smackdown.png`).
 - **The SD menus: not reached.** Two hub launches with the video mode 854x480 - the second with the window 854x480 as well (the log's settings line says so) and the texture hash log kept: the hub drew the **menuHD** pictures (RAW's `db0b5805...` copied again) and **none of the five menuSD hashes** in 200 hashed uploads. So a window or video mode under 1280x720 does not make this game use its SD menus here; what does (something read once at boot, or never on these builds) is not found. Since no player is known to get them, the SD-size gap Rendering named has no case to fix yet: the copies wait for SD pictures as written, and the kept sizes stay as they are until an SD menu is seen.
 - Android passes no window or video-mode size, and a fresh config's preset is 720p: phones get the HD menus as the PC does.
+
+### 32.1 More than 8 matches: the second reading (25 November 2026; nothing built)
+
+**Who uses the list** (callers counted in the recompiled code):
+- `sub_825AC908`, the show's match count: 27 callers - the hub's screens, the booking, the after-match pass, the results.
+- `sub_825ABE98(show, i)`, row i's card: 14 callers, `sub_825AC5D0` (today's show's row i) among them with 33 of its own. These go through one place: answered by the port for i >= 8, they reach a card of ours.
+- **The seven that keep the list themselves** all have one shape (read in `sub_825AC9C0`, `ACE50`, `ACD18`, `AE198`, `AEF60`): a loop from 0 to the count, the list built again into an 8-row buffer on the stack, and **row i taken only while i < 8 - else the card pointer is 0**, and the loop reads the card's byte +3 (or more) at guest address 0 + offset. That is the crash of 30.4 (`sub_825B1C90` reading a ninth row) in seven more places: **with a count above 8, every one of them reads guest memory near 0.**
+  - `sub_825AC9C0` (108 lines): how many of today's matches are played or booked (+3 not 0) - asked by the hub (`824967A8`), `825A56A0`, `825A9318`, `825AB160`.
+  - `sub_825ACE50` (189), `sub_825ACD18` (182: the match set-up screen's caller `8245B948`), `sub_825AE198` (317: the hub's superstar pages, a person's results tonight - `sub_825C0EB0` the finishing place), `sub_825AEF60` (228: from `825B3980`, writes people through `sub_825B6968`), `sub_825ABF10` (165: the booking poll `825B3738`), `sub_825AC288` (288: the booking job's build-a-match and `825A4E90`).
+
+**So the work, in stages** (each its own launches):
+1. A table of the port's own for a show's matches past the fourth added card (guest memory; with each save in the side file, cleared when the game clears its added slots), and `sub_825AC908` / `sub_825ABE98` answering past 8.
+2. **The seven keepers replaced by native ones** that walk the rows through `sub_825ABE98` - each read whole first (what it returns, what it writes), then written again, then compared with the game's own on an 8-row show (the same answers) before any show goes past 8.
+3. `sub_825B1C90` and the after-match pass with a match index of 8 and more (30.4's crash) - read.
+4. The hub's match list screen: whether its widgets scroll past 8 rows (it scrolls from the fourth today) or have 8 slots of their own.
+5. Then 10 on a pay-per-view, then 12 / 24 a show (the user's stage (i)).
+
+Not known yet: which of the seven run while a match is played (the after-match path) - a wrong answer there loses a result, not just a line on a screen; whether anything outside these keeps a match index in a byte or a field of 3 bits; a save written with more than 8 matches read by a build without this.
