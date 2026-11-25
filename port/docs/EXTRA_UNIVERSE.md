@@ -1338,3 +1338,15 @@ Two things the run showed, changed after it (built, not run):
 - "has no number one contender" was logged every frame of the day (1700 lines): once a day now.
 - **A contender made on the weekly show of the event's week itself** (the World Heavyweight row went to 267 during day 109's show, after the show's cards were set): his title match came off the pay-per-view and the row was cleared the day after - a contender lost. Now the other brand's contenders who had no title match on their show that week keep their row over the game's clearing (the same put-back), for the month to come.
 - Not seen: an event set to SmackDown (the Women's title as the left-out belt) or to a custom show; the tag team title with the other brand's champions; a played match on an exclusive night; the kept contender's line.
+
+### 37.8 A month with the event SmackDown's (24 November 2026)
+
+One more month by simulation in `runs\svrtest\game`, Backlash set to SmackDown (`proof\ppv\month_smackdown_event.txt`), as expected:
+- **RAW, day 105 (the event's week)**: "match 4 - title 0 is defended here this week: champion 139 against the number one contender 110" and "match 1 - title 5 ...: champion 218 against ... 261"; the tag team title and the Divas title had no contender yet - each said once (the line no longer repeats).
+- **Backlash, day 111**: RAW's four title matches off (United States, tag team - its champions RAW's - Divas, WWE). In their places: "match 1 - the brand's own title 7: champion 182 against the number one contender 164" (**the Women's title, which the game never books on a pay-per-view**), "match 2 - a #1 contender's match for title 1: 103 against 276", and two matches of the brand. The night simulated without error.
+- **The day after**: "title 11's number one contender 291 had no title match this month: kept for the month to come" (the Divas contender, made after RAW's show), "title 1's number one contender is 103"; the rows read 512 103 512 512 512 291 512 512. The WWE and United States contenders, who had their matches on RAW, were cleared as the game does.
+
+Two things it showed, changed after (built, not run):
+- **The main event was a plain match**: the game's last card was RAW's WWE title match, and a match by ranking was written there. Now, when the last place is one of the changed ones, the brand's world title match (else its last title match) changes places with it.
+- **The tag team contenders were not kept** (the belt is both brands', its champions RAW's, their match off the card): a both-brands belt with the other brand's champions is treated as that brand's for the keeping too.
+- Not seen: those two; an event set to a custom show; a played match on an exclusive night.

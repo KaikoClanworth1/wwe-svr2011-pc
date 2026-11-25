@@ -1603,7 +1603,12 @@ REX_HOOK_RAW(sub_825AFAC8) {
       for (int cls = 0; brand && cls < 4; ++cls) {
         const int title = g_belts[size_t(2 - brand) * 4 + size_t(cls)];  // (the other brand's belts: 0 RAW, 1 SmackDown)
         const uint8_t* row = ExtraUniverseContenderRow(base, title);
-        if (!row || title == g_belts[size_t(brand - 1) * 4 + size_t(cls)]) continue;  // (both brands' belt: left to the game)
+        if (!row) continue;
+        if (title == g_belts[size_t(brand - 1) * 4 + size_t(cls)]) {  // (both brands' belt: only with the other brand's champions)
+          const uint32_t save = Rd32(base + kSavePtr);
+          const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+          if (!save || BrandOf(base, h[0] << 8 | h[1]) != 3 - brand) continue;
+        }
         const int a = row[0] << 8 | row[1], b = cls == 1 ? (row[4] << 8 | row[5]) : 0x200;
         bool fought = false;
         for (uint32_t i = 0; i < 4; ++i) {
@@ -3239,6 +3244,24 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
     contender_made |= contender;
     REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} match {} - {}: {} against {} (in place of the other brand's title match)", day, place + 1,
                 contender ? fmt::format("a #1 contender's match for title {}", world) : std::string("a match of the brand"), a, b);
+  }
+  // (the night's last match: when the game's main event was the other brand's, the brand's own world title match -
+  // or its last title match - changes places with the match written there)
+  if (moved.back() == 5 && at == moved.size()) {
+    int main_event = -1;
+    for (uint32_t i = 0; i < 5; ++i) {
+      UniverseCard card;
+      if (std::find(moved.begin(), moved.end(), i) != moved.end() || !ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3, 0, i), &card) || !(card.flags & 1)) continue;
+      if (main_event < 0 || card.title == belts[size_t(mine)]) main_event = int(i);
+      if (card.title == belts[size_t(mine)]) break;
+    }
+    uint8_t* last = ExtraUniverseCardAt(base, 3, 0, 5);
+    uint8_t* other = main_event < 0 ? nullptr : ExtraUniverseCardAt(base, 3, 0, uint32_t(main_event));
+    if (last && other) {
+      std::array<uint8_t, kCard> keep{};
+      std::memcpy(keep.data(), last, kCard), std::memcpy(last, other, kCard), std::memcpy(other, keep.data(), kCard);
+      REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} - the title match of match {} is the main event (it changed places with match 6)", day, main_event + 1);
+    }
   }
   if (at < moved.size())
     REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} - {} of the other brand's title matches stay: not enough superstars of the brand free", day, moved.size() - at);
