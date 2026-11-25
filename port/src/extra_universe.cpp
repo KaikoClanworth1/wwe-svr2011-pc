@@ -4945,3 +4945,14 @@ REX_HOOK_RAW(sub_825ACD18) {
   __imp__sub_825ACD18(ctx, base);
   if (KeepersCompare()) KeeperLog(4, ctx.r3.u32, NativeNightOver(base), 0);
 }
+REX_EXTERN(__imp__sub_825ACE50);
+REX_HOOK_RAW(sub_825ACE50) {
+  using namespace svr2011;
+  const uint32_t i = ctx.r4.u32;
+  if (TodayHasMine(base)) {
+    ctx.r3.u64 = NativePlace(base, i);
+    return;
+  }
+  __imp__sub_825ACE50(ctx, base);
+  if (KeepersCompare()) KeeperLog(5, ctx.r3.u32, NativePlace(base, i), i);
+}
