@@ -899,6 +899,7 @@ void RestoreRule(uint8_t* base) {
 // there, with g_free_roam: every room shown, a fight box around the whole
 // backstage, the backstage camera.
 constexpr uint32_t kStoryContext = 0x82E3C1F4;
+bool g_in_match_setup = false;  // (sub_827374A0 running: the Royal Rumble arena below)
 
 void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, int keep_own = 0) {
   const uint32_t rules = Rd32(base + kRules);
@@ -1411,7 +1412,157 @@ REX_HOOK_RAW(sub_827374A0) {
     REXLOG_INFO("match types: WEAPONS EVERYWHERE - 6-man as a free-for-all (shaped like rule {:02X})", kSixFreeForAll);
   }
   ctx.r4.u64 = played;
+  g_in_match_setup = true;  // (the Royal Rumble's arena: the set-up keeps its own - the sub_828B5558 hook below)
   __imp__sub_827374A0(ctx, base);
+  g_in_match_setup = false;
+}
+
+// -- The Royal Rumble's arena (user, 21 Nov) --------------------------------
+//
+// A rule with RUL +36 = 4 allows only its RUL +40 arena (sub_828B5558(arena, rule)): the Rumbles 0x14-0x18 play
+// in arena 22 alone - their VS screen has no SELECT ARENA tab (CHANGE PARTICIPANTS in its place: the sub_82474C68
+// hook adds it back) and SELECT ARENA would list only 22 (sub_827323E8). For a Rumble in PLAY an arena a normal
+// match allows (rule 0's test: the select grid's tiles, so every arena mod too - each plays as its tile's base) is
+// allowed as well. The match set-up
+// (sub_827374A0 -> the allowed list -> one at random when there are more) keeps the game's test, so a Rumble
+// still starts in arena 22 until the player picks another. Not in WWE Universe or the story (their shows' own
+// arenas), nor the other forced-arena rules (chamber 20, backstage 78, 0x56 in 19). Test aid
+// SVR2011_TEST_RUMBLE_ARENA_OLD=1: the game's own test.
+namespace {
+bool RumbleArenaOld() {
+  static const bool old = std::getenv("SVR2011_TEST_RUMBLE_ARENA_OLD") != nullptr;
+  return old;
+}
+}  // namespace
+
+// The VS screen's tabs: sub_82474C68(screen, mask, selected) adds one per bit - 1 PLAY, 2 MATCH CREATOR, 4 SELECT
+// ARENA (greyed when sub_824742F8 finds the arena fixed), 8 CHANGE PARTICIPANTS, 16 SIMULATE - five at most. A
+// Rumble's screen gets 1 2 8 16; in PLAY (see sub_828B5558 below) it gets SELECT ARENA too, between MATCH CREATOR and
+// CHANGE PARTICIPANTS as the game orders them; its A (sub_8247AFC8, action 4) opens the game's arena select.
+REX_EXTERN(__imp__sub_82474C68);
+REX_HOOK_RAW(sub_82474C68) {
+  const uint32_t screen = ctx.r3.u32, mask = ctx.r4.u32;
+  const uint32_t match = screen ? Rd32(base + screen + 764) : 0;
+  const uint32_t rule = match ? Rd32(base + match) : ~0u;
+  const uint32_t row = svr2011::MainMenuRow();
+  if ((mask & 8) && !(mask & 4) && rule >= 0x14 && rule <= 0x18 && !RumbleArenaOld() && row != 1 && row != 2 &&
+      !Rd32(base + kStoryContext)) {
+    ctx.r4.u64 = mask | 4;
+    static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+    const uint32_t ms = Rd32(base + 0x82EDEB48);
+    if (log) REXLOG_INFO("match types: test - Rumble tab bar, the match screen's arena {} (live {})", ms ? Rd32(base + ms + 244) : ~0u, Rd32(base + 0x82E3DE40));
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 3) REXLOG_INFO("match types: the Royal Rumble ({:02X}) VS screen gets SELECT ARENA", rule);
+  }
+  __imp__sub_82474C68(ctx, base);
+}
+
+// SELECT ARENA's pick goes into the match set-up through sub_82734BC8(setup, arena, force): it returns without storing
+// it when the rule's RUL +36 is 4 (one fixed arena) - a Rumble's pick was dropped and 22 played. For a Rumble in PLAY
+// the record reads +36 1 (a normal match's: its allowed list) for that call only - the VS screen's SELECT ARENA
+// commit in sub_82479928 (lr 82479A10). (Its MATCH CREATOR branch, lr 82479B5C, puts back an arena kept at screen
+// +776 - stale for a Rumble: it played in 1 with no pick. Left refused, as before, so no pick = arena 22.)
+REX_EXTERN(__imp__sub_82734BC8);
+REX_HOOK_RAW(sub_82734BC8) {
+  constexpr uint32_t kSelectArenaCommit = 0x82479A10;
+  const uint32_t setup = ctx.r3.u32, arena = ctx.r4.u32;
+  uint32_t rec = 0;
+  if (setup && uint32_t(ctx.lr) == kSelectArenaCommit && !g_in_match_setup && !RumbleArenaOld()) {
+    const uint32_t entry = setup + Rd32(base + setup + 13520) * 1352;
+    const uint32_t rule = Rd32(base + entry), row = svr2011::MainMenuRow();
+    if (rule >= 0x14 && rule <= 0x18 && row != 1 && row != 2 && !Rd32(base + kStoryContext)) {
+      rec = Rd32(base + entry + 1348);
+      if (rec && Rd32(base + rec + 36) != 4) rec = 0;
+    }
+  }
+  if (rec) Wr32(base + rec + 36, 1);
+  __imp__sub_82734BC8(ctx, base);
+  if (rec) {
+    Wr32(base + rec + 36, 4);
+    REXLOG_INFO("match types: the Royal Rumble's arena picked in SELECT ARENA: {} (the set-up has {})", arena,
+                Rd32(base + setup + Rd32(base + setup + 13520) * 1352 + 84));
+  }
+}
+
+// (test aid, the same switch: the VS screen's A - sub_8247AFC8(screen + 28): its cursor (+44) and the tab actions at
+// screen +280.. (1 play, 2 ?, 4 SELECT ARENA - sub_8247AE78, 8 ?) - and SELECT ARENA's open, to see the Rumble's screen)
+REX_EXTERN(__imp__sub_8247AFC8);
+REX_HOOK_RAW(sub_8247AFC8) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  if (log) {
+    const uint32_t w = ctx.r3.u32, screen = w - 28;
+    std::string tabs;
+    for (uint32_t k = 0; k < 8; ++k) tabs += fmt::format(" {}", int32_t(Rd32(base + screen + 280 + k * 4)));
+    REXLOG_INFO("match types: test - VS screen A: screen {:08X} vtable {:08X} cursor {} tabs{} (rule {:02X})", screen,
+                Rd32(base + screen), Rd32(base + w + 44), tabs, base[0x82E3DE00]);
+  }
+  __imp__sub_8247AFC8(ctx, base);
+}
+REX_EXTERN(__imp__sub_8247AE78);
+REX_HOOK_RAW(sub_8247AE78) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  if (log) REXLOG_INFO("match types: test - SELECT ARENA opens from {:08X} (lr {:08X})", ctx.r3.u32, uint32_t(ctx.lr));
+  __imp__sub_8247AE78(ctx, base);
+}
+
+// (test aid, the same switch: the Rumble's entrant screen - two functions that read its entrant count, +13664)
+REX_EXTERN(__imp__sub_82474F68);
+REX_HOOK_RAW(sub_82474F68) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  static std::atomic<int> n{0};
+  if (log && n.fetch_add(1) < 6)
+    REXLOG_INFO("match types: test - sub_82474F68 r3 {:08X} (vtable {:08X}) r4 {:08X} r5 {:08X} lr {:08X}", ctx.r3.u32,
+                ctx.r3.u32 ? Rd32(base + ctx.r3.u32) : 0, ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr));
+  __imp__sub_82474F68(ctx, base);
+}
+REX_EXTERN(__imp__sub_82476C40);
+REX_HOOK_RAW(sub_82476C40) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  static std::atomic<int> n{0};
+  if (log && n.fetch_add(1) < 6)
+    REXLOG_INFO("match types: test - sub_82476C40 r3 {:08X} (vtable {:08X}) r4 {:08X} r5 {:08X} lr {:08X}", ctx.r3.u32,
+                ctx.r3.u32 ? Rd32(base + ctx.r3.u32) : 0, ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr));
+  __imp__sub_82476C40(ctx, base);
+}
+
+// (test aid, the same switch: the VS screen's tab bar - sub_82478578(screen, r4): mode +760, the match +764 (rule at
+// +0), the tab count +276 and the tabs' label picks +300.. (0 PLAY, 1 MATCH CREATOR, 2 SELECT ARENA, 3 ?, 4 SIMULATE))
+REX_EXTERN(__imp__sub_82478578);
+REX_HOOK_RAW(sub_82478578) {
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  const uint32_t s = ctx.r3.u32, lr = uint32_t(ctx.lr);
+  __imp__sub_82478578(ctx, base);
+  static std::atomic<int> n{0};
+  if (log && s && n.fetch_add(1) < 12) {
+    const uint32_t m = Rd32(base + s + 764), count = Rd32(base + s + 276);
+    std::string tabs;
+    for (uint32_t k = 0; k < 8 && k < count + 2; ++k) tabs += fmt::format(" {}", int32_t(Rd32(base + s + 300 + k * 4)));
+    REXLOG_INFO("match types: test - VS tab bar {:08X} (vtable {:08X}) mode {} rule {} +352 {} count {} tabs{} lr {:08X}", s,
+                Rd32(base + s), int32_t(Rd32(base + s + 760)), m ? int32_t(Rd32(base + m)) : -1, Rd32(base + s + 352), count,
+                tabs, lr);
+  }
+}
+
+REX_EXTERN(__imp__sub_828B5558);
+REX_HOOK_RAW(sub_828B5558) {
+  const uint32_t arena = ctx.r3.u32, rule = ctx.r4.u32, lr = uint32_t(ctx.lr);
+  __imp__sub_828B5558(ctx, base);
+  // (test aid SVR2011_TEST_RUMBLE_ARENA_LOG=1: the first 200 checks - rule, arena, caller, the game's answer)
+  static const bool log = std::getenv("SVR2011_TEST_RUMBLE_ARENA_LOG") != nullptr;
+  static std::atomic<int> logged{0}, logged_other{0};
+  if (log && (lr == 0x82732444 ? logged.fetch_add(1) < 200 : logged_other.fetch_add(1) < 60))
+    REXLOG_INFO("match types: test - arena check rule {:02X} arena {} lr {:08X} -> {} (main row {}, set-up {})", rule, arena, lr,
+                ctx.r3.u32, svr2011::MainMenuRow(), g_in_match_setup);
+  if (ctx.r3.u32 || rule < 0x14 || rule > 0x18 || g_in_match_setup || RumbleArenaOld()) return;
+  const uint32_t row = svr2011::MainMenuRow();
+  if (row == 1 || row == 2 || Rd32(base + kStoryContext)) return;
+  PPCContext c = ctx;
+  c.r3.u64 = arena, c.r4.u64 = 0, c.lr = lr;
+  __imp__sub_828B5558(c, base);
+  ctx.r3.u64 = c.r3.u32 ? 1 : 0;
+  static std::atomic<int> told{0};
+  if (ctx.r3.u32 && told.fetch_add(1) < 3)
+    REXLOG_INFO("match types: the Royal Rumble ({:02X}) may play in arena {} too (lr {:08X})", rule, arena, lr);
 }
 
 // -- Lumberjack outside Road to WrestleMania ------------------------------

@@ -26,4 +26,7 @@ void MenusShown();
 // looked up its first string, or for a blank one) - match recordings' rule and arena names.
 std::string GameString(PPCContext& ctx, uint8_t* base, uint32_t id);
 
+// The main menu's (group 1) last choice by its place: 0 PLAY, 1 WWE UNIVERSE, 2 ROAD TO WRESTLEMANIA, ~0 none yet.
+uint32_t MainMenuRow();
+
 }  // namespace svr2011
