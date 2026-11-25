@@ -5064,3 +5064,42 @@ REX_HOOK_RAW(sub_825ABF10) {
   REXLOG_INFO("[svr2011] extra universe: a card of ours taken off (show {}, row {})", k, i);
   ctx.r3.u64 = 1;
 }
+
+
+// keeper 7, sub_825AEF60(this): created superstars taken out of Universe (from 825B3980). Each person on today's
+// cards whose id is below 50 and flagged in the bit set at P + 23700 (sub_825B8570(set, 2, id)) gets slot byte +7 = 1
+// (sub_825B6798 / sub_825B6968); then each flagged id goes (sub_825AEB80(this, id)), the references at P + 20754
+// (with the byte at 20756) and P + 20750 that name it become 512, and both bit sets (23700, 23704) are cleared. The
+// game's reads near 0 past row 8. Native - the same, over the rows then ours - only when today has cards of ours: it
+// writes as it goes, so it is not run beside the game's (no comparison); on any other show the game's runs alone.
+REX_EXTERN(__imp__sub_825AEF60);
+REX_EXTERN(__imp__sub_825B8570);
+REX_EXTERN(__imp__sub_825B6968);
+REX_EXTERN(__imp__sub_825AEB80);
+REX_HOOK_RAW(sub_825AEF60) {
+  using namespace svr2011;
+  if (!TodayHasMine(base)) {
+    __imp__sub_825AEF60(ctx, base);
+    return;
+  }
+  const uint32_t self = ctx.r3.u32;
+  uint8_t* p = Block(base);
+  if (!g_keeper_room && g_memory) g_keeper_room = g_memory->SystemHeapAlloc(32);
+  if (!p || !g_keeper_room) return;
+  const uint32_t P = uint32_t(p - base), set = P + 23700;
+  for (const uint32_t c : TodayRows(base))
+    for (uint32_t slot = 0; slot < base[c + 2]; ++slot) {
+      Call(ctx, base, __imp__sub_825B6798, {c, g_keeper_room, slot});
+      const uint32_t id = uint32_t(base[g_keeper_room] << 8 | base[g_keeper_room + 1]);
+      if (id >= 50 || Call(ctx, base, __imp__sub_825B8570, {set, 2, id}) != 1) continue;
+      base[g_keeper_room + 7] = 1;
+      Call(ctx, base, __imp__sub_825B6968, {c, slot, g_keeper_room});
+    }
+  for (uint32_t id = 0; id < 50; ++id) {
+    if (Call(ctx, base, __imp__sub_825B8570, {set, 2, id}) != 1) continue;
+    Call(ctx, base, __imp__sub_825AEB80, {self, id});
+    if (uint32_t(p[20754] << 8 | p[20755]) == id) p[20754] = 0x02, p[20755] = 0x00, p[20756] = 0;
+    if (uint32_t(p[20750] << 8 | p[20751]) == id) p[20750] = 0x02, p[20751] = 0x00;
+  }
+  Wr32(p + 23700, 0), Wr32(p + 23704, 0);
+}
