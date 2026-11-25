@@ -1492,3 +1492,36 @@ The two launches of 38.11 again on the fixed build (`proof\belts\contender_and_s
 - **The save, a week later on NXT's day**: "side file - the own belts' contender rows written with the save: **title 8: 139/512**" (twice: the save's two builds), the game's save file written.
 - **That save loaded**: "side file extra.bin - the own belts' contender rows read: **title 8: 139/512**", "save loaded on "NXT" (day 92, kept in the save as day 91)", the show's own belts taken at once; the night simulated - a new contender's match for the belt, "won by 279; the title's row holds 279".
 - Not seen: the belt defended against its number one contender (the show's one title match a week went to another belt both weeks after the row was filled), the belt changing hands in a title match, the rows' clearing after a pay-per-view, an event set to a show, a belt given back, a title mod on an own belt's title.
+
+## 39. CREATE RIVALRY - a design from what is known (nothing built; 25 November 2026)
+
+### 39.1 What the game has
+
+- **One number a pair of superstars** (the pair table, `UNIVERSE.md` 3.2): above zero allies, below zero enemies, -128 to 127. MY WWE -> SUPERSTARS lets the player make two superstars allies or enemies (the menus set 50, 80 or 0).
+- **It moves only by played matches**: the relationship pass after a match (about twenty small rules, 6.2) adds and takes away; a simulated show never runs it.
+- **The booking knows rivals**: the match scripts' people selectors include "rival" (4.5; not decoded - how a rival is chosen, most likely by the lowest pair value on the brand, is to be read before building), and the cut-scenes are gated by such pairs (section 21).
+- **No rivalry as a thing**: nothing has a start, a length or an end; there is no "this feud ends at the pay-per-view".
+- Ours already: a pair's value set through the game's own setter (the test aid of section 35), cards written by the port, added matches, a pay-per-view's card changed after the booking (37), a list kept with the save (tournaments, 36.4), typed names.
+
+### 39.2 What CREATE RIVALRY could be
+
+A rivalry as a thing the port keeps - two superstars of a show, from a start to a final match:
+1. **Made enemies** as it is created (the pair's value set low), so the game's own booking and cut-scenes treat them as rivals from that night.
+2. **A match a week on their show**, written by the port as an added match (or in place of a plain one): one on one the first week, then by turns a tag team match with a partner each (an ally, or the next of the ranking), a match against the rival's partner, one on one again.
+3. **The final match** at the pay-per-view that ends it (the next one their brand is on - with 37, the brand's own night), in the match type picked on the page; for the title when one of the two holds one and the page says so.
+4. **The end**: the result kept on a RIVALRIES page (who won, the weeks' matches), the pair back to neutral or left as enemies.
+- Kept in `extra_rivalries.txt`, tied to the save as the tournaments are (a copy with each save, the one before kept).
+- Pages: CREATE RIVALRY (SHOW, the two SUPERSTARS from the show's people, ENDS AT, FINAL MATCH, FOR THE TITLE) and RIVALRIES (the running and finished ones, X to end one), as tournaments have.
+
+To read before building: how the booking picks a "rival" and from which value on; which match rules the hub can start for a pay-per-view card of ours (the rule table, `MATCH_TYPES_RESEARCH.md`); that an added match of ours between enemies gets the game's own run-ins and cut-scenes or stays plain.
+
+### 39.3 Questions for the user
+
+1. What should a created rivalry do: only make the two enemies (the game does the rest by itself), or also get a match every week on their show from the port, and a final match at a pay-per-view? (Proposed: all three.)
+2. Between two superstars only, or two tag teams as well? (Proposed: superstars first, teams after.)
+3. Its length: until the next pay-per-view (proposed), or a number of weeks picked on the page?
+4. The final match: a type picked on the page from a list (which types matter most - for example Extreme Rules, Steel Cage, Hell in a Cell, Last Man Standing, Ladder, TLC, Submission, I Quit), or left to the game?
+5. When one of the two is a champion: can the final be for the title (a switch on the page)?
+6. A name: typed (as shows and tournaments have), or none - the rivalry is called by its two superstars?
+7. When it ends: the two back to neutral, or still enemies?
+8. How many at once: one a superstar and as many as wanted overall (proposed), or a limit a show?
