@@ -2501,6 +2501,34 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
         if (PlanType(84 + d) == type && !CustomAt(84 + d)) event = 0;  // (the stock show is in the plan: there, not here)
     }
   }
+  // A show's own belt that has a champion: the game labels a match of the show "#1 contender's" for it, but as for a
+  // title it cannot rank - the winner becomes nobody's contender (seen: kinds 1 and 2, the row empty week after
+  // week). The first such match of the night is made a real one (kind 10: the game's after-match pass writes the
+  // winner to the title's row - an own belt's row beside the save); a second one for the same belt loses the label.
+  if (g_today_brand >= 0 && custom) {
+    uint32_t own_size = 0;
+    uint8_t* own_cards = Slots(p, type, Week(day), &own_size);
+    bool booked = true;
+    for (uint32_t i = 0; i < own_size / kCard; ++i) booked &= own_cards[i * kCard + 3] == 1;
+    std::array<bool, 14> made{};
+    for (uint32_t i = 0; booked && i < own_size / kCard; ++i) {
+      uint8_t* c = own_cards + i * kCard;
+      const int title = c[1];
+      if (title > 13 || g_own_class[size_t(title)] < 0 || !(c[4] & 2) || (c[4] & 1)) continue;
+      const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+      if ((h[0] << 8 | h[1]) == 0x200) continue;  // (vacant: the game's own way - a tournament crowns it)
+      if (c[5] == 10) {
+        made[size_t(title)] = true;
+      } else if (!made[size_t(title)]) {
+        made[size_t(title)] = true;
+        c[5] = 10;
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a #1 contender's match for the show's own title {}: its winner is the number one contender", key, day, i + 1, title);
+      } else {
+        c[4] &= uint8_t(~2);
+        REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - a second #1 contender's match for title {}: a plain match", key, day, i + 1, title);
+      }
+    }
+  }
   if (!set.titles && !set.contenders && !event) return;
   uint32_t size = 0;
   uint8_t* cards = Slots(p, type, Week(day), &size);
