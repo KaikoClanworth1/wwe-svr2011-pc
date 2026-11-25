@@ -1279,9 +1279,11 @@ fs::path ShowsDir() {
 
 // ---- the shows' matches (EDIT SHOWS): Saves\.universe\extra_matches.txt, a line a show -
 // <raw | smackdown | superstars | ppv | show:<folder>>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches>]
+// [,own-rankings][,no-scenes]
 struct MatchSet {
   int titles = 0, contenders = 0, matches = 0;
   int own_rankings = 0;  // (a custom show: 1 = its own set of ranking points; the line's last word "own-rankings")
+  int no_scenes = 0;     // (CUTSCENES OFF: the word "no-scenes" - EXTRA_UNIVERSE.md 43; missing = the game's own)
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
@@ -1388,6 +1390,7 @@ void ReadMatches() {
     const std::string a = Lower(Trim(line.substr(eq + 1, comma - eq - 1)));
     std::string rest = Lower(Trim(line.substr(comma + 1)));
     MatchSet m;
+    if (const size_t off = rest.find(",no-scenes"); off != std::string::npos) m.no_scenes = 1, rest.erase(off, 10);
     if (const size_t own = rest.find(",own-rankings"); own != std::string::npos) m.own_rankings = 1, rest.erase(own);
     const std::string b = rest;
     for (int i = 0; i < 4; ++i)
@@ -1511,10 +1514,11 @@ void WriteMatches() {
   for (int m = 0; m < 12; ++m)
     if (!g_ppv_name[size_t(m)].empty()) out << "ppv-name-" << m << "=" << g_ppv_name[size_t(m)] << "\n";
   for (const auto& [key, m] : g_matches)
-    if (m.titles || m.contenders || m.matches || m.own_rankings) {
+    if (m.titles || m.contenders || m.matches || m.own_rankings || m.no_scenes) {
       out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
       if (m.matches) out << "," << m.matches;
       if (m.own_rankings) out << ",own-rankings";
+      if (m.no_scenes) out << ",no-scenes";
       out << "\n";
     }
 }
@@ -1530,7 +1534,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
     ExtraShow s;
     s.stock = kStock[i][0], s.name = kStock[i][1], s.base = kStockBase[i];
     const MatchSet m = MatchesOf(s.stock);
-    s.title_matches = m.titles, s.contenders = m.contenders, s.matches = m.matches;
+    s.title_matches = m.titles, s.contenders = m.contenders, s.matches = m.matches, s.no_scenes = m.no_scenes != 0;
     out.push_back(s);
   }
   for (const ShowMod& m : g_show_mods) {
@@ -1539,7 +1543,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
     s.look = m.look.empty() ? "own" : m.look;
     const MatchSet ms = MatchesOf("show:" + s.folder);
     s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
-    s.own_rankings = ms.own_rankings != 0;
+    s.own_rankings = ms.own_rankings != 0, s.no_scenes = ms.no_scenes != 0;
     s.referee = m.referee, s.ring_announcer = m.ring_announcer;
     out.push_back(s);
   }
@@ -1601,11 +1605,13 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
     const std::string key = show.stock.empty() ? "show:" + show.folder : show.stock;
     const MatchSet was = MatchesOf(key);
     const int own = show.stock.empty() && show.own_rankings ? 1 : 0;
-    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches || was.own_rankings != own) {
-      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10), own};
+    if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches || was.own_rankings != own ||
+        was.no_scenes != int(show.no_scenes)) {
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10), own,
+                                show.no_scenes ? 1 : 0};
       WriteMatches();
-      REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {} (written by the editor)", key,
-                  kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3]);
+      REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {}, cutscenes {} (written by the editor)", key,
+                  kTitleWord[show.title_matches & 3], kContenderWord[show.contenders % 3], show.no_scenes ? "off" : "the game's own");
     }
   }
   if (show.folder.empty() || show.folder.find_first_of("/\\.") != std::string::npos) return;
@@ -4650,13 +4656,48 @@ REX_HOOK_RAW(sub_825BC8F0) {
   __imp__sub_825BC8F0(ctx, base);
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 1 (fixed scene {}, {}) -> {}", a, b, ctx.r3.u32);
 }
+// CUTSCENES OFF (EXTRA_UNIVERSE.md 43): on the day of a show set OFF on EDIT SHOWS, the booking script's scenes
+// (picker 2, sub_825A4E90) and the free scenes (picker 3, sub_825BC348) take nothing - no slot is filled, so no story
+// scene plays and no scene person (a run-in) joins the match. Each has one caller, the match set-up sub_825AAE08,
+// which reads picker 2's 0 as "nothing taken"; picker 3's result is not read. The fixed scene (picker 1), the
+// 9000 / 9100 scenes of every match and the title change stay the game's. Needs the option, not a week plan.
+namespace svr2011 {
+bool ExtraUniverseScenesOff(uint8_t* base) {
+  if (!REXCVAR_GET(extra_universe)) return false;
+  std::lock_guard lock(g_mutex);
+  uint8_t* p = Block(base);
+  if (!p) return false;
+  const uint32_t day = Rd32(p + kDay);
+  const int type = g_plan_ok ? PlanType(day) : StockType(day);
+  const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
+  const char* stock = type == 1 ? "raw" : type == 2 ? "smackdown" : type == 4 ? "superstars" : type == 5 ? "ppv" : nullptr;
+  if (!custom && !stock) return false;
+  const bool off = MatchesOf(custom ? "show:" + custom->token : std::string(stock)).no_scenes != 0;
+  static uint32_t told = ~0u;
+  if (off && told != day) {
+    told = day;
+    REXLOG_INFO("[svr2011] extra universe: cutscenes off on day {} ({}) - no story scenes or run-ins", day, custom ? custom->show : std::string(stock));
+  }
+  return off;
+}
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_825A4E90);
 REX_HOOK_RAW(sub_825A4E90) {
+  if (svr2011::ExtraUniverseScenesOff(base)) {
+    ctx.r3.u64 = 0;
+    if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 2 (the booking script's scenes) - cutscenes off, nothing taken");
+    return;
+  }
   __imp__sub_825A4E90(ctx, base);
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 2 (the booking script's scenes) -> {}", ctx.r3.u32);
 }
 REX_EXTERN(__imp__sub_825BC348);
 REX_HOOK_RAW(sub_825BC348) {
+  if (svr2011::ExtraUniverseScenesOff(base)) {
+    ctx.r3.u64 = 0;
+    if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 3 (free scenes) - cutscenes off, nothing taken");
+    return;
+  }
   __imp__sub_825BC348(ctx, base);
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 3 (free scenes) ran");
 }

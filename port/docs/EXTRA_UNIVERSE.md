@@ -1767,3 +1767,14 @@ Design (for Rendering's and Main's OK):
 - **The title change**: the hand-over (`sub_825B2710`) reads slot 3's people when `sub_825A6408` says so - a scene that hands a title over. The new champion's moment after a won title match is not picked at set-up (the result isn't known then), so blocking pickers 2 and 3 should leave it as the user wants. To be shown in the proof run.
 
 So (b): OFF blocks **picker 2 and picker 3** on the show's days; no slot is filled, no story scene plays, no scene people (run-ins) join the match. Picker 1, 9000/9100 and the title change stay the game's.
+
+### 43.2 CUTSCENES: GAME'S OWN / OFF - built (25 November 2026)
+
+- **EDIT SHOWS -> a show's page -> CUTSCENES** (every page's last row: RAW, SmackDown, Superstars, the pay-per-view, custom shows): GAME'S OWN or OFF. Help: "OFF: NO STORY SCENES OR RUN-INS ON ITS NIGHTS. A NEW CHAMPION'S MOMENT STAYS."
+- **Stored** in `extra_matches.txt` as the word `no-scenes` at the end of the show's line (`raw=pay-per-view,game,no-scenes`); missing means the game's own, so older files read as before.
+- **Applied** (needs the option, not a week plan): on the day of a show set OFF, picker 2 (`sub_825A4E90`, the booking script's scenes) and picker 3 (`sub_825BC348`, free scenes) take nothing (`ExtraUniverseScenesOff`). No slot is filled, no story scene plays, no scene person joins. Picker 1, 9000/9100 and the title change are left alone. The log says "cutscenes off on day N (show)" once a day.
+- **Seen** (four hidden launches in `runs\svrtest\game`, the months-in save's copy, day 168 RAW, each opponent losing at 40 s; `proof\scenes`):
+  - GAME'S OWN, two matches played: the second got a free story scene (slot 3 entry 10, `UNVS/3010` made after the match). The measure's launch had one in two plays too.
+  - OFF, the same two matches: both pickers took nothing, no scene object but 9000/9100, and both matches played out.
+  - OFF with a WWE title match of ours (`SVR2011_TEST_UNIVERSE_OWNCARD`, the champion 139 losing): the title went 139 -> 160, and the new champion got the belt in the ring (`off_new_champion_belt.png`), then the game's own end menu. The first title launch ended its wait too early to tell; a second launch kept the people line.
+- **Not seen**: a custom show or SmackDown / Superstars / the pay-per-view set OFF (same code path, keyed like the match settings); the page by pad (the row's logic is the existing rows' pattern); a script scene (picker 2 took nothing in every play here, ON or OFF); more plays than two a side - scenes are drawn by chance.

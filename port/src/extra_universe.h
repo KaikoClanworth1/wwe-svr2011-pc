@@ -70,6 +70,7 @@ struct ExtraShow {
   int title_matches = 0;  // 0 pay-per-view only, 1 monthly, 2 every 2 weeks, 3 every week
   int contenders = 0;     // 0 the game's own, 1 shown (the "#1 CONTENDER'S MATCH" label on them), 2 none
   int matches = 0;        // 0 the game's own number; else the show's matches (5-8; the pay-per-view 7-10)
+  bool no_scenes = false; // CUTSCENES OFF: no story scenes or run-ins on its nights (EXTRA_UNIVERSE.md 43)
   std::string referee, ring_announcer;  // (a custom show's own staff: staff mods' folders, "" the arena's or the game's)
 };
 // The day's custom show's own staff for a role ("referee" / "ring_announcer"), "" none - set at a Universe match's

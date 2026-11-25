@@ -1081,11 +1081,12 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (and two more at the end: LOOK - field 5, the pictures it wears; RANKINGS - field 6, the base show's or its own)
       const bool ppv = g_show.stock == "ppv";  // (MATCHES, then its twelve events - fields 5-16)
       // (and REFEREE - field 7 - and RING ANNOUNCER - field 8: the show's own staff, staff mods by role)
-      const int first_field = custom ? -1 : ppv ? 4 : 2, fields = ppv ? 13 : (custom ? 9 : 5) - first_field;
+      // (and CUTSCENES - field 30, every page's last row: the game's own or OFF - EXTRA_UNIVERSE.md 43)
+      const int first_field = custom ? -1 : ppv ? 4 : 2, fields = ppv ? 14 : (custom ? 10 : 6) - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-      const int field = first_field + g_page_row;
+      const int field = g_page_row == fields - 1 ? 30 : first_field + g_page_row;
       if (custom && (pressed & X_INPUT_GAMEPAD_X)) {  // (X: the show deleted - asked first, page 11)
         g_page = 11;
         g_wait_release = true;
@@ -1095,12 +1096,15 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // input held meanwhile; pad, PC keyboard, 21 characters seen: EXTRA_UNIVERSE.md 28, 30.10-30.16)
       if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
       // (an event's row: Y types its name - the one it has, or its own to start from; X: the game's own name again)
-      if (ppv && field >= 5 && (pressed & X_INPUT_GAMEPAD_Y)) {
+      if (ppv && field >= 5 && field <= 16 && (pressed & X_INPUT_GAMEPAD_Y)) {
         const size_t m = size_t(PpvMonth(field - 5));
         if (ExtraUniverseTypeStart(guest_context, base, g_ppv_own[m].empty() ? g_ppv_name[m] : g_ppv_own[m])) return;
       }
-      if (ppv && field >= 5 && (pressed & X_INPUT_GAMEPAD_X)) g_ppv_own[size_t(PpvMonth(field - 5))].clear();
-      if (step && ppv && field >= 5) {
+      if (ppv && field >= 5 && field <= 16 && (pressed & X_INPUT_GAMEPAD_X)) g_ppv_own[size_t(PpvMonth(field - 5))].clear();
+      if (step && field == 30) {
+        g_show.no_scenes = !g_show.no_scenes;
+        g_page_changed = true;
+      } else if (step && ppv && field >= 5) {
         // (whose night: both brands - the game's own - RAW, SmackDown, or a show of the player's on RAW or SmackDown)
         std::vector<std::string> choices = {"", "raw", "smackdown"};
         for (const ExtraShow& sh : g_shows)
@@ -1641,10 +1645,10 @@ pad_done:
     }
     const bool ppv_page = g_show.stock == "ppv";
     // (the pay-per-view: MATCHES and the twelve events, eight lines of them at a time with the cursor's in sight)
-    const int ppv_first = ppv_page ? std::clamp(g_page_row - 7, 0, 13 - 8) : 0;
+    const int ppv_first = ppv_page ? std::clamp(g_page_row - 7, 0, 14 - 8) : 0;
     if (!ppv_page || ppv_first == 0) rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
     if (ppv_page)
-      for (int f = std::max(1, ppv_first); f < ppv_first + 8 && f < 13; ++f) {
+      for (int f = std::max(1, ppv_first); f < ppv_first + 8 && f < 13; ++f) {  // (the events; CUTSCENES below)
         const int m = PpvMonth(f - 1);
         const std::string& w = g_ppv[size_t(m)];
         std::string value = w.empty() ? "BOTH BRANDS" : w == "raw" ? "RAW" : w == "smackdown" ? "SMACKDOWN" : upper(w.substr(5));
@@ -1667,7 +1671,11 @@ pad_done:
       rows.push_back({"REFEREE", staff_name("referee", g_show.referee)});
       rows.push_back({"RING ANNOUNCER", staff_name("ring_announcer", g_show.ring_announcer)});
     }
-    switch (ppv_page && g_page_row > 0 ? 100 : (g_show.stock.empty() ? -1 : ppv_page ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
+    // (CUTSCENES: every page's last row - the pay-per-view's when its window reaches it - EXTRA_UNIVERSE.md 43)
+    const int last_row = ppv_page ? 13 : g_show.stock.empty() ? 10 : 3;
+    if (!ppv_page || ppv_first + 8 > 13) rows.push_back({"CUTSCENES", g_show.no_scenes ? "OFF" : "GAME'S OWN"});
+    if (g_page_row == last_row) help = {"OFF: NO STORY SCENES OR RUN-INS ON ITS NIGHTS.", "A NEW CHAMPION'S MOMENT STAYS."};
+    else switch (ppv_page && g_page_row > 0 ? 100 :(g_show.stock.empty() ? -1 : ppv_page ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 100: help = {"A BRAND'S OWN NIGHT: THE OTHER DEFENDS ON ITS SHOW.", g_ppv_own[size_t(PpvMonth(g_page_row - 1))].empty() ? "Y: NAME THE EVENT." : "Y: NAME THE EVENT.   X: ITS OWN NAME: " + upper(g_ppv_name[size_t(PpvMonth(g_page_row - 1))])}; break;
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
