@@ -1027,6 +1027,27 @@ struct MatchSet {
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
 std::atomic<bool> g_teams_last{false};  // (the file's line "tag-teams=last": the game breaks no team up - item 8)
+// Brand-exclusive pay-per-views (EXTRA_UNIVERSE.md 37): the file's line "ppv-brands=" - twelve words, a month each
+// (the month of the day counter, 28 days a month): both, raw, smackdown or show:<folder> (the show's base brand).
+std::array<std::string, 12> g_ppv_brand;  // ("" both)
+uint32_t Month(uint32_t day) { return (day / 28) % 12; }
+int EventBrand(uint32_t month) {  // (0 both, 1 RAW, 2 SmackDown)
+  const std::string& w = g_ppv_brand[month % 12];
+  if (w == "raw") return 1;
+  if (w == "smackdown") return 2;
+  if (w.rfind("show:", 0) == 0)
+    if (const ShowMod* m = FindShowMod(w.substr(5))) return m->base == 1 || m->base == 2 ? m->base : 0;
+  return 0;
+}
+// A superstar's brand in Universe: the roster record's +17 - 0 RAW, 1 SmackDown (superstar_mods.cpp). 1 / 2, 0 other.
+int BrandOf(uint8_t* base, int id) {
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
+  const uint32_t index = RosterIndex(base, uint32_t(id));
+  if (id < 0 || id >= 0x200 || index >= 512) return 0;
+  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return 0;
+  return r[17] == 0 ? 1 : r[17] == 1 ? 2 : 0;
+}
 const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
 const char* const kContenderWord[3] = {"game", "shown", "none"};
 fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
@@ -1034,12 +1055,25 @@ void ReadMatches() {
   g_matches_read = true;
   g_matches.clear();
   g_teams_last = false;
+  g_ppv_brand = {};
   std::ifstream in(MatchesFile());
   std::string line;
   while (std::getline(in, line)) {
     line = Trim(line);
     if (Lower(line) == "tag-teams=last") {
       g_teams_last = true;
+      continue;
+    }
+    if (Lower(line).rfind("ppv-brands=", 0) == 0) {
+      size_t at = 11;
+      for (int m = 0; m < 12 && at <= line.size(); ++m) {
+        const size_t c = line.find(',', at);
+        const std::string w = Trim(line.substr(at, c == std::string::npos ? c : c - at));
+        const std::string low = Lower(w);
+        g_ppv_brand[size_t(m)] = low == "raw" || low == "smackdown" ? low : low.rfind("show:", 0) == 0 ? "show:" + w.substr(5) : std::string();
+        if (c == std::string::npos) break;
+        at = c + 1;
+      }
       continue;
     }
     const size_t eq = line.find('='), comma = line.find(',', eq == std::string::npos ? 0 : eq);
@@ -1083,6 +1117,32 @@ void ExtraUniverseSetTeamsLast(bool last) {
   REXLOG_INFO("[svr2011] extra universe: tag teams - {} (written by the editor)", last ? "last" : "as the game decides");
 }
 
+std::array<std::string, 12> ExtraUniversePpvBrands() {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  return g_ppv_brand;
+}
+void ExtraUniverseSetPpvBrands(const std::array<std::string, 12>& brands) {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  g_ppv_brand = brands;
+  WriteMatches();
+  std::string all;
+  for (const std::string& w : g_ppv_brand) all += (all.empty() ? "" : ",") + (w.empty() ? std::string("both") : w);
+  REXLOG_INFO("[svr2011] extra universe: pay-per-view brands - {} (written by the editor)", all);
+}
+
+// (for the advance hook: the day's month's event brand - the lock held; a title's contender row in the save)
+int ExtraUniverseEventBrand(uint32_t day) {
+  if (!g_matches_read) ReadMatches();
+  return EventBrand(Month(day));
+}
+uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title) {
+  static const int kRow[14] = {0, 1, -1, -1, 2, 3, -1, 4, -1, -1, -1, 5, 6, -1};  // (UNIVERSE.md 10.3)
+  uint8_t* p = Block(base);
+  return p && title >= 0 && title < 14 && kRow[title] >= 0 ? p + 20776 + uint32_t(kRow[title]) * 4 : nullptr;
+}
+
 namespace {
 void WriteMatches() {
   std::error_code ec;
@@ -1091,6 +1151,11 @@ void WriteMatches() {
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
          "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
   if (g_teams_last) out << "tag-teams=last\n";
+  if (std::any_of(g_ppv_brand.begin(), g_ppv_brand.end(), [](const std::string& w) { return !w.empty(); })) {
+    out << "ppv-brands=";  // (a month each: both | raw | smackdown | show:<folder>)
+    for (int m = 0; m < 12; ++m) out << (m ? "," : "") << (g_ppv_brand[size_t(m)].empty() ? "both" : g_ppv_brand[size_t(m)]);
+    out << "\n";
+  }
   for (const auto& [key, m] : g_matches)
     if (m.titles || m.contenders || m.matches || m.own_rankings) {
       out << key << "=" << kTitleWord[m.titles & 3] << "," << kContenderWord[m.contenders % 3];
@@ -1519,13 +1584,74 @@ void ExtraUniverseTestTick(uint8_t* base) {
 // The advance to the next show (UNIVERSE.md 4.3): the day counter goes up until a day has a show.
 REX_HOOK_RAW(sub_825AFAC8) {
   using namespace svr2011;
+  // (a brand's own pay-per-view: the winner of its #1 contender's match - ours, a regular card of the night with
+  // the label - is the brand's number one contender for the month to come. The game clears every row after the
+  // pay-per-view: the winner is put back once it has. EXTRA_UNIVERSE.md 37)
+  int keep_title = -1, keep_id = 0x200;
+  // (and the other brand's number one contenders who had no title match on their weekly show that week - made a
+  // contender after it, or no card fitted: they keep their place for the month to come. A row is two ids.)
+  struct Waiting {
+    int title, a, b;
+  };
+  std::vector<Waiting> waiting;
   if (REXCVAR_GET(extra_universe)) {  // (a tournament's round on the day being left: with a week plan or without)
     std::lock_guard lock(g_mutex);
-    if (const uint8_t* now = Block(base)) TournamentResults(base, Rd32(now + kDay));
+    if (const uint8_t* now = Block(base)) {
+      const uint32_t today = Rd32(now + kDay);
+      TournamentResults(base, today);
+      const int brand = today % 28 == 27 ? ExtraUniverseEventBrand(today) : 0;
+      for (int cls = 0; brand && cls < 4; ++cls) {
+        const int title = g_belts[size_t(2 - brand) * 4 + size_t(cls)];  // (the other brand's belts: 0 RAW, 1 SmackDown)
+        const uint8_t* row = ExtraUniverseContenderRow(base, title);
+        if (!row) continue;
+        if (title == g_belts[size_t(brand - 1) * 4 + size_t(cls)]) {  // (both brands' belt: only with the other brand's champions)
+          const uint32_t save = Rd32(base + kSavePtr);
+          const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+          if (!save || BrandOf(base, h[0] << 8 | h[1]) != 3 - brand) continue;
+        }
+        const int a = row[0] << 8 | row[1], b = cls == 1 ? (row[4] << 8 | row[5]) : 0x200;
+        bool fought = false;
+        for (uint32_t i = 0; i < 4; ++i) {
+          UniverseCard card;
+          fought |= ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3 - brand, 3, i), &card) && (card.flags & 1) && card.title == title && card.state == 2;
+        }
+        if (a != 0x200 && !fought) waiting.push_back({title, a, b});
+      }
+      if (brand)
+        for (uint32_t i = 0; i < 6; ++i) {
+          UniverseCard card;
+          if (!ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3, 0, i), &card) || !(card.flags & 2) || card.kind != 10 || card.state != 2 || card.code != 0) continue;
+          for (const auto& person : card.people)
+            if (person.place == 1 || person.place == 3) keep_title = card.title, keep_id = person.id;
+        }
+    }
   }
+  const auto put_back = [&] {  // (the lock held)
+    for (const Waiting& w : waiting) {
+      uint8_t* row = ExtraUniverseContenderRow(base, w.title);
+      if (!row) continue;
+      const int now = row[0] << 8 | row[1];
+      if (now == 0x200) {
+        row[0] = uint8_t(w.a >> 8), row[1] = uint8_t(w.a);
+        if (w.b != 0x200) row[4] = uint8_t(w.b >> 8), row[5] = uint8_t(w.b);
+      }
+      REXLOG_INFO("[svr2011] extra universe: pay-per-view left - title {}'s number one contender {} had no title match this month: {}", w.title, w.a,
+                  now == 0x200 ? "kept for the month to come" : "the row is filled again, left as it is");
+    }
+    uint8_t* q = keep_title < 0 ? nullptr : ExtraUniverseContenderRow(base, keep_title);
+    if (!q) return;
+    const int now = q[0] << 8 | q[1];
+    if (now == 0x200) q[0] = uint8_t(keep_id >> 8), q[1] = uint8_t(keep_id);
+    REXLOG_INFO("[svr2011] extra universe: pay-per-view left - title {}'s number one contender is {} (the night's #1 contender's match; the row was {} after the game's pass{})",
+                keep_title, keep_id, now, now == 0x200 ? "" : ", left as it is");
+  };
   uint8_t* p = On() ? Block(base) : nullptr;
   if (!p) {
     __imp__sub_825AFAC8(ctx, base);
+    if (keep_title >= 0 || !waiting.empty()) {
+      std::lock_guard lock(g_mutex);
+      put_back();
+    }
     return;
   }
   std::unique_lock lock(g_mutex);
@@ -1556,6 +1682,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
   lock.lock();
   p = Block(base);
   if (!p) return;
+  put_back();
   g_last_day = Rd32(p + kDay);
   if (to && g_last_day == next) PutVariant(p, *to, next);
   if (to && g_last_day == next && ShowOwnRankings(to->token)) PointsArrive(p, to->show);
@@ -1974,7 +2101,19 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
   const std::string key = custom ? "show:" + custom->token :  // (a show mod: its folder, as EDIT SHOWS keys it)
                            type == 1 ? "raw" : type == 2 ? "smackdown" : "superstars";
   const MatchSet set = MatchesOf(key);
-  if (!set.titles && !set.contenders) return;
+  // (the month's pay-per-view is the other brand's alone: this brand's title matches are on its weekly show in the
+  // event's week - the stock show, or a show built on it when the plan has no stock one)
+  int event = 0;
+  if ((type == 1 || type == 2) && Week(day) == 3) {
+    if (!g_matches_read) ReadMatches();
+    event = EventBrand(Month(day));
+    if (event == type) event = 0;
+    if (event && custom) {
+      for (uint32_t d = 0; d < 7; ++d)
+        if (PlanType(84 + d) == type && !CustomAt(84 + d)) event = 0;  // (the stock show is in the plan: there, not here)
+    }
+  }
+  if (!set.titles && !set.contenders && !event) return;
   uint32_t size = 0;
   uint8_t* cards = Slots(p, type, Week(day), &size);
   const uint32_t count = size / kCard;
@@ -1997,6 +2136,60 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
         REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - no longer a #1 contender's match (title {})", key, day, i + 1, c[1]);
       }
     }
+  if (event) {
+    const int first_belt = (type - 1) * 4, other_belt = (event - 1) * 4;
+    std::vector<uint32_t> used;
+    static uint32_t told_day = ~0u;  // (what could not be done: said once a day, this runs every frame)
+    const bool tell = told_day != day;
+    told_day = day;
+    for (int cls = 0; cls < 4; ++cls) {
+      const int title = g_belts[size_t(first_belt + cls)];
+      if (title < 0 || title > 13 || holder(title, 0) == 0x200) continue;
+      const bool tag = holder(title, 1) != 0x200;
+      bool shared = false, there = false;
+      for (int k = 0; k < 4; ++k) shared |= g_belts[size_t(other_belt + k)] == title;
+      if (shared && BrandOf(base, holder(title, 0)) != type) continue;  // (both brands' belt, the event's brand's champions: on the event)
+      for (uint32_t i = 0; i < count; ++i) there |= (cards[i * kCard + 4] & 1) && cards[i * kCard + 1] == title;
+      const int row = ContenderRow(title);
+      if (there || row < 0) continue;
+      const int a = id_at(p + 20776 + uint32_t(row) * 4), b = tag ? id_at(p + 20776 + uint32_t(row + 1) * 4) : 0x200;
+      const int c0 = holder(title, 0), c1 = tag ? holder(title, 1) : 0x200;
+      if (a == 0x200 || a == c0 || a == c1 || (tag && (b == 0x200 || b == a || b == c0 || b == c1))) {
+        if (tell) REXLOG_INFO("[svr2011] extra universe: {} day {} - title {} has no number one contender: no title match this week (the pay-per-view is the other brand's)", key, day, title);
+        continue;
+      }
+      // a card of the right shape: the one about this title first, else any that is no title match yet
+      int pick = -1;
+      for (int pass = 0; pass < 2 && pick < 0; ++pass)
+        for (uint32_t i = 0; i < count && pick < 0; ++i) {
+          const uint8_t* c = cards + i * kCard;
+          if (big(c[0]) || (c[4] & 1) || std::find(used.begin(), used.end(), i) != used.end()) continue;
+          if (pass == 0 && c[1] != title) continue;
+          int people = 0, side0 = 0;
+          for (uint32_t s = 0; s < 6; ++s)
+            if (id_at(c + 16 + s * 12) != 0x200) ++people, side0 += c[16 + s * 12 + 3] == 0;
+          if (tag ? people == 4 && side0 == 2 : people == 2 && side0 == 1) pick = int(i);
+        }
+      if (pick < 0) {
+        if (tell) REXLOG_INFO("[svr2011] extra universe: {} day {} - no match of the show fits title {}'s title match (the pay-per-view is the other brand's)", key, day, title);
+        continue;
+      }
+      used.push_back(uint32_t(pick));
+      uint8_t* c = cards + uint32_t(pick) * kCard;
+      uint32_t n0 = 0, n1 = 0;
+      for (uint32_t s = 0; s < 6; ++s) {
+        uint8_t* q = c + 16 + s * 12;
+        if (id_at(q) == 0x200) continue;
+        const int id = q[3] == 0 ? (n0++ == 0 ? c0 : c1) : (n1++ == 0 ? a : b);
+        q[0] = uint8_t(id >> 8), q[1] = uint8_t(id);
+      }
+      c[1] = uint8_t(title);
+      c[4] = uint8_t((c[4] & ~2) | 1);
+      if (c[5] == 10) c[5] = 0;
+      REXLOG_INFO("[svr2011] extra universe: {} day {} match {} - title {} is defended here this week (the pay-per-view is the other brand's): champion {} against the number one contender {}",
+                  key, day, pick + 1, title, c0, a);
+    }
+  }
   // a title match: this week's turn (monthly: the month's second week; every 2 weeks: its first and third)
   const uint32_t week = Week(day);
   const bool due = set.titles == 3 || (set.titles == 2 && (week == 0 || week == 2)) || (set.titles == 1 && week == 1);
@@ -2954,6 +3147,126 @@ bool ExtraUniverseTournamentSwap(void* guest_context, uint8_t* base, int index, 
 // fills, and its match list takes them in after the place each one names. Ours go in before the show's last
 // regular card, so the game's main event stays the last line.
 namespace svr2011 {
+namespace {
+// A brand-exclusive pay-per-view (EXTRA_UNIVERSE.md 37): once the game has booked the night's six cards, the title
+// matches of the other brand come off - in their places: the brand's own belt the game left out (the fourth, when
+// it has a contender), then one #1 contender's match for the brand's world title, then plain matches by ranking.
+// A belt of both brands stays when its champion is of the event's brand. Done once by its own result: afterwards
+// no card is the other brand's title match. Not under the lock (the ranking lists are asked from the game).
+void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand, const std::array<int, 8>& belts) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  uint8_t* p = Block(base);
+  if (!save || !p) return;
+  auto id_at = [](const uint8_t* q) { return int(q[0] << 8 | q[1]); };
+  auto holder = [&](int title, int n) { return title < 0 || title > 13 ? 0x200 : id_at(base + save + 0x7CD70 + uint32_t(title) * 4 + uint32_t(n) * 2); };
+  const int mine = (brand - 1) * 4, theirs = (2 - brand) * 4;
+  auto in = [&](int from, int title) {
+    for (int k = 0; k < 4; ++k)
+      if (belts[size_t(from + k)] == title) return true;
+    return false;
+  };
+  std::vector<uint32_t> moved;
+  std::vector<int> on_card, defended;
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint8_t* c = ExtraUniverseCardAt(base, 3, 0, i);
+    if (!c || c[3] != 1) return;  // (not booked yet, or the night under way)
+    UniverseCard card;
+    if (!ExtraUniverseReadCard(c, &card)) continue;
+    const bool title_match = (card.flags & 1) != 0;
+    const bool away = title_match && in(theirs, card.title) && (!in(mine, card.title) || BrandOf(base, holder(card.title, 0)) == 3 - brand);
+    if (away) {
+      moved.push_back(i);
+      continue;
+    }
+    if (title_match) defended.push_back(card.title);
+    for (const auto& person : card.people) on_card.push_back(person.id);
+  }
+  if (moved.empty()) return;
+  // the people: the brand's world and mid-card rankings merged line by line, nobody who is on the card
+  std::vector<std::vector<ExtraRank>> lists;
+  for (const int cls : {0, 2}) lists.push_back(ExtraUniverseRanking(guest_context, base, belts[size_t(mine + cls)]));
+  std::vector<int> pool;
+  auto is_free = [&](int id) { return id != 0x200 && std::find(on_card.begin(), on_card.end(), id) == on_card.end(); };
+  for (size_t line = 0; line < 50; ++line)
+    for (const auto& list : lists)
+      if (line < list.size() && is_free(list[line].id) && std::find(pool.begin(), pool.end(), list[line].id) == pool.end()) pool.push_back(list[line].id);
+  auto next = [&]() {
+    for (const int id : pool)
+      if (is_free(id)) {
+        on_card.push_back(id);
+        return id;
+      }
+    return -1;
+  };
+  size_t at = 0;
+  auto write = [&](const UniverseCard& card) {
+    uint8_t* slot = ExtraUniverseCardAt(base, 3, 0, moved[at]);
+    if (!slot || !ExtraUniverseWriteCard(slot, card)) return false;
+    ++at;
+    return true;
+  };
+  // 1. a belt of the brand's that has a champion and a number one contender, and no match tonight
+  for (int cls = 0; cls < 4 && at < moved.size(); ++cls) {
+    const int title = belts[size_t(mine + cls)];
+    if (std::find(defended.begin(), defended.end(), title) != defended.end() || holder(title, 0) == 0x200) continue;
+    const bool tag = holder(title, 1) != 0x200;
+    const int row = ContenderRow(title);
+    if (row < 0) continue;
+    const int c0 = holder(title, 0), c1 = tag ? holder(title, 1) : 0x200;
+    const int a = id_at(p + 20776 + uint32_t(row) * 4), b = tag ? id_at(p + 20776 + uint32_t(row + 1) * 4) : 0x200;
+    if (BrandOf(base, c0) == 3 - brand) continue;  // (both brands' belt, the other brand's champions: on their weekly show)
+    if (!is_free(c0) || !is_free(a) || a == c0 || (tag && (!is_free(c1) || !is_free(b) || b == a))) continue;
+    UniverseCard card;
+    card.rule = tag ? 3 : 0, card.title = title, card.flags = 1, card.kind = tag ? 2 : 1;
+    card.people.push_back({c0, 0, 0}), card.people.push_back({a, 1, 0});
+    if (tag) card.people.push_back({c1, 0, 0}), card.people.push_back({b, 1, 0});
+    const uint32_t place = moved[at];
+    if (!write(card)) continue;
+    for (const auto& person : card.people) on_card.push_back(person.id);
+    defended.push_back(title);
+    REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} match {} - the brand's own title {}: champion {} against the number one contender {} (in place of the other brand's title match)",
+                day, place + 1, title, c0, a);
+  }
+  // 2. one #1 contender's match for the brand's world title, 3. plain matches by ranking
+  bool contender_made = false;
+  while (at < moved.size()) {
+    const int world = belts[size_t(mine)];
+    const bool contender = !contender_made && holder(world, 0) != 0x200;
+    UniverseCard card;
+    card.rule = 0;
+    if (contender) card.title = world, card.flags = 2, card.kind = 10;
+    else card.title = 255, card.flags = 0, card.kind = 1;
+    const int a = next(), b = next();
+    if (a < 0 || b < 0) break;
+    card.people.push_back({a, 0, 0}), card.people.push_back({b, 1, 0});
+    const uint32_t place = moved[at];
+    if (!write(card)) break;
+    contender_made |= contender;
+    REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} match {} - {}: {} against {} (in place of the other brand's title match)", day, place + 1,
+                contender ? fmt::format("a #1 contender's match for title {}", world) : std::string("a match of the brand"), a, b);
+  }
+  // (the night's last match: when the game's main event was the other brand's, the brand's own world title match -
+  // or its last title match - changes places with the match written there)
+  if (moved.back() == 5 && at == moved.size()) {
+    int main_event = -1;
+    for (uint32_t i = 0; i < 5; ++i) {
+      UniverseCard card;
+      if (std::find(moved.begin(), moved.end(), i) != moved.end() || !ExtraUniverseReadCard(ExtraUniverseCardAt(base, 3, 0, i), &card) || !(card.flags & 1)) continue;
+      if (main_event < 0 || card.title == belts[size_t(mine)]) main_event = int(i);
+      if (card.title == belts[size_t(mine)]) break;
+    }
+    uint8_t* last = ExtraUniverseCardAt(base, 3, 0, 5);
+    uint8_t* other = main_event < 0 ? nullptr : ExtraUniverseCardAt(base, 3, 0, uint32_t(main_event));
+    if (last && other) {
+      std::array<uint8_t, kCard> keep{};
+      std::memcpy(keep.data(), last, kCard), std::memcpy(last, other, kCard), std::memcpy(other, keep.data(), kCard);
+      REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} - the title match of match {} is the main event (it changed places with match 6)", day, main_event + 1);
+    }
+  }
+  if (at < moved.size())
+    REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} - {} of the other brand's title matches stay: not enough superstars of the brand free", day, moved.size() - at);
+}
+}  // namespace
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (!guest_context || !REXCVAR_GET(extra_universe)) return;
   // (one at a time: asked from the pad hook's tick and from the game's own "how many matches" - below - which the
@@ -2964,7 +3277,8 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     ~Free() { busy.clear(); }
   } free_busy;
   std::vector<int> titles;  // (the brand's world and mid-card titles: their rankings are the people to take)
-  int type = 0, regular = 0, added_table = 0, want = 0;
+  int type = 0, regular = 0, added_table = 0, want = 0, event = 0;
+  std::array<int, 8> belts{};
   uint32_t week = 0, day = 0;
   std::string key;
   {
@@ -2985,9 +3299,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
       return;
     }
     want = MatchesOf(key).matches;
-    if (type != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
-    if (type != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
+    for (size_t i = 0; i < 8; ++i) belts[i] = g_belts[i];
+    if (type == 5) event = EventBrand(Month(day));  // (a brand's own pay-per-view: its people only)
+    if (type != 2 && event != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
+    if (type != 1 && event != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
   }
+  if (event) ExclusiveNight(guest_context, base, day, event, belts);
   // (a tournament's night on this show: its matches take the added slots, the extras give way)
   if (type != 5 && TournamentNight(base, key, type, week, regular, added_table, day)) return;
   // (8 rows at most: the game's list of a show's matches - sub_825ABCB0, sub_825ABE98 - holds 8, while its count

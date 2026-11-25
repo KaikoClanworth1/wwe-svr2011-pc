@@ -90,6 +90,9 @@ std::vector<ExtraShow> g_shows;
 ExtraShow g_show;                     // (the one being edited)
 std::vector<std::string> g_show_arena_mods;  // (the arena mods it can go back to: the one it came with)
 int g_list_row = 0;
+// (the PAY-PER-VIEW page's twelve events, in the Universe year's order - it starts in month 3: whose night each is)
+std::array<std::string, 12> g_ppv{}, g_ppv_was{}, g_ppv_name{};
+int PpvMonth(int row) { return (3 + row) % 12; }
 std::vector<ExtraPerson> g_people;    // (EDIT CHAMPIONSHIPS -> DIVISIONS, page 20: the roster with each one's division)
 int g_person_row = 0;
 std::vector<ExtraRank> g_ranks;       // (EDIT CHAMPIONSHIPS -> RANKINGS, page 21: a singles title's ranking)
@@ -242,6 +245,27 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         std::string u = t;
         for (char& ch : u) ch = char(std::toupper(static_cast<unsigned char>(ch)));
         if (!t.empty() && u.find(want) != std::string::npos) REXLOG_INFO("[svr2011] universe edit: test - string {} = \"{}\"", id, t);
+      }
+    }
+  }
+  // Test aid SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>[,<from>-<to>...]: once, those strings as text and as bytes
+  // (to see what a pay-per-view's name strings are made of: a logo mark and words).
+  if (static const char* list = std::getenv("SVR2011_TEST_UNIVERSE_STRINGS"); list && guest_context) {
+    static bool done = false;
+    if (!done) {
+      done = true;
+      for (const char* at = list; *at;) {
+        char* end = nullptr;
+        const uint32_t from = uint32_t(std::strtoul(at, &end, 10));
+        const uint32_t to = *end == '-' ? uint32_t(std::strtoul(end + 1, &end, 10)) : from;
+        for (uint32_t id = from; id <= to && id < from + 200; ++id) {
+          const std::string t = GameString(*static_cast<PPCContext*>(guest_context), base, id);
+          std::string hex;
+          for (const char ch : t) hex += fmt::format("{:02X} ", static_cast<unsigned char>(ch));
+          REXLOG_INFO("[svr2011] universe edit: test - string {} = \"{}\" [{}]", id, t, hex);
+        }
+        at = *end == ',' ? end + 1 : end;
+        if (end == at && *at) break;
       }
     }
   }
@@ -630,6 +654,19 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           if (!g_show.arena_mod.empty()) g_show_arena_mods.push_back(g_show.arena_mod);
           g_show_day = g_show_day_was = g_show.stock.empty() ? ExtraUniverseShowDay(g_show.folder) : -1;
           g_looks = g_show.stock.empty() ? ExtraUniverseLooks(g_show.folder) : std::vector<ExtraLook>();
+          if (g_show.stock == "ppv") {
+            g_ppv = g_ppv_was = ExtraUniversePpvBrands();
+            // (an event's name: the game writes it as a picture - its show-name strings are a logo mark and "TONIGHT",
+            // seen - so the name of the month's arena, the event's own: UNIVERSE.md 4.7, string 0x9C42 + arena)
+            static const int kArena[12] = {9, 10, 11, 12, 16, 15, 14, 4, 6, 18, 7, 8};
+            for (int m = 0; m < 12; ++m) {
+              std::string t = guest_context ? GameString(*static_cast<PPCContext*>(guest_context), base, uint32_t(0x9C42 + kArena[m])) : std::string();
+              for (const char ch : t)
+                if (static_cast<unsigned char>(ch) < 0x20 || ch == '*') t.clear();
+              if (t.rfind("PPV ", 0) == 0) t.erase(0, 4);  // (three arenas' names start so: seen)
+              g_ppv_name[size_t(m)] = t.empty() ? "MONTH " + std::to_string(m + 1) : t;
+            }
+          }
           g_page = 10, g_page_row = 0, g_page_changed = false, g_from_create = false;
         }
         g_wait_release = true;
@@ -644,7 +681,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (a custom show has one more row on top, DAY - field -1: the week plan's day it is on)
       const bool custom = g_show.stock.empty();
       // (and two more at the end: LOOK - field 5, the pictures it wears; RANKINGS - field 6, the base show's or its own)
-      const int first_field = custom ? -1 : g_show.stock == "ppv" ? 4 : 2, fields = (custom ? 7 : 5) - first_field;
+      const bool ppv = g_show.stock == "ppv";  // (MATCHES, then its twelve events - fields 5-16)
+      const int first_field = custom ? -1 : ppv ? 4 : 2, fields = ppv ? 13 : (custom ? 7 : 5) - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -657,7 +695,17 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (Y on a custom show: its name, typed with the game's keyboard - the TEAMS page's own three steps, the hub's
       // input held meanwhile; pad, PC keyboard, 21 characters seen: EXTRA_UNIVERSE.md 28, 30.10-30.16)
       if ((pressed & X_INPUT_GAMEPAD_Y) && g_show.stock.empty() && ExtraUniverseTypeStart(guest_context, base, g_show.name)) return;
-      if (step && field == -1) {
+      if (step && ppv && field >= 5) {
+        // (whose night: both brands - the game's own - RAW, SmackDown, or a show of the player's on RAW or SmackDown)
+        std::vector<std::string> choices = {"", "raw", "smackdown"};
+        for (const ExtraShow& sh : g_shows)
+          if (sh.stock.empty() && (sh.base == 1 || sh.base == 2)) choices.push_back("show:" + sh.folder);
+        std::string& now = g_ppv[size_t(PpvMonth(field - 5))];
+        int at = 0;
+        for (int i = 0; i < int(choices.size()); ++i)
+          if (choices[size_t(i)] == now) at = i;
+        now = choices[size_t((at + step + int(choices.size())) % int(choices.size()))];
+      } else if (step && field == -1) {
         g_show_day = (g_show_day + 1 + step + 8) % 8 - 1;  // (not on the schedule, Monday .. Sunday)
       } else if (step && field == 6) {
         g_show.own_rankings = !g_show.own_rankings;
@@ -698,6 +746,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }
       if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
         if (g_page_changed) ExtraUniverseSetShow(base, g_show);
+        if (ppv && g_ppv != g_ppv_was) ExtraUniverseSetPpvBrands(g_ppv);
         if (custom && g_show_day != g_show_day_was) ExtraUniverseSetShowDay(base, g_show.folder, g_show_day);
         REXLOG_INFO("[svr2011] universe edit: EDIT SHOWS - {} left ({}{})", g_show.stock.empty() ? g_show.folder : g_show.stock, g_page_changed ? "written" : "no change",
                     custom && g_show_day != g_show_day_was ? fmt::format(", day {} -> {}", g_show_day_was, g_show_day) : std::string());
@@ -1040,7 +1089,19 @@ pad_done:
       rows.push_back({"TITLE MATCHES", kTitles[g_show.title_matches & 3]});
       rows.push_back({"#1 CONTENDERS", kContenders[g_show.contenders % 3]});
     }
-    rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
+    const bool ppv_page = g_show.stock == "ppv";
+    // (the pay-per-view: MATCHES and the twelve events, eight lines of them at a time with the cursor's in sight)
+    const int ppv_first = ppv_page ? std::clamp(g_page_row - 7, 0, 13 - 8) : 0;
+    if (!ppv_page || ppv_first == 0) rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
+    if (ppv_page)
+      for (int f = std::max(1, ppv_first); f < ppv_first + 8 && f < 13; ++f) {
+        const int m = PpvMonth(f - 1);
+        const std::string& w = g_ppv[size_t(m)];
+        std::string value = w.empty() ? "BOTH BRANDS" : w == "raw" ? "RAW" : w == "smackdown" ? "SMACKDOWN" : upper(w.substr(5));
+        for (const ExtraShow& sh : g_shows)
+          if (sh.stock.empty() && "show:" + sh.folder == w) value = upper(sh.name);
+        rows.push_back({upper(g_ppv_name[size_t(m)]), value});
+      }
     if (g_show.stock.empty()) {
       std::string look = "ITS OWN";  // (a look that is gone reads as its own: so it is drawn too)
       for (const ExtraLook& l : g_looks)
@@ -1048,7 +1109,8 @@ pad_done:
       rows.push_back({"LOOK", look});
       rows.push_back({"RANKINGS", g_show.own_rankings ? "ITS OWN" : "BASE SHOW'S"});
     }
-    switch ((g_show.stock.empty() ? -1 : g_show.stock == "ppv" ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
+    switch (ppv_page && g_page_row > 0 ? 100 : (g_show.stock.empty() ? -1 : ppv_page ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
+      case 100: help = {"A BRAND'S OWN NIGHT: ONLY ITS TITLES AND PEOPLE.", "THE OTHER BRAND DEFENDS ON ITS SHOW THAT WEEK."}; break;
       case 4: help = {"HOW MANY MATCHES THE SHOW HAS.", "THE EXTRA ONES: NO TITLES, BEFORE THE MAIN EVENT."}; break;
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
       case 5: help = {"ITS PICTURES: ANOTHER SHOW'S OR A PAINT TOOL IMAGE."}; break;
@@ -1062,7 +1124,7 @@ pad_done:
       if (help.size() > 1) help.pop_back();
       help.push_back("Y: RENAME THE SHOW.   X: DELETE IT.");
     }
-    bar_row = 1 + g_page_row;
+    bar_row = 1 + g_page_row - ppv_first;
   } else if (prow == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
     const int count = int(shows.size());

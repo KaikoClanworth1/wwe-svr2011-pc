@@ -1253,3 +1253,109 @@ The same three launches in `game2`, this time with a stock week plan (`mon=raw`)
 3. **The older file back, loaded**: "tournaments - 2 with this save (day 87, the copy kept from the save before)" - the bracket of that save back: Keep at its final's pair, not yet fought, where the newer save had it won.
 - The side file's part of the fix stands on its own: it touches only `WriteSide` and needs nothing of the tournaments.
 - Not seen: the take-off question (X was pressed, the shots show the bracket page before and after, not the question), cancel, a played tournament match.
+- Seen after (one more launch): X on a finished tournament asks "TAKE DONE CUP OFF THE LIST? / A: TAKE IT OFF / B: KEEP IT - ITS WINNER KEEPS THE PRIZE" (`take_off_question.png`); B went back to the bracket. The two launches before had caught it too - the shots looked at were the ones after B. Not seen still: A on the question (the line going), cancel of a running tournament, a played tournament match.
+
+## 37. Stage (j): brand-exclusive pay-per-views and a show's own belts - a design from what is known (nothing built; 24 November 2026)
+
+### 37.1 What the game does, as far as it is read or seen
+
+- **One pay-per-view a month**, the last Sunday, show type 5. Its card is six regular cards built by the pay-per-view job from the month's script set (`UNIVERSE.md` 4.5, 6.1). In every run so far all six were **title matches**: titles 5, 12, 4, 11, 1, 0 - RAW's United States, the tag team title, SmackDown's Intercontinental, RAW's Divas, SmackDown's World Heavyweight, RAW's WWE - each champion against the title's contender row (`P + 20776`). The Women's title (7) had a contender and no match.
+- The script's title codes are fixed numbers turned into titles by `sub_825C7150`, which we hook already (EDIT CHAMPIONSHIPS, section 19): a belt moved into a brand's place is booked in that place.
+- **The contender rows are cleared the day after the pay-per-view**, all eight.
+- The pay-per-view's name is a string by month (`sub_82443410`, hooked for the custom shows' names), its loading picture `/LOAD/UN01-12`, its arena by month, its hub logo one of four widgets by month.
+- What is ours already: cards written by the port (section 22), title and contender matches on weekly shows (23), the list filled up to 8 rows, the pay-per-view's too (30), tournaments whose final is a contender's match or a vacant belt's title match (36), typed names (28).
+- Not read: how the job picks the people of a record (the selectors); whether a pay-per-view script ever books a match without a title.
+
+### 37.2 Brand-exclusive pay-per-views - the plan
+
+**A setting a month**, twelve rows on the PAY-PER-VIEW page of EDIT SHOWS under MATCHES, each named as the game names that month's event: BOTH BRANDS (the game's own) / RAW / SMACKDOWN / one of the player's shows (it counts as its base show's brand; its own belts once 37.3 is built). Stored as a line in `extra_matches.txt` (`ppv-brands=both,raw,smackdown,...`).
+
+On an exclusive event's day, as its cards arrive (the place the list is filled from already):
+1. **A title match of the other brand is taken off the card**: its card becomes a match of the event's brand, written by the port as the extra matches are - people of the brand not yet on the card, by rank, existing teams first. The tag team title is both brands': its match stays when its champions are the event's brand's, else it goes the same way.
+2. **The other brand's contenders are not lost**: their rows are put aside before the game clears them the day after and put back after it, so they stand for the next event their brand is on (side file, tied to the save as the rest).
+3. **The brand's fourth belt gets its match**: the game never books the Women's / a fourth belt on the pay-per-view; an exclusive event has the room, so the first freed card is that title match when its row has a contender.
+4. The other brand's people are not on the card at all, so nothing of theirs moves that night; the extra matches (7, 8) are the brand's own as well.
+
+What is deliberately left alone: the job itself (the cards are changed after it, as everywhere else in this feature), the event's name, arena, logo and loading picture.
+
+Risks to settle in the first launches: that a card changed after the job is not rebuilt by the booking poll (it copies only into cards whose state is 0 - ours are written with the state the game's own have; seen holding for the weekly title matches); the rows' put-aside around the clearing day in a save / load; a month where the brand has fewer than four belts with contenders.
+
+### 37.3 A show's own belts - the plan (section 20, with what has been learnt since)
+
+The fourteen titles are all the game has; seven are in no brand's place in a new Universe (WWE Tag, World Tag, Cruiserweight, Hardcore, ECW, WCW, Million Dollar). **CREATE BELT** gives one of those to a show:
+- the page: SHOW (a custom show; RAW and SmackDown change theirs on EDIT CHAMPIONSHIPS), PLACE (world / tag team / mid-card / women's - a tag team title only in the tag team place), TITLE (the free ones), NAME (typed; shown wherever the game writes the title's name - the title mods' string table does this for a mod's name already), START (vacant, or the top of the show's ranking as champion);
+- a show has up to four, one a place; a place without an own belt stays the base brand's;
+- **vacant belts work now**: a tournament for the belt crowns it (36.5), and the page offers to make one;
+- defended on the show: while the show is the current one, the table's readers answer with its belts (section 20 point 2), with contender rows of its own beside the save (point 3);
+- its big night: the show's own title matches by its TITLE MATCHES setting (23) and, with 37.2, the pay-per-views set to that show.
+
+Titles beyond the fourteen (new-title mods) stay behind their own gate; nothing here depends on them.
+
+Order of work: 37.2 first (it is made of pieces that are built), then 37.3's switch with shared contender rows, then its own rows, then CREATE BELT's page and the typed name.
+
+### 37.4 CREATE PAY-PER-VIEW - what it can be
+
+The game has one event a month and switches on the month everywhere (name, arena, logo, loading picture, script). Two readings of the row:
+- **(a) the month's event made the player's own**: pick a month, type a name, pick the brand (37.2) and the number of matches. The typed name replaces the event's name wherever the game writes it; the logo, loading picture and arena stay that month's unless a look is picked (a later step, with Rendering, as the stock shows' looks).
+- **(b) a second big night in a month**: a show that happens once a month (or once a year) on a chosen day, built on the custom shows (name, arena, look, up to 8 matches, the brand's title matches that night). It needs the week plan to learn "only in week N" and, for a yearly one, the month. Larger; it does not touch the game's own event.
+
+### 37.5 Questions for the user
+
+1. Brand-exclusive: a setting for each of the twelve events (BOTH / RAW / SMACKDOWN / one of your shows) - is that the wish, or one switch for the whole year (for example alternating RAW, SmackDown, both)?
+2. The matches that replace the other brand's title matches: plain matches of the brand by ranking (as the extra matches), or should the first of them be a #1 contender's match?
+3. The other brand's contenders: keep their place for the next event their brand is on (proposed), or give them their title match on their own weekly show that week?
+4. The tag team title on an exclusive event: only when its champions are of the event's brand (proposed), or always?
+5. CREATE PAY-PER-VIEW: (a) the month's event renamed and set up, (b) a second big night of your own, or both - and if both, which first?
+6. CREATE BELT: is "one of the seven titles no brand uses, with a typed name" what is meant, up to four a show and one a place? Or must it be a brand-new title with its own belt picture (that waits for the new-title mods)?
+7. A created belt's first champion: vacant with a tournament offered (proposed), or the show's top-ranked superstar at once, or the player's pick?
+
+### 37.6 The user's answers and brand-exclusive pay-per-views as built (24 November 2026; built, not run)
+
+The answers: a setting for each of the twelve events; the first replacement is a #1 contender's match of the event's brand, the rest plain matches by ranking; **the other brand's title matches are on that brand's weekly show that week** (not held for its next event - 37.2's point 2 is dropped); the tag team title is on an exclusive event only when its champions are of the event's brand; CREATE PAY-PER-VIEW is (a), the month's own event renamed and set up; CREATE BELT is one of the seven unused titles with a typed name, vacant at first, crowned by a tournament. Exclusive events first, then own belts.
+
+Built:
+- **The setting**: `extra_matches.txt` has a line `ppv-brands=` with twelve words, a month of the day counter each (28 days a month, month 3 the first of a new Universe): `both`, `raw`, `smackdown` or `show:<folder>` (the show's base brand; a show built on Superstars counts as both).
+- **The page**: EDIT SHOWS -> PAY-PER-VIEW has MATCHES and then twelve rows, the events by the game's own names (strings 27103-27114) in the Universe year's order, eight at a time with the cursor's in sight; left / right: BOTH BRANDS / RAW / SMACKDOWN / each of the player's shows on RAW or SmackDown. Written on leaving the page.
+- **The night** (`ExclusiveNight`, from the place the list is filled): once the six cards are booked and none played, each title match of a belt that is the other brand's alone - or both brands' with a champion of the other brand (the roster record's Universe brand, +17) - comes off. In the freed places, in order: a belt of the brand's own that has a champion and a number one contender and no match that night (the fourth belt the game leaves out); **one #1 contender's match for the brand's world title** (label and kind 10, the two highest of the brand's world and mid-card rankings who are not on the card); then one-on-one matches by ranking. The extra matches (7, 8) take the brand's people only.
+- **The other brand's week**: on its weekly show in the event's week (the month's fourth week; the stock show, or a show built on it when the plan has no stock one), each of its belts with a champion and a number one contender gets its title match - a booked card of the right shape, the one about that title first - champion against the contender. Its other settings (TITLE MATCHES) see a title match already there and add none.
+- **The night's new contender is kept**: the game clears every contender row after a pay-per-view. As the day is left the winner of the night's #1 contender's match is read, and put back in the title's row once the game's pass is over - only if the row is empty then; a log line says what the row held.
+
+Not known until run: whether the game clears the rows in the advance itself or later (then the winner would be cleared after being put back - the log line and the next shows will tell); a plain card in a pay-per-view's regular slot (the weekly title matches are changed cards, these are written ones); the event's week when the brand's show has fewer fitting cards than belts with contenders. Not built yet: the event's typed name (CREATE PAY-PER-VIEW), own belts.
+
+### 37.7 Brand-exclusive pay-per-views: the first launches (24 November 2026)
+
+In `runs\svrtest\game`, two launches as planned, then the page once more after a fix.
+
+**The page** (`proof\ppv\page_first_events.png`, `page_last_events.png`): PAY-PER-VIEW has MATCHES and the twelve events, eight at a time, scrolling with the cursor; BACKLASH set to RAW and the last, WRESTLEMANIA XXVI, to SMACKDOWN; on leaving "pay-per-view brands - both,both,smackdown,raw,both,..." and the same line in the file. First seen with every event named "* TONIGHT": the game's show-name strings for a pay-per-view are a logo mark and that word - the name itself is a picture. The rows now take **the name of the month's arena** (string 0x9C42 + arena, the table of `UNIVERSE.md` 4.7): BACKLASH, EXTREME RULES, THE BASH, NIGHT OF CHAMPIONS, SUMMERSLAM, HELL IN A CELL, BRAGGING RIGHTS, SURVIVOR SERIES, TLC, ROYAL RUMBLE, ELIMINATION CHAMBER, WRESTLEMANIA XXVI (seen; three had "PPV " in front - taken off after, not seen).
+
+**A month by simulation, Backlash RAW's** (a new save, every show simulated; `proof\ppv\month_raw_event.txt`):
+- The rows filled through the month as the game does: WWE 110, Intercontinental 276, United States 261, Divas 292, the tag team pair 131 / 321.
+- **SmackDown, day 109 (the event's week)**: "match 2 - title 4 is defended here this week (the pay-per-view is the other brand's): champion 275 against the number one contender 276". The World Heavyweight and Women's titles had no contender when the show began.
+- **Backlash, day 111**: the two SmackDown title matches off - "match 3 - a #1 contender's match for title 0: 102 against 160" and "match 5 - a match of the brand: 271 against 145". The tag team title's match stayed (its champions RAW's). RAW's four belts were all on the card already, so the left-out-belt step had nothing to do. The night simulated without error; the row for title 0 went to 102 with the contender match's result.
+- **The day after**: "pay-per-view left - title 0's number one contender is 102 (... the row was 512 after the game's pass)" and the rows read 102 512 512 512 ... - **the game clears the rows inside its advance, and the put-back holds.**
+
+Two things the run showed, changed after it (built, not run):
+- "has no number one contender" was logged every frame of the day (1700 lines): once a day now.
+- **A contender made on the weekly show of the event's week itself** (the World Heavyweight row went to 267 during day 109's show, after the show's cards were set): his title match came off the pay-per-view and the row was cleared the day after - a contender lost. Now the other brand's contenders who had no title match on their show that week keep their row over the game's clearing (the same put-back), for the month to come.
+- Not seen: an event set to SmackDown (the Women's title as the left-out belt) or to a custom show; the tag team title with the other brand's champions; a played match on an exclusive night; the kept contender's line.
+
+### 37.8 A month with the event SmackDown's (24 November 2026)
+
+One more month by simulation in `runs\svrtest\game`, Backlash set to SmackDown (`proof\ppv\month_smackdown_event.txt`), as expected:
+- **RAW, day 105 (the event's week)**: "match 4 - title 0 is defended here this week: champion 139 against the number one contender 110" and "match 1 - title 5 ...: champion 218 against ... 261"; the tag team title and the Divas title had no contender yet - each said once (the line no longer repeats).
+- **Backlash, day 111**: RAW's four title matches off (United States, tag team - its champions RAW's - Divas, WWE). In their places: "match 1 - the brand's own title 7: champion 182 against the number one contender 164" (**the Women's title, which the game never books on a pay-per-view**), "match 2 - a #1 contender's match for title 1: 103 against 276", and two matches of the brand. The night simulated without error.
+- **The day after**: "title 11's number one contender 291 had no title match this month: kept for the month to come" (the Divas contender, made after RAW's show), "title 1's number one contender is 103"; the rows read 512 103 512 512 512 291 512 512. The WWE and United States contenders, who had their matches on RAW, were cleared as the game does.
+
+Two things it showed, changed after (built, not run):
+- **The main event was a plain match**: the game's last card was RAW's WWE title match, and a match by ranking was written there. Now, when the last place is one of the changed ones, the brand's world title match (else its last title match) changes places with it.
+- **The tag team contenders were not kept** (the belt is both brands', its champions RAW's, their match off the card): a both-brands belt with the other brand's champions is treated as that brand's for the keeping too.
+- Not seen: those two; an event set to a custom show; a played match on an exclusive night.
+
+### 37.9 The SmackDown month again, and the event-name strings (25 November 2026)
+
+The same month once more (`proof\ppv\month_smackdown_event_2.txt`), as expected, with the two changes of 37.8 seen:
+- **The main event**: after the four RAW title matches came off, "the title match of match 5 is the main event (it changed places with match 6)" - the World Heavyweight title match last, the match by ranking in its old place. The night simulated without error and the #1 contender's match set the row (176).
+- **The tag team contenders kept**: "title 12's number one contender 131 had no title match this month: kept for the month to come", beside the Divas contender (292) and the night's new World title contender; the rows the day after: 512 176 512 512 512 292 131 321.
+- Seen in passing: the two tag team contenders (131, 321), free that night, were put against each other in a match by ranking. Nothing wrong for the game; a team's two members could be kept apart from each other in these matches - not done.
+
+**The event-name strings** (test aid `SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>,...`, log only): a show's name in text is one private-use character and words - U+E145 RAW, U+E146 SmackDown, U+E147 Superstars, U+E148 to U+E153 the twelve events from month 3 on (the font draws the logo for it). 27100-27114 are "<logo> TONIGHT", 27120-27131 "<logo> THIS SUNDAY" and 27220-27231 "<logo> %d WEEKS AWAY", the last two in the order month 3, 4 ... 11, 0, 1, 2. So an event's typed name can stand in the logo character's place in these 36 strings (the ticker); the hub's logo picture, the loading picture and the arena stay the month's.
