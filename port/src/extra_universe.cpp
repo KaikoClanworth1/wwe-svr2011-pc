@@ -5034,3 +5034,33 @@ REX_HOOK_RAW(sub_825AE198) {
     KeeperLog(6, game_ok ? g : 0, game_ok ? n : (ok ? n : 0), person);
   }
 }
+
+
+// keeper 2, sub_825ABF10(record, i): takes added card i off the show (the booking poll). The game's takes only the
+// save's four (and nothing past row 8); a row of ours is taken as the game takes its own - test bit 3
+// (sub_825B6B08), then emptied (sub_825B66C0(card, 119): +3 back to 0). Our table is packed, so no "after" to move.
+REX_EXTERN(__imp__sub_825ABF10);
+REX_EXTERN(__imp__sub_825B6B08);
+REX_EXTERN(__imp__sub_825B66C0);
+REX_HOOK_RAW(sub_825ABF10) {
+  using namespace svr2011;
+  const uint32_t record = ctx.r3.u32, i = ctx.r4.u32;
+  const int k = g_extra_any.load(std::memory_order_relaxed) ? ExtraShowOfRecord(base, record) : -1;
+  const uint32_t cards = k >= 0 ? ExtraCardsOf(base, uint32_t(k)) : 0;
+  uint32_t game = Rd32(base + record + 4);
+  const uint32_t added = Rd32(base + record + 12);
+  for (uint32_t a = 0; added && a < 4; ++a) game += base[added + a * kCard + 3] != 0;
+  game = std::min<uint32_t>(game, 8);
+  if (!cards || i < game) {
+    __imp__sub_825ABF10(ctx, base);
+    return;
+  }
+  const uint32_t card = ExtraNth(base, cards, i - game);
+  if (!card || !Call(ctx, base, __imp__sub_825B6B08, {card, 3})) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  Call(ctx, base, __imp__sub_825B66C0, {card, 119});
+  REXLOG_INFO("[svr2011] extra universe: a card of ours taken off (show {}, row {})", k, i);
+  ctx.r3.u64 = 1;
+}
