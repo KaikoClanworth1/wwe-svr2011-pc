@@ -137,7 +137,7 @@ void ExtraUniverseSetPpvBrands(const std::array<std::string, 12>& brands);
 std::array<std::string, 12> ExtraUniversePpvNames();
 void ExtraUniverseSetPpvNames(const std::array<std::string, 12>& names);
 int ExtraUniverseEventBrand(uint32_t day);                    // (0 both, 1 RAW, 2 SmackDown; the lock held)
-uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title);  // (the title's row in the save, null: none)
+uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title, int slot = 0);  // (the title's row in the save, null: none)
 
 // Once a frame: today's booked cards changed by the show's match settings (ExtraShow::title_matches / contenders).
 void ExtraUniverseMatchesTick(uint8_t* base);
