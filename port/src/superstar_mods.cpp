@@ -2834,16 +2834,25 @@ uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
     last = line;
     return true;
   };
-  for (const auto& s : g_staff)
-    if (s.folder == want && s.role == role) {
-      if (once(std::string(whose) + "=" + s.folder))
-        REXLOG_INFO("[svr2011] staff mods: the {}'s {} is {} (model EMD/{:06}00 for id {})", whose, role,
-                    s.name.empty() ? s.folder : s.name, s.key, id);
-      return s.key;
-    }
-  if (once(std::string(whose) + ":missing=" + want))
-    REXLOG_WARN("[svr2011] staff mods: the {} names {}={}, which isn't installed (or isn't a {}) - the game's own",
-                whose, role, want, role);
+  for (int pass = 0; pass < 2; ++pass) {
+    for (const auto& s : g_staff)
+      if (s.folder == want && s.role == role) {
+        if (once(std::string(whose) + "=" + s.folder))
+          REXLOG_INFO("[svr2011] staff mods: the {}'s {} is {} (model EMD/{:06}00 for id {})", whose, role,
+                      s.name.empty() ? s.folder : s.name, s.key, id);
+        return s.key;
+      }
+    const bool from_show = std::string(whose) == "show";
+    if (once(std::string(whose) + ":missing=" + want))
+      REXLOG_WARN("[svr2011] staff mods: the {} names {}={}, which isn't installed (or isn't a {}) - {}", whose, role, want,
+                  role, from_show ? "the arena's, else the game's own" : "the game's own");
+    if (!from_show) break;
+    // (the show's staff mod is gone: the arena mod's choice, as if the show named none)
+    const std::string manifest = svr2011::ArenaModManifest();
+    want = manifest.empty() ? std::string() : ManifestKey(manifest, role);
+    whose = "arena";
+    if (want.empty()) break;
+  }
   return 0;
 }
 
