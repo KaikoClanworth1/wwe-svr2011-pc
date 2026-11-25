@@ -1846,3 +1846,15 @@ Two hidden launches in `runs\svrtest\game`, the months-in save's copy (day 168, 
 - **No "DIFFERS"** in either. Keeper 1 (booked count) agreed with the game's own 23 and 31 times, keeper 5 (a row's place) 21 and 29 times. The match was played as before (with the game's own run-in in the second), and the second launch simulated the rest of the night, left the day (168 -> 171) and saved. **The side file had no XEX1 section** (the table empty) in both.
 - **Keeper 4 (night over) was never called**: its one caller in the match set-up screen asks only on one path (`sub_825A6CD0` = 1 and +1956 = 0) that neither route took. Main: not hunted with more runs; compared once a show above 8 exists.
 - The first launch's route didn't get back to the hub after the match (its own fault: too short a wait before A on EXIT); the second's did.
+
+### 32.7 Stage 2: all seven keepers written (25 November 2026; built, keepers 2/3/6/7 not run)
+
+One commit each, so any one can be backed out: 99e06394 (the native row walk + keeper 1), 6ae4b8b2 (4), 5de15a69 (5), ecb241b7 (3), a95dbc10 (6), b7647641 (2), 04b37966 (7). Debug and release build clean.
+- **Keeper 3** (`sub_825AC288`, the script branch) needed only a guard: it walks the month's *earlier* weeks, which have no added cards and none of ours (`sub_825ABAD0` gives the current week's only), so it never meets a ninth row. A match index of 8+ (a card of ours) takes the default branch, 1, instead of reading past the game's 4 x 8 table.
+- **Keeper 6** (`sub_825AE198`, the monthly record) native over every week's rows, then ours, so extra matches count (Main). Compared beside the game's by `SVR2011_TEST_KEEPERS` (the five output words).
+- **Keeper 2** (`sub_825ABF10`, take an added card off): a row of ours is taken as the game takes its own (bit 3 by `sub_825B6B08`, then emptied by `sub_825B66C0(card, 119)`); the game's rows stay the game's. Nothing to compare until a row of ours exists.
+- **Keeper 7** (`sub_825AEF60`, created superstars out): native only when today has cards of ours. It writes as it goes, so it isn't run beside the game's: no comparison; on any other show the game's runs alone.
+- Keepers 1, 4, 5, 6 and 7 answer natively only when **today's show has cards of ours** (`TodayHasMine`). Keeper 2 when the row is ours, keeper 3 when the index is 8+. With the table empty, every one is the game's own.
+- To see in a run (a folder when one is free): keeper 6 beside the game's on a superstar's page (the months-in save: a person with matches this month). Keepers 2, 4 and 7 only once a show above 8 exists.
+
+Next: the A read - every hub call that turns the MATCHES page's row into a match number (play, simulate, pick the winner), for windows of 8 (32.4).
