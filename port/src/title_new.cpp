@@ -1052,6 +1052,11 @@ REX_HOOK_RAW(sub_825B6BE0) {
     ctx.r3.u64 = g_new[size_t(k)].brand >= 0 ? g_contenders + uint32_t(k) * 4 + (ctx.r5.u32 & 1) * 2 : 0;
     return;
   }
+  // (Extra Universe Mode, a custom show's own belts: its rows beside the save, the brands' by the belt table)
+  if (const uint32_t row = svr2011::ExtraUniverseOwnRow(ctx.r3.u32, ctx.r4.s32, ctx.r5.u32)) {
+    ctx.r3.u64 = row;
+    return;
+  }
   __imp__sub_825B6BE0(ctx, base);
 }
 

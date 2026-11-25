@@ -101,6 +101,17 @@ bool ExtraUniverseTitleHeld(uint8_t* base, int title);
 // For title_new.cpp's hooks: the class (0-3) EDIT CHAMPIONSHIPS' table has the title in, 4 in no brand; -1 while the
 // belts are the game's own.
 int ExtraUniverseBeltClass(uint32_t title);
+// For title_new.cpp's hook of the contender-row lookup, sub_825B6BE0(list, title, slot): the row's guest address when
+// a custom show has belts of its own (an own belt's row beside the save; a brand title's by our table), 0: the game's.
+uint32_t ExtraUniverseOwnRow(uint32_t list, int title, uint32_t slot);
+void TodayBelts(uint8_t* base);
+// CREATE BELT (EXTRA_UNIVERSE.md 38): a show's own belts by place - 0 world, 1 tag team, 2 mid-card, 3 women's; -1:
+// the base brand's. The titles free for a place. A belt made the show's starts vacant; -1 gives the place back.
+std::array<int, 4> ExtraUniverseShowBelts(const std::string& folder);
+std::vector<int> ExtraUniverseFreeTitles(int place);
+bool ExtraUniverseSetShowBelt(uint8_t* base, const std::string& folder, int place, int title);
+std::string ExtraUniverseBeltName(int title);  // (an own belt's typed name, "" none)
+void ExtraUniverseSetBeltName(int title, const std::string& name);  // (the day's show's own belts taken for the hooks; the lock held)
 
 // ---- match cards (UNIVERSE.md 3.3): read one, and write one of our own into a show's slot.
 struct UniverseCard {
