@@ -1359,3 +1359,13 @@ The same month once more (`proof\ppv\month_smackdown_event_2.txt`), as expected,
 - Seen in passing: the two tag team contenders (131, 321), free that night, were put against each other in a match by ranking. Nothing wrong for the game; a team's two members could be kept apart from each other in these matches - not done.
 
 **The event-name strings** (test aid `SVR2011_TEST_UNIVERSE_STRINGS=<from>-<to>,...`, log only): a show's name in text is one private-use character and words - U+E145 RAW, U+E146 SmackDown, U+E147 Superstars, U+E148 to U+E153 the twelve events from month 3 on (the font draws the logo for it). 27100-27114 are "<logo> TONIGHT", 27120-27131 "<logo> THIS SUNDAY" and 27220-27231 "<logo> %d WEEKS AWAY", the last two in the order month 3, 4 ... 11, 0, 1, 2. So an event's typed name can stand in the logo character's place in these 36 strings (the ticker); the hub's logo picture, the loading picture and the arena stay the month's.
+
+### 37.10 CREATE PAY-PER-VIEW as built (25 November 2026; built, not run)
+
+The user's reading (a): the month's own event renamed and set up.
+- **The row**: CREATE has a fourth row, CREATE PAY-PER-VIEW. A opens the pay-per-view's page (the one EDIT SHOWS has) under that title, the cursor on the first event.
+- **An event's row**: left / right whose night it is (37.6); **Y types its name** with the game's keyboard, starting from the name it has; X gives it the game's own name back. The row shows the typed name, and the help line the game's own while one is typed. Written on leaving the page: `extra_matches.txt`, a line `ppv-name-<month>=<text>` an event (upper case, 24 characters).
+- **Where the name shows**: in the 36 strings of 37.9 - "<name> TONIGHT", "<name> THIS SUNDAY", "<name> %d WEEKS AWAY" - in the logo character's place (the string lookup's hook, the option alone). The hub's logo picture, the loading picture and the arena stay the month's, by the user's word.
+- The number of matches stays one setting for every event (the page's MATCHES row).
+- Test aid: `SVR2011_TEST_EDIT_GOTO=ppv`.
+- To see: the row in the menu (four rows in CREATE's frame), the page's title, typing, the ticker with the name, and whether a line already on screen changes at once or with the next time the hub builds it.
