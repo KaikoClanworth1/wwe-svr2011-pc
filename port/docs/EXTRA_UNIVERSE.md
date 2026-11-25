@@ -1737,3 +1737,15 @@ Plan (for Main's OK, nothing built):
 - b. **The switch**: EDIT SHOWS -> a show's page -> **CUTSCENES: GAME'S OWN / OFF**, for the game's three shows, the pay-per-view and custom shows; stored with the show's match settings in `extra_matches.txt` (a third field, read as GAME'S OWN when missing, so old files stay good). Applied by the three hooks, reading the day's show.
 - c. **Proof**: the same save and route twice, GAME'S OWN then OFF: scenes / run-in people in the first, none in the second.
 - Open: G+3028's fixed scene (1, 42), the 9000 / 9100 scenes, and whether the title scene after a title change counts as a cutscene for OFF.
+
+### 42.1 The loading picture: Rendering's reading, and a design on the arena mods' path (25 November 2026; nothing built)
+
+- Rendering: format 2 is k_8, not DXT1. The 640x640 / 320x320 set, with new hashes at the same addresses every 20-50 ms, is **a Bink movie's planes** (hashing stops after kPackChanges). The 1280x720 format 6 is a resolved render target. Nothing in the texture path filters the UNIV pictures, so they were **never uploaded** in those runs. A content-hash override is the wrong tool here.
+- `LoadHD.pac`'s LOAD group has entries UN01-UN15 (packed; UN13 names UNIV01). The port already swaps the NOW LOADING pictures **by name, as the game unpacks them** (`sub_826AEF10`, arena_mods.cpp "The loading and VS screens"). That is how arena mods' `load.dds` and superstar mods' loading pictures (1024 x 512 DXT5, the superstar's beating the arena's) already work, while a match loads (`SetMatchLoading`). There's no upload hashing and no KeepSize.
+
+Design (for Rendering's and Main's OK):
+- A show mod's picture: `load.dds` (1024 x 512 DXT5) or a manifest `loading=<file>`, as for superstar mods; a `.png` of any size accepted too, fitted to 1024 x 512 and encoded once (svrfmt's Resize / DdsEncode, which the title-card swap already uses).
+- arena_mods.cpp gets `SetShowLoading(file)` beside `SetSuperstarLoading`. Order: **a superstar mod's, then the show's, then the arena mod's**, then the game's (to be confirmed). `LoadLoadingPictures` also reads the game's pictures at start when a show mod has one (its own thread, as now).
+- Set from the Universe side at match set-up (the `sub_825A6810` hook, where the show's staff is taken): the show of the day's picture on a custom show's day, "" on every other day.
+- Cost: none on any screen while no show mod has a picture. With one, it's the same as an installed arena mod with a loading picture: LoadHD read once on a thread at start, and the unpack check while a match loads.
+- Open, for the first run: whether the Universe match's loading screen shows these pictures at all, or plays the movie over them (the planes in section 42). If it's the movie, this path doesn't reach it and the route is Rendering's: the movie swapped at its open.
