@@ -1829,3 +1829,13 @@ The ways past it, each to be read further before choosing:
 - **C. Matches past 8 aren't on the hub list**: the hub lists 8; the rest of the night (9-24) is simulated by the port when the day is left, with the results written through the game's own result writer (the same as the hub's SIMULATE), and seen in the news and records. Smallest, but the player can't play or pick those matches.
 
 **Question for Main / the user:** which way (A, B or C)? A is the likely one if the player should play matches 9-24. C if a show of 12 / 24 is mostly for a fuller card. The seven keepers (32.2) and stage 1 (32.3) are needed in every case.
+
+### 32.5 More than 8 matches, stage 1: our table (25 November 2026; built, not run)
+
+The user's choice (via Main): **A** - the hub shows 8 at a time, LEFT / RIGHT for 9-16 and 17-24, every match playable, simulatable and pickable. Extra matches count in a superstar's monthly record.
+
+Stage 1, **inert while empty**:
+- **Our table**: guest memory for 4 shows (RAW, SmackDown, the pay-per-view, Superstars - the save's added tables 11-14) x 16 cards of 88 bytes, each show's cards stamped with the absolute week (day / 7) they're for. Another week reads as none. A card is in use when +3 is not 0, and the used ones are taken in order.
+- **The answers**: `sub_825AC908` (today's count) and `sub_825ABBC8` (a record's count) add the show's cards in use. `sub_825ABE98` (row i's card) answers a row past the game's rows (regular + the save's added in use, at most 8) with our card i - rows. The show of a record is found from its +12, the save's added table of that show, which the record only has for the current week. With the table empty every show, each costs one atomic load and gives the game's own answer.
+- **With the save**: the side file gets a section "XEX1" after the own belts' rows (the four week stamps and the cards). It's read back with the save; a side file without it means none. An older build stops reading before it.
+- Nothing writes into the table yet: the MATCHES row still offers 5-8. The seven keepers (32.2) come next, one at a time, each compared with the game's own on a show of 8 or fewer.

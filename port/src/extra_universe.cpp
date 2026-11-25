@@ -741,6 +741,60 @@ uint32_t BlockHash(const uint8_t* p) {
   return h;
 }
 
+// ---- more than 8 matches (EXTRA_UNIVERSE.md 32): a show's cards past the game's eight rows, in a table of our own.
+// The game's list of a show's matches (sub_825ABCB0) holds 8 rows: the regular cards, then the four added cards of
+// the save (P + kAddedAt, the current week's only). Ours come after those rows, for the same show and week: the
+// counts (sub_825AC908 today's, sub_825ABBC8 any record's) add the ones in use, and row i's card (sub_825ABE98)
+// answers rows past the game's with ours. Empty - every show - nothing is answered (one atomic load a call).
+// Kept with each save in the side file ("XEX1"); a show's cards are for one week and read as none in another.
+constexpr uint32_t kExtraMagic = 0x58455831;  // "XEX1"
+constexpr uint32_t kExtraShows = 4, kExtraCards = 16;
+constexpr uint32_t kAddedAt[kExtraShows] = {19694, 19342, 20398, 20046};  // RAW, SmackDown, the PPV, Superstars (tables 11-14)
+uint32_t g_extra_cards = 0;  // (guest: kExtraShows x kExtraCards cards of kCard bytes, made on first use)
+std::array<int32_t, kExtraShows> g_extra_week{-1, -1, -1, -1};  // (the absolute week, day / 7, a show's cards are for)
+std::atomic<bool> g_extra_any{false};
+int ExtraShowOfType(int type) { return type == 1 ? 0 : type == 2 ? 1 : type == 5 ? 2 : type == 4 ? 3 : -1; }
+uint8_t* ExtraCardsHost() {
+  if (!g_extra_cards && g_memory) {
+    g_extra_cards = g_memory->SystemHeapAlloc(kExtraShows * kExtraCards * kCard);
+    if (g_extra_cards) std::memset(g_memory->TranslateVirtual<uint8_t*>(g_extra_cards), 0, kExtraShows * kExtraCards * kCard);
+  }
+  return g_extra_cards ? g_memory->TranslateVirtual<uint8_t*>(g_extra_cards) : nullptr;
+}
+void ClearExtraCards() {
+  g_extra_any = false;
+  g_extra_week = {-1, -1, -1, -1};
+  if (g_extra_cards) std::memset(g_memory->TranslateVirtual<uint8_t*>(g_extra_cards), 0, kExtraShows * kExtraCards * kCard);
+}
+// (show k's cards for the block's current week: their guest address, or 0 - none, or another week's)
+uint32_t ExtraCardsOf(uint8_t* base, uint32_t k) {
+  if (!g_extra_any || k >= kExtraShows || !g_extra_cards || g_extra_week[k] < 0) return 0;
+  uint8_t* p = Block(base);
+  if (!p || int32_t(Rd32(p + kDay) / 7) != g_extra_week[k]) return 0;
+  return g_extra_cards + k * kExtraCards * kCard;
+}
+// (show k's cards in use (+3 not 0), and the n-th of them - packed from the first)
+uint32_t ExtraUsed(uint8_t* base, uint32_t cards) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; cards && i < kExtraCards; ++i) n += base[cards + i * kCard + 3] != 0;
+  return n;
+}
+uint32_t ExtraNth(uint8_t* base, uint32_t cards, uint32_t n) {
+  for (uint32_t i = 0; cards && i < kExtraCards; ++i)
+    if (base[cards + i * kCard + 3] != 0 && n-- == 0) return cards + i * kCard;
+  return 0;
+}
+// (a show record's show: its +12 is the save's added cards of that show - the current week's record only)
+int ExtraShowOfRecord(uint8_t* base, uint32_t record) {
+  uint8_t* p = Block(base);
+  const uint32_t added = Rd32(base + record + 12);
+  if (!p || !added) return -1;
+  const uint32_t at = uint32_t(p - base);
+  for (uint32_t k = 0; k < kExtraShows; ++k)
+    if (added == at + kAddedAt[k]) return int(k);
+  return -1;
+}
+
 // ---- the side file: the custom shows' cards (with each game save)
 void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show, uint32_t hash) {
   std::vector<uint8_t> out(20 + 48);
@@ -775,6 +829,15 @@ void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show,
       out.insert(out.end(), r, r + kOwnRowBytes);
       REXLOG_INFO("[svr2011] extra universe: side file - the own belts' contender rows written with the save: {}", OwnRowsText());
     }
+  }
+  if (g_extra_any && g_extra_cards) {  // (the shows' cards past the game's eight rows: after the rows - an older build stops before)
+    std::array<uint8_t, 4 + 4 * kExtraShows> head{};
+    Wr32(&head[0], kExtraMagic);
+    for (uint32_t k = 0; k < kExtraShows; ++k) Wr32(&head[4 + 4 * k], uint32_t(g_extra_week[k]));
+    out.insert(out.end(), head.begin(), head.end());
+    const uint8_t* c = ExtraCardsHost();
+    out.insert(out.end(), c, c + kExtraShows * kExtraCards * kCard);
+    REXLOG_INFO("[svr2011] extra universe: side file - the shows' cards past eight written with the save");
   }
   std::error_code ec;
   fs::create_directories(g_side_file.parent_path(), ec);
@@ -833,10 +896,23 @@ bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std:
   }
   // the own belts' contender rows, when the file has them (none: a save from before them - nobody)
   ClearOwnRows();
-  if (d.size() >= at + 4 + kOwnRowBytes && Rd32(&d[at]) == kRowsMagic)
+  if (d.size() >= at + 4 + kOwnRowBytes && Rd32(&d[at]) == kRowsMagic) {
     if (uint8_t* r = OwnRowsHost()) {
       std::memcpy(r, &d[at + 4], kOwnRowBytes);
       REXLOG_INFO("[svr2011] extra universe: side file {} - the own belts' contender rows read: {}", file.filename().string(), OwnRowsText());
+    }
+    at += 4 + kOwnRowBytes;
+  }
+  // the shows' cards past the game's eight rows, when the file has them (none: an older save - none)
+  ClearExtraCards();
+  constexpr size_t kExtraBytes = 4 + 4 * kExtraShows + size_t(kExtraShows) * kExtraCards * kCard;
+  if (d.size() >= at + kExtraBytes && Rd32(&d[at]) == kExtraMagic)
+    if (uint8_t* c = ExtraCardsHost()) {
+      bool any = false;
+      for (uint32_t k = 0; k < kExtraShows; ++k) g_extra_week[k] = int32_t(Rd32(&d[at + 4 + 4 * k])), any |= g_extra_week[k] >= 0;
+      std::memcpy(c, &d[at + 4 + 4 * kExtraShows], size_t(kExtraShows) * kExtraCards * kCard);
+      g_extra_any = any;
+      REXLOG_INFO("[svr2011] extra universe: side file {} - the shows' cards past eight read", file.filename().string());
     }
   return true;
 }
@@ -4228,6 +4304,12 @@ REX_HOOK_RAW(sub_825AC908) {
     ctx = saved;
   }
   __imp__sub_825AC908(ctx, base);
+  // (more than 8 matches, stage 1 - EXTRA_UNIVERSE.md 32.3: today's show's cards of our own table, past the game's rows)
+  if (!svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
+  uint8_t* p = svr2011::Block(base);
+  if (!p) return;
+  const int k = svr2011::ExtraShowOfType(svr2011::StockType(svr2011::Rd32(p + svr2011::kDay)));
+  if (k >= 0) ctx.r3.u64 += svr2011::ExtraUsed(base, svr2011::ExtraCardsOf(base, uint32_t(k)));
 }
 
 REX_EXTERN(__imp__sub_825AD8E0);
@@ -4717,4 +4799,32 @@ REX_EXTERN(__imp__sub_825BF4E0);
 REX_HOOK_RAW(sub_825BF4E0) {
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: the 9000 / 9100 scenes (from {:08X})", uint32_t(ctx.lr));
   __imp__sub_825BF4E0(ctx, base);
+}
+
+
+// ---- more than 8 matches, stage 1 (EXTRA_UNIVERSE.md 32.3): the counts and row i's card take our table. Inert while
+// it is empty: one atomic load, then the game's own answer.
+REX_EXTERN(__imp__sub_825ABBC8);
+REX_HOOK_RAW(sub_825ABBC8) {  // (a show record's count: regular + the save's added in use)
+  const uint32_t record = ctx.r3.u32;
+  __imp__sub_825ABBC8(ctx, base);
+  if (!svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
+  const int k = svr2011::ExtraShowOfRecord(base, record);
+  if (k >= 0) ctx.r3.u64 += svr2011::ExtraUsed(base, svr2011::ExtraCardsOf(base, uint32_t(k)));
+}
+REX_EXTERN(__imp__sub_825ABE98);
+REX_HOOK_RAW(sub_825ABE98) {  // (row i's card: past the game's rows, ours in order)
+  const uint32_t record = ctx.r3.u32, i = ctx.r4.u32;
+  __imp__sub_825ABE98(ctx, base);
+  if (ctx.r3.u32 || !svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
+  const int k = svr2011::ExtraShowOfRecord(base, record);
+  if (k < 0) return;
+  const uint32_t cards = svr2011::ExtraCardsOf(base, uint32_t(k));
+  if (!cards) return;
+  // (the game's rows: regular + the save's added in use, at most 8 - sub_825ABCB0)
+  uint32_t game = svr2011::Rd32(base + record + 4);
+  const uint32_t added = svr2011::Rd32(base + record + 12);
+  for (uint32_t a = 0; added && a < 4; ++a) game += base[added + a * svr2011::kCard + 3] != 0;
+  game = std::min<uint32_t>(game, 8);
+  if (i >= game) ctx.r3.u64 = svr2011::ExtraNth(base, cards, i - game);
 }
