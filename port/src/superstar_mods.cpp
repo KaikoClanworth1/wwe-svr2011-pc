@@ -2813,9 +2813,15 @@ uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
   if (g_staff.empty() || kind != 0) return 0;
   const char* role = id == 255 ? "referee" : id == 187 || id == 188 ? "ring_announcer" : nullptr;
   if (!role) return 0;
-  const std::string manifest = svr2011::ArenaModManifest();
-  if (manifest.empty()) return 0;
-  const std::string want = ManifestKey(manifest, role);
+  // (Extra Universe Mode: a custom show's own staff on its day come first - EXTRA_UNIVERSE.md 41 - then the arena mod's)
+  std::string want = svr2011::ExtraUniverseStaff(role);
+  const char* whose = "show";
+  if (want.empty()) {
+    const std::string manifest = svr2011::ArenaModManifest();
+    if (manifest.empty()) return 0;
+    want = ManifestKey(manifest, role);
+    whose = "arena";
+  }
   if (want.empty()) return 0;
   // (each line once per role and choice: lookups come from more than one loader thread, so the last line said is
   // kept under a lock)
@@ -2831,15 +2837,26 @@ uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
   for (const auto& s : g_staff)
     if (s.folder == want && s.role == role) {
       if (once("is=" + s.folder))
-        REXLOG_INFO("[svr2011] staff mods: the arena's {} is {} (model EMD/{:06}00 for id {})", role,
+        REXLOG_INFO("[svr2011] staff mods: the {}'s {} is {} (model EMD/{:06}00 for id {})", whose, role,
                     s.name.empty() ? s.folder : s.name, s.key, id);
       return s.key;
     }
   if (once("missing=" + want))
-    REXLOG_WARN("[svr2011] staff mods: the arena names {}={}, which isn't installed (or isn't a {}) - the game's own",
-                role, want, role);
+    REXLOG_WARN("[svr2011] staff mods: the {} names {}={}, which isn't installed (or isn't a {}) - the game's own",
+                whose, role, want, role);
   return 0;
 }
+
+}  // namespace
+
+// The installed staff mods of a role (folder, name) - for Extra Universe Mode's REFEREE / RING ANNOUNCER rows.
+std::vector<std::pair<std::string, std::string>> svr2011::StaffModsOf(const std::string& role) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto& s : g_staff)
+    if (s.role == role) out.emplace_back(s.folder, s.name.empty() ? s.folder : s.name);
+  return out;
+}
+namespace {
 
 }  // namespace
 

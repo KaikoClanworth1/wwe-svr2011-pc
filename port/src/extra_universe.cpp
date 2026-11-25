@@ -64,6 +64,7 @@ struct Entry {
   std::string token;  // as the plan's line says it: raw, none, a show mod's folder, "<name>,<base>[,<arena>]"
   int arena = -1;     // a custom show's arena (-1: its base show's)
   std::string arena_mod;  // an arena mod's folder (Mods/Arenas): its matches play there, on the arena's tile
+  std::string referee, ring_announcer;  // its own staff (staff mods' folders; "" the arena's or the game's own)
   uint32_t text = 0;  // the name as a game string (guest memory)
   // its pictures: (the stock texture's content hash, the file) - shown in place of that texture on its day
   std::vector<std::pair<uint64_t, fs::path>> textures;
@@ -359,6 +360,7 @@ struct ShowMod {
   // paint:<slot 1-200> (a Paint Tool image: logo and tile) - and the folder's own pictures, never written over.
   std::string look;
   fs::path own_logo, own_banner, own_calendar;
+  std::string referee, ring_announcer;  // (its own staff: staff mods' folders, the manifest's referee= / ring_announcer=)
 };
 // The calendar tiles of custom shows are drawn with stand-in textures: menuHD's "cale_*" set, which the game has
 // but never shows (it draws "calender_*"). Each custom show in the plan gets one, and its picture replaces that
@@ -415,6 +417,18 @@ fs::path StockPicture(int base, int kind, uint64_t target) {
   return {};
 }
 bool g_arena_mod_on = false;  // (we put an arena mod on a tile: taken off when the show's day is left)
+// The day's custom show's own staff, for superstar_mods.cpp's model lookup (loader threads): set at a Universe
+// match's set-up on its day, dropped when the day is left. Its own lock: asked from threads that never take g_mutex.
+std::mutex g_staff_mutex;
+std::string g_staff_referee, g_staff_announcer;
+void SetShowStaff(const std::string& referee, const std::string& announcer) {
+  std::lock_guard lock(g_staff_mutex);
+  if (referee == g_staff_referee && announcer == g_staff_announcer) return;
+  g_staff_referee = referee, g_staff_announcer = announcer;
+  if (!referee.empty() || !announcer.empty())
+    REXLOG_INFO("[svr2011] extra universe: the day's show's staff - referee {}, ring announcer {}", referee.empty() ? "the arena's / the game's" : referee,
+                announcer.empty() ? "the arena's / the game's" : announcer);
+}
 // The textures' overrides set now (the show of the current day's).
 std::vector<uint64_t> g_look;
 const Entry* g_look_of = nullptr;
@@ -532,6 +546,8 @@ void ReadShowMods() {
       else if (key == "arena" && !value.empty()) m.arena = std::atoi(value.c_str());
       else if (key == "arena_mod") m.arena_mod = value;
       else if (key == "look") m.look = Lower(value);
+      else if (key == "referee") m.referee = value;
+      else if (key == "ring_announcer") m.ring_announcer = value;
     }
     if (type != "show") continue;
     if (m.name.empty()) m.name = m.folder.substr(0, 47);  // (as the launcher lists it)
@@ -626,6 +642,7 @@ void ReadPlan() {
     } else if (parts.size() == 1) {
       if (const ShowMod* m = FindShowMod(parts[0])) {
         e.show = m->name, e.type = m->base, e.arena = m->arena, e.textures = m->textures, e.arena_mod = m->arena_mod, e.calendar = m->calendar;
+        e.referee = m->referee, e.ring_announcer = m->ring_announcer;
       } else {  // (not installed, switched off, Start Without Mods: the day is free)
         e.type = 0;
         REXLOG_INFO("[svr2011] extra universe: plan - no show mod \"{}\" (Mods/Shows), {} is free", parts[0], kDays[d]);
@@ -1519,6 +1536,7 @@ std::vector<ExtraShow> ExtraUniverseShows() {
     const MatchSet ms = MatchesOf("show:" + s.folder);
     s.title_matches = ms.titles, s.contenders = ms.contenders, s.matches = ms.matches;
     s.own_rankings = ms.own_rankings != 0;
+    s.referee = m.referee, s.ring_announcer = m.ring_announcer;
     out.push_back(s);
   }
   return out;
@@ -1597,7 +1615,8 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
       const size_t eq = line.find('=');
       const std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
-      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name" && key != "look") lines.push_back(line);
+      if (key != "base" && key != "arena" && key != "arena_mod" && key != "name" && key != "look" && key != "referee" && key != "ring_announcer")
+        lines.push_back(line);
     }
   }
   if (lines.empty()) return;  // (no manifest: not ours to make)
@@ -1606,6 +1625,8 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
   if (show.arena >= 0 && show.arena <= 29) lines.push_back("arena=" + std::to_string(show.arena));
   if (!show.arena_mod.empty()) lines.push_back("arena_mod=" + show.arena_mod);
   if (!show.look.empty() && show.look != "own" && show.look.find_first_of("\r\n") == std::string::npos) lines.push_back("look=" + show.look);
+  if (!show.referee.empty() && show.referee.find_first_of("\r\n") == std::string::npos) lines.push_back("referee=" + show.referee);
+  if (!show.ring_announcer.empty() && show.ring_announcer.find_first_of("\r\n") == std::string::npos) lines.push_back("ring_announcer=" + show.ring_announcer);
   {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     for (const std::string& l : lines) out << l << "\n";
@@ -1887,6 +1908,7 @@ void ExtraUniverseTestTick(uint8_t* base) {
     std::lock_guard lock(g_mutex);
     uint8_t* p = Block(base);
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
+    if (!e) SetShowStaff("", "");  // (not a custom show's day: no show's staff)
     if (g_arena_mod_on && (!e || e->arena_mod.empty())) {  // (the show's day is left: its arena mod off the tile)
       UseArenaMod("", -1);
       g_arena_mod_on = false;
@@ -2121,6 +2143,7 @@ REX_HOOK_RAW(sub_825A6810) {
     uint8_t* p = Block(base);
     const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr;
     if (e) arena = e->arena, arena_mod = e->arena_mod, show = e->show;
+    SetShowStaff(e ? e->referee : std::string(), e ? e->ring_announcer : std::string());  // (its own referee / ring announcer)
     // (only the game's own arena numbers: another number left the select screen on an unrelated arena - 205 gave 5)
     if (arena > 29) arena = -1;
     if (e && !arena_mod.empty()) {
@@ -4566,5 +4589,14 @@ std::vector<std::vector<int>> ExtraUniverseMatchGroups(const std::string& show) 
   for (const Division& d : g_created_divisions)
     if (d.matches && d.show == show) out.push_back(d.members);
   return out;
+}
+}  // namespace svr2011
+
+// ---- a custom show's own staff (EXTRA_UNIVERSE.md 41): asked by the staff mods' model lookup
+namespace svr2011 {
+std::string ExtraUniverseStaff(const char* role) {
+  if (!REXCVAR_GET(extra_universe) || !role) return {};
+  std::lock_guard lock(g_staff_mutex);
+  return std::string(role) == "referee" ? g_staff_referee : std::string(role) == "ring_announcer" ? g_staff_announcer : std::string();
 }
 }  // namespace svr2011

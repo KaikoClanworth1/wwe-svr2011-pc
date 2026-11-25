@@ -1686,3 +1686,13 @@ Not known yet: which of the seven run while a match is played (the after-match p
 ### 33.7 LOOK part (b): Rendering's review (25 November 2026)
 
 The renderer part (`port/src/native`) is OK to merge (read, not run). Its two nits, done: the menuSD hashes are not asked for at all until an SD menu is known to be shown (wanted for ever, they would keep a lock check on the upload path in every session); a failed copy is tried again when the texture is next uploaded - usually the next start - and the log says so. SD menus were never seen: looked for with the video mode and the window at 854x480 and the texture hash log (no menuSD hash among 200 hashed uploads). Still unrun: copies and overrides on Vulkan, Direct3D 11 or a phone.
+
+## 41. A custom show's own referee and ring announcer (25 November 2026; built, not run)
+
+The user (via Main): a show's own announcers in 2.2.7, built on the staff mods in main (`STAFF_MODS.md`: `Mods\Staff`, `type=staff`, `role=referee | ring_announcer`, a model in `ch.pac` drawn for the role's own person - the referee id 255, the ring announcer 187 / 188); the commentators cannot be swapped (the desk's seated models), and the page says so.
+
+- **The page**: a custom show's page has two more rows, REFEREE and RING ANNOUNCER - THE ARENA'S OR THE GAME'S, then each installed staff mod of that role by name (a folder no longer installed reads "(NOT INSTALLED)"). The help line: "THE COMMENTATORS STAY THE GAME'S: THE DESK MODELS." The page now has eleven rows; it shows those that fit and scrolls with the cursor.
+- **Stored** in the show's manifest: `referee=<staff folder>`, `ring_announcer=<staff folder>` - the keys an arena mod uses.
+- **Applied**: at a Universe match's set-up on the show's day (the hook that puts the show's arena on), the show's choice is taken; the day's tick drops it when the day is not a custom show's. The staff mods' model lookup (`StaffKeyFor`, superstar_mods.cpp) asks the show's choice first, then the arena mod's, then the game's own; its log says whose. A staff mod too big for the role is left out at start as before.
+- Outside this file: `superstar_mods.cpp/.h` - the lookup's first question and `StaffModsOf(role)`, the installed staff mods for the page.
+- Test kit: two staff mods made from the game's own ring announcer models (`E:\SvR2011 Work\universe\staff_ref`, `staff_ann` - game content, kit only), as STAFF_MODS.md's proof did.
