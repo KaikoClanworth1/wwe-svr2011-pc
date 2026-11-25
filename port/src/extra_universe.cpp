@@ -1071,6 +1071,21 @@ int BrandOf(uint8_t* base, int id) {
   if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return 0;
   return r[17] == 0 ? 1 : r[17] == 1 ? 2 : 0;
 }
+// Two superstars of one tag team (the save's team table: 70 records of 270 bytes at save + 0xF5C8 - a count, five
+// ids, 512 none): our one-on-one matches by ranking never put a team's members against each other.
+bool TeamMates(uint8_t* base, int a, int b) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  for (uint32_t t = 0; save && a != b && t < 70; ++t) {
+    const uint8_t* r = base + save + 0xF5C8 + t * 270;
+    bool has_a = false, has_b = false;
+    for (int m = 0; m < 5; ++m) {
+      const int id = int(r[2 + m * 2] << 8 | r[3 + m * 2]);
+      has_a |= id == a, has_b |= id == b;
+    }
+    if (has_a && has_b) return true;
+  }
+  return false;
+}
 const char* const kTitleWord[4] = {"pay-per-view", "monthly", "biweekly", "weekly"};
 const char* const kContenderWord[3] = {"game", "shown", "none"};
 fs::path MatchesFile() { return g_belts_file.parent_path() / "extra_matches.txt"; }
@@ -1439,6 +1454,12 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id) {
     const int kind = id <= 27114 ? 0 : id >= 27120 && id <= 27131 ? 1 : id >= 27220 ? 2 : -1;
     if (kind < 0) return 0;
     const uint32_t month = kind == 0 ? (id >= 27112 ? id - 27112 : id - 27100) : (3 + id - (kind == 1 ? 27120u : 27220u)) % 12;
+    static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
+    static std::atomic<uint32_t> told{0};
+    if (log && told < 12) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe log: test - string {} asked: month {}'s event, {}", id, month, g_ppv_text[month][size_t(kind)] ? "its typed name" : "the game's own");
+    }
     return g_ppv_text[month][size_t(kind)];
   }
   if (!t_in_name || !On()) return 0;
@@ -3256,9 +3277,9 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
   for (size_t line = 0; line < 50; ++line)
     for (const auto& list : lists)
       if (line < list.size() && is_free(list[line].id) && std::find(pool.begin(), pool.end(), list[line].id) == pool.end()) pool.push_back(list[line].id);
-  auto next = [&]() {
+  auto next = [&](int against = -1) {  // (the next of the ranking - not a team-mate of the one he meets)
     for (const int id : pool)
-      if (is_free(id)) {
+      if (is_free(id) && (against < 0 || !TeamMates(base, against, id))) {
         on_card.push_back(id);
         return id;
       }
@@ -3302,7 +3323,8 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
     card.rule = 0;
     if (contender) card.title = world, card.flags = 2, card.kind = 10;
     else card.title = 255, card.flags = 0, card.kind = 1;
-    const int a = next(), b = next();
+    const int a = next();
+    const int b = a < 0 ? -1 : next(a);
     if (a < 0 || b < 0) break;
     card.people.push_back({a, 0, 0}), card.people.push_back({b, 1, 0});
     const uint32_t place = moved[at];
@@ -3416,9 +3438,9 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   // bytes at save + 0xF5C8 - a count, five ids, 512 none.)
   std::vector<int> taken;
   auto is_free = [&](int id) { return std::find(pool.begin(), pool.end(), id) != pool.end() && std::find(taken.begin(), taken.end(), id) == taken.end(); };
-  auto single = [&]() {
+  auto single = [&](int against = -1) {  // (the next of the ranking - not a team-mate of the one he meets)
     for (const int id : pool)
-      if (is_free(id)) {
+      if (is_free(id) && (against < 0 || !TeamMates(base, against, id))) {
         taken.push_back(id);
         return id;
       }
@@ -3452,7 +3474,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     int a0 = -1, a1 = -1, b0 = -1, b1 = -1;
     bool team_a = false, team_b = false;
     if (tag) team_a = team(&a0, &a1), team_b = team(&b0, &b1);
-    else a0 = single(), b0 = single();
+    else a0 = single(), b0 = a0 < 0 ? -1 : single(a0);
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});

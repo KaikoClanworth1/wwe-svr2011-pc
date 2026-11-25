@@ -1097,6 +1097,9 @@ pad_done:
       for (size_t i = 0; i < all.size() && i < size_t(kListRows); ++i) rows.push_back({upper(all[i].name), stage_name(all[i])});
       if (all.empty()) rows.push_back({"NO TOURNAMENT YET", ""});
       help = {"THE BRACKETS: WHO IS THROUGH, WHO IS NEXT."};
+    } else if (g_row == 3) {
+      rows.push_back({"CREATE PAY-PER-VIEW", ""});
+      help = {"A MONTH'S EVENT MADE YOURS: ITS NAME, WHOSE NIGHT IT IS.", "ITS LOGO AND ARENA STAY THE GAME'S."};
     } else {
       rows.push_back({"CREATE SHOW", ""});
       help = {"A NEW SHOW OF YOUR OWN.", "ITS NAME FIRST, THEN ITS DAY AND BASE SHOW."};

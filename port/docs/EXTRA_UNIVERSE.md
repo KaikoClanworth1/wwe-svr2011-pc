@@ -1369,3 +1369,13 @@ The user's reading (a): the month's own event renamed and set up.
 - The number of matches stays one setting for every event (the page's MATCHES row).
 - Test aid: `SVR2011_TEST_EDIT_GOTO=ppv`.
 - To see: the row in the menu (four rows in CREATE's frame), the page's title, typing, the ticker with the name, and whether a line already on screen changes at once or with the next time the hub builds it.
+
+### 37.11 CREATE PAY-PER-VIEW: the first launch, and team-mates kept apart (25 November 2026)
+
+**Team-mates apart** (Main's word after 37.9): in the port's one-on-one matches by ranking - an exclusive night's and a show's added matches - the second superstar is never of a tag team the first is in (the save's team table). Built, not run.
+
+**The launch** in `runs\svrtest\game`, then one short one for the ticker (`proof\ppv\create_ppv_launches.txt`):
+- CREATE shows four rows, CREATE PAY-PER-VIEW the last (`create_menu_four_rows.png`); A: "CREATE PAY-PER-VIEW chosen", the page under that title with the cursor on the first event.
+- Y, "Night of Glory" typed with the scripted keyboard, ENTER, right: the row reads NIGHT OF GLORY - < RAW >, the help "Y: NAME THE EVENT.  X: ITS OWN NAME: BACKLASH" (`create_ppv_page_named.png`; the three "PPV " prefixes are gone too). On leaving: "pay-per-view of month 3 - named "NIGHT OF GLORY"", the brands' line, and the file has `ppv-name-3=NIGHT OF GLORY`.
+- **The ticker - not seen yet.** After the name was written the ticker went on showing the Backlash logo and "4 WEEKS AWAY": the hub builds that line when it opens, before the name. In the second launch, the name in the file from the start, the log has "string 27220 asked: month 3's event, its typed name" five times as the hub opened - the game asked for the line and got the name - but the shots were taken with the match list open, where the ticker shows only the match under the cursor. So: the lookup works; the line on screen is still to be seen; and a name typed in the hub shows in the ticker from the next time the hub is opened.
+- Seen and changed after: with the cursor on the new row the panel showed CREATE SHOW's description - it has its own now ("A MONTH'S EVENT MADE YOURS: ITS NAME, WHOSE NIGHT IT IS. / ITS LOGO AND ARENA STAY THE GAME'S."; not seen).
