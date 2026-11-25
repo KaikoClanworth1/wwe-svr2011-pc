@@ -19,11 +19,11 @@ $py = "C:\Users\Ranger\AppData\Local\Programs\Python\Python311\python.exe"
 function In([string]$slot, [string[]]$keys) { & $s input -Slot $slot @keys | Out-Null }
 function Shot([string]$slot, [string]$stem) { & $s shot -Slot $slot $stem | Out-Null }
 function Low([string]$slot) {
-    try { (Get-Process -Id ((Get-Content (Join-Path $runs "lim_session$slot.json") | ConvertFrom-Json).pid)).PriorityClass = "BelowNormal" } catch {}
+    try { (Get-Process -Id ((Get-Content (Join-Path $runs "lim_session$slot.json") | ConvertFrom-Json).pid)).PriorityClass = "Normal" } catch {}
 }
 
 $srv = Start-Process $py -ArgumentList "`"$port\server\server.py`" --test-open-accounts --host 127.0.0.1 --port 8411 --data `"$runs\lim_srv\data`" --log `"$runs\lim_srv\server.log`"" -PassThru -WindowStyle Hidden
-try { $srv.PriorityClass = "BelowNormal" } catch {}
+try { $srv.PriorityClass = "Normal" } catch {}
 try {
     Start-Sleep 4
     $cfg2 = Join-Path $runs "test_config_lim_online2.toml"

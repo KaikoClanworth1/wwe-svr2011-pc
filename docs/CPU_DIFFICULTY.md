@@ -41,7 +41,7 @@ Values are EASY / NORMAL / HARD / LEGEND.
 | Gain scale (momentum/stamina; option +10407 / '12 +12451) (`sub_821F4D90` -> `sub_8224A818`) | 1.0 / 0.9 / 0.8 / 0.7 | 1.0 / 0.9 / 0.8 / 0.7 | the same |
 | Rate scale (option +10406) (`sub_821F4FA0` -> `sub_8224AA70`) | 0.2 / 0.3 / 0.4 / 0.4 | 0.2 / 0.3 / 0.4 / 0.4 | the same |
 | Base rate (option +10406) (`sub_821F5FC0`) | 0.1 / 0.2 / 0.3 / 0.4 | (merged into the above in '12) | |
-| Pin kick-out window (`sub_8221DD88` -> `sub_8223BF68`) | 15 / 13 / 11 / 9 | 17 / 13 / 11 / 11 (`0x83174124`) | '12 LEGEND is **more forgiving** here |
+| Reversal window: frames a reversal press counts (`sub_8221DD88` -> `sub_8223BF68`). Called "pin kick-out window" here until 24 Nov 2026; a hidden run showed no call during a pin (docs/CPU_AI.md, report 0b9b1a) | 15 / 13 / 11 / 9 | 17 / 13 / 11 / 11 (`0x83174124`) | '12 LEGEND is **more forgiving** here ('12's function not re-checked) |
 | Easy-only rules (`sub_82275C88`, `sub_822BC588` -> `sub_822F3008`) | EASY sets a help value 2 | the same | |
 | LEGEND-only branches (`sub_82334FB8`, `sub_823355B0`) | extra rules at LEGEND | (to map) | |
 | Temporary LEGEND in a special event (`sub_82195E08` -> `sub_822143D0`) | difficulty +1 for an event, put back after | the same | |
@@ -53,14 +53,14 @@ Values are EASY / NORMAL / HARD / LEGEND.
 ## What "port WWE '12's LEGEND" can and can't mean
 
 - The values that sit at a place 2011 also has are mostly **equal** ('12 kept PROB, the gain and rate scales).
-- Where they differ, '12's LEGEND is **not harder**: the pin window is 11 frames (2011: 9) and the damage scale is
+- Where they differ, '12's LEGEND is **not harder**: the reversal window is 11 frames (2011: 9) and the damage scale is
   0.70 (2011: 1.2).
 - What made '12 feel harder is in **new mechanics** (new person fields, its reversal system rework, runtime tables):
   porting those is porting code, not numbers.
 
 ## Restoring 2011's LEGEND
 
-The stock values: PROB_LEGEND 100, FRAME_LEGEND 1 (misc.pac text file), damage scale 1.2 (`sub_821F32C8`), pin
+The stock values: PROB_LEGEND 100, FRAME_LEGEND 1 (misc.pac text file), damage scale 1.2 (`sub_821F32C8`), reversal
 window 9 (`sub_8221DD88`), gain 0.7, rate 0.4 / 0.4. Any port change overrides these in code (hooks / the parameter
 table after it is read), never in the game's files.
 
@@ -79,10 +79,10 @@ table after it is read), never in the game's files.
 | CPU REVERSAL CHANCE | `cpu_reversal_chance` 0-200 | PROB, set on each CPU's roll after it is made (`sub_82835150`) |
 | CPU REVERSAL RATES | `cpu_reversal_rates` 0-10 | the game's six A.I. REVERSAL BALANCING sliders (x 10), in the charge getters' results (`sub_82815738`..`sub_82815990`); the saved options are not touched |
 | DAMAGE | `cpu_damage_level` 0-3 | `sub_821F32C8` runs with the DIFFICULTY byte at that level |
-| PIN KICK-OUT | `cpu_pin_level` 0-3 | `sub_8221DD88` the same |
+| REVERSAL WINDOW (PIN KICK-OUT until 2.2.6) | `cpu_pin_level` 0-3 | `sub_8221DD88` the same |
 | MOMENTUM | `cpu_momentum_level` 0-3 | `sub_821F4D90`, `sub_821F4FA0`, `sub_821F5FC0` the same |
 
-LEGEND+ = reversal chance 200, rates 10 (the sliders' maximum), damage / pin / momentum LEGEND. 2011's own
+LEGEND+ = reversal chance 200, rates 10 (the sliders' maximum), damage / reversal window / momentum LEGEND. 2011's own
 LEGEND is unchanged. Online the host's values count for everyone: session property `0x1000F005` (reversal chance
 in the top byte, then 4 bits each for rates, damage, pin, momentum, 0xC5 marker).
 

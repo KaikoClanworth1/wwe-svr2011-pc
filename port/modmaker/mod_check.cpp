@@ -13,8 +13,10 @@
 #include <sstream>
 
 #include "svrfmt/arena.h"
+#include "svrfmt/cache_limits.h"
 #include "tool_run.h"
 #include "svrfmt/pac.h"
+#include "svrfmt/staff_limits.h"
 #include "svrfmt/texture.h"
 #include "svrfmt/wwe13.h"
 #include "svrfmt/zip_write.h"
@@ -995,6 +997,52 @@ void CheckBackgrounds(const fs::path& dir, std::vector<Problem>& p) {
   if (!n) p.push_back(Error("There are no pictures in it: the launcher won't install it.").With("Turn it off", TurnOff(dir)));
 }
 
+// A Universe show (docs/EXTRA_UNIVERSE.md 15-17): a base show, and its pictures at their sizes.
+void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
+  const Manifest m = ReadManifest(dir);
+  const std::string base = Lower(Trim(m.Get("base")));
+  if (base != "raw" && base != "smackdown" && base != "superstars")
+    p.push_back(Error("It has no base show (base=raw, smackdown or superstars): the game leaves it out.").With(kOpen, OpenIt(dir)));
+  if (Trim(m.Get("name")).find(',') != std::string::npos)
+    p.push_back(Warning("Its name has a comma: the Universe plan can't name it. Remove the comma.").With(kOpen, OpenIt(dir)));
+  if (const std::string mod = Trim(m.Get("arena_mod")); !mod.empty() && !Exists(dir.parent_path().parent_path() / "Arenas" / fs::u8path(mod)))
+    p.push_back(Warning("Its arena mod \"" + mod + "\" isn't installed: the show plays in its base show's arena."));
+}
+
+// A staff mod (the referee / ring announcer an arena brings - svrfmt/staff_limits.h): a role the game serves and a
+// body model no bigger than the role's own (the game leaves a bigger one out: it crashed the match load).
+void CheckStaff(const fs::path& dir, std::vector<Problem>& p) {
+  const Manifest m = ReadManifest(dir);
+  const std::string role = Lower(Trim(m.Get("role")));
+  const uint32_t max = StaffBodyMax(role.c_str());
+  if (!max) {
+    p.push_back(Error(role == "commentator"
+                          ? std::string("Commentators can't be staff mods: the game seats them with a small desk model "
+                                        "no superstar model fits. Referee and ring announcer only.")
+                          : "Its role is \"" + role + "\": the game takes referee or ring_announcer only.")
+                    .With(kOpen, OpenIt(dir)));
+    return;
+  }
+  Bytes ch;
+  std::vector<EpacRow> rows;
+  if (!ReadFile(PathStr(dir / "ch.pac"), ch) || ch.size() < 0x4000 ||
+      !EpacTable(Bytes(ch.begin(), ch.begin() + 0x4000), ch.size(), rows)) {
+    p.push_back(Error("It has no character model (ch.pac): the game leaves it out.").With(kOpen, OpenIt(dir)));
+    return;
+  }
+  uint32_t body = 0;
+  for (const char want : {'2', '0'})
+    for (const auto& r : rows)
+      if (!body && r.group.rfind("EMD", 0) == 0 && r.name.size() == 8 && r.name[6] == '0' && r.name[7] == want) body = r.size;
+  if (!body)
+    p.push_back(Error("Its ch.pac has no attire 1 body model: the game leaves it out.").With(kOpen, OpenIt(dir)));
+  else if (body > max)
+    p.push_back(Error("Its model is " + std::to_string(body / 1024) + " KB; a " + role + " takes " +
+                      std::to_string(max / 1024) + " KB at most (the game's own model's size), so the game leaves it "
+                      "out. Make it smaller with Reduce detail on the Superstar page.")
+                    .With(kOpen, OpenIt(dir)));
+}
+
 void CheckMatchType(const fs::path& dir, std::vector<Problem>& p) {
   static const char* const kIds[] = {"falls_count_anywhere", "championship_scramble", "royal_rumble_15_25", "lumberjack", "free_roaming_backstage",
                                      "backstage_more_people", "weapons_everywhere", "slobber_knocker", "three_stages_of_hell", "elimination",
@@ -1036,6 +1084,113 @@ void CheckTitle(const fs::path& dir, std::vector<Problem>& p) {
     p.push_back(Error("It changes nothing: no name=, no pictures in textures\\, no pack.txt.").With("Turn it off", TurnOff(dir)));
 }
 
+// "MOT /RR01" -> "MOT/RR01" (a pac table pads the group to 4 characters).
+std::string BankName(const std::string& s) {
+  std::string out;
+  for (char c : s)
+    if (c != ' ') out += c;
+  return out;
+}
+
+// The per-wrestler motion banks' stock sizes (svrfmt/cache_limits.h): the biggest copy of each - m.pac, or a DLC
+// package's m*.pac, which the game loads instead and the merge grows the same (move_packs.cpp MotionPacs).
+std::map<std::string, uint64_t> StockBankSizes(const fs::path& game) {
+  std::vector<fs::path> pacs = {game / L"pac" / L"m.pac"};
+  std::error_code ec;
+  for (const auto& pkg : fs::directory_iterator(game / L"UserData" / L"0000000000000000" / L"5451085D" / L"00000002", ec))
+    for (const auto& f : fs::directory_iterator(pkg.path() / L"pac", ec)) {
+      std::string n = PathStr(f.path().filename());
+      for (char& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (f.is_regular_file(ec) && (n == "m.pac" || (n.rfind("m_dlc", 0) == 0 && Ext(n) == ".pac"))) pacs.push_back(f.path());
+    }
+  std::map<std::string, uint64_t> out;
+  for (const auto& f : pacs) {
+    FILE* fp = _wfopen(f.c_str(), L"rb");
+    if (!fp) continue;
+    Bytes head(0x4000);
+    const bool ok = std::fread(head.data(), 1, head.size(), fp) == head.size();
+    std::fclose(fp);
+    std::vector<EpacRow> rows;
+    if (!ok || !EpacTable(head, 0, rows)) continue;
+    for (const auto& r : rows) {
+      const std::string b = BankName(r.group + "/" + r.name);
+      if (PerWrestlerBank(b)) out[b] = std::max<uint64_t>(out[b], r.size);
+    }
+  }
+  return out;
+}
+
+// Report 74b75f: the move packs that are on, merged into the banks every wrestler reads through the game's 20 MB file
+// cache - past it each wrestler's copy takes the fallback memory and a Royal Rumble ran out. The packs in the game's
+// order (Mods\Moves, then Mods\Superstars\<mod>\moves, by path - move_packs.cpp), a motion key the first pack's.
+void CheckMotionBanks(const fs::path& game, std::vector<Problem>& p) {
+  const fs::path mods = game / L"Mods";
+  std::vector<std::pair<fs::path, std::string>> packs;  // (pack folder, who: the mod's folder name)
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(mods / L"Moves", ec))
+    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "pack.txt"))
+      packs.emplace_back(e.path(), "move pack " + PathStr(e.path().filename()));
+  for (const auto& e : fs::directory_iterator(mods / L"Superstars", ec))
+    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "moves" / "pack.txt"))
+      packs.emplace_back(e.path() / "moves", PathStr(e.path().filename()));
+  if (packs.empty()) return;
+  std::sort(packs.begin(), packs.end());
+  std::map<std::string, std::set<uint64_t>> keys;                  // bank -> (id, x, y) taken
+  std::map<std::string, std::map<std::string, uint64_t>> added;    // bank -> who -> bytes
+  for (const auto& [dir, who] : packs) {
+    Bytes b;
+    if (!ReadFile(PathStr(dir / "pack.txt"), b)) continue;
+    std::istringstream in(std::string(b.begin(), b.end()));
+    std::string line;
+    while (std::getline(in, line)) {
+      std::istringstream ls(line);
+      std::vector<std::string> t;
+      for (std::string w; ls >> w;) t.push_back(w);
+      if (t.size() < 8 || t[0] != "motion") continue;
+      std::string pac = t[1];
+      for (char& c : pac) c = char(std::tolower(static_cast<unsigned char>(c)));
+      const size_t s1 = t[2].find('/'), s2 = s1 == std::string::npos ? s1 : t[2].find('/', s1 + 1);
+      const std::string bank = t[2].substr(0, s2);
+      if (pac != "m.pac" || !PerWrestlerBank(bank)) continue;
+      const uint64_t key = uint64_t(std::atoi(t[3].c_str())) << 16 | uint64_t(std::atoi(t[4].c_str()) & 0xFF) << 8 |
+                           uint64_t(std::atoi(t[5].c_str()) & 0xFF);
+      if (!keys[bank].insert(key).second) continue;
+      std::error_code e2;
+      const uintmax_t size = fs::file_size(dir / fs::u8path(t[7]), e2);
+      if (!e2) added[bank][who] += size + kBankEntryBytes;
+    }
+  }
+  if (added.empty()) return;
+  const auto stock = StockBankSizes(game);
+  auto mb = [](uint64_t v) {
+    char s[32];
+    std::snprintf(s, sizeof(s), "%.1f MB", v / 1048576.0);
+    return std::string(s);
+  };
+  for (const auto& [bank, by_who] : added) {
+    const auto st = stock.find(bank);
+    if (st == stock.end()) continue;  // (the game's pac not read: nothing judged)
+    uint64_t total = st->second;
+    std::vector<std::pair<uint64_t, std::string>> top;
+    for (const auto& [who, bytes] : by_who) total += bytes, top.emplace_back(bytes, who);
+    std::sort(top.rbegin(), top.rend());
+    std::string list;
+    for (size_t i = 0; i < top.size() && i < 5; ++i) list += (i ? ", " : "") + top[i].second + " " + mb(top[i].first);
+    const std::string size = bank + " (a motion bank every wrestler loads) is about " + mb(total) + " with the move packs that are on (" +
+                             mb(st->second) + " of it the game's own)";
+    if (total > kFileCacheBytes)
+      p.push_back(Error(size + ": more than the game's " + std::to_string(kFileCacheBytes >> 20) + " MB file cache, so every wrestler's "
+                        "copy takes extra memory and a match with many wrestlers (a Royal Rumble) can run out and end the game.",
+                        "Turn off mods that add about " + mb(total - kFileCacheBytes) + " to it. Most added by: " + list + ".")
+                      .With("See them", [] { GoTo(PageId::kInstalled); }));
+    else if (total + (1u << 20) > kFileCacheBytes)
+      p.push_back(Warning(size + ": close to the game's " + std::to_string(kFileCacheBytes >> 20) + " MB file cache (" +
+                          mb(kFileCacheBytes - total) + " left) - more ported moves there can make a Royal Rumble run out of memory.",
+                          "Most added by: " + list + ".")
+                      .With("See them", [] { GoTo(PageId::kInstalled); }));
+  }
+}
+
 }  // namespace
 
 std::string KindOfType(const std::string& type) {
@@ -1051,6 +1206,8 @@ std::string KindOfType(const std::string& type) {
   if (t == "matchtype") return "MatchTypes";
   if (t == "title") return "Titles";
   if (t == "cawpart") return "CawParts";
+  if (t == "staff") return "Staff";
+  if (t == "show") return "Shows";
   return "";
 }
 
@@ -1068,6 +1225,8 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "Backgrounds") CheckBackgrounds(dir, p);
   else if (kind == "MatchTypes") CheckMatchType(dir, p);
   else if (kind == "Titles") CheckTitle(dir, p);
+  else if (kind == "Staff") CheckStaff(dir, p);
+  else if (kind == "Shows") CheckShow(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {
       std::error_code ec;
@@ -1156,6 +1315,7 @@ std::vector<Problem> CheckInstalledSet() {
                             " plays, the game leaves out " + rest + ".").With("See them", [] { GoTo(PageId::kInstalled); }));
       }
   }
+  CheckMotionBanks(fs::path(g_game), p);  // (report 74b75f: svrfmt/cache_limits.h)
   return p;
 }
 

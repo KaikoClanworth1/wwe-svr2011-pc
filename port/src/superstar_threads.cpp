@@ -21,6 +21,7 @@
 #include "big_roster.h"
 #include "superstar_threads.h"
 #include "superstar_mods.h"
+#include "extra_universe.h"
 #include "title_new.h"
 
 #include <algorithm>
@@ -396,10 +397,13 @@ REX_HOOK_RAW(sub_827235D8) {
       REXLOG_INFO("[svr2011] superstar threads: {} - slots saved ({})", m.folder, IsEmpty(s) ? "all empty" : "edited");
     }
   }
+  svr2011::AttireSaveWatch();  // (CREATE AN ENTRANCE's edit of attire 2-4: out of the profile before the image is built)
   svr2011::OnlineTempForSave(base, true);  // (the fetched mods of this run: not in the save)
   svr2011::PerModSavesForSave(base, true);  // (per_mod_saves: the mods' data in their own files)
   svr2011::NewTitlesBeforeSave(base);  // (cards on a new title: title_new.h)
+  svr2011::ExtraUniverseForSave(base, true);  // (Extra Universe Mode: the stock view into the file)
   __imp__sub_827235D8(ctx, base);
+  svr2011::ExtraUniverseForSave(base, false);
   // Test aid: SVR2011_TEST_SAVE_DUMP=<folder> - the records, profiles and the built save (guest memory) as files
   if (const char* dir = std::getenv("SVR2011_TEST_SAVE_DUMP")) {
     auto dump = [&](const char* name, uint32_t at, uint32_t size) {

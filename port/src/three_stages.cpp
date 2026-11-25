@@ -213,6 +213,12 @@ void ApplyStage(uint8_t* base, int stage) {
       live[3] = 0, live[4] = 1, live[10] = 0;
       break;
   }
+  // A set played as the TLC match (sets 3 and 5) keeps TLC's own byte (+24) in its TABLE and LADDER falls: the match
+  // loaded as TLC (its table and ladders in the ring), and with +24 off its table stayed in its "on the ropes" state -
+  // every hit posted Play_weapon_table_placeOnRope, no impact sound (485 to 0 in a hidden CPU run; stock TLC: impacts),
+  // and a whip into it gave no lean-over (reports 63da60, 2b8cc7). A prize grab in a stage not for the prize is taken
+  // back below, so +24 doesn't let the prize win a TABLE fall.
+  if (g_live0[24] && (kind == kTable || kind == kLadder)) live[24] = 1;
   REXLOG_INFO("three stages: fall {} - {}", stage + 1, StageName(stage));
 }
 

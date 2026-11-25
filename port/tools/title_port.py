@@ -106,8 +106,9 @@ def finish(a, mod, folder_id, lines, warnings, notes):
     if a.svrmod:
         path = os.path.join(a.out, folder_id + '.svrmod')
         with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
-            for root, _, files in os.walk(mod):
-                for fn in files:
+            for root, dirs, files in os.walk(mod):
+                dirs[:] = [d for d in dirs if not d.startswith('.')]   # (work / backup folders: never packed)
+                for fn in [x for x in files if not x.startswith('.') or x == '.mm_project.txt']:
                     full = os.path.join(root, fn)
                     z.write(full, os.path.relpath(full, mod).replace(os.sep, '/'))
         rep['svrmod'] = path

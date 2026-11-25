@@ -1752,10 +1752,28 @@ void ModelCheckProblems(const std::wstring& pac, const std::string& who, std::ve
                         "asked for it hangs on NOW LOADING.",
                         "Port the superstar again with this Mod Maker (WWE 2K16 / 2K17 ports made before 2.1.2 have this)."));
   for (const auto& h : is.hair)
-    if (h.find("room for") != std::string::npos)  // (proven: Asuka 2K17 crashed / hung at the match load)
+    if (h.find("room for") != std::string::npos)  // (proven: Asuka 2K17 crashed / hung at the match load; c682e2: room 4 MB)
       out.push_back(Error(who + "'s models are too big for moving hair - " + h + ": the game crashes or hangs when the match loads.",
-                          "Port the superstar again with this Mod Maker (it leaves the blood overlays out then), or remove the "
-                          "blood overlays (entries 0x7530 - 0x7532) in the pac editor."));
+                          "The fix makes the hair of such attires stand still (the models stay as they are); the old model "
+                          "file is kept in a .hair_backup folder beside it.")
+                        .With("Make it fit (hair stands still)", [pac, who] {
+                          Bytes b;
+                          if (!ReadFile(Utf8(pac), b)) return Status("Couldn't read " + Utf8(pac) + ".");
+                          const auto changed = svrfmt::StillHairOverRoom(b);
+                          if (changed.empty()) return Status(who + "'s hair already fits.");
+                          std::error_code ec;
+                          const fs::path src(pac), bak = src.parent_path() / ".hair_backup";
+                          fs::create_directories(bak, ec);
+                          fs::copy_file(src, bak / src.filename(), fs::copy_options::overwrite_existing, ec);
+                          if (ec) return Status("Couldn't keep a copy of " + Utf8(pac) + " (" + ec.message() + "): nothing changed.");
+                          if (!WriteFile(Utf8(pac), b)) return Status("Couldn't write " + Utf8(pac) + ".");
+                          std::string list;
+                          for (const auto& c : changed) list += (list.empty() ? "" : ", ") + c;
+                          Status(who + "'s hair stands still now in " + list + " (the old model is in " + PathStr(bak) + ").");
+                        }, "the hair of the attires over the room stands still"));
+    else if (h.find("needs 2.1.6") != std::string::npos)  // (c682e2: over the stock room, fine since 2.1.6)
+      out.push_back(Warning(who + "'s models are big for moving hair - " + h + " (older games crash or hang when the match "
+                            "loads).", ""));
     else
       out.push_back(Warning(who + "'s hair settings are damaged - " + h + " (a converter defect of 14 Oct).",
                             "Port the superstar again with this Mod Maker: it writes each hair chain once."));
@@ -2506,6 +2524,8 @@ const PageDesc kPages[] = {
     {PageId::kSigns, "Crowd signs", "", &signs_page::hooks, nullptr},
     {PageId::kBackgrounds, "Menu backgrounds", "", &backgrounds_page::hooks, nullptr},
     {PageId::kTitle, "Championship titles", "", &title_page::hooks, nullptr},
+    {PageId::kStaff, "Staff", "", &staff_page::hooks, nullptr},
+    {PageId::kShow, "Universe show", "", &show_page::hooks, nullptr},
     {PageId::kCawPart, "CAW glasses", "", &caw_part_page::hooks, nullptr},
     {PageId::kMedia, "Media", "", &media_page::hooks, nullptr},
     {PageId::kMatch, "Match types", "", &match_page::hooks, nullptr},
@@ -2567,12 +2587,12 @@ const Group kGroups[] = {
     {"Superstar", "Make", {{"Superstar", PageId::kStar}, {"Attires", PageId::kAttire}, {"Threads parts", PageId::kThreads},
                            {"From another game", PageId::kStarPort}}},
     {"Arena", "", {{"Arena", PageId::kArena}, {"Backstage", PageId::kBackstage}, {"3D editor", PageId::kEditor},
-                   {"From another game", PageId::kArenaPort}}},
+                   {"Staff", PageId::kStaff}, {"From another game", PageId::kArenaPort}}},
     {"Moves & entrances", "", {{"Moves", PageId::kPortMoves}, {"Taunts", PageId::kPortTaunts}, {"Entrance", PageId::kPortEntrance},
                                {"Move pack", PageId::kMoves}, {"From another game", PageId::kMovesPort}}},
     {"Media", "", {{"Crowd signs", PageId::kSigns}, {"Menu backgrounds", PageId::kBackgrounds},
                    {"Titantron videos", PageId::kMedia, 0}, {"Menus & renders", PageId::kMedia, 1}, {"Audio", PageId::kMedia, 2},
-                   {"Belts & weapons", PageId::kBelts}, {"Titles", PageId::kTitle}, {"CAW glasses", PageId::kCawPart}}},
+                   {"Belts & weapons", PageId::kBelts}, {"Titles", PageId::kTitle}, {"CAW glasses", PageId::kCawPart}, {"Universe shows", PageId::kShow}}},
     {"Match types", "", {{"Match types", PageId::kMatch}}},
     {"My game discs", "Porting", {{"My game discs", PageId::kDiscs}}},
     {"CAW pictures", "Saves", {{"CAW pictures", PageId::kCaw}}},
@@ -2719,7 +2739,7 @@ bool PageByName(const std::wstring& name, PageId& page) {
       {L"port-taunts", PageId::kPortTaunts, -1}, {L"taunts", PageId::kPortTaunts, -1},
       {L"superstar-port", PageId::kStarPort, -1}, {L"arena-port", PageId::kArenaPort, -1},
       {L"moves-port", PageId::kMovesPort, -1}, {L"belts", PageId::kBelts, -1}, {L"threads", PageId::kThreads, -1},
-      {L"titles", PageId::kTitle, -1}, {L"forfun", PageId::kForFun, -1}, {L"caw-glasses", PageId::kCawPart, -1}};
+      {L"titles", PageId::kTitle, -1}, {L"forfun", PageId::kForFun, -1}, {L"caw-glasses", PageId::kCawPart, -1}, {L"staff", PageId::kStaff, -1}, {L"show", PageId::kShow, -1}};
   for (const auto& n : kNames)
     if (name == n.name) {
       page = n.page;
@@ -3447,7 +3467,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   std::string star_moveset, star_import_moveset;
   int star_entrance = 0;
   int star_victory = 0;
-  std::wstring title_spec, title_save, caw_part_spec, caw_part_save;
+  std::wstring title_spec, title_save, caw_part_spec, caw_part_save, staff_spec, staff_save, show_spec, show_save;
   std::wstring forfun_arena, forfun_star;
   std::wstring star_victory_song, media_victory;
   std::wstring star_model, star_song, star_movie, star_picture, star_voice, star_save, sign_save, media_save, media_video;
@@ -3550,6 +3570,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else if (!wcscmp(argv[i], L"--port-fullpreview")) port_page::TestFullPreview();  // with --port-test on an entrance: its result in the Full preview
     else if (!wcscmp(argv[i], L"--port-test") && more) port_page::TestStart(Utf8(argv[++i])), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-clear")) port_page::TestClear(), g_page = PageId::kPort;
+    else if (!wcscmp(argv[i], L"--port-clear-work")) port_page::TestClearWork(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-trim")) port_page::TestTrim(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-as-attire") && more) port_page::TestAsAttire(Utf8(argv[++i]));  // with --port-test on a superstar
     else if (!wcscmp(argv[i], L"--icons") && more) icons_page::TestTab(_wtoi(argv[++i])), g_page = PageId::kIcons;
@@ -3687,10 +3708,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       };
       put("(set)", CheckInstalledSet());
       std::error_code ec;
-      for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "CawParts"})
+      for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "CawParts", "Staff", "Shows"})
         for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / kind, ec))
           if (e.is_directory(ec) && e.path().filename().wstring()[0] != L'.') put(std::string(kind) + "/" + Utf8(e.path().filename().wstring()), CheckModFolder(kind, e.path()));
       WriteFile(Utf8(out), Bytes(text.begin(), text.end()));
+      return 0;
+    }
+    else if (!wcscmp(argv[i], L"--check-mods-fix") && more) {  // <label>,<out>: every installed superstar's fix
+      // buttons whose label holds <label> pressed (as a click does), the checks before and after, then quit (--game first)
+      const std::wstring v = argv[++i];
+      const size_t c = v.rfind(L',');
+      const std::string label = Utf8(v.substr(0, c));
+      std::string text;
+      std::error_code ec;
+      for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Superstars", ec)) {
+        if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
+        const std::string who = "Superstars/" + Utf8(e.path().filename().wstring());
+        for (const auto& x : CheckModFolder("Superstars", e.path())) {
+          text += who + " | before | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+          for (const auto& f : x.fixes)
+            if (f.label.find(label) != std::string::npos) {
+              f.run();
+              text += who + " | pressed | " + f.label + " | " + g_status + "\n";
+            }
+        }
+        for (const auto& x : CheckModFolder("Superstars", e.path()))
+          text += who + " | after | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
+      }
+      if (c != std::wstring::npos) WriteFile(Utf8(v.substr(c + 1)), Bytes(text.begin(), text.end()));
       return 0;
     }
     else if (!wcscmp(argv[i], L"--hair-ref") && more) {  // <dump>,<out>[,<floor y>]: the hair solver against the game's numbers, then quit
@@ -3916,6 +3961,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else if (!wcscmp(argv[i], L"--caw-part-test") && more) caw_part_spec = argv[++i];
     else if (!wcscmp(argv[i], L"--test-caw-part-save") && more) caw_part_save = argv[++i];
     else if (!wcscmp(argv[i], L"--test-title-save") && more) title_save = argv[++i];
+    else if (!wcscmp(argv[i], L"--staff-test") && more) staff_spec = argv[++i];
+    else if (!wcscmp(argv[i], L"--test-staff-save") && more) staff_save = argv[++i];
+    else if (!wcscmp(argv[i], L"--show-test") && more) show_spec = argv[++i];
+    else if (!wcscmp(argv[i], L"--test-show-save") && more) show_save = argv[++i];
     else if (!wcscmp(argv[i], L"--background") && more) background_files.push_back(argv[++i]);
     else if (!wcscmp(argv[i], L"--test-background-save") && more) background_save = argv[++i];
     else if (!wcscmp(argv[i], L"--media-arena") && more) media_arena = _wtoi(argv[++i]);
@@ -4011,6 +4060,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   backgrounds_page::TestStart(background_files, background_save);
   forfun_page::TestStart(forfun_arena, forfun_star);
   title_page::TestStart(title_spec, title_save);
+  staff_page::TestStart(staff_spec, staff_save);
+  show_page::TestStart(show_spec, show_save);
   caw_part_page::TestStart(caw_part_spec, caw_part_save);
   if (const size_t c = media_victory.find(L','); c != std::wstring::npos) media_page::TestVictory(_wtoi(media_victory.c_str()), media_victory.substr(c + 1));
   media_page::TestStart(media_arena, media_video, media_pictures, media_save);

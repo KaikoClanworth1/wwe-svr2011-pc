@@ -37,6 +37,8 @@ struct StarProject {
   std::wstring attires[4];        // [1..3]: attires 2-4 from other model pacs (their first attire)
   char attire_names[4][32] = {};  // [1..3]: their names on CHANGE ATTIRE ("" = ATTIRE N)
   int attire_entrance[4] = {-1, -1, -1, -1};  // [1..3]: attire<N>_entrance= (-1: the superstar's entrance)
+  int attire_music[4] = {-1, -1, -1, -1};     // [1..3]: attire<N>_music= (a game theme 1-253; -1: the superstar's)
+  int attire_titantron[4] = {-1, -1, -1, -1}; // [1..3]: attire<N>_titantron= (a game titantron; -1: the superstar's)
   // attires removed (suggestion 04d611): the slots (2-4) in the order they were removed - the later ones move down
   // one each time (the game counts attires in order). Those in the model pac are cut from it at Save (PacRemoveAttire).
   // attire_cuts_model: the model they were made on (another model picked: they don't apply)

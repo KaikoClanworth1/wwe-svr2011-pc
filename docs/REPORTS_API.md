@@ -77,6 +77,71 @@ the forms can say so first, and `test_reports.py` has the test lists. It counts 
 a bare domain, which is a word ending in a web ending from `URL_ENDINGS` (`URL_WITH_PATH` ones only with a `/` after them,
 plus the short-link names in `URL_SITES`). File names, versions, paths, e-mail addresses and "game.Net" (a missing space) don't count.
 
+## English only (from 23 Nov 2026)
+
+A report's what and before, a suggestion's title, what and before, a report edit's what and before, and an answer to a
+question are refused with `400` "Please write your report in English." ("Please write your suggestion in English." for a
+suggestion) when they are in another language. The picked problem / happens, names, ids and the contact aren't checked.
+The rule is `report_english.py` (`reports.is_english`). It refuses only what is clearly another language, so terse English,
+names, game words and numbers pass:
+
+- more than 30% of the letters in a non-Latin script (Cyrillic, Greek, Arabic, Hebrew, Indic, Thai, CJK, kana, Hangul);
+  accented Latin letters count as Latin;
+- or one other language's common words (Spanish, Portuguese, French, Italian, German, Indonesian, Tagalog, Hindi in
+  Latin letters; less any word that is also common English) at least 2 times (once in a text of 3 words or fewer) and
+  more often than the text's English words. One-letter words count for nothing; names made of Spanish words (Sin Cara,
+  Del Rio, La Parka...) are taken out first.
+
+`launcher/report_english.h` (launcher, game, Mod Maker) and the app's `ReportEnglish.java` are written from it
+(`py report_english.py --write`); `test_reports.py` checks they match and has the test lists. Measured on 453 reports
+(23 Nov): 0 of 444 English ones refused, 8 of 8 Spanish ones. A text in English and another language passes.
+
+## A report that reads like a suggestion (from 24 Nov 2026)
+
+Client side only - the server doesn't check it. When a report's what or before has one of `SUGGEST_WORDS` in
+`report_english.py` (whole words, any case: suggest / suggests / suggested / suggesting / suggestion(s), idea(s),
+feature request(s), would be cool if / to, please / pls / plz add, can / could you add, it would be nice; never "no idea",
+"any idea(s)"), every report form asks before sending: "Is this message a suggestion? If so, would you like to move over
+to the suggestions tab?" YES keeps the text in `<game>/UserData/suggestion_draft.txt` (what, a blank line, before) and the
+launcher's Suggestions tab / the app's My suggestions put all of it in their text box and its first line, clipped at a
+word to the title's 110 characters, in the title (the launcher's own form goes straight to the tab; the game's page and
+the Mod Maker say where it went). NO sends the report. The C and Java copies are written with the English rule's
+(`report_text_suggestion`, `ReportEnglish.looksLikeSuggestion`). Measured on 296 stored reports (24 Nov): asked on 6 -
+3 real suggestions, 1 mixed, 2 bug reports naming a "suggested" fix (the last three phrases add none). The Switch's page
+doesn't ask (no Suggestions form).
+
+## Suggestions are not mod requests (from 24 Nov 2026)
+
+Every Suggestions form shows on top: "Suggestions are for game features and for things mod makers want to be able to
+mod. Requests for a character, arena or mod to be made are not accepted." A suggestion whose title, what or before
+matches one of `MOD_PATTERNS` in `report_english.py` is refused - by the forms before sending and by the server (`400`,
+code `mod_request`): "Suggestions are not for requesting mods or characters. Mod requests are not accepted here." The
+player can change the text and send again. The patterns are word sequences (`add <name> as a character`, `add <name> to
+the roster`, `add <name> from WWE 13`, `can you mod in`, `please make a <name> mod`, `please port some new superstars`,
+`mod request`, `mods please`, `all <name> port from 2K14` ...); "mod maker" never counts as "mod". Reports aren't checked. The server counts the
+refused ones (`report_blacklist.json` `mod_requests`); the dashboard's Suggestions tab shows the count. Measured 24 Nov
+read-only: 8 of 157 stored suggestions refused, all real requests (0 false); about 6 more requests aren't caught (too
+varied to catch without refusing features); 0 of 296 reports would match. C and Java: `report_text_mod_request`,
+`ReportEnglish.isModRequest`.
+
+## The blacklist (from 24 Nov 2026)
+
+The dashboard's Blacklist tab keeps a player off Report a Problem, Suggestions or both, with a reason the admin types
+(`report_blacklist.py`; on the core: `report_blacklist.json` and the audit lines `report_blacklist_audit.jsonl`). An
+entry matches the online account (id or name) or the Discord name, any case. The server refuses a blacklisted sender's
+report or suggestion (`403`, code `blacklisted`) and its answers and changes to reports (`403`) with "You have been
+blacklisted from report a problem due to <reason>" ("suggestions" for a suggestion).
+
+`POST /api/reports/blocked` (the account's bearer token, body `{}`) is the forms' open check: `{ok, report, suggestion,
+message}` - only the caller's own account; signed out, nothing. The message names only the forms it's kept off ("report
+a problem and suggestions" for both). The launcher's Report a problem window, its Suggestions tab, the Mod Maker's
+report, the game's page (PC, Android) and the app's forms show it when they open and grey out Send.
+
+Admin routes (`@admin_only`): `GET /api/admin/blacklist` (entries and the last 200 audit lines), `POST
+/api/admin/blacklist` `{account | discord | report: <id>, forms: [report, suggestion], reason}` (a second one for the same
+account changes its entry), `POST /api/admin/blacklist/<entry id>/remove`. Every add, change and unblock writes an audit
+line: who (the dashboard session's name), when, the account and Discord name, the forms and the reason.
+
 ## Who sent a report
 
 `reports.py list` and the dashboard's admin list give each row `who`: the online account, else the contact (with the

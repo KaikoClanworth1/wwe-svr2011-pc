@@ -25,6 +25,7 @@ slot it is played in (`arena_mods.cpp` RedirectArena), so any base slot works.
 | **WWE '13 (360)** | `pac/bg/bgNN.pac`, `0x0FF512ED` LZX container around an EPK8 | **ready (in the Mod Maker)** | `svrfmt/wwe13.cpp` (`svrmod wwe13`); see below |
 | **WWE 2K14 (360)** | `pac/bg/bgNN.pac`, EPAC with ZLIB entries | **ready (in the Mod Maker)** | the WWE '13 converter: ZLIB unpacked, the host's arena motions |
 | **WWE 2K15 - 2K17 (360)** | `pac/bg/bgNN.pac`: 2K15 as 2K14, 2K16 in the LZX container, 2K17 an HSPC of SHDCs | **ready (in the Mod Maker)** | the WWE '13 converter. Their screens (`layout_<show>_movie` / `layout_arena_movie` / `layout_mini_tron`) become 2011's `titantron_movie` / `arena_movie`, and move to the ids 2011 plays videos on (entrance 803 / 806 / 808, loop 801 / 807; the rest merged into the biggest of their kind; announce-table monitors kept): otherwise they played the live camera, in entrances too. 2K17's select pictures: MatchHD.pac `Ar<NN>`. WWE 2K14's screens are main&banner (titantron), <show>_header&wall and mini_tron (loops); WWE '12's minitron_movie and any other ...movie name are loops. A picture an arena names but doesn't carry (2K17 WCW Nitro's light cards pas_light / pas_light02) gets a clear one instead of drawing white. Long names get "(2K17)" or no game (the select shows ~30 letters). Tested in a match (27 Oct): 2K17 SummerSlam, RAW, WrestleMania 32 (85,915 points: 2.1.6+), WCW Nitro, NXT TakeOver: Brooklyn; 2K16 SmackDown, Royal Rumble '15, WrestleMania 15; 2K15 NXT, Hell in a Cell; 2K14 Raw, WrestleMania 29, WrestleMania 3. |
+| **PS2: JBI, SYM, HCTP, SvR 2004 / 2006, PS2 SvR 2007-2011** | one DPAC `BG.PAC` (group STG, a PAC per stage) | **ready** | `tools/ps2_arena.py`: the stage's YOBJ models on a 2011 RAW host, 2011's ring with the show's apron; see "PS2 games" below |
 
 ### SvR 2010
 
@@ -203,6 +204,50 @@ Done in the Mod Maker (`svrfmt/wwe13.cpp`). Notes:
   `drop-mesh=` option.
 - The TitanTron videos are Bink 2, which can't be converted.
 - Arenas without a 0x192 table set get a made one.
+
+### PS2 games (JBI, SYM, HCTP, SvR 2004, SvR 2006, PS2 SvR 2007-2011)
+
+Converter: `port/tools/ps2_arena.py`, called by `arena_port.py` for the `ps2_*` games (the same ids as
+`superstar_port.py`). Read from the player's own disc, as every converter here.
+
+**The disc.** Every PS2 SmackDown keeps all its stages in one DPAC `BG.PAC` (`BG.PAC`, `PAC/BG.PAC` or
+`PAC/BG/BG.PAC`), group STG, one PAC per stage. A stage is the HCTP room format (docs/HCTP_BACKSTAGE.md): YOBJ models
+(PS2 VIF strips), a texture bank (entry 200; JBI: entry 0), HMD collision 999 (2011's format), 50001 model flags
+(2011's letters, plus `r` / `y`: a mirrored / turned copy drawn as well; JBI has none). Units and axes are 2011's.
+
+**The build.** The arena is made on 2011 RAW's file (bg01):
+
+- The host's arena models (ids 0-899) are replaced by the stage's, converted with `hctp/hctp2jboy.py` (`r` / `y`
+  copies baked in). The PS2 ring, cage and gimmick objects (900+) are left out; 2011's ring (951-974) stays.
+- Blended parts (JBI / SYM / HCTP: by the texture's alpha; SvR 2004 on: the material's blend bits 0x10 / 0x02) go
+  into one translucent model per flag set, joined by texture (mesh counts stay under stock: SYM RAW 220 against 446).
+- Roof light beams (`a` + `w`) are left out (a grey haze over the stands in 2011). Submeshes on textures the stage
+  doesn't hold are left out (JBI's ring mat and apron come from the per-show MAT sets).
+- The PS2 titantron's movie texture (`titan_mov`, `raw_tit2`) becomes 2011's `titantron_movie`, so 2011's tron video
+  plays there.
+- Collision: the stage's own HMD in both pairs, index rebuilt. Visibility tree: flat, one node per model.
+- Crowd, table pictures, lights and cameras: 2011 RAW's (a 2008 port crashed with another host's).
+- The ring's pictures (apron, mat, posts) come from the 2011 arena of the same show (WrestleMania -> WM26 ...); shows
+  2011 lacks get Breaking Point's neutral "WWE Entertainment" ring.
+
+**Tiles.** Each show goes on its 2011 tile (by name). Shows 2011 lacks, and every SmackDown show, play on RAW's tile:
+a PS2 arena on SmackDown's slot 0 hung the game before its main menu (2 of 2 test runs, 22 Nov).
+
+**Names.** From the discs where they can be trusted: SYM's ELF venue table; for SvR 2004, HCTP, SvR 2006 and JBI
+by each stage's own texture prefixes (their ELF lists are not in stage order); PS2 2007-2011 by their Xbox 360
+twins' numbers, checked against the textures (PS2 2009 16-18 differ). Backstage rooms, cutscene sets and copies are
+not listed.
+
+**Pictures.** The disc's own arena pictures where it has them: only PS2 2008 (MENU.PAC GMFG / HOFM bank 7001, TIM2:
+ECW, SummerSlam, Royal Rumble, WrestleMania 23, Vengeance) - banner and loading picture. Else 2011's base banner.
+
+**Tested in a 2011 match (21-22 Nov 2026).** Every game's RAW or main arena; WrestleMania X8, XIX, XX, 21, 22, 23,
+XXIV, 25, XXVI and JBI's X-Seven; PS2 2011 Hell in a Cell; SvR 2006's New Year's Revolution chamber set; JBI's two
+SmackDown! sets and WWF New York. All 60 fps. The Mod Maker app path (Port page and Simple arena: convert, save,
+install, play) too.
+
+**Open.** PS2 2011's ramp has a few dark spots and a white patch (its own step / glow art). The PS2 crowds and stands
+of the stage itself are kept as models; 2011's crowd sits at ringside.
 
 ## Superstars (models, attires, renders, movesets, moves, themes)
 

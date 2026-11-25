@@ -37,6 +37,7 @@
 #include <rex/input/input_system.h>
 
 #include "achievements_page.h"
+#include "cpu_smart.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
 #include "stock_looks_page.h"
@@ -116,6 +117,8 @@
 #include "online_chat.h"
 #include "mod_transfer.h"
 #include "p2p.h"
+#include "extra_universe.h"
+#include "universe_edit.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "util.h"
@@ -1129,6 +1132,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::SetSuperstarModsSaves(g_saves);  // (a fetched mod's id as the save file has it)
   svr2011::InstallSuperstarMods(runtime()->memory(), runtime()->file_system());
   svr2011::InstallUniverseWelcome(g_saves, g_user_data);  // (the Universe welcome kept as seen once accepted)
+  svr2011::InstallExtraUniverse(runtime()->memory(), g_saves);  // (Extra Universe Mode: the week plan - extra_universe.h)
   svr2011::InstallUniverseMods(runtime()->memory(), g_saves);  // (the mods' WWE Universe side table: after the mods)
   svr2011::KeepWindowAlive();
   svr2011::InstallCrowdSigns(runtime()->memory());  // (after the superstar mods: their signs)
@@ -1145,6 +1149,7 @@ void Svr2011App::OnPostLoadXexImage() {
         static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallJukeboxPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallBackgroundsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    svr2011::InstallUniverseEdit(runtime()->memory(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));  // (EDIT UNIVERSE in the hub)
     svr2011::InstallStockLooksPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()),
                                    runtime()->memory());  // (CREATE MODES -> SUPERSTAR LOOKS: stock_looks_page.h)
     svr2011::InstallWeaponsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
@@ -1186,6 +1191,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::InstallOnlineMods(runtime()->memory());  // (superstar / arena mods in online lobbies)
   svr2011::InstallModTransfer();  // (the host's mods to joiners who lack them, P2P: mod_transfer.h)
   svr2011::InstallOnlineChat();  // (lobby chat longer than the game's)
+  svr2011::InstallSmartCpu();  // (the CPU's AI levers: read, and in the sessions this game hosts - cpu_smart.h)
 
   // Developer aid: SVR2011_DUMP_IMAGE=<file> writes the loaded (decrypted,
   // decompressed) executable image for analysis tools (port/tools/).

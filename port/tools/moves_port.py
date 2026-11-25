@@ -55,6 +55,7 @@ carried: finger poses (the template's hands), the source's own sounds and damage
 source's attacker (and victim) as YMBs channels: ymbs_retarget.py solves the game's limb IK + rotations
 (worst joint error in the notes), ymbs.py encodes; the motion keeps the template's header times.
 """
+import glob
 import json
 import math
 import os
@@ -157,6 +158,124 @@ def norm(s):
     return re.sub(r'[^a-z0-9]', '', re.sub(r'^\d+ ', '', s))
 
 
+# Report 74b75f: the game's file loader cache (20 MB) and the m.pac motion banks every wrestler in a match reads
+# whole through it - past it each wrestler's copy takes the fallback memory and a Royal Rumble ran out of memory.
+# The same numbers as port/modmaker/svrfmt/cache_limits.h (kFileCacheBytes, kPerWrestlerBanks): change both.
+FILE_CACHE_BYTES = 20 << 20
+PER_WRESTLER_BANKS = ('MOT/RR00', 'MOT/RR01', 'MOT/RR02', 'MOT/RR03', 'MOT/RB00')
+BANK_ENTRY_BYTES = 16   # (a motion's directory entry in its bank)
+
+
+def pac_sizes(path):
+    """{'TYPE/NAME': size} from a pac's table (its first 0x4000 bytes only; the names without the padding)"""
+    with open(path, 'rb') as f:
+        head = f.read(0x4000)
+    for wide_pref in (None, False, True):
+        out, q, ok = {}, 0x800, True
+        while q + 12 <= 0x4000:
+            typ = head[q:q + 4]
+            if typ == b'\0\0\0\0':
+                break
+            cnt, flags = struct.unpack_from('<HH', head, q + 4)
+            wide = bool(flags & 1) if wide_pref is None else wide_pref
+            esz = 16 if wide else 12
+            q += 12
+            for _ in range(cnt // (4 if wide else 3)):
+                if q + esz > 0x4000:
+                    ok = False
+                    break
+                nm = head[q:q + esz - 8].split(b'\0')[0]
+                sz = struct.unpack_from('<I', head, q + esz - 4)[0]
+                out[(typ.decode('latin-1') + '/' + nm.decode('latin-1')).replace(' ', '')] = sz * 0x100
+                q += esz
+            if not ok:
+                break
+        if ok:
+            return out
+    return {}
+
+
+def bank_room(pac11, new_pack=None, source=None):
+    r"""warnings for the per-wrestler banks (PER_WRESTLER_BANKS) the move packs beside the game - Mods\Moves\<pack>,
+    then Mods\Superstars\<mod>\moves, in the game's order, a motion key the first pack's - plus new_pack (a pack
+    just written, not installed yet) grow past FILE_CACHE_BYTES, or to within 1 MB of it. The stock size: the
+    biggest copy - pac11's m.pac or a DLC package's m*.pac (the game loads that one, grown the same). A mod whose
+    manifest says source=<source> is the one being ported again and is left out."""
+    game = os.path.dirname(os.path.abspath(pac11))
+    mine = re.compile(r'^source\s*=\s*%s\s*$' % re.escape(source), re.M) if source else None
+    packs = []
+    for d in sorted(glob.glob(os.path.join(game, 'Mods', 'Moves', '*'))):
+        if os.path.isfile(os.path.join(d, 'pack.txt')) and not os.path.exists(os.path.join(d, 'disabled')):
+            packs.append((d, 'move pack ' + os.path.basename(d)))
+    for d in sorted(glob.glob(os.path.join(game, 'Mods', 'Superstars', '*'))):
+        if not os.path.isfile(os.path.join(d, 'moves', 'pack.txt')) or os.path.exists(os.path.join(d, 'disabled')):
+            continue
+        man = os.path.join(d, 'manifest.txt')
+        try:
+            if mine and os.path.exists(man) and mine.search(open(man, encoding='utf-8', errors='replace').read()):
+                continue
+        except OSError:
+            pass
+        packs.append((os.path.join(d, 'moves'), os.path.basename(d)))
+    if new_pack and all(os.path.normcase(os.path.abspath(new_pack)) != os.path.normcase(os.path.abspath(d)) for d, _ in packs):
+        packs.insert(0, (new_pack, 'this port'))   # (first: its own share always counted)
+    keys, added = {}, {}
+    for d, who in packs:
+        try:
+            lines = open(os.path.join(d, 'pack.txt'), encoding='utf-8', errors='replace').read().splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            t = ln.split()
+            if len(t) < 8 or t[0] != 'motion' or t[1].lower() != 'm.pac':
+                continue
+            bank = '/'.join(t[2].split('/')[:2])
+            if bank not in PER_WRESTLER_BANKS or not (t[3].isdigit() and t[4].isdigit() and t[5].isdigit()):
+                continue
+            k = (int(t[3]), int(t[4]), int(t[5]))
+            if k in keys.setdefault(bank, set()):
+                continue
+            keys[bank].add(k)
+            try:
+                sz = os.path.getsize(os.path.join(d, t[7]))
+            except OSError:
+                continue
+            added.setdefault(bank, {})
+            added[bank][who] = added[bank].get(who, 0) + sz + BANK_ENTRY_BYTES
+    if not added:
+        return []
+    stock = {}
+    pacs = [os.path.join(game, 'pac', 'm.pac')]
+    for f in glob.glob(os.path.join(game, 'UserData', '0000000000000000', '5451085D', '00000002', '*', 'pac', '*.pac')):
+        n = os.path.basename(f).lower()
+        if n == 'm.pac' or n.startswith('m_dlc'):
+            pacs.append(f)
+    for f in pacs:
+        try:
+            for k, v in pac_sizes(f).items():
+                if k in PER_WRESTLER_BANKS:
+                    stock[k] = max(stock.get(k, 0), v)
+        except OSError:
+            continue
+    out = []
+    for bank in sorted(added):
+        if bank not in stock:
+            continue
+        total = stock[bank] + sum(added[bank].values())
+        top = ', '.join('%s %.1f MB' % (w, b / 1048576.0) for b, w in sorted(((b, w) for w, b in added[bank].items()),
+                                                                             reverse=True)[:5])
+        if total > FILE_CACHE_BYTES:
+            out.append('%s (a motion bank every wrestler loads) would be about %.1f MB with this port and the move packs '
+                       'that are on - more than the game\'s %d MB file cache: a match with many wrestlers (a Royal Rumble) '
+                       'can run out of memory. Turn off mods adding about %.1f MB to it (most: %s)'
+                       % (bank, total / 1048576.0, FILE_CACHE_BYTES >> 20, (total - FILE_CACHE_BYTES) / 1048576.0, top))
+        elif total + (1 << 20) > FILE_CACHE_BYTES:
+            out.append('%s (a motion bank every wrestler loads) would be about %.1f MB with this port and the move packs '
+                       'that are on - close to the game\'s %d MB file cache (most: %s)'
+                       % (bank, total / 1048576.0, FILE_CACHE_BYTES >> 20, top))
+    return out
+
+
 def read_pac(raw):
     """EPAC / EPK8 groups [(type, [(name, data)])] whichever the entry size: bit 0 of a group's
     flags (u16 after the count) picks 16-byte entries with 8-character names, else 12-byte with 4;
@@ -194,9 +313,16 @@ def read_pac(raw):
     raise ValueError('not a pac table')
 
 
+def conv_cache(a, outdir):
+    """a convert's disc copies and indexes: --cache, else the shared <game>\\Mods\\.convert\\cache (cache_dir) - one
+    copy per source game (src_<game>, work_<game>) and one 2011 bank index (work11), as the list verbs keep
+    theirs; they were in each result folder (.src_<game>, .work_cache): a copy of the disc's files per ported move"""
+    return os.path.abspath(a['cache']) if a.get('cache') else cache_dir(a['pac11'], outdir)
+
+
 def cache_dir(pac11, fallback):
-    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Port page's "Clear it" empties
-    it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
+    """a writable folder kept between converts: <game>\\Mods\\.convert\\cache (the Mod Maker's Port page counts it in
+    its work folder: above 3 GB the entries used longest ago go after a conversion, and "Clear it" empties it), else %LOCALAPPDATA%\\SvR2011\\convert cache, else fallback (the Mod Maker Tools folder may be read-only
     and is replaced on update)"""
     cands = [os.path.join(os.path.dirname(os.path.abspath(pac11)), 'Mods', '.convert', 'cache')]
     if os.environ.get('LOCALAPPDATA'):
@@ -721,7 +847,7 @@ def convert0789(a, rep, outdir, g):
         except Exception:   # noqa: BLE001
             gap = None
     progress(25, '2011 banks')
-    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(outdir, '.work_cache'))
+    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(conv_cache(a, outdir), 'work11'))
     tid, how = (int(a['template']), 'option') if a.get('template') else (None, '')
     if tid and not usable11(g11.waze, tid):
         rep['warnings'].append("template %d is a move the game can't play (no move record): picked another" % tid)
@@ -1846,9 +1972,9 @@ def convert(a, rep):
     # (a['_g'] / a['_g11']: games already opened - moveset_port converts a superstar's moves in a row)
     g = a.get('_g')
     if g is None:
-        src = sp.Src(a['src'], os.path.join(outdir, '.src_' + a['game']))
+        src = sp.Src(a['src'], os.path.join(conv_cache(a, outdir), 'src_' + a['game']))
         progress(2, 'reading the game')
-        g = open_game(a, src, os.path.join(outdir, '.work_cache'))
+        g = open_game(a, src, os.path.join(conv_cache(a, outdir), 'work_' + a['game']))
     if a['game'] in OLD:
         return convert0789(a, rep, outdir, g)
     try:
@@ -1911,7 +2037,7 @@ def convert(a, rep):
         rep['warnings'].append('no two-person block in the source motion: the attacker only, the victim stays the template\'s')
     nf = max(1, (att['frames'] - 1) // 2)
     progress(25, '2011 banks')
-    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(outdir, '.work_cache'))
+    g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(conv_cache(a, outdir), 'work11'))
     R0 = WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
     cat11 = CATS.get(cat0, '')   # ('': every category - 2K14's coded ones)
     if cat0 == 'APR2':   # (WWE '12 / '13 moves from the apron: on an APRO template - check where it starts)
@@ -2474,6 +2600,11 @@ def main(argv):
                     raise BadInput('convert needs --item and --out')
                 rep_path = os.path.join(os.path.abspath(a['out']), 'report.json')
                 res = convert(a, rep)
+                if isinstance(res, dict) and res.get('ok') and res.get('folder') and a.get('pac11'):
+                    try:   # (report 74b75f: the banks every wrestler reads through the 20 MB file cache)
+                        res.setdefault('warnings', []).extend(bank_room(a['pac11'], res['folder']))
+                    except (OSError, ValueError, struct.error):
+                        pass
         else:
             raise BadInput('unknown command %r' % cmd)
     except (BadInput, FileNotFoundError) as e:

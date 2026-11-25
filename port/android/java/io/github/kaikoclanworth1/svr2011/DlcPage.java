@@ -78,6 +78,23 @@ final class DlcPage {
         return (b[at] & 0xFF) << 24 | (b[at + 1] & 0xFF) << 16 | (b[at + 2] & 0xFF) << 8 | (b[at + 3] & 0xFF);
     }
 
+    // The bytes a package's header says it holds (src/dlc.cpp DlcPackageSize: the end of its last block - a hash
+    // table before every 170 blocks and a level above each 170 tables, two copies unless read-only). 0: not told.
+    // A shorter file was cut short in a copy or a download; the game skips it (report 460411: it never started).
+    static long packageSize(byte[] h) {
+        long headerSize = be32(h, 0x340) & 0xFFFFFFFFL;
+        int tables = (h[0x37B] & 1) != 0 ? 1 : 2;
+        long blocks = be32(h, 0x395) & 0xFFFFFFFFL;
+        if (blocks == 0 || blocks > 170L * 170 * 170) return 0;
+        long last = blocks - 1, block = last, base = 170;
+        for (int level = 0; level < 3; level++) {
+            block += ((last + base) / base) * tables;
+            if (last < base) break;
+            base *= 170;
+        }
+        return ((headerSize + 0xFFF) & ~0xFFFL) + ((block + 1) << 12);
+    }
+
     static int readFully(InputStream in, byte[] b) throws IOException {
         int n = 0, r;
         while (n < b.length && (r = in.read(b, n, b.length - n)) > 0) n += r;
@@ -96,12 +113,20 @@ final class DlcPage {
         Arrays.sort(files, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
         for (File f : files) {
             String name = f.getName();
+            long needs = 0;
             try (InputStream in = new FileInputStream(f)) {
                 byte[] h = new byte[kHeaderSize];
-                if (kind(h, readFully(in, h)) == 2 && !title(h).isEmpty()) name = title(h);
+                if (kind(h, readFully(in, h)) == 2) {
+                    if (!title(h).isEmpty()) name = title(h);
+                    needs = packageSize(h);
+                }
             } catch (IOException ignored) {
             }
-            TextView t = a_.text(name + "\n" + FileOps.human(f.length()), 15, LauncherActivity.kText);
+            boolean damaged = needs > 0 && f.length() < needs;
+            TextView t = a_.text(name + "\n" + FileOps.human(f.length()) + (damaged ? " of " + FileOps.human(needs)
+                + " - DAMAGED (cut short): the game skips it. Remove the file " + f.getName() + " from the game's "
+                + "DLC folder and add the whole file again" : ""), 15, damaged ? LauncherActivity.kRed
+                : LauncherActivity.kText);
             t.setPadding(0, a_.dp(10), 0, a_.dp(10));
             installed_.addView(t);
         }
@@ -231,6 +256,14 @@ final class DlcPage {
         try (OutputStream out = new FileOutputStream(part)) {
             out.write(h, 0, n);
             FileOps.copy(in, out);
+        }
+        // (a package that came in short - a cut-off download, a zip entry that ends early - is not kept)
+        long needs = packageSize(h);
+        if (needs > 0 && part.length() < needs) {
+            long has = part.length();
+            part.delete();
+            throw new IOException(name + " is damaged: " + FileOps.human(has) + " of " + FileOps.human(needs)
+                + " (cut short) - not added. Get the whole file and add it again");
         }
         if (dest.exists()) dest.delete();
         if (!part.renameTo(dest)) throw new IOException("can't write " + name);

@@ -181,8 +181,12 @@ def caw_logo_hashes(data):
 class LocalBlobs:
     """Blob bytes in folder/<sha[:2]>/<sha>.xz (lzma) or .bin (stored as sent)."""
 
+    LIST_CACHE = ".list_cache.json"  # (in the folder: each blob file's kind and zip title - list())
+
     def __init__(self, folder):
         self.folder = folder
+        self._seen = None  # (file name -> [kind, zip title]: a blob's bytes never change, so read once)
+        self._seen_lock = threading.Lock()
 
     def path(self, sha, packed=True):
         return os.path.join(self.folder, sha[:2], sha + (".xz" if packed else ".bin"))
@@ -238,32 +242,75 @@ class LocalBlobs:
             except OSError:
                 pass
 
+    def _load_seen(self):
+        if self._seen is None:
+            try:
+                with open(os.path.join(self.folder, self.LIST_CACHE), encoding="utf-8") as f:
+                    seen = json.load(f)
+                self._seen = {k: v for k, v in seen.items() if isinstance(v, list) and len(v) == 2}
+            except (OSError, ValueError, AttributeError):
+                self._seen = {}
+        return self._seen
+
+    def _save_seen(self, seen):
+        path = os.path.join(self.folder, self.LIST_CACHE)
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(seen, f, separators=(",", ":"))
+            os.replace(tmp, path)
+        except OSError:  # (only the next list is slower: it reads the files again)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     def list(self):
         """Every blob file here: [{sha, size (on disk), packed, mtime, kind, name}] (the audit). A zip's
-        manifest name / type / version are read from it, for the dashboard."""
+        manifest name / type / version are read from it, for the dashboard. Each file's kind and title are read
+        once and kept by its file name in LIST_CACHE (a blob's bytes never change; packing it makes a new .xz
+        name): after the first list only the folders are walked (6,000+ files: every file and every zip's
+        directory opened took the audit past the proxy's limit on a cold disk)."""
         out = []
-        for d in sorted(os.listdir(self.folder)) if os.path.isdir(self.folder) else []:
-            sub = os.path.join(self.folder, d)
-            if len(d) != 2 or not os.path.isdir(sub):
-                continue
-            for f in os.listdir(sub):
-                sha, _, ext = f.partition(".")
-                if ext not in ("bin", "xz") or len(sha) != 64:
+        with self._seen_lock:  # (one list at a time: they share the cache)
+            seen = self._load_seen()
+            now = {}
+            for d in sorted(os.listdir(self.folder)) if os.path.isdir(self.folder) else []:
+                sub = os.path.join(self.folder, d)
+                if len(d) != 2 or not os.path.isdir(sub):
                     continue
-                path = os.path.join(sub, f)
                 try:
-                    st = os.stat(path)
-                    with open(path, "rb") as fh:
-                        head = fh.read(12)
+                    entries = list(os.scandir(sub))
                 except OSError:
                     continue
-                kind = ("xz" if head[:6] == b"\xfd7zXZ\x00" else "zip" if head[:4] == b"PK\x03\x04" else
-                        "jpeg" if head[:3] == b"\xff\xd8\xff" else "mp4" if head[4:8] == b"ftyp" else
-                        "mp3" if head[:3] == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3") else "other")
-                row = {"sha": sha, "size": st.st_size, "packed": ext == "xz", "mtime": st.st_mtime, "kind": kind}
-                if kind == "zip":
-                    row["name"] = zip_title(path)
-                out.append(row)
+                for e in entries:
+                    sha, _, ext = e.name.partition(".")
+                    if ext not in ("bin", "xz") or len(sha) != 64:
+                        continue
+                    try:
+                        st = e.stat()  # (Windows: from the folder listing itself - no open)
+                    except OSError:
+                        continue
+                    known = seen.get(e.name)
+                    if known is None:
+                        try:
+                            with open(e.path, "rb") as fh:
+                                head = fh.read(12)
+                        except OSError:
+                            continue
+                        kind = ("xz" if head[:6] == b"\xfd7zXZ\x00" else "zip" if head[:4] == b"PK\x03\x04" else
+                                "jpeg" if head[:3] == b"\xff\xd8\xff" else "mp4" if head[4:8] == b"ftyp" else
+                                "mp3" if head[:3] == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3") else "other")
+                        known = [kind, zip_title(e.path) if kind == "zip" else ""]
+                    now[e.name] = known
+                    row = {"sha": sha, "size": st.st_size, "packed": ext == "xz", "mtime": st.st_mtime,
+                           "kind": known[0]}
+                    if known[0] == "zip":
+                        row["name"] = known[1]
+                    out.append(row)
+            if now != seen:  # (new files read, or deleted ones dropped)
+                self._seen = now
+                self._save_seen(now)
         return out
 
 
@@ -409,7 +456,7 @@ class RemoteBlobs:
         import json as _json
         import urllib.request
         r = urllib.request.Request(self.url + "/blobs", headers={"X-Storage-Key": self.key})
-        with urllib.request.urlopen(r, timeout=120) as f:
+        with urllib.request.urlopen(r, timeout=900) as f:  # (the audit runs as a job: a cold first list can be slow)
             return _json.loads(f.read())
 
 

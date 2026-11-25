@@ -51,6 +51,8 @@ final class ReportForm {
         File match;
         List<ReportSend.Mod> mods = new ArrayList<>();
         boolean modsBusy, sending;
+        boolean asked;          // (the suggestion question answered NO: sent as a report)
+        String blocked;         // (the blacklist's words: kept off Report a Problem)
         int modsGen;
         String modsNote = "";
         List<File> pics = new ArrayList<>();
@@ -262,6 +264,37 @@ final class ReportForm {
                 (ReportSend.hasUrl(ans.what) ? what : before).requestFocus();
                 return;
             }
+            if (!ReportEnglish.isEnglish(ans.what) || !ReportEnglish.isEnglish(ans.before)) {  // (English only)
+                status.setText(ReportEnglish.REFUSAL);
+                status.setVisibility(View.VISIBLE);
+                (ReportEnglish.isEnglish(ans.what) ? before : what).requestFocus();
+                return;
+            }
+            if (st.blocked != null) {  // (the blacklist)
+                status.setText(st.blocked);
+                status.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (!st.asked && (ReportEnglish.looksLikeSuggestion(ans.what) || ReportEnglish.looksLikeSuggestion(ans.before))) {
+                // (it reads like a suggestion: YES - the text goes to My suggestions' form, nothing is lost; NO - sent)
+                new AlertDialog.Builder(a, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setMessage(ReportEnglish.SUGGEST_ASK)
+                    .setPositiveButton("Yes", (x2, y2) -> {
+                        if (!Receipts.draftSave(game, ans.what, ans.before)) {
+                            status.setText("The text could not be kept for My suggestions.");
+                            status.setVisibility(View.VISIBLE);
+                            return;
+                        }
+                        d.dismiss();
+                        SuggestionsList.show(a);
+                    })
+                    .setNegativeButton("No, send it as a report", (x2, y2) -> {
+                        st.asked = true;
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    })
+                    .show();
+                return;
+            }
             String[] name = new String[1];
             String bad = ReportSend.discordWhy(contact.getText().toString(), name);
             if (bad != null) {
@@ -322,6 +355,19 @@ final class ReportForm {
         }));
         refresh[0].run();
         d.show();
+        String token = a.settings().getString("online_token", "");
+        if (!token.isEmpty()) {  // (the blacklist's open check: Send greyed out, the admin's words shown)
+            String srv = server(a);
+            final String[][] blk = new String[1][];
+            a.background(() -> blk[0] = Receipts.blocked(srv, token), () -> {
+                if (blk[0] == null || !"1".equals(blk[0][0]) || !d.isShowing()) return;
+                st.blocked = blk[0][2];
+                status.setTextColor(LauncherActivity.kRed);
+                status.setText(st.blocked);
+                status.setVisibility(View.VISIBLE);
+                d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            });
+        }
     }
 
     // A match picked: its mods hashed and checked against the server (in the background).

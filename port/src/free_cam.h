@@ -38,9 +38,14 @@ void FreeCamSceneView(uint8_t* base, uint32_t view, uint32_t eye, uint32_t dir);
 // in camera mode 1: free_cam.cpp) (match_types.cpp's hook calls
 // MatchCameraBefore with the eye and direction it is about to use and MatchCameraAfter once the view is built).
 // Ring matches only (not the backstage, arena 78); the free camera (F6) and the big-move cuts (CAMERA CUTS) as
-// they were. View only: nothing the match plays depends on it (online lockstep: each player picks his own).
+// they were. Not view only: the referee places himself by the view the game builds (report b25b2c - two games on
+// different presets moved their referees apart, out of step from the first check). So online (lockstep) only the
+// presets that keep the game's own view direction apply - FAR and CLOSE, the eye moved along it and the direction
+// left as the game's; HIGH, LOW and RAMP play as NORMAL there (MatchCameraOnline). The free camera: offline only.
 constexpr int kMatchCameras = 6;
 int MatchCamera();
+// The preset this match uses: MatchCamera(), or NORMAL for HIGH / LOW / RAMP in an online (lockstep) match.
+int MatchCameraOnline();
 void SetMatchCamera(int preset, bool save);
 const char* MatchCameraName(int preset);
 void MatchCameraBefore(uint8_t* base, uint32_t lr, uint32_t view, uint32_t eye, uint32_t dir);

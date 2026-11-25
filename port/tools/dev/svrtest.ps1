@@ -18,6 +18,9 @@
 #         --fresh (the user data may have no save: a first-start test - else svrtest refuses one without
 #         Saves\SaveData.dat, the game would sit in its first-time screens)
 #         --arg "<game option>" (more of the game's --options, repeatable)
+#         --wait <seconds> (default 240: how long the command's cue may take, counted from the main menu - a script's
+#         "all steps done" (only logged when its last step is a wait-for step: title, menu, until ...), a route's end;
+#         ok=false past it. The result's game_end says whether the game then quit by itself or was stopped)
 #         --keep-caw-index (Mods\SuperstarOverlay as the last run left it: CAW parts' index, a removed part mod)
 #         --keep-overlay (Mods\PacOverlay as the last run left it: a start that finds the overlay up to date)
 #
@@ -58,7 +61,7 @@ public static class SvrTestWin {
 [void][SvrTestWin]::SetProcessDPIAware()
 
 # ---- options
-$o = @{ p = @{}; exe = "release"; backend = ""; mods = "none"; perf = ""; loglevel = "info"; name = ""; keep = $false; args = @()
+$o = @{ p = @{}; exe = "release"; backend = ""; mods = "none"; perf = ""; loglevel = "info"; name = ""; keep = $false; args = @(); wait = 240
         attire = ""; arena = ""; rule = ""; entrances = $false; shot = @(); every = ""; until = ""; quit = ""; userdata = ""; target = ""; state = @(); fast = ""; boot = $false; cpu = ""; fresh = $false; slot = ""; slots = ""; keyfile = "" }
 for ($i = 0; $i -lt $Rest.Count; $i++) {
     $a = $Rest[$i]; $v = if ($i + 1 -lt $Rest.Count) { $Rest[$i + 1] } else { "" }
@@ -92,6 +95,7 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--keep-overlay$' { $o.keepoverlay = $true; continue }
         '^--keep-caw-index$' { $o.keepcaw = $true; continue }
         '^--arg$' { $o.args += $v; $i++; continue }
+        '^--wait$' { if ($v -notmatch '^\d+$' -or [int]$v -lt 1) { throw "svrtest: --wait <seconds> (a whole number, 1 or more)" }; $o.wait = [int]$v; $i++; continue }
         default { if (-not $o.target -and $a -notlike "--*") { $o.target = $a } else { throw "svrtest: unknown option $a" } }
     }
 }
@@ -165,7 +169,7 @@ foreach ($f in $exeName, "rexruntime.dll", "rexgpu-xenos.dll", "rexffmpeg.dll", 
     }
 }
 # its Mods: only --mods (a mod folder is placed by its manifest's type)
-$kinds = @{ superstar = "Superstars"; attire = "Attires"; arena = "Arenas"; moves = "Moves"; backstage = "Backstage"; signs = "Signs"; media = "Media"; backgrounds = "Backgrounds"; matchtype = "MatchTypes"; weapon = "Weapons"; title = "Titles"; cawpart = "CawParts" }
+$kinds = @{ superstar = "Superstars"; attire = "Attires"; arena = "Arenas"; moves = "Moves"; backstage = "Backstage"; signs = "Signs"; media = "Media"; backgrounds = "Backgrounds"; matchtype = "MatchTypes"; weapon = "Weapons"; title = "Titles"; cawpart = "CawParts"; show = "Shows"; staff = "Staff" }
 Get-ChildItem (Join-Path $game "Mods") -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ".convert" -and -not ($o.keepoverlay -and $_.Name -eq "PacOverlay") -and -not ($o.keepcaw -and $_.Name -eq "SuperstarOverlay") } | Remove-Item -Recurse -Force
 if ($o.mods -and $o.mods -ne "none") {
     foreach ($m in $o.mods -split ',') {
@@ -348,11 +352,17 @@ try {
     if (Wait-Log $menuCue 180) { $timings.main_menu_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) }
     # (the real line has a space after "people": not the script's own "pressuntil A test match: people")
     $cue = if ($o.boot) { "SVRDBG: boot: match -" } elseif ($Command -eq "open") { "SVRDBG: boot: page " } elseif ($Command -in "match", "entrance") { "test match: people " } else { "script input: all steps done" }
-    $deadline = (Get-Date).AddSeconds(240)
+    # (--wait <seconds>, default 240: how long the command's cue - a script's "all steps done", a route's end, the
+    # match hand-off - may take; a long route such as a Universe month needs more)
+    $deadline = (Get-Date).AddSeconds($o.wait)
     while ((Get-Date) -lt $deadline -and -not $proc.HasExited -and -not (LogHas $cue) -and -not (LogHas "script input: no route")) { Start-Sleep -Milliseconds 500 }
     if (LogHas "script input: no route") { $ok = $false; $why = (@(Select-String -Path $log -Pattern "script input: no route" -SimpleMatch)[0].Line -split '\] ', 2)[-1] -replace '^.*script input: ', '' }
     elseif (LogHas $cue) { $timings.cue_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) }
-    else { $ok = $false; $why = "no `"$cue`" in the log (the game: $(if ($proc.HasExited) { 'exited' } else { 'still running' }))" }
+    else {
+        $ok = $false
+        $why = "no `"$cue`" in the log within --wait $($o.wait) s (the game: $(if ($proc.HasExited) { 'exited' } else { 'still running' }))"
+        if (-not $proc.HasExited) { $waitEnded = Get-Date }  # (the game was still at it: the result says how it ended)
+    }
     # (a match's shots count from its start: the replay recorder recording - after the entrances when they play)
     if ($ok -and $Command -eq "match") {
         if (Wait-Log "replay recorder recording" 300) { $timings.match_starts_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) }
@@ -389,10 +399,17 @@ try {
         Shot $p.label
         if ($o.until -and (LogHas $o.until)) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1); break }
     }
-    if ($o.until -and -not $timings.until_s) { if (Wait-Log $o.until 300) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) } }
+    if ($o.until -and -not $timings.until_s) { if (Wait-Log $o.until $(if ($env:SVRTEST_UNTIL_WAIT) { [int]$env:SVRTEST_UNTIL_WAIT } else { 300 })) { $timings.until_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) } }
     if ($quitAt) { while (((Get-Date) - $from).TotalSeconds -lt $quitAt -and -not $proc.HasExited) { Start-Sleep -Milliseconds 250 } }
     if ($proc.HasExited -and $ok -and -not $timings.quit_s) { $ok = $false; $why = "the game exited (code $($proc.ExitCode))" }
 } finally {
+    # (after a --wait that ran out: did the game end by itself in the meantime (its --quit, a crash) or is it stopped
+    # here - the result's "game_end")
+    if ($waitEnded) {
+        $gameEnd = if ($proc.HasExited) { "it quit by itself (code $($proc.ExitCode)) after the --wait ran out" }
+                   elseif ($o.keep) { "still running after the --wait ran out (--keep)" }
+                   else { "still running after the --wait ran out: stopped by svrtest" }
+    }
     if (-not $o.keep -and -not $proc.HasExited) {
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         [void]$proc.WaitForExit(15000)  # (gone before the next run copies the exe over it)
@@ -416,6 +433,7 @@ $players = @($lines | Where-Object { $_ -match '\] record: person (\d) \((.*)\) 
 if ($players -and $o.cpu -eq "all") { Write-Warning "svrtest: --cpu all, but $($players -join ', ') - not the CPU" }
 $result = [ordered]@{
     ok = $ok; why = $why; command = "$Command $($Rest -join ' ')"; exe = (Join-Path $game $exeName); pid = $proc.Id; p2p_port = $p2p
+    wait_s = $o.wait; game_end = $gameEnd
     no_ai = $players
     timings = $timings; match = @($lines | Where-Object { $_ -match 'test match: people|\] match: ' } | Select-Object -Last 2 | ForEach-Object { $_.Substring([Math]::Min(40, $_.Length)) })
     fps = $fps; errors = $errors.Count; first_errors = @($errors | Select-Object -First 5 | ForEach-Object { $_.Substring([Math]::Min(40, $_.Length)) })

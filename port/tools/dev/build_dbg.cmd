@@ -13,4 +13,4 @@ if not exist "%B%\build.ninja" (
     "-DCMAKE_C_FLAGS=-march=x86-64-v2" "-DCMAKE_CXX_FLAGS=-march=x86-64-v2" -DREXSDK_DIR="%PORT%\..\recomp\rexglue-sdk" ^
     -DSVR2011_DEBUG_SUITE=ON -DREXGLUE_USE_VULKAN=ON || exit /b 1
 )
-start "" /low /wait /b ninja -C "%B%" -j 2 %T%
+start "" /wait /b ninja -C "%B%" -j 2 %T%

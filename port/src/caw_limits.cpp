@@ -180,12 +180,43 @@ uint32_t CawHeapFallback(uint32_t size) {
   return ptr;
 }
 
+namespace {
+// (test aid SVR2011_TEST_FALLBACK_PREFILL_MB=<MB>: at the first ask (or the loader's first file - model_mem.cpp), that
+// much of the fallback memory is taken and never given back, in 16 MB virtual blocks - a full fallback as the move
+// packs of report 74b75f made it, without them. Under g_fallback_mutex.)
+void PrefillLocked() {
+  static bool prefilled = false;
+  if (prefilled || !g_memory) return;
+  prefilled = true;
+  const char* v = std::getenv("SVR2011_TEST_FALLBACK_PREFILL_MB");
+  if (!v || !*v) return;
+  uint32_t left = uint32_t(std::strtoul(v, nullptr, 10)) << 20;
+  while (left) {
+    const uint32_t chunk = std::min(left, 16u << 20);
+    const uint32_t p = g_memory->SystemHeapAlloc(chunk, 0x1000, rex::memory::kSystemHeapVirtual);
+    if (!p) break;
+    g_fallback[p] = chunk;
+    g_fallback_bytes += chunk;
+    left -= chunk;
+  }
+  g_fallback_blocks = uint32_t(g_fallback.size());
+  REXLOG_INFO("[svr2011] fallback: test - {:.1f} MB taken up front (SVR2011_TEST_FALLBACK_PREFILL_MB)",
+              g_fallback_bytes / 1048576.0);
+}
+}  // namespace
+
+void FallbackPrefill() {
+  std::lock_guard lock(g_fallback_mutex);
+  PrefillLocked();
+}
+
 // (the file loader's cache, model_mem.cpp: a file that never fits in its heap - the same fallback memory, its
 // blocks freed by the same hook)
 // (logged at each 16 MB step up and at every refusal, so a report shows how near the cap a match came)
 uint32_t FallbackBlock(uint32_t size, bool cpu, uint32_t align) {
   if (!g_memory || !size) return 0;
   std::lock_guard lock(g_fallback_mutex);
+  PrefillLocked();
   if (g_fallback_bytes + size > kFallbackMax) {
     static int told = 0;
     if (told++ < 10 || told % 1000 == 0)

@@ -15,7 +15,7 @@ $env:SVR2011_CONFIG = $cfg; $env:SVR2011_USER_DATA = Join-Path $runs "test_userd
 $env:SVR2011_FPS_DUMP = $dump
 $env:SVR2011_TEST_MATCH = "people=$People arena=1" + $(if ($Cpu) { " cpu=all" } else { "" })
 & $s start -Name $Name | Out-Null
-try { (Get-Process -Id ((Get-Content (Join-Path $runs "lim_session.json") | ConvertFrom-Json).pid)).PriorityClass = "BelowNormal" } catch {}
+try { (Get-Process -Id ((Get-Content (Join-Path $runs "lim_session.json") | ConvertFrom-Json).pid)).PriorityClass = "Normal" } catch {}
 & $s input "route match" | Out-Null
 $log = Join-Path $runs "$Name.log"
 for ($t = 0; $t -lt 150; $t++) { Start-Sleep 2; if (Select-String -Path $log -Pattern ("\] match: rule.*" + ($People -split ",")[0]) -Quiet -ErrorAction SilentlyContinue) { break } }

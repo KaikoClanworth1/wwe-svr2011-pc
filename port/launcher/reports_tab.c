@@ -9,6 +9,7 @@
  * in all (POST /api/reports/edit). Reports the game sent with "add pictures later" say "Add your pictures". */
 #include "reports_tab.h"
 #include "report_urls.h"
+#include "report_english.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -29,6 +30,7 @@ static reports_token_fn s_token;
 static WCHAR s_game[MAX_PATH];
 static ReportReceipt s_items[RECEIPTS_MAX];
 static int s_n, s_busy;
+static WCHAR s_kept[220];   /* "Thanks - ... sent": kept until the next send or Refresh */
 static WCHAR s_pics[RECEIPT_MAX_EDIT_IMAGES][MAX_PATH];
 static int s_npics;
 static char s_editing[40];   /* the report whose change box is open ("" none: the box answers a question) */
@@ -196,7 +198,7 @@ static void ask(void)
     j->n = s_n;
     s_busy = 1;
     EnableWindow(s_c[R_REFRESH], FALSE);
-    status(L"Asking the server\x2026");
+    status(s_kept[0] ? s_kept : L"Asking the server\x2026");   /* (a "Thanks - sent" stays while it asks) */
     if ((h = CreateThread(NULL, 0, status_thread, j, 0, NULL)) != NULL) CloseHandle(h);
     else { s_busy = 0; free(j); EnableWindow(s_c[R_REFRESH], TRUE); }
 }
@@ -245,6 +247,7 @@ static DWORD WINAPI edit_thread(void *arg)
 static void send_answer(void)
 {
     const int i = selected();
+    s_kept[0] = 0;   /* (a new send: the last "Thanks" goes) */
     const int edit = editing() != NULL;
     ReplyJob *j;
     WCHAR text[4096];
@@ -262,6 +265,12 @@ static void send_answer(void)
     if (report_text_has_url(j->text)) {
         free(j);
         status(REPORT_NO_URLS_W);
+        SetFocus(s_c[R_ANSWER]);
+        return;
+    }
+    if (!report_text_is_english(j->text)) {  /* (English only: answers and changes too) */
+        free(j);
+        status(REPORT_NOT_ENGLISH_W);
         SetFocus(s_c[R_ANSWER]);
         return;
     }
@@ -362,6 +371,7 @@ int reports_command(int id, int code)
     const int k = id - s_base;
     if (k < 0 || k >= R_COUNT) return 0;
     if (k == R_REFRESH && code == BN_CLICKED) {
+        s_kept[0] = 0;   /* (Refresh pressed: its own line) */
         s_n = receipts_load(s_game, s_items, RECEIPTS_MAX);
         fill();
         ask();
@@ -422,7 +432,13 @@ int reports_message(UINT m, WPARAM wp, LPARAM lp)
                 swprintf_s(t, 200, L"%d of your reports %s fixed.", fixed, fixed == 1 ? L"is" : L"are");
             else
                 t[0] = 0;
-            status(t);
+            if (s_kept[0] && t[0]) {   /* (a "Thanks" kept, the list's line after it) */
+                WCHAR both[420];
+                swprintf_s(both, 420, L"%s %s", s_kept, t);
+                status(both);
+            } else {
+                status(s_kept[0] ? s_kept : t);
+            }
         } else {
             WCHAR t[400];
             swprintf_s(t, 400, L"Couldn't ask the server: %s", j->why);
@@ -439,7 +455,8 @@ int reports_message(UINT m, WPARAM wp, LPARAM lp)
             for (i = 0; i < s_n; i++)
                 if (!strcmp(s_items[i].id, j->job.id)) strcpy_s(s_items[i].state, sizeof s_items[i].state, "replied"),
                     s_items[i].replies++;
-            status(L"Thanks - your answer was sent.");
+            wcscpy_s(s_kept, 220, L"Thanks - your answer was sent.");
+            status(s_kept);
             fill();
         } else {
             WCHAR t[400];
@@ -462,7 +479,8 @@ int reports_message(UINT m, WPARAM wp, LPARAM lp)
                     if (j->job.n >= 0) s_items[i].pictures = j->job.n;
                 }
             swprintf_s(t, 200, L"Thanks - your report was updated%s.", j->npics ? L" with your pictures" : L"");
-            status(t);
+            wcscpy_s(s_kept, 220, t);
+            status(s_kept);
             fill();
         } else {
             WCHAR t[400];
@@ -488,6 +506,14 @@ void reports_test_pick(int row)
     ListView_SetItemState(s_c[R_LIST], row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_EnsureVisible(s_c[R_LIST], row, FALSE);
     detail();
+}
+
+void reports_test_answer(const char *utf8)
+{
+    WCHAR w[4096];
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 4096);
+    SetWindowTextW(s_c[R_ANSWER], w);
+    send_answer();
 }
 
 void reports_test_edit(void)

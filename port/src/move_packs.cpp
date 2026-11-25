@@ -83,6 +83,7 @@
 #include <rex/thread.h>
 #include <rex/system/xam/content_manager.h>
 
+#include "../modmaker/svrfmt/cache_limits.h"
 #include "../modmaker/svrfmt/pac.h"
 #include "util.h"
 
@@ -1177,7 +1178,26 @@ bool BuildMotionFile(const fs::path& src, const fs::path& dst, const std::string
   // match: grown past it by packs' motions the match load hung there in 2.1.4.1, 21 Oct report; model_mem.cpp
   // gives it fallback memory now. The size in the log says so.)
   for (const auto& [type_name, blob] : changed)
-    if (blob.size() >= (16u << 20))
+    if (svrfmt::PerWrestlerBank(type_name) && blob.size() > svrfmt::kFileCacheBytes) {
+      // (report 74b75f: read into the 20 MB cache for every wrestler - past it each copy takes the fallback memory
+      // and a Royal Rumble ran out; svrfmt/cache_limits.h. Logged with the packs that add the most to it.)
+      std::map<std::string, uint64_t> by_pack;
+      std::set<uint32_t> seen;
+      for (const auto& [path, motions] : entries.at(type_name))
+        for (const Motion& m : motions)
+          if (seen.insert(Key(m.id, m.x, m.y)).second) by_pack[m.pack] += m.data.size() + svrfmt::kBankEntryBytes;
+      std::vector<std::pair<uint64_t, std::string>> top;
+      for (const auto& [pack, bytes] : by_pack) top.emplace_back(bytes, pack);
+      std::sort(top.rbegin(), top.rend());
+      std::string list;
+      for (size_t i = 0; i < top.size() && i < 5; ++i)
+        list += fmt::format("{}\"{}\" {:.1f} MB", i ? ", " : "", top[i].second, top[i].first / 1048576.0);
+      REXLOG_WARN("[svr2011] move packs: {} {} is {:.1f} MB - more than the game's {} MB file cache: every wrestler's "
+                  "copy takes the fallback memory and a match with many wrestlers (a Royal Rumble) can run out; {:.1f} MB "
+                  "too much. Most added by: {}",
+                  pac, type_name, blob.size() / 1048576.0, svrfmt::kFileCacheBytes >> 20,
+                  (blob.size() - svrfmt::kFileCacheBytes) / 1048576.0, list);
+    } else if (blob.size() >= (16u << 20))
       REXLOG_INFO("[svr2011] move packs: {} {} is {:.1f} MB{}", pac, type_name, blob.size() / 1048576.0,
                   type_name == "MOTP/GAME" && blob.size() >= (19u << 20)
                       ? " - more than the game's 20 MB file cache can take beside the match's other files (it loads "

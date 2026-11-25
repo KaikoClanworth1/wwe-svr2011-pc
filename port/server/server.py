@@ -62,6 +62,8 @@ import media
 import namefilter
 import relay
 import reports
+import report_blacklist as rbl
+import report_english
 import signup
 import storage
 import supporters
@@ -866,6 +868,7 @@ class Service:
         self.attempts = collections.defaultdict(collections.deque)  # ip -> login/register times
         self.data_dir = Path(args.data)
         self.settings_path = self.data_dir / "settings.json"
+        self.blacklist = rbl.Blacklist(self.data_dir, gs.log)  # (the reports blacklist: report_blacklist.py)
         self.log_path = getattr(args, "log", None)
         self.supervised = bool(os.environ.get("SVR2011_SUPERVISOR_PID"))
         self.live = {}   # session id -> the host's last report (api_live)
@@ -2052,7 +2055,7 @@ class Service:
                             headers={"Cache-Control": "public, max-age=86400", "ETag": etag})
 
     async def api_mod_upload(self, request):
-        """multipart: name, version, types (entrance,superstar,arena,moveset), tags, description; svrmod (the file);
+        """multipart: name, version, types (entrance,superstar,arena,moveset,show), tags, description; svrmod (the file);
         img0-img3 (1024 x 768 JPEG). Every one but tags and description is needed."""
         account = self.account(request)
         if not account:
@@ -2570,6 +2573,27 @@ class Service:
             return 400, "discord_needed", why
         return None
 
+    def report_blocked(self, request, kind, discord=None):
+        """The blacklist's message for this sender and form ("report" / "suggestion"), or None (report_blacklist.py:
+        by the signed-in account, or by the Discord name the form carries)."""
+        account = self.raw_account(request)
+        return self.blacklist.blocked(kind, account["name"] if account else None, account["id"] if account else None,
+                                      discord)
+
+    async def api_report_blocked(self, request):
+        """A form's open check (POST, the account's bearer token) -> {ok, report, suggestion, message}: which forms
+        the blacklist keeps this account off, and the text to show. Only the caller's own account is looked up."""
+        t, q = now(), self.check_times["blocked:" + self.client_ip(request)]
+        while q and q[0] < t - self.STATUS_LIMIT[0]:
+            q.popleft()
+        if len(q) >= self.STATUS_LIMIT[1]:
+            return web.json_response({"ok": False, "error": "Too many lookups from here - try again later."}, status=429)
+        q.append(t)
+        account = self.raw_account(request)
+        if not account:
+            return web.json_response({"ok": True, "report": False, "suggestion": False, "message": ""})
+        return web.json_response(dict({"ok": True}, **self.blacklist.status(account["name"], account["id"])))
+
     async def api_report(self, request):
         """multipart: report (JSON), zip (optional), image0-image4 (optional png / jpg / webp), match (the match
         folder's zip, optional), mod0..modN (a mod's zip each, named <content hash>.zip: only those the check
@@ -2653,11 +2677,22 @@ class Service:
             meta, why = reports.clean_meta(meta)
             if why:
                 return no(400, why)
+            if meta["kind"] == "suggestion" and any(report_english.is_mod_request(meta.get(k, ""))
+                                                    for k in ("problem", "what", "before")):
+                # (Suggestions aren't for mod or character requests - report_english.MOD_PATTERNS; counted for the
+                # dashboard's Suggestions tab)
+                self.blacklist.count_mod_request()
+                gs.log("reports: a suggestion refused from %s %s (a mod request)" % (meta["app"], meta["version"]))
+                return no(400, report_english.MOD_REFUSAL, "mod_request")
             if SETTINGS["reports_need_account"] == "on" and meta["app"] not in reports.ANTHOLOGY_APPS:
                 refused = self.report_account(request, meta)
                 if refused:
                     gs.log("reports: refused from %s %s (%s)" % (meta["app"], meta["version"], refused[1]))
                     return no(refused[0], refused[2], refused[1])
+            blocked = self.report_blocked(request, meta["kind"], meta.get("contact"))
+            if blocked:  # (the blacklist: the admin's reason)
+                gs.log("reports: refused from %s %s (blacklisted)" % (meta["app"], meta["version"]))
+                return no(403, blocked, "blacklisted")
             if zip_bytes and zip_bytes[:2] != b"PK":
                 return no(400, "zip: not a zip file")
             if match_bytes and match_bytes[:2] != b"PK":
@@ -2782,6 +2817,11 @@ class Service:
                 return no(400, "image%d: only PNG, JPEG or WebP pictures." % n)
         if reports.has_url(text):
             return no(400, reports.url_refusal())
+        if not reports.is_english(text):  # (English only)
+            return no(400, reports.english_refusal())
+        blocked = self.report_blocked(request, "report")
+        if blocked:  # (the blacklist)
+            return no(403, blocked)
         if text and self.names.check(text):
             return no(400, "Your answer has a word that isn't allowed - please write it without it.")
         ip = self.client_ip(request)
@@ -2850,6 +2890,11 @@ class Service:
                 return no(400, "image%d: only PNG, JPEG or WebP pictures." % n)
         if any(reports.has_url(t) for t in (what, before, contact)):
             return no(400, reports.url_refusal())
+        if not (reports.is_english(what) and reports.is_english(before)):  # (English only)
+            return no(400, reports.english_refusal())
+        blocked = self.report_blocked(request, "report", contact)
+        if blocked:  # (the blacklist)
+            return no(403, blocked)
         if any(t and self.names.check(t) for t in (what, before, contact)):
             return no(400, "Your text has a word that isn't allowed - please write it without it.")
         ip = self.client_ip(request)
@@ -2879,7 +2924,8 @@ class Service:
             usage = await asyncio.get_running_loop().run_in_executor(None, self.reports.mod_usage)
         except Exception:
             usage = None
-        return web.json_response({"ok": True, "reports": rows, "mod_store": usage}, headers=ADMIN_HEADERS)
+        return web.json_response({"ok": True, "reports": rows, "mod_store": usage,
+                                  "mod_requests_refused": self.blacklist.mod_requests()}, headers=ADMIN_HEADERS)
 
     async def stream_opened(self, request, opened, filename):
         """(file, size, temporary path or None) -> the download, read in pieces; the file closed (and removed)."""
@@ -2953,6 +2999,49 @@ class Service:
         done = await asyncio.get_running_loop().run_in_executor(None, self.reports.delete, request.match_info["id"])
         return web.json_response({"ok": done}, status=200 if done else 404)
 
+    # The reports blacklist (report_blacklist.py): the list with its audit lines, an add (or a change), an unblock.
+    # Who did it: the dashboard session's name (under /svr-admin/), else "admin" (the portal / --local-admin).
+    @staticmethod
+    def admin_who(request):
+        s = request.get("admin_session")
+        return (s or {}).get("who") or "admin"
+
+    @admin_only
+    async def admin_blacklist(self, request):
+        return web.json_response({"ok": True, "entries": self.blacklist.list(), "audit": self.blacklist.audit()})
+
+    @admin_only
+    async def admin_blacklist_add(self, request):
+        """{account | discord | report (a report's id: its account and Discord name), forms: [report, suggestion],
+        reason} -> {ok, entry} / {ok: false, error}"""
+        try:
+            body = await request.json()
+            assert isinstance(body, dict)
+        except (ValueError, AssertionError):
+            return web.json_response({"ok": False, "error": "Send JSON."}, status=400)
+        account, discord = str(body.get("account") or "").strip(), str(body.get("discord") or "").strip()
+        rid = str(body.get("report") or "").strip()
+        if rid:  # (from a report's row: whoever sent it)
+            rows = await asyncio.get_running_loop().run_in_executor(None, self.reports.list)
+            row = next((r for r in rows if r.get("id") == rid), None)
+            if not row:
+                return web.json_response({"ok": False, "error": "No such report."}, status=404)
+            account, discord = account or row.get("account") or "", discord or row.get("contact") or ""
+        acc = self.accounts.by_name(account) if account else None
+        if account and not acc:
+            return web.json_response({"ok": False, "error": "No online account is called %s." % account}, status=404)
+        forms = body.get("forms") if isinstance(body.get("forms"), list) else []
+        entry, why = self.blacklist.add(acc["name"] if acc else "", acc["id"] if acc else None, discord, forms,
+                                        str(body.get("reason") or ""), self.admin_who(request))
+        if why:
+            return web.json_response({"ok": False, "error": why}, status=400)
+        return web.json_response({"ok": True, "entry": entry})
+
+    @admin_only
+    async def admin_blacklist_remove(self, request):
+        done = self.blacklist.remove(request.match_info["id"], self.admin_who(request))
+        return web.json_response({"ok": done}, status=200 if done else 404)
+
     # The blob audit: the files where the bytes live (here, or the storage node) against the blobs the
     # database refers to. Orphans (a file nothing refers to: a delete while the node was down) are listed;
     # one goes only with the dashboard's Delete on it.
@@ -2971,15 +3060,43 @@ class Service:
                 "orphans": sorted(orphans, key=lambda f: -f["size"]),
                 "orphan_bytes": sum(f["size"] for f in orphans), "missing": missing, "hidden_mods": hidden}
 
+    # The audit runs as a job (its own thread): POST starts one (unless one runs), GET answers at once with
+    # {"state": "none" | "running" | "done" | "failed", ...} - the last result, or how long the running one has
+    # gone. The dashboard asks again every few seconds, so no proxy timeout can cut it off (a cold node listing
+    # 6,000+ files went past nginx's 60 s under /svr-admin/: "Audit failed: 504").
+    def _audit_job(self, job):
+        try:
+            res = self.blob_audit()
+        except Exception as e:  # (the node down: say so)
+            job.update(state="failed", error="The storage didn't answer: %s" % e, ended=time.time())
+            gs.log("admin: blob audit failed - %s" % e)
+            return
+        job.update(result=res, ended=time.time())
+        job["state"] = "done"  # (last: a GET that sees "done" finds the result there)
+        gs.log("admin: blob audit - %d files, %d orphans (%.1f MB), %d missing (%.1f s)" % (
+            res["files"], len(res["orphans"]), res["orphan_bytes"] / 1e6, len(res["missing"]),
+            job["ended"] - job["started"]))
+
+    def _audit_state(self):
+        job = getattr(self, "_audit", None)
+        if not job:
+            return {"ok": True, "state": "none"}
+        out = {"ok": True, "state": job["state"], "started": job["started"],
+               "seconds": round((job.get("ended") or time.time()) - job["started"], 1)}
+        if job["state"] == "done":
+            out.update(job["result"])
+        elif job["state"] == "failed":
+            out["error"] = job["error"]
+        return out
+
     @admin_only
     async def admin_blob_audit(self, request):
-        try:
-            res = await asyncio.get_running_loop().run_in_executor(None, self.blob_audit)
-        except Exception as e:  # (the node down: say so)
-            return web.json_response({"ok": False, "error": "The storage didn't answer: %s" % e}, status=502)
-        gs.log("admin: blob audit - %d files, %d orphans (%.1f MB), %d missing" % (
-            res["files"], len(res["orphans"]), res["orphan_bytes"] / 1e6, len(res["missing"])))
-        return web.json_response(dict(ok=True, **res))
+        if request.method == "POST":
+            job = getattr(self, "_audit", None)
+            if not job or job["state"] != "running":
+                self._audit = job = {"state": "running", "started": time.time()}
+                threading.Thread(target=self._audit_job, args=(job,), name="blob-audit", daemon=True).start()
+        return web.json_response(self._audit_state())
 
     @admin_only
     async def admin_blob_delete(self, request):
@@ -3899,6 +4016,7 @@ class Service:
         app.router.add_post(b + "/api/reports/status", self.api_report_status)
         app.router.add_post(b + "/api/reports/reply", self.api_report_reply)
         app.router.add_post(b + "/api/reports/edit", self.api_report_edit)
+        app.router.add_post(b + "/api/reports/blocked", self.api_report_blocked)
         app.router.add_get(b + "/api/supporters", self.api_supporters)
         app.router.add_post(b + "/api/supporters/kofi", self.api_supporters_kofi)
         self.relay.routes(app, b)
@@ -3920,6 +4038,7 @@ class Service:
             app.router.add_post(p + "/api/admin/upload/{id}/{action}", self.admin_upload_action)
             app.router.add_get(p + "/api/admin/mods", self.admin_mods)
             app.router.add_get(p + "/api/admin/blobs/audit", self.admin_blob_audit)
+            app.router.add_post(p + "/api/admin/blobs/audit", self.admin_blob_audit)
             app.router.add_post(p + "/api/admin/blobs/{sha}/delete", self.admin_blob_delete)
             app.router.add_get(p + "/api/admin/mod/{id}/image.jpg", self.admin_mod_image)
             app.router.add_post(p + "/api/admin/mod/{id}/{action}", self.admin_mod_action)
@@ -3931,6 +4050,9 @@ class Service:
             app.router.add_get(p + "/api/admin/report/{id}/{name}", self.admin_report_file)
             app.router.add_post(p + "/api/admin/report/{id}/mark", self.admin_report_mark)
             app.router.add_post(p + "/api/admin/report/{id}/delete", self.admin_report_delete)
+            app.router.add_get(p + "/api/admin/blacklist", self.admin_blacklist)
+            app.router.add_post(p + "/api/admin/blacklist", self.admin_blacklist_add)
+            app.router.add_post(p + "/api/admin/blacklist/{id}/remove", self.admin_blacklist_remove)
             app.router.add_get(p + "/api/admin/live", self.admin_live)
             app.router.add_get(p + "/api/admin/pings", self.admin_pings)
             app.router.add_get(p + "/api/admin/player", self.admin_player)

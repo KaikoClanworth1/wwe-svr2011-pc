@@ -23,7 +23,9 @@
 // or when the PC can't make 60, a frame runs two (up to four) updates; the
 // extra ones repeat the controller reading and leave the characters' job to
 // the frame's last update (below). Online lockstep: one update a frame.
+#include "universe_edit.h"
 #include "frame_rate.h"
+#include "cae_attire.h"
 #include "cae_steps.h"
 #include "match_box.h"
 #include "match_record.h"
@@ -1100,11 +1102,17 @@ REX_HOOK_RAW(sub_82905058) {
   }
   if (out && ctx.r3.u32 == 0) svr2011::PadIconsInput(user, base + out);  // (who pressed last: pad_icons.h)
   if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeStepsPad(base + out);  // (CREATE AN ENTRANCE: cae_steps.h)
+  if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeAttirePad(base + out);  // (its attire row: cae_attire.h)
+  if (user == 0) svr2011::AttireSaveWatch();  // (its save of attire 2-4: superstar_mods.h)
+  if (user == 0) svr2011::CaePopupSpriteDump(base);  // (test aid: its popup's sprites)
+  if (user == 0) svr2011::CaeAttireSprites(base);  // (its ATTIRE row: the game's own sprites)
   if (out && ctx.r3.u32 == 0) svr2011::PadMapApply(base, user, base + out);  // (the player's layout, in play: pad_map.h)
   if (out) {  // (a replay: the recording's pad this frame - match_record.h)
     uint32_t result = ctx.r3.u32;
     if (svr2011::MatchReplayPad(user, result, base + out)) ctx.r3.u64 = result;
   }
+  // (EDIT UNIVERSE in the Universe hub - universe_edit.h: before the reading is kept, so a button it takes is gone)
+  if (user == 0 && out) svr2011::UniverseEditTick(base, ctx.r3.u32 == 0 ? base + out : nullptr, &ctx);
   if (r && out) {
     r->valid = true;
     r->result = ctx.r3.u32;

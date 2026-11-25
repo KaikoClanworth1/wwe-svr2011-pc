@@ -889,7 +889,8 @@ def write_mod(mod, man, out_svrmod, rep=None, pac11=None):
     tmp = out_svrmod + '.tmp'
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(mod):
-            for f in sorted(files):
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))   # (work / backup folders: never packed)
+            for f in sorted(x for x in files if not x.startswith('.') or x == '.mm_project.txt'):
                 fp = os.path.join(root, f)
                 z.write(fp, os.path.relpath(fp, mod).replace('\\', '/'))
     os.replace(tmp, out_svrmod)
@@ -1876,14 +1877,15 @@ def fit_budget(path, tmpl):
                         out.append('attire %s: %s (with moving hair its models are over the %d bytes the game has '
                                    'room for)' % (n, what, w13_char.CHAIN_MODEL_BYTES_MAX))
                 if w13_char.model_bytes(kids) > w13_char.CHAIN_MODEL_BYTES_MAX:
-                    if ents:
-                        changed = True
-                        out.append('attire %s: its models are too big with moving hair even without blood and '
-                                   'eyelashes (%d bytes)' % (n, w13_char.model_bytes(kids)))
-                        continue
-                    raise BadInput('attire %s: with moving hair its models take %d bytes, more than the game has room '
-                                   'for (%d) even without blood and eyelashes - the match would crash; please report '
-                                   'it' % (n, w13_char.model_bytes(kids), w13_char.CHAIN_MODEL_BYTES_MAX))
+                    # (still too big: the hair stands still - the attire stays, and loads like still-haired ports;
+                    # the attire used to go, or the port stopped when it was the first - report c682e2)
+                    kids.pop(0x3c, None)
+                    kids.pop(0x3d, None)
+                    blob = w13_char.pack_kids(kids)
+                    changed = True
+                    out.append('attire %s: its hair stands still (with moving hair its models take %d bytes even '
+                               'without blood and eyelashes, more than the %d the game has room for)'
+                               % (n, w13_char.model_bytes(kids), w13_char.CHAIN_MODEL_BYTES_MAX))
             if over() and 0x4e20 in kids:
                 del kids[0x4e20]
                 blob = w13_char.pack_kids(kids)
@@ -2912,8 +2914,18 @@ def cmd_convert(a):
     out, mod = fn(cid, outdir, o, rep)
     rep.update(ok=True, out=out, folder=mod)
     gear_flag(rep)
+    clean_work(outdir)
     progress(100, 'done')
     return rep
+
+
+def clean_work(outdir):
+    """after a successful port: the converter's own dot folders beside the mod go - .src_<game> (the disc's files
+    copied: 327 MB for a 2K17 superstar, one copy per port in the Mod Maker's Mods\\.convert\\port) and .work_* (its
+    steps). Never the mod folder or the .svrmod; a re-port copies the disc's files again"""
+    for n in os.listdir(outdir):
+        if (n.startswith('.src_') or n.startswith('.work')) and os.path.isdir(os.path.join(outdir, n)):
+            shutil.rmtree(os.path.join(outdir, n), ignore_errors=True)
 
 
 def gear_flag(rep):

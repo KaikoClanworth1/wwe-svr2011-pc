@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - REPORT A PROBLEM inside the game (see report_page.h).
 
 #include "report_page.h"
+#include "png_write.h"
 
 #include <chrono>
 
@@ -54,13 +55,16 @@
 #include "match_diag.h"
 #include "match_record.h"
 #include "keyboard_typing.h"
+#include "script_input.h"  // (ScriptMenuState: the test aid's main menu)
 #include "native/native_renderer.h"
 
 #include "../launcher/report_urls.h"
+#include "../launcher/report_english.h"
 
 #if defined(_WIN32)
 extern "C" {
 #include "report_flow.h"
+#include "report_receipts.h"  // (receipts_blocked: the blacklist's open check)
 }
 #elif defined(__SWITCH__)
 #include "../switch/nx_report.h"
@@ -121,7 +125,7 @@ std::atomic<bool> g_from_pause{false};
 // A test run (svrtest's scripted pad, the SVR2011_TEST_* aids): reports only to a server on this PC.
 bool TestRun() {
   static const bool test = std::getenv("SVR2011_INPUT_FILE") || std::getenv("SVR2011_TEST_MATCH") ||
-                           std::getenv("SVR2011_TEST_REPORT");
+                           std::getenv("SVR2011_TEST_REPORT") || std::getenv("SVR2011_TEST_REPORT_SEND");
   return test;
 }
 // Why a test run may not send to `server` ("" when it may).
@@ -142,60 +146,8 @@ std::string Refused(const std::string& server) {
 // ---------------------------------------------------------------------------
 // The screenshot: a PNG (stored deflate - the server takes 5 MB a picture: the frame halved past 1280 wide).
 
-uint32_t Crc(const uint8_t* p, size_t n, uint32_t c = 0) {
-  static const std::array<uint32_t, 256> table = [] {
-    std::array<uint32_t, 256> t{};
-    for (uint32_t i = 0; i < 256; ++i) {
-      uint32_t c = i;
-      for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-      t[i] = c;
-    }
-    return t;
-  }();
-  c = ~c;
-  for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-  return ~c;
-}
-
 bool WritePng(const fs::path& file, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h) {
-  std::vector<uint8_t> raw;
-  raw.reserve(size_t(w * 3 + 1) * h);
-  for (uint32_t y = 0; y < h; ++y) {
-    raw.push_back(0);
-    raw.insert(raw.end(), rgb.begin() + size_t(y) * w * 3, rgb.begin() + size_t(y + 1) * w * 3);
-  }
-  std::vector<uint8_t> z = {0x78, 0x01};
-  uint32_t a = 1, b = 0;
-  for (const uint8_t c : raw) a = (a + c) % 65521, b = (b + a) % 65521;
-  for (size_t at = 0; at < raw.size() || raw.empty();) {
-    const size_t n = std::min<size_t>(65535, raw.size() - at);
-    z.push_back(at + n == raw.size() ? 1 : 0);
-    z.push_back(uint8_t(n)), z.push_back(uint8_t(n >> 8)), z.push_back(uint8_t(~n)), z.push_back(uint8_t(~n >> 8));
-    z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
-    at += n;
-    if (raw.empty()) break;
-  }
-  const uint32_t adler = b << 16 | a;
-  for (int s = 24; s >= 0; s -= 8) z.push_back(uint8_t(adler >> s));
-  std::ofstream out(file, std::ios::binary | std::ios::trunc);
-  auto chunk = [&](const char* type, const std::vector<uint8_t>& d) {
-    uint8_t len[4], crc[4];
-    Wr32(len, uint32_t(d.size()));
-    std::vector<uint8_t> body(type, type + 4);
-    body.insert(body.end(), d.begin(), d.end());
-    Wr32(crc, Crc(body.data(), body.size()));
-    out.write(reinterpret_cast<const char*>(len), 4);
-    out.write(reinterpret_cast<const char*>(body.data()), std::streamsize(body.size()));
-    out.write(reinterpret_cast<const char*>(crc), 4);
-  };
-  out.write("\x89PNG\r\n\x1a\n", 8);
-  std::vector<uint8_t> ihdr(13, 0);
-  Wr32(ihdr.data(), w), Wr32(ihdr.data() + 4, h);
-  ihdr[8] = 8, ihdr[9] = 2;  // (8-bit RGB)
-  chunk("IHDR", ihdr);
-  chunk("IDAT", z);
-  chunk("IEND", {});
-  return bool(out);
+  return svr2011::png::Write(file, rgb, w, h);
 }
 
 struct Shot {
@@ -203,22 +155,8 @@ struct Shot {
   uint32_t w = 0, h = 0;
 };
 Shot Smaller(std::vector<uint8_t>&& rgb, uint32_t w, uint32_t h) {
-  const uint32_t f = std::max(1u, (w + 1279) / 1280);
-  Shot s;
-  if (f == 1) {
-    s.rgb = std::move(rgb), s.w = w, s.h = h;
-    return s;
-  }
-  s.w = w / f, s.h = h / f;
-  s.rgb.resize(size_t(s.w) * s.h * 3);
-  for (uint32_t y = 0; y < s.h; ++y)
-    for (uint32_t x = 0; x < s.w; ++x)
-      for (int c = 0; c < 3; ++c) {
-        uint32_t sum = 0;
-        for (uint32_t dy = 0; dy < f; ++dy)
-          for (uint32_t dx = 0; dx < f; ++dx) sum += rgb[(size_t(y * f + dy) * w + x * f + dx) * 3 + size_t(c)];
-        s.rgb[(size_t(y) * s.w + x) * 3 + size_t(c)] = uint8_t(sum / (f * f));
-      }
+  Shot s{std::move(rgb), w, h};
+  svr2011::png::Shrink(s.rgb, s.w, s.h, 1280);
   return s;
 }
 
@@ -303,6 +241,17 @@ std::string SavedDiscordName() {
   WCHAR w[80];
   report_discord_load(g_game_dir.wstring().c_str(), w, 80);
   return Narrow(w);
+}
+// The blacklist's open check (report_receipts.c receipts_blocked): its words when this account is kept off Report a
+// Problem, else "" (no answer: "" - the server still refuses a send).
+std::string BlockedNow(const std::string& server) {
+  if (!Refused(server).empty()) return {};
+  const std::string token = rex::cvar::Query<std::string>("online_token");
+  if (token.empty()) return {};
+  int report = 0, suggestion = 0;
+  WCHAR msg[600];
+  if (!receipts_blocked(Wide(server).c_str(), token.c_str(), &report, &suggestion, msg, 600) || !report) return {};
+  return Narrow(msg);
 }
 #elif defined(__ANDROID__)
 // The app's class (from the activity's class loader: FindClass on a native thread sees only the system's).
@@ -402,6 +351,31 @@ std::string SavedDiscordName() {
   }
   return name;
 }
+// The blacklist's open check (GameReport.blocked: the app's saved sign-in).
+std::string BlockedNow(const std::string& server) {
+  if (!Refused(server).empty()) return {};
+  JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+  jclass cls = env ? GameReportClass(env) : nullptr;
+  jmethodID m = cls ? env->GetStaticMethodID(cls, "blocked", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")
+                    : nullptr;
+  if (!m) {
+    if (env && env->ExceptionCheck()) env->ExceptionClear();
+    return {};
+  }
+  jstring js = env->NewStringUTF(server.c_str()), jg = env->NewStringUTF(g_game_dir.string().c_str());
+  auto res = static_cast<jstring>(env->CallStaticObjectMethod(cls, m, js, jg));
+  if (env->ExceptionCheck()) env->ExceptionClear(), res = nullptr;
+  std::string text;
+  if (res) {
+    const char* c = env->GetStringUTFChars(res, nullptr);
+    text = c ? c : "";
+    if (c) env->ReleaseStringUTFChars(res, c);
+    env->DeleteLocalRef(res);
+  }
+  env->DeleteLocalRef(js);
+  env->DeleteLocalRef(jg);
+  return text;
+}
 #elif defined(__SWITCH__)
 void SwitchProgress(uint64_t sent, uint64_t total) { g_progress_sent = sent, g_progress_total = total; }
 
@@ -464,6 +438,41 @@ Sent SendNow(const Send&) {
 }
 std::string SavedDiscordName() { return {}; }
 #endif
+#if !defined(_WIN32) && !defined(__ANDROID__)
+std::string BlockedNow(const std::string&) { return {}; }  // (the console: the server's refusal of a send says it)
+#endif
+
+// The open check on a thread: g_blocked_text its answer, g_blocked_busy while it asks.
+std::mutex g_blocked_mutex;
+std::string g_blocked_text;
+std::atomic<bool> g_blocked_busy{false};
+void StartBlockedCheck() {
+  {
+    std::lock_guard lock(g_blocked_mutex);
+    g_blocked_text.clear();
+  }
+  if (g_blocked_busy.exchange(true)) return;
+  std::thread([server = rex::cvar::Query<std::string>("online_server")] {
+    std::string text = server.empty() ? std::string() : BlockedNow(server);
+    if (!text.empty()) REXLOG_INFO("[svr2011] report: this account is blacklisted from Report a Problem");
+    {
+      std::lock_guard lock(g_blocked_mutex);
+      g_blocked_text = std::move(text);
+    }
+    g_blocked_busy = false;
+  }).detach();
+}
+
+// A report that reads like a suggestion, the player's YES (report_english.h report_text_suggestion): its text kept
+// for the Suggestions form - <game>/UserData/suggestion_draft.txt (what happened, a blank line, what was before), the
+// launcher's Suggestions tab and the app's My suggestions put it in their box (report_receipts.c report_draft_save).
+bool SaveSuggestionDraft(const std::string& what, const std::string& before) {
+  std::error_code ec;
+  fs::create_directories(g_game_dir / "UserData", ec);
+  std::ofstream out(g_game_dir / "UserData" / "suggestion_draft.txt", std::ios::binary | std::ios::trunc);
+  out << what << (before.empty() ? "" : "\n\n") << before;
+  return bool(out);
+}
 
 void StartSend(Send s) {
   {
@@ -574,7 +583,8 @@ class ReportPage final : public rex::ui::ImGuiDialog {
   void Open();
   void Close();
   void Activate(int row, int dir);
-  void SendIt();
+  void SendIt(bool asked = false);
+  void MoveToSuggestions();
   std::string& Field(int row) { return row == kWhat ? a_.what : row == kBefore ? a_.before : a_.contact; }
   bool DrawEditor(ImGuiIO& io, ImDrawList* dl, float s, const std::function<ImVec2(float, float)>& P, uint16_t pressed,
                   uint16_t act, const std::vector<ImVec2>& taps);
@@ -597,7 +607,8 @@ class ReportPage final : public rex::ui::ImGuiDialog {
   ImGuiKey release_ = ImGuiKey_None;
   Clock::time_point keyboard_until_{};
   // send state
-  enum class State { kForm, kSending, kSent } state_ = State::kForm;
+  enum class State { kForm, kSending, kSent, kMoved } state_ = State::kForm;
+  bool asking_ = false;  // (the suggestion question is up: A YES, B NO)
   std::string status_;
   bool status_bad_ = false;
   Sent sent_;
@@ -645,8 +656,10 @@ void ReportPage::Open() {
   with_match_ = from_pause_ && !match_dir_.empty();  // (the match being played; from the menus the player picks)
   editing_ = -1;
   state_ = State::kForm;
+  asking_ = false;
   status_.clear();
   status_bad_ = false;
+  StartBlockedCheck();
   preview_.reset();
   shot_ = {};
   // (from the pause menu: the frame kept at START, before the pause - else the next frame: the menu as it was)
@@ -698,7 +711,7 @@ void ReportPage::Activate(int row, int dir) {
   }
 }
 
-void ReportPage::SendIt() {
+void ReportPage::SendIt(bool asked) {
   // (the launcher's rule: "what happened" said)
   const char* p = a_.what.c_str();
   while (*p == ' ' || *p == '\r' || *p == '\n' || *p == '\t') ++p;
@@ -714,6 +727,27 @@ void ReportPage::SendIt() {
     sel_ = url_what ? kWhat : kBefore;
     return;
   }
+  // (and English only - the server refuses the rest)
+  const bool en_what = report_text_is_english(a_.what.c_str()), en_before = report_text_is_english(a_.before.c_str());
+  if (!en_what || !en_before) {
+    status_ = REPORT_NOT_ENGLISH, status_bad_ = true;
+    sel_ = en_what ? kBefore : kWhat;
+    return;
+  }
+  {
+    std::lock_guard lock(g_blocked_mutex);
+    if (!g_blocked_text.empty()) {  // (the blacklist: the admin's words)
+      status_ = g_blocked_text, status_bad_ = true;
+      return;
+    }
+  }
+#if !defined(__SWITCH__)  // (the console has no Suggestions form to move it to)
+  if (!asked && (report_text_suggestion(a_.what.c_str()) || report_text_suggestion(a_.before.c_str()))) {
+    asking_ = true;  // (it reads like a suggestion: asked first - the page draws the question)
+    status_ = REPORT_SUGGEST_ASK, status_bad_ = false;
+    return;
+  }
+#endif
   if (std::string name, why = DiscordWhy(a_.contact, &name); !why.empty()) {
     status_ = why, status_bad_ = true;
     sel_ = kContact;
@@ -741,6 +775,24 @@ void ReportPage::SendIt() {
   state_ = State::kSending;
   status_ = "Sending...", status_bad_ = false;
   StartSend(std::move(s));
+}
+
+void ReportPage::MoveToSuggestions() {
+  asking_ = false;
+  if (!SaveSuggestionDraft(a_.what, a_.before)) {
+    status_ = "The text could not be kept for Suggestions (is the game folder read-only?).", status_bad_ = true;
+    return;
+  }
+  REXLOG_INFO("[svr2011] report: moved to Suggestions (the text kept in UserData)");
+  state_ = State::kMoved;
+#if defined(__ANDROID__)
+  status_ = "Your text is kept for My suggestions: open My suggestions in the app - it's in the box there. Give it a "
+            "title and send it.";
+#else
+  status_ = "Your text is kept for Suggestions: open the launcher's Suggestions tab - it's in the box there. Give it a "
+            "title and send it.";
+#endif
+  status_bad_ = false;
 }
 
 void ReportPage::KeyPress(int r, int c) {
@@ -857,6 +909,44 @@ void ReportPage::OnDraw(ImGuiIO& io) {
   using namespace rex::input;
   if (release_ != ImGuiKey_None) io.AddKeyEvent(release_, false), release_ = ImGuiKey_None;
   if (g_open_requested.exchange(false) && !g_open) Open();  // (two pad reads can ask before it's open)
+  // Test aid: SVR2011_TEST_REPORT_SEND=<answers file> (UTF-8 lines what= / before= / contact=) - at the main menu the
+  // page opens, takes those answers and presses Send once (the Send row's own SendIt: its checks, then the send - a
+  // test run sends only to a server on this PC); what the page then says is logged ("report: test send - ...").
+  static const std::string test_send = [] {
+    const char* v = std::getenv("SVR2011_TEST_REPORT_SEND");
+    return std::string(v ? v : "");
+  }();
+  static int test_step = 0;  // (0 waits for the main menu, 1 opened, 2 sent)
+  if (!test_send.empty() && test_step == 0 && !g_open) {
+    uint32_t group = 0, row = 0;
+    if (svr2011::ScriptMenuState(&group, &row) && group == 1) svr2011::OpenReportPage(false), test_step = 1;
+  } else if (!test_send.empty() && test_step == 1 && g_open && !g_blocked_busy) {
+    test_step = 2;
+    std::string answer;  // (answer=yes / no: the suggestion question)
+    std::ifstream in(test_send);
+    for (std::string line; std::getline(in, line);) {
+      if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+      while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+      const size_t eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+      if (k == "what") a_.what = v;
+      else if (k == "before") a_.before = v;
+      else if (k == "contact") a_.contact = v;
+      else if (k == "answer") answer = v;
+    }
+    picture_ = kNone;
+    SendIt();
+    if (asking_ && answer == "yes") {
+      MoveToSuggestions();
+    } else if (asking_ && answer == "no") {
+      REXLOG_INFO("[svr2011] report: test send - asked a suggestion? no - sent as a report");
+      asking_ = false;
+      SendIt(true);
+    }
+    REXLOG_INFO("[svr2011] report: test send - {}{}{}", state_ == State::kMoved ? "moved: " : asking_ ? "asks: " : "",
+                status_bad_ ? "refused: " : "", status_);
+  }
   if (!g_open) {
     if (g_wait_release && (!g_input || PadButtons() == 0)) g_wait_release = false;
     std::lock_guard lock(g_tap_mutex);
@@ -962,6 +1052,46 @@ void ReportPage::OnDraw(ImGuiIO& io) {
       opened_at_ = now;
     }
     return;
+  }
+
+  if (state_ == State::kMoved) {  // (YES to the suggestion question: where the text went)
+    const float wrap = P(1180, 0).x - P(100, 0).x;
+    Text(dl, g_menu_font, 30 * s, P(100, 120), kGreen, "Moved to Suggestions.");
+    Text(dl, g_menu_font, 20 * s, P(100, 180), kWhite, status_.c_str(), wrap);
+    Hint(dl, P(84, 0).x, P(0, 660).y, s, "B", IM_COL32(200, 40, 40, 255), "CLOSE");
+    if ((pressed & (X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_START)) || !taps.empty() ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false))
+      Close();
+    return;
+  }
+  if (asking_) {  // ("Is this message a suggestion?": A / Enter / the YES box - B / Esc / the NO box)
+    const float wrap = P(1180, 0).x - P(100, 0).x;
+    Text(dl, g_menu_font, 26 * s, P(100, 130), kGold, REPORT_SUGGEST_ASK, wrap);
+    Text(dl, g_menu_font, 18 * s, P(100, 230), kGrey,
+         "YES keeps your text for the Suggestions form, so nothing is lost. NO sends it as a report.", wrap);
+    const ImVec2 ya = P(100, 300), yb = P(400, 352), na = P(440, 300), nb = P(840, 352);
+    dl->AddRectFilledMultiColor(ya, yb, IM_COL32(150, 18, 20, 255), IM_COL32(95, 8, 10, 255), IM_COL32(95, 8, 10, 255),
+                                IM_COL32(150, 18, 20, 255));
+    dl->AddRectFilled(na, nb, IM_COL32(34, 34, 40, 235), 3 * s);
+    auto centred = [&](ImVec2 a, ImVec2 b, const char* t) {
+      const ImVec2 z = TextSize(g_menu_font, 22 * s, t);
+      Text(dl, g_menu_font, 22 * s, ImVec2((a.x + b.x - z.x) * 0.5f, (a.y + b.y - z.y) * 0.5f), kWhite, t);
+    };
+    centred(ya, yb, "YES - SUGGESTIONS");
+    centred(na, nb, "NO - SEND AS A REPORT");
+    float x = P(84, 0).x;
+    x = Hint(dl, x, P(0, 660).y, s, "A", IM_COL32(60, 160, 60, 255), "YES");
+    Hint(dl, x, P(0, 660).y, s, "B", IM_COL32(200, 40, 40, 255), "NO");
+    bool yes = (pressed & X_INPUT_GAMEPAD_A) || ImGui::IsKeyPressed(ImGuiKey_Enter, false),
+         no = (pressed & X_INPUT_GAMEPAD_B) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    for (const ImVec2& t : taps) yes = yes || inside(t, ya, yb), no = no || inside(t, na, nb);
+    if (yes) MoveToSuggestions();
+    else if (no) asking_ = false, status_.clear(), SendIt(true);
+    return;
+  }
+  {  // (the blacklist's open check: its words in the status line once it answers)
+    std::lock_guard lock(g_blocked_mutex);
+    if (!g_blocked_text.empty() && state_ == State::kForm && status_.empty()) status_ = g_blocked_text, status_bad_ = true;
   }
 
   if (state_ == State::kSent) {  // (the answer)

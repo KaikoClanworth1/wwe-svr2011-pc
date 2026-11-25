@@ -98,7 +98,7 @@ constexpr uint32_t kContextGameType = 0x0000800A;  // X_CONTEXT_GAME_TYPE (ranke
 constexpr uint32_t kContextGameMode = 0x0000800B;  // X_CONTEXT_GAME_MODE
 // The port's session properties (0x1000F00x, XUSER type 1 ints the host's session carries to joiners):
 // 0x1000F001 PORT RULES (here), 0x1000F002 the WEAPONS page's set (weapons_page.cpp), 0x1000F003 mod weapons
-// (Arena Porting, planned), 0x1000F004 the match network (here), 0x1000F006 the CPU tab's settings (cpu_difficulty.cpp), 0x1000F005 the netcode (here; the Online Rollback
+// (Arena Porting, planned), 0x1000F004 the match network (here), 0x1000F006 the CPU tab's settings (cpu_difficulty.cpp), 0x1000F007 the CPU AI levers and 0x1000F008 PIN BAR BY DAMAGE (cpu_smart.cpp), 0x1000F005 the netcode (here; the Online Rollback
 // Netcode chat's modes read P2PNetcode).
 constexpr uint32_t kPortRules = 0x1000F001;        // the port's match rules (match_types: mode << 16 | set)
 constexpr uint32_t kNetMode = 0x1000F004;          // the host's match network (NetMode)
