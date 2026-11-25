@@ -2836,12 +2836,12 @@ uint32_t StaffKeyFor(uint32_t id, uint32_t kind) {
   };
   for (const auto& s : g_staff)
     if (s.folder == want && s.role == role) {
-      if (once("is=" + s.folder))
+      if (once(std::string(whose) + "=" + s.folder))
         REXLOG_INFO("[svr2011] staff mods: the {}'s {} is {} (model EMD/{:06}00 for id {})", whose, role,
                     s.name.empty() ? s.folder : s.name, s.key, id);
       return s.key;
     }
-  if (once("missing=" + want))
+  if (once(std::string(whose) + ":missing=" + want))
     REXLOG_WARN("[svr2011] staff mods: the {} names {}={}, which isn't installed (or isn't a {}) - the game's own",
                 whose, role, want, role);
   return 0;
