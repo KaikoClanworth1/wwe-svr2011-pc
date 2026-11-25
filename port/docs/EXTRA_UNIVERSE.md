@@ -1525,3 +1525,9 @@ To read before building: how the booking picks a "rival" and from which value on
 6. A name: typed (as shows and tournaments have), or none - the rivalry is called by its two superstars?
 7. When it ends: the two back to neutral, or still enemies?
 8. How many at once: one a superstar and as many as wanted overall (proposed), or a limit a show?
+
+### 39.4 Read for the build (the code and MATCH_TYPES_RESEARCH.md; nothing run)
+
+- **How strong a pair is** (`sub_825AF998`, read): the pair's number plus what `sub_825ADA48` adds for a registered team and for holding a tag team title together, kept to -128..127; then by its size - below 20 nothing, 20-29 level 1, 30-49 level 2, 50-79 level 3, 80-109 level 4, 110 and over level 5 - with the sign: plus allies, minus enemies. **Enemies for the game is level -2 or lower: -30 and below** (`sub_825AFA90`; allies +30 and above, `sub_825AFA58`). So a created rivalry sets the pair to -110 or lower for the strongest level, and "back to neutral" is 0.
+- **Who reads it**: the hub's superstar pages (`sub_825AA2C8`), the team pass after a match, and the booking job - `sub_825CA5F8`, called from four of its people pickers - takes the raw value of a pair; the after-match pass's rules add to it. How the pickers weigh it (who counts as "the rival" of a selector) is still to be read with the first build.
+- **Match types a final could be** - the game's one-on-one rules by number: Extreme Rules 0x4D, Steel Cage 0x3C, Hell in a Cell 0x31, Last Man Standing 0x3B, Ladder 0x37, TLC 0x48, Table 0x44, First Blood 0x29, Inferno 0x51, Iron Man 0x36. **I Quit and Ultimate Submission are not in this game** (the list of 39.3's question 4 named them wrongly). Whether a card of ours with such a rule starts from the hub like a plain one is to be seen in the first launch.
