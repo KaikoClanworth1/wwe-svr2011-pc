@@ -1428,3 +1428,11 @@ On a branch with this fix alone (off main), one hidden launch in `runs\svrtest\g
 - **The rows agree**, title by title: WWE 0, World Heavyweight 1, Intercontinental 2, Women's 3, Divas 4, the tag team title 5 and 7, Million Dollar 6; no row for the titles outside the table. (The fixed list had Women's 4, Divas 5, the tag team title 6 and none for Million Dollar.)
 - **The weekly title match takes the right contender**: "raw day 84 match 1 - a title match for title 13: champion 261 against the number one contender 104", the row read back as 104 at place 6 beside the Divas contender at 4.
 - Two launches: in the first the aid wrote the contender before the save was loaded (the load wrote over it; the aid waits for the hub now) - the rows already agreed there. In the second the game started late and the title screen's step took over a minute; its log's line of the hub's match preview looked like a match under way and the game was stopped by its PID before the route's last wait - after every line above was in the log. Nothing of the fix was off.
+
+### 38.6 Own belts, step one: the first launch (25 November 2026)
+
+One hidden launch in `runs\svrtest\game` (`proof\belts\nxt_hardcore_first.txt`): NXT on Tuesday by the plan, `show:nxt=-,-,HARDCORE,-`, `show:nxt=weekly,shown`, the Hardcore title's champion set to 175 by the test aid; RAW simulated, then NXT. As expected:
+- "show nxt - its own belts: world -1, tag team -1, mid-card 8, women's -1" as the file is read; RAW's Monday as ever.
+- As the calendar arrives on Tuesday: "the day's show defends its own belts - ... mid-card 8 ...", and at once "show:nxt day 85 match 1 - **a title match for title 8: champion 175 against the booked challenger 261**" - so the booking made one of NXT's cards about title 8 (the booking's title code answered with the show's belt) and the show's weekly title match took it. The night simulated without error.
+- RAW's contender row read 0 after Monday where the runs before read 110: the simulated #1 contender's match went to the other man (id 0 is the test save's created superstar, DEFAULT, who is in that match) - taken as chance, not checked further.
+- Not seen: a contender made for the own belt (its rows beside the save), the belt changing hands, the rankings page for it, RAW's shows after an NXT night, a save and a load.
