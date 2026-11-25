@@ -1715,3 +1715,25 @@ The user (via Main): a show's own loading picture in 2.2.7, through the override
 Two hidden launches in `runs\svrtest\game` with the texture hash log, RAW's first match started from the hub (`proof\loading\match_load_hash_log.txt`, every hashed upload from the match's start on):
 - The loading screen came up at 13:33:52 ("record: a match loads"). **None of the 30 UNIV01 / UNIV02 hashes was in the log**, in either launch; the only LoadHD textures hashed then were `wwelogo_move` and `wwelogo_text` (256x128). Around it: thirty-odd unnamed DXT1 (format 2) textures of 640x640 and 320x320 at 13:33:49-50, and one unnamed 1280x720 of format 6 at 13:34:00.
 - So the loading picture is either uploaded in a way the hash log does not see, or hashed to other values than the names index's. Not settled - a question for Rendering, whose code it is, before any measure of cost: where the big loading picture goes through the texture cache, and whether the 640x640 / 320x320 DXT1 set is it.
+
+## 43. EDIT CUTSCENES: where the game picks a Universe scene (25 November 2026; read from the code, nothing built or run)
+
+Follows section 21 (no scene caught in four played RAW matches of a new Universe; card +7 is not a scene byte).
+
+**The pick is made at a match's set-up, in one function**, `sub_825AAE08` (from `sub_825AB040` <- `sub_825AB120`), on the Universe match object G = `*(0x82EC4B50)`:
+1. G+3028 == 1: `sub_825BC8F0(.., 1, 42)` - one fixed scene (table 1, entry 42; what sets G+3028 is not read yet).
+2. Else, when none of G+3028, G+28, G+3036 is 1: `sub_825A4E90` - **the booking script's own scenes for this card.** The card's MTDT record (UNIVERSE.md 4.5) has two 20-byte scene requests at +52 and +72 (four people selectors, +16 the scene kind 1-5, +17 the entry). A card with test bit 1 or 3 (`sub_825B6B08`) gets none; a pay-per-view of month 2 gets none. A request taken marks the card (`sub_825B6A78`, written back by `sub_825AE4B8`), so the scene is not picked twice.
+3. If that took nothing: `sub_825BC348` - the free scenes, picked from the scene tables by the people and their pairs (through `sub_825BAA90` -> `sub_825BA858`).
+4. Then the people a scene brings (four 40-byte rows at G+2080, 512 = none) are **added to the match** (`sub_828BB290`) - this is where a run-in's third person comes from (section 21, UNIVERSE.md 10.2).
+
+Each pick fills one of five scene slots (G+36 + 408 x kind; +4 the entry, -1 none; +172 the scene's script; +404 in use) through `sub_825A51D0`; `sub_825AACD8` empties them before each match. The scene tables are five pointers at `0x82EC4B5C` (`sub_825B5FC0(kind)`: +4 a u16 count, 528-byte entries).
+
+**Playing**: a small script player (`sub_825C57C8`, opcodes 2-70, from `sub_825C5E78`) runs a slot's script - at set-up / between parts by `sub_825B34A0(kind)` (from `sub_825B5518`), and during the match by the state machine `sub_825B4730` (state at +380, from the match loop `sub_823291E0`). The scene objects build their file names `UNVS/%1d%03d` / `UNVS/%04d` in `sub_825CC298` (number +64, group +68). Separate from all of the above: scenes **9000 and 9100** made by `sub_825BF4E0` (`sub_825C05A8` <- `sub_825B58B0` <- `sub_822F8BB0`) - what they are is not known; not gated by the plan below.
+
+**So a per-show OFF switch needs no card byte**: the three pickers (`sub_825BC8F0`, `sub_825A4E90`, `sub_825BC348`) each have this one caller. Hooked to return "nothing picked" on a day whose show has cutscenes off, no slot is filled, no scene plays and no scene person is added to the match. The game's own after-match passes do not read the slots (`sub_825B2710` reads slot data only to show a title scene - to be checked in the run).
+
+Plan (for Main's OK, nothing built):
+- a. **Measure first** (log only, test aid): which picker took what for each match (kind, entry, scene number at `sub_825CC230`, people added), on a COPY of a save some months in - section 21 says a new Universe has almost none. Played matches, scripted input, hidden.
+- b. **The switch**: EDIT SHOWS -> a show's page -> **CUTSCENES: GAME'S OWN / OFF**, for the game's three shows, the pay-per-view and custom shows; stored with the show's match settings in `extra_matches.txt` (a third field, read as GAME'S OWN when missing, so old files stay good). Applied by the three hooks, reading the day's show.
+- c. **Proof**: the same save and route twice, GAME'S OWN then OFF: scenes / run-in people in the first, none in the second.
+- Open: G+3028's fixed scene (1, 42), the 9000 / 9100 scenes, and whether the title scene after a title change counts as a cutscene for OFF.
