@@ -1007,6 +1007,19 @@ void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
     p.push_back(Warning("Its name has a comma: the Universe plan can't name it. Remove the comma.").With(kOpen, OpenIt(dir)));
   if (const std::string mod = Trim(m.Get("arena_mod")); !mod.empty() && !Exists(dir.parent_path().parent_path() / "Arenas" / fs::u8path(mod)))
     p.push_back(Warning("Its arena mod \"" + mod + "\" isn't installed: the show plays in its base show's arena."));
+  {  // (its loading picture: loading=<file>, else load.dds - 1024 x 512 DXT5, as the game swaps it in: arena_mods.cpp)
+    const std::string named = Trim(m.Get("loading"));
+    const fs::path f = dir / fs::u8path(named.empty() ? "load.dds" : named);
+    Bytes d;
+    DdsInfo info;
+    if (ReadFile(PathStr(f), d)) {
+      if (!DdsInfoOf(d, info) || info.w != 1024 || info.h != 512 || info.format != DxtFormat::kDxt5)
+        p.push_back(Warning("Its loading picture (" + PathStr(f.filename()) + ") isn't a 1024 x 512 DXT5 .dds: the game shows "
+                            "the usual loading screen instead. Pick it again on the Mod Maker's Show page.").With(kOpen, OpenIt(dir)));
+    } else if (!named.empty()) {
+      p.push_back(Warning("Its loading picture \"" + named + "\" is missing: the game shows the usual loading screen.").With(kOpen, OpenIt(dir)));
+    }
+  }
 }
 
 // A staff mod (the referee / ring announcer an arena brings - svrfmt/staff_limits.h): a role the game serves and a
