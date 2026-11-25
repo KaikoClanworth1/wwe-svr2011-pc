@@ -442,6 +442,9 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           g_show.name = typed, g_page_changed = true;
         } else if (!typed.empty() && g_page == 30) {
           g_new_tour.name = typed;
+        } else if (!typed.empty() && g_page == 40 && g_belt_show < int(g_belt_shows.size())) {
+          const int has = ExtraUniverseShowBelts(g_belt_shows[size_t(g_belt_show)].folder)[size_t(g_belt_place)];
+          if (has >= 0) ExtraUniverseSetBeltName(has, typed), g_belt_message = "NAMED.";  // (an own belt's name)
         } else if (!typed.empty() && g_page == 10 && g_show.stock == "ppv" && g_page_row >= 1) {
           g_ppv_own[size_t(PpvMonth(g_page_row - 1))] = typed;  // (an event's name)
         }
@@ -585,7 +588,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (!g_active) REXLOG_INFO("[svr2011] universe edit: closed");
     } else if (g_page == 40) {
       // CREATE BELT: rows 0 SHOW, 1 PLACE, 2 TITLE (left / right), 3 make it the show's belt - or, when the show has
-      // one of its own in the place, give the place back. B leaves.
+      // one of its own in the place, give the place back. B leaves. Y on a place with an own belt: its name, typed.
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 3);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -608,12 +611,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         if (!f.empty()) g_belt_title = f[size_t((at + step + int(f.size())) % int(f.size()))];
       }
       if (step) g_belt_message.clear();
+      if ((pressed & X_INPUT_GAMEPAD_Y) && !folder.empty()) {
+        const int has = ExtraUniverseShowBelts(folder)[size_t(g_belt_place)];
+        const std::string named = has >= 0 ? ExtraUniverseBeltName(has) : std::string();
+        if (has >= 0 && ExtraUniverseTypeStart(guest_context, base, named.empty() ? std::string(ExtraUniverseTitleName(has)) : named)) return;
+      }
       if (g_page_row == 3 && (pressed & X_INPUT_GAMEPAD_A) && !folder.empty()) {
         const bool has = ExtraUniverseShowBelts(folder)[size_t(g_belt_place)] >= 0;
         const bool ok = (has || g_belt_title >= 0) && ExtraUniverseSetShowBelt(base, folder, g_belt_place, has ? -1 : g_belt_title);
-        g_belt_message = !ok ? "NOT POSSIBLE." : has ? "GIVEN BACK: THE BASE BRAND'S BELT AGAIN." : "MADE, AND VACANT: CREATE TOURNAMENT CROWNS IT.";
+        g_belt_message = !ok ? "NOT POSSIBLE." : has ? "GIVEN BACK: THE BASE BRAND'S BELT AGAIN." : "MADE, AND VACANT. Y: NAME IT. A TOURNAMENT CROWNS IT.";
         REXLOG_INFO("[svr2011] universe edit: CREATE BELT - {} place {}: {}", folder, g_belt_place, g_belt_message);
         first_free();
+        if (ok && !has) g_page_row = 2;  // (off the row that is now GIVE THE PLACE BACK: a second A must not undo it)
         g_wait_release = true;
       } else if (pressed & X_INPUT_GAMEPAD_B) {
         g_page = -1;
@@ -1104,9 +1113,11 @@ pad_done:
       const int has = ExtraUniverseShowBelts(show.folder)[size_t(g_belt_place)];
       rows.push_back({"SHOW", upper(show.name)});
       rows.push_back({"PLACE", kPlace[g_belt_place & 3]});
-      rows.push_back({"TITLE", has >= 0 ? std::string(ExtraUniverseTitleName(has)) + " - ITS OWN" : g_belt_title >= 0 ? std::string(ExtraUniverseTitleName(g_belt_title)) : std::string("NONE FREE")});
+      const std::string named = has >= 0 ? ExtraUniverseBeltName(has) : std::string();
+      rows.push_back({"TITLE", has >= 0 ? (named.empty() ? std::string(ExtraUniverseTitleName(has)) : upper(named)) + " - ITS OWN" : g_belt_title >= 0 ? std::string(ExtraUniverseTitleName(g_belt_title)) : std::string("NONE FREE")});
       rows.push_back({has >= 0 ? "GIVE THE PLACE BACK" : "MAKE IT THE SHOW'S BELT", ""});
       if (!g_belt_message.empty()) help = {g_belt_message};
+      else if (has >= 0) help = {"THE SHOW'S OWN BELT IN THIS PLACE.", "Y: NAME IT."};
       else help = {"A TITLE NO BRAND USES, DEFENDED ON THIS SHOW ONLY.", "IT STARTS VACANT: A TOURNAMENT CROWNS IT."};
       bar_row = g_page_row;
     }

@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 #include <rex/ppc.h>
@@ -30,6 +31,9 @@ namespace svr2011 {
 void InstallTitleMods(rex::memory::Memory* memory);
 // The string lookup (sub_82153EF8: r3 manager, r4 id): a title mod's text for that id, or 0 (the game's).
 uint32_t TitleModString(PPCContext& ctx, uint8_t* base);
+// A name for a title from outside a mod (Extra Universe Mode's CREATE BELT; key as in a mod's title=): used in the
+// same strings a mod's name= is, only when no mod names that title. "" takes it away. Any thread.
+void TitleModOutsideName(const std::string& key, const std::string& name);
 // The enabled title mods' textures\ folders, in the order they win (texture_packs.cpp).
 std::vector<std::filesystem::path> TitleModTextureFolders();
 

@@ -3,6 +3,8 @@
 #include "title_mods.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <fstream>
@@ -66,6 +68,15 @@ std::vector<TitleMod> g_mods;                          // (one per title: the fi
 std::map<uint32_t, std::vector<const TitleMod*>> g_by_id;  // string id -> the mods naming it
 std::mutex g_mutex;
 std::map<std::string, uint32_t> g_guest;  // text -> its guest copy (made once)
+
+// A title's name from outside a mod (TitleModOutsideName: Extra Universe Mode's CREATE BELT). One slot a title, in
+// g_by_id from the start for the titles no mod names (so the map is never changed while the game asks); a slot's
+// texts are set and read under its own lock, and it counts only while it has a name.
+constexpr size_t kTitleCount = sizeof(kTitleStrings) / sizeof(kTitleStrings[0]);
+std::array<TitleMod, kTitleCount> g_outside;
+std::array<std::atomic<bool>, kTitleCount> g_outside_on{};
+std::mutex g_outside_mutex;
+bool Outside(const TitleMod* m) { return m >= g_outside.data() && m < g_outside.data() + kTitleCount; }
 
 std::string Upper(std::string s) {
   for (char& c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
@@ -185,17 +196,45 @@ void Load() {
 void InstallTitleMods(rex::memory::Memory* memory) {
   g_memory = memory;
   std::call_once(g_load_once, Load);
+  for (size_t i = 0; i < kTitleCount; ++i) {  // (the outside names' slots: a title a mod names keeps the mod's)
+    const TitleStrings* t = &kTitleStrings[i];
+    if (std::any_of(g_mods.begin(), g_mods.end(), [&](const TitleMod& m) { return m.title == t && !m.name.empty(); })) continue;
+    g_outside[i].title = t;
+    for (const auto* ids : {&t->whole, &t->phrase, &t->champ_whole, &t->champ_phrase})
+      for (uint32_t id : *ids) g_by_id[id].push_back(&g_outside[i]);
+  }
   InstallNewTitles(memory);
+}
+
+void TitleModOutsideName(const std::string& key, const std::string& name) {
+  for (size_t i = 0; i < kTitleCount; ++i) {
+    if (key != kTitleStrings[i].key) continue;
+    std::lock_guard lock(g_outside_mutex);
+    TitleMod& m = g_outside[i];
+    m.name = CleanUtf8(name, 120);
+    const std::string up = Upper(m.name);  // ("SvR PC Championship" -> "SvR PC Champion", as a mod's)
+    m.champion = m.name.empty() ? std::string() : up.size() > 4 && up.compare(up.size() - 4, 4, "SHIP") == 0 ? m.name.substr(0, m.name.size() - 4) : m.name + " Champion";
+    g_outside_on[i] = !m.name.empty();
+  }
 }
 
 uint32_t TitleModString(PPCContext& ctx, uint8_t* base) {
   const auto it = g_by_id.find(ctx.r4.u32);
   if (it == g_by_id.end()) return 0;
+  // (only outside slots, none with a name: the game's own text, no lookup)
+  if (std::none_of(it->second.begin(), it->second.end(), [](const TitleMod* m) { return !Outside(m) || g_outside_on[size_t(m - g_outside.data())].load(); })) return 0;
   const uint32_t manager = ctx.r3.u32, id = ctx.r4.u32;
   std::string text = GameText(ctx, base, manager, id);
   if (text.empty()) return 0;
   const auto has = [&](const std::vector<uint32_t>& v) { return std::find(v.begin(), v.end(), id) != v.end(); };
-  for (const TitleMod* m : it->second) {
+  for (const TitleMod* mod : it->second) {
+    TitleMod copy;  // (an outside slot: its texts as they are now, taken under its lock)
+    if (Outside(mod)) {
+      std::lock_guard lock(g_outside_mutex);
+      copy.title = mod->title, copy.name = mod->name, copy.champion = mod->champion;
+      if (copy.name.empty()) continue;
+    }
+    const TitleMod* m = Outside(mod) ? &copy : mod;
     const TitleStrings& t = *m->title;
     if (has(t.whole)) {
       text = AllUpper(text) ? Upper(m->name) : m->name;  // (the name alone: as the game cased it)

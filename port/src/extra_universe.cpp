@@ -34,6 +34,7 @@
 #include "arena_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
+#include "title_mods.h"
 #include "big_roster.h"
 #include "keyboard_typing.h"
 #include "no_mods.h"
@@ -218,6 +219,9 @@ std::atomic<bool> g_own_any{false};
 std::atomic<int> g_today_brand{-1};  // (0 RAW, 1 SmackDown: the base of the custom show of the day; -1 none)
 std::array<std::atomic<int>, 4> g_today_belts;
 uint32_t g_own_rows = 0;  // (guest memory: 14 titles x two contender places of 4 bytes - a title's rows of its own)
+// An own belt's typed name (CREATE BELT): extra_titles.txt lines name:<KEY>=<text>. It is the title's name in the
+// game's own texts while the title is a show's belt (TitleModOutsideName - a title mod on the title wins).
+std::array<std::string, 14> g_belt_names;
 void TakeShowBelts() {
   for (auto& c : g_own_class) c = -1;
   bool any = false;
@@ -225,6 +229,8 @@ void TakeShowBelts() {
     for (int cls = 0; cls < 4; ++cls)
       if (belts[size_t(cls)] >= 0 && belts[size_t(cls)] <= 13) g_own_class[size_t(belts[size_t(cls)])] = cls, any = true;
   g_own_any = any;
+  // (the names: only a show's own belt carries one; the Unified tag team title has no entry in the title mods' table)
+  for (int title = 0; title < 14; ++title) TitleModOutsideName(kTitleWords[title].key, g_own_class[size_t(title)] >= 0 ? g_belt_names[size_t(title)] : std::string());
 }
 bool BeltsActive() { return g_belts_own || g_own_any; }
 constexpr uint32_t kRowsMagic = 0x58525731;  // "XRW1": the own belts' contender rows, last in the side file
@@ -774,6 +780,7 @@ namespace {
 void ReadBelts() {
   std::array<int, 8> t = kStockBelts;
   std::map<std::string, std::array<int, 4>> shows;
+  std::array<std::string, 14> names;
   std::ifstream in(g_belts_file);
   std::string line;
   bool any = false, bad = false;
@@ -784,6 +791,11 @@ void ReadBelts() {
     if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
     const std::string brand = Lower(Trim(line.substr(0, eq)));
     const int b = brand == "raw" ? 0 : brand == "smackdown" ? 1 : -1;
+    if (brand.rfind("name:", 0) == 0) {  // (an own belt's typed name)
+      for (int k = 0; k < 14; ++k)
+        if (brand.substr(5) == Lower(kTitleWords[k].key)) names[size_t(k)] = Trim(line.substr(eq + 1)).substr(0, 32);
+      continue;
+    }
     if (brand.rfind("show:", 0) == 0) {  // (a show's own belts: checked against the brands' once all is read)
       std::array<int, 4> own = {-1, -1, -1, -1};
       std::string what = line.substr(eq + 1);
@@ -836,6 +848,7 @@ void ReadBelts() {
       REXLOG_INFO("[svr2011] extra universe: show {} - its own belts: world {}, tag team {}, mid-card {}, women's {} (-1: the base brand's)", folder, own[0], own[1], own[2], own[3]);
     }
   }
+  g_belt_names = names;
   TakeShowBelts();
   if (g_belts_own)
     REXLOG_INFO("[svr2011] extra universe: the brands' belts - RAW {} {} {} {}, SmackDown {} {} {} {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
@@ -901,6 +914,20 @@ void ExtraUniverseSetTitles(const std::array<int, 8>& titles) {
   REXLOG_INFO("[svr2011] extra universe: the brands' belts written by the editor ({})", g_belts_file.string());
 }
 
+// An own belt's typed name ("" none), and setting it (written to the file; the game's texts take it at once).
+std::string ExtraUniverseBeltName(int title) {
+  std::lock_guard lock(g_mutex);
+  return title >= 0 && title <= 13 && g_own_class[size_t(title)] >= 0 ? g_belt_names[size_t(title)] : std::string();
+}
+void ExtraUniverseSetBeltName(int title, const std::string& name) {
+  std::lock_guard lock(g_mutex);
+  if (title < 0 || title > 13 || g_own_class[size_t(title)] < 0) return;
+  g_belt_names[size_t(title)] = Trim(name).substr(0, 32);
+  TakeShowBelts();
+  WriteBeltsFile();
+  REXLOG_INFO("[svr2011] extra universe: title {} - {} (written by the editor)", title,
+              g_belt_names[size_t(title)].empty() ? std::string("the game's own name") : "named \"" + g_belt_names[size_t(title)] + "\"");
+}
 // A show's own belts, by place (-1: the base brand's). The titles free for a place: in no brand's table, no show's.
 std::array<int, 4> ExtraUniverseShowBelts(const std::string& folder) {
   std::lock_guard lock(g_mutex);
@@ -943,7 +970,8 @@ bool ExtraUniverseSetShowBelt(uint8_t* base, const std::string& folder, int plac
     }
     ClearOwnRows(title);
   }
-  if (was >= 0) ClearOwnRows(was);
+  if (was >= 0) ClearOwnRows(was), g_belt_names[size_t(was)].clear();
+  if (was >= 0 || title >= 0) TakeShowBelts(), WriteBeltsFile();  // (a belt given back loses its name)
   g_today_brand = -2;  // (the day's show's belts taken again at the next tick)
   REXLOG_INFO("[svr2011] extra universe: show {} - place {}: {} (it was {}; written by the editor)", folder, place,
               title >= 0 ? fmt::format("title {} is its own belt, vacant", title) : std::string("the base brand's belt again"), was);
@@ -969,6 +997,8 @@ void WriteBeltsFile() {
     for (int s = 0; s < 4; ++s) text += std::string(s ? "," : "") + (own[size_t(s)] < 0 ? "-" : kTitleWords[own[size_t(s)]].key);
     text += "\n";
   }
+  for (int title = 0; title < 14; ++title)
+    if (!g_belt_names[size_t(title)].empty() && g_own_class[size_t(title)] >= 0) text += std::string("name:") + kTitleWords[title].key + "=" + g_belt_names[size_t(title)] + "\n";
   std::error_code ec;
   fs::create_directories(g_belts_file.parent_path(), ec);
   std::ofstream out(g_belts_file, std::ios::binary | std::ios::trunc);

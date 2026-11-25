@@ -109,7 +109,9 @@ void TodayBelts(uint8_t* base);
 // the base brand's. The titles free for a place. A belt made the show's starts vacant; -1 gives the place back.
 std::array<int, 4> ExtraUniverseShowBelts(const std::string& folder);
 std::vector<int> ExtraUniverseFreeTitles(int place);
-bool ExtraUniverseSetShowBelt(uint8_t* base, const std::string& folder, int place, int title);  // (the day's show's own belts taken for the hooks; the lock held)
+bool ExtraUniverseSetShowBelt(uint8_t* base, const std::string& folder, int place, int title);
+std::string ExtraUniverseBeltName(int title);  // (an own belt's typed name, "" none)
+void ExtraUniverseSetBeltName(int title, const std::string& name);  // (the day's show's own belts taken for the hooks; the lock held)
 
 // ---- match cards (UNIVERSE.md 3.3): read one, and write one of our own into a show's slot.
 struct UniverseCard {
