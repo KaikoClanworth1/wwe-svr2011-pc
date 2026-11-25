@@ -4970,3 +4970,67 @@ REX_HOOK_RAW(sub_825AC288) {
   }
   __imp__sub_825AC288(ctx, base);
 }
+
+
+// keeper 6, sub_825AE198(this, out, person): a person's record this month, for a superstar's page - every week up to
+// the current one, RAW, SmackDown and Superstars: each played card (+3 = 2) the person is on - matches, wins
+// (sub_825C0EB0 = 1), the second count (sub_82790D38 = 1) and the last finishing place. The game's skips rows past 8;
+// the native one walks the same rows, then ours (Main: extra matches count in the record). out: id, matches, wins,
+// the second count, the place - five words.
+REX_EXTERN(__imp__sub_825AE198);
+REX_EXTERN(__imp__sub_825B75A8);
+REX_EXTERN(__imp__sub_825B6798);
+REX_EXTERN(__imp__sub_825C0EB0);
+REX_EXTERN(__imp__sub_82790D38);
+namespace svr2011 {
+namespace {
+uint32_t g_keeper_room = 0;  // (guest: a person slot read by sub_825B6798, 32 bytes)
+bool NativeRecord(PPCContext& ctx, uint8_t* base, uint32_t person, std::array<uint32_t, 5>* out) {
+  *out = {512, 0, 0, 0, 0};
+  if (!Call(ctx, base, __imp__sub_825B75A8, {person, 0})) return false;
+  if (!g_keeper_room && g_memory) g_keeper_room = g_memory->SystemHeapAlloc(32);
+  uint8_t* p = Block(base);
+  if (!g_keeper_room || !p) return false;
+  const uint32_t day = Rd32(p + kDay);
+  uint32_t matches = 0, wins = 0, second = 0, place = 0;
+  for (uint32_t week = 0; week <= Week(day); ++week)
+    for (const int type : {1, 2, 4})
+      for (const uint32_t c : ShowRows(base, type, week)) {
+        if (base[c + 3] != 2) continue;
+        for (uint32_t slot = 0; slot < base[c + 2]; ++slot) {
+          if (!Call(ctx, base, __imp__sub_825B6798, {c, g_keeper_room, slot})) continue;
+          if (uint32_t(base[g_keeper_room] << 8 | base[g_keeper_room + 1]) != person) continue;
+          ++matches;
+          place = uint32_t(int32_t(static_cast<int8_t>(base[g_keeper_room + 5])));
+          if (Call(ctx, base, __imp__sub_825C0EB0, {uint64_t(int64_t(int32_t(place)))}) == 1) ++wins;
+          if (Call(ctx, base, __imp__sub_82790D38, {uint64_t(int64_t(int32_t(place)))}) == 1) ++second;
+        }
+      }
+  *out = {person, matches, wins, second, place};
+  return true;
+}
+}  // namespace
+}  // namespace svr2011
+REX_HOOK_RAW(sub_825AE198) {
+  using namespace svr2011;
+  const uint32_t out = ctx.r4.u32, person = ctx.r5.u32;
+  if (TodayHasMine(base)) {
+    std::array<uint32_t, 5> r{};
+    const bool ok = NativeRecord(ctx, base, person, &r);
+    for (uint32_t i = 0; i < 5; ++i) Wr32(base + out + 4 * i, r[i]);
+    ctx.r3.u64 = ok ? 1 : 0;
+    return;
+  }
+  __imp__sub_825AE198(ctx, base);
+  if (KeepersCompare()) {
+    const uint32_t game_ok = ctx.r3.u32;
+    std::array<uint32_t, 5> game{}, mine{};
+    for (uint32_t i = 0; i < 5; ++i) game[i] = Rd32(base + out + 4 * i);
+    const PPCContext was = ctx;
+    const bool ok = NativeRecord(ctx, base, person, &mine);
+    ctx = was;
+    const uint64_t g = uint64_t(game_ok) << 60 | uint64_t(game[1]) << 40 | uint64_t(game[2]) << 24 | uint64_t(game[3]) << 8 | (game[4] & 0xFF);
+    const uint64_t n = uint64_t(ok) << 60 | uint64_t(mine[1]) << 40 | uint64_t(mine[2]) << 24 | uint64_t(mine[3]) << 8 | (mine[4] & 0xFF);
+    KeeperLog(6, game_ok ? g : 0, game_ok ? n : (ok ? n : 0), person);
+  }
+}
