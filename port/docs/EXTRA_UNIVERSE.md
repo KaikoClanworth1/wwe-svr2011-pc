@@ -1413,3 +1413,10 @@ A custom show's own belt must not be "one of Universe's" for the row count (38.1
 Order: 2 and 3 with a test aid first (one show, one belt, seen booked and defended; rows and save / load), then 4 and the page, then 5, then 6. Risks to watch from the first launch: the hand-over after a match and the "no holder" pass run on the table of the day; the rankings screen's fixed four rows a brand; a belt of a show that is not on that day must be left alone by both.
 
 Open questions for Main / the user: none needed to start - the user's answers of 37.6 cover it (one of the seven unused titles, a typed name, vacant, crowned by a tournament).
+
+### 38.5 The contender rows with a moved belt: seen (25 November 2026)
+
+On a branch with this fix alone (off main), one hidden launch in `runs\svrtest\game` - RAW's mid-card belt the Million Dollar title (held by 261 in the test save), `raw=weekly`, RAW's four cards about that title (the card aid), and a test aid `SVR2011_TEST_CONTENDER=<title>:<id>` that writes a contender once the hub is up and logs, for every title, the row the game's own lookup gives (`sub_825B6BE0`, asked from the game) beside the port's (`proof\rows\moved_belt_rows.txt`):
+- **The rows agree**, title by title: WWE 0, World Heavyweight 1, Intercontinental 2, Women's 3, Divas 4, the tag team title 5 and 7, Million Dollar 6; no row for the titles outside the table. (The fixed list had Women's 4, Divas 5, the tag team title 6 and none for Million Dollar.)
+- **The weekly title match takes the right contender**: "raw day 84 match 1 - a title match for title 13: champion 261 against the number one contender 104", the row read back as 104 at place 6 beside the Divas contender at 4.
+- Two launches: in the first the aid wrote the contender before the save was loaded (the load wrote over it; the aid waits for the hub now) - the rows already agreed there. In the second the game started late and the title screen's step took over a minute; its log's line of the hub's match preview looked like a match under way and the game was stopped by its PID before the route's last wait - after every line above was in the log. Nothing of the fix was off.
