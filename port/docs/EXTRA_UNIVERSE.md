@@ -1609,3 +1609,14 @@ Built:
 - **Pages**: CREATE gets its eighth row, CREATE DIVISION - the left menu now shows seven rows at a time and scrolls with the cursor (an eighth would reach the ticker; 39.6 measured seven filling the space). The row opens the divisions made so far and NEW DIVISION (A: a name typed, then its page; A on a division: change it; X: remove it, asked). A division's page: NAME (Y), SHOW, TITLE (the show's world, mid-card and women's - its own belts in the places it has them), CLOSED, MATCHES AMONG ITS OWN, MEMBERS (A: the show's people - its brand's rankings, men's or women's by the title - each IN or not), SAVE.
 - Test aid: `SVR2011_TEST_EDIT_GOTO=division`.
 - To see: the scrolling menu; a division's refusals in the game's own lists and bookings (the title's ranking screen will show its members only); the contender rows for such a title; a closed division's members gone from the other rankings; a women's division; a tournament for a division's title.
+
+### 40.5 CREATE DIVISION: the first launches (25 November 2026)
+
+Two hidden launches in `runs\svrtest\game` (`proof\division\page_and_night.txt` and three shots), both as expected.
+
+**The page**: the left menu scrolled to its eighth row - CREATE SHOW out of sight, CREATE TOURNAMENT ... CREATE DIVISION in it, EDIT UNIVERSE under the frame clear of the ticker (`menu_scrolled_and_list.png`); the divisions' list with NEW DIVISION; "Cruiser Club" typed; RAW, the United States title; MEMBERS - the show's people by ranking with IN ticks (`members.png`); SAVE: "division "Cruiser Club" made - raw, title 5, open, matches among its own: 139,218,110,272", the list then reads CRUISER CLUB - UNITED STATES, 4 (`saved.png`); the file has the line.
+
+**RAW's night** with `division:Cruiser Club|raw|5|0|1|218,175,272,261,276` in the file and six matches:
+- The game asked, for its United States title's contender list (from `825AF1CC`, `sub_825AF0F0`), about the brand's people one by one: "person 110 is not for title 5 (the title is a division's, he is not in it)" for everybody outside the division - the members were not refused.
+- The extra matches: "a match of a division: 218 against 175", then a tag team match of two teams. The night simulated without error.
+- Not seen: what the game's own booking does for the title over weeks (its contender's matches between members only); a closed division (its members gone from the other rankings); a women's division; a tournament for a division's title (the division's ranking); a division on a custom show with an own belt; changing and removing a division on the page.
