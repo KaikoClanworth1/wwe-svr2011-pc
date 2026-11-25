@@ -252,6 +252,16 @@ uint8_t* OwnRowsHost() {  // (made on first use: every place "nobody")
   }
   return g_own_rows ? g_memory->TranslateVirtual<uint8_t*>(g_own_rows) : nullptr;
 }
+// (for the log: the own belts' rows that hold somebody, "title a/b ...")
+std::string OwnRowsText() {
+  const uint8_t* r = g_own_rows ? OwnRowsHost() : nullptr;
+  std::string out;
+  for (int title = 0; r && title < 14; ++title) {
+    const int a = r[title * 8] << 8 | r[title * 8 + 1], b = r[title * 8 + 4] << 8 | r[title * 8 + 5];
+    if (g_own_class[size_t(title)] >= 0) out += fmt::format("{}title {}: {}/{}", out.empty() ? "" : ", ", title, a, b);
+  }
+  return out.empty() ? "none" : out;
+}
 void ClearOwnRows(int title = -1) {  // (every own belt's contenders, or one title's)
   uint8_t* r = g_own_rows ? OwnRowsHost() : nullptr;
   if (!r) return;
@@ -716,6 +726,7 @@ void WriteSide(uint32_t real_day, uint32_t file_day, const std::string& on_show,
       Wr32(&head[0], kRowsMagic);
       out.insert(out.end(), head.begin(), head.end());
       out.insert(out.end(), r, r + kOwnRowBytes);
+      REXLOG_INFO("[svr2011] extra universe: side file - the own belts' contender rows written with the save: {}", OwnRowsText());
     }
   }
   std::error_code ec;
@@ -776,7 +787,10 @@ bool ReadSide(const fs::path& file, uint32_t* real_day, uint32_t* file_day, std:
   // the own belts' contender rows, when the file has them (none: a save from before them - nobody)
   ClearOwnRows();
   if (d.size() >= at + 4 + kOwnRowBytes && Rd32(&d[at]) == kRowsMagic)
-    if (uint8_t* r = OwnRowsHost()) std::memcpy(r, &d[at + 4], kOwnRowBytes);
+    if (uint8_t* r = OwnRowsHost()) {
+      std::memcpy(r, &d[at + 4], kOwnRowBytes);
+      REXLOG_INFO("[svr2011] extra universe: side file {} - the own belts' contender rows read: {}", file.filename().string(), OwnRowsText());
+    }
   return true;
 }
 
@@ -2617,6 +2631,9 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
     if (c[4] & 1) return;  // (a title match already: the game's own, or ours from before a reload)
     const int title = c[1];
     if (big(c[0]) || title > 13 || holder(title, 0) == 0x200) continue;
+    // (not the night's #1 contender's match for a show's own belt - made a real one above: seen, the title match took
+    // that very card and no contender was made)
+    if (c[5] == 10 && g_own_class[size_t(title)] >= 0) continue;
     const bool tag = holder(title, 1) != 0x200;
     int people = 0, side0 = 0;
     for (uint32_t s = 0; s < 6; ++s)
