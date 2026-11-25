@@ -1682,3 +1682,7 @@ In `runs\svrtest\game` (`proof\look\launches.txt`, `nxt_wearing_smackdown.png`, 
 5. Then 10 on a pay-per-view, then 12 / 24 a show (the user's stage (i)).
 
 Not known yet: which of the seven run while a match is played (the after-match path) - a wrong answer there loses a result, not just a line on a screen; whether anything outside these keeps a match index in a byte or a field of 3 bits; a save written with more than 8 matches read by a build without this.
+
+### 33.7 LOOK part (b): Rendering's review (25 November 2026)
+
+The renderer part (`port/src/native`) is OK to merge (read, not run). Its two nits, done: the menuSD hashes are not asked for at all until an SD menu is known to be shown (wanted for ever, they would keep a lock check on the upload path in every session); a failed copy is tried again when the texture is next uploaded - usually the next start - and the log says so. SD menus were never seen: looked for with the video mode and the window at 854x480 and the texture hash log (no menuSD hash among 200 hashed uploads). Still unrun: copies and overrides on Vulkan, Direct3D 11 or a phone.
