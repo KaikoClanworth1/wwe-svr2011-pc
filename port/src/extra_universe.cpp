@@ -4956,3 +4956,17 @@ REX_HOOK_RAW(sub_825ACE50) {
   __imp__sub_825ACE50(ctx, base);
   if (KeepersCompare()) KeeperLog(5, ctx.r3.u32, NativePlace(base, i), i);
 }
+
+
+// keeper 3, sub_825AC288(this, set, type, week, match): which script branch a match takes - a 4 x 8 table (weeks x
+// matches) on its stack, filled from the month's earlier weeks. Those weeks have no added cards and none of ours
+// (sub_825ABAD0 gives the current week's only), so its walk never meets a ninth row; only a match index of 8 and
+// more - a card of ours - reads past the table. Ours are never script matches: the default branch, 1.
+REX_EXTERN(__imp__sub_825AC288);
+REX_HOOK_RAW(sub_825AC288) {
+  if (ctx.r7.u32 >= 8) {
+    ctx.r3.u64 = 1;
+    return;
+  }
+  __imp__sub_825AC288(ctx, base);
+}
