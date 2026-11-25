@@ -1413,3 +1413,12 @@ A custom show's own belt must not be "one of Universe's" for the row count (38.1
 Order: 2 and 3 with a test aid first (one show, one belt, seen booked and defended; rows and save / load), then 4 and the page, then 5, then 6. Risks to watch from the first launch: the hand-over after a match and the "no holder" pass run on the table of the day; the rankings screen's fixed four rows a brand; a belt of a show that is not on that day must be left alone by both.
 
 Open questions for Main / the user: none needed to start - the user's answers of 37.6 cover it (one of the seven unused titles, a typed name, vacant, crowned by a tournament).
+
+### 38.4 Own belts, step one as built (25 November 2026; built, not run)
+
+- **The list**: `extra_titles.txt` lines `show:<folder>=<world>,<tag team>,<mid-card>,<women's>`, `-` for a place that stays the base brand's; a title a brand or an earlier show has is refused (logged). The editor's writing of the brands' lines keeps the shows' lines.
+- **For the hooks**: an own belt is "one of Universe's titles" with its place's class at all times (`ExtraUniverseBeltClass`, which title_new.cpp's two hooks ask already); while its show is the day's show (taken once a frame and right after the advance, a RAW- or SmackDown-based show), the two table readers and the booking's title code answer with it in its place.
+- **Rows**: `ExtraUniverseOwnRow(list, title, slot)` - an own belt's two contender places in guest memory (one block for the fourteen titles), and, while any show has a belt of its own, the brands' titles' rows by our table alone (so the game's count never shifts them or runs past the eighth). **One call-out added in title_new.cpp's hook of `sub_825B6BE0`** (one hook a function; it is the title-mods work's file). The port's own readers of the rows go the same way.
+- Test aid `SVR2011_TEST_HOLDER=<title>:<id>` (a champion for a belt without one).
+- Not built yet: the own rows in the side file (they are lost with the game's end - a contender made is gone until the next contender's match), their clearing after a pay-per-view, vacating on creation, the page, the name, the pay-per-view side.
+- To see first: NXT on Tuesday with Hardcore as its mid-card belt - the booking's cards about title 8, a title match for it, the hand-over; RAW's own cards before and after untouched; whether the game lists contenders for a title whose brand it does not know (`sub_825AF0F0` takes the title's brand's people).

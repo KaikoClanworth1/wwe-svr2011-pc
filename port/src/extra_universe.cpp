@@ -209,6 +209,24 @@ constexpr TitleWord kTitleWords[14] = {
 std::array<std::atomic<int>, 8> g_belts = {0, 12, 5, 11, 1, 12, 4, 7};
 std::atomic<bool> g_belts_own{false};  // (not the game's own: the hooks answer)
 fs::path g_belts_file;
+// A custom show's own belts (EXTRA_UNIVERSE.md 38): extra_titles.txt lines show:<folder>=<world>,<tag team>,
+// <mid-card>,<women's>, "-" for a place that stays the base brand's. For the hooks, without the lock: the class an own
+// belt is in (-1: not one), whether there is any, and the belts of the show that is on today with its base brand.
+std::map<std::string, std::array<int, 4>> g_show_belts;
+std::array<std::atomic<int>, 14> g_own_class;
+std::atomic<bool> g_own_any{false};
+std::atomic<int> g_today_brand{-1};  // (0 RAW, 1 SmackDown: the base of the custom show of the day; -1 none)
+std::array<std::atomic<int>, 4> g_today_belts;
+uint32_t g_own_rows = 0;  // (guest memory: 14 titles x two contender places of 4 bytes - a title's rows of its own)
+void TakeShowBelts() {
+  for (auto& c : g_own_class) c = -1;
+  bool any = false;
+  for (const auto& [folder, belts] : g_show_belts)
+    for (int cls = 0; cls < 4; ++cls)
+      if (belts[size_t(cls)] >= 0 && belts[size_t(cls)] <= 13) g_own_class[size_t(belts[size_t(cls)])] = cls, any = true;
+  g_own_any = any;
+}
+bool BeltsActive() { return g_belts_own || g_own_any; }
 
 // (No "none": a slot without a title crashes the booking job when its script asks for that class's title - seen
 // with RAW's tag team slot empty, guest read at lr 825CA568.)
@@ -725,6 +743,7 @@ namespace {
 // extra_titles.txt: raw=<world>,<tag team>,<mid-card>,<women's> and smackdown= the same, by the titles' keys.
 void ReadBelts() {
   std::array<int, 8> t = kStockBelts;
+  std::map<std::string, std::array<int, 4>> shows;
   std::ifstream in(g_belts_file);
   std::string line;
   bool any = false, bad = false;
@@ -735,6 +754,19 @@ void ReadBelts() {
     if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
     const std::string brand = Lower(Trim(line.substr(0, eq)));
     const int b = brand == "raw" ? 0 : brand == "smackdown" ? 1 : -1;
+    if (brand.rfind("show:", 0) == 0) {  // (a show's own belts: checked against the brands' once all is read)
+      std::array<int, 4> own = {-1, -1, -1, -1};
+      std::string what = line.substr(eq + 1);
+      for (int s = 0; s < 4; ++s) {
+        const size_t c = what.find(',');
+        const std::string word = Lower(Trim(what.substr(0, c)));
+        what = c == std::string::npos ? std::string() : what.substr(c + 1);
+        for (int k = 0; k < 14; ++k)
+          if (word == Lower(kTitleWords[k].key) && kTitleWords[k].tag == (s == 1)) own[size_t(s)] = k;
+      }
+      shows[Trim(line.substr(0, eq)).substr(5)] = own;
+      continue;
+    }
     if (b < 0) continue;
     std::string what = line.substr(eq + 1);
     for (int s = 0; s < 4; ++s) {
@@ -755,6 +787,26 @@ void ReadBelts() {
     t = kStockBelts;
   }
   TakeBelts(t);
+  // (a show's own belt: a title no brand has and no show before it)
+  std::array<bool, 14> used{};
+  for (const int title : t) used[size_t(title)] = true;
+  g_show_belts.clear();
+  for (auto& [folder, own] : shows) {
+    for (int& title : own) {
+      if (title < 0) continue;
+      if (used[size_t(title)]) {
+        REXLOG_WARN("[svr2011] extra universe: show {} - title {} is another's already: not its own belt", folder, title);
+        title = -1;
+      } else {
+        used[size_t(title)] = true;
+      }
+    }
+    if (own != std::array<int, 4>{-1, -1, -1, -1}) {
+      g_show_belts[folder] = own;
+      REXLOG_INFO("[svr2011] extra universe: show {} - its own belts: world {}, tag team {}, mid-card {}, women's {} (-1: the base brand's)", folder, own[0], own[1], own[2], own[3]);
+    }
+  }
+  TakeShowBelts();
   if (g_belts_own)
     REXLOG_INFO("[svr2011] extra universe: the brands' belts - RAW {} {} {} {}, SmackDown {} {} {} {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
 }
@@ -817,6 +869,11 @@ void ExtraUniverseSetTitles(const std::array<int, 8>& titles) {
       const int t = titles[size_t(b * 4 + s)];
       text += std::string(s ? "," : "") + (t == kNoTitle ? "NONE" : kTitleWords[t].key);
     }
+    text += "\n";
+  }
+  for (const auto& [folder, own] : g_show_belts) {  // (the shows' own belts: kept as they are)
+    text += "show:" + folder + "=";
+    for (int s = 0; s < 4; ++s) text += std::string(s ? "," : "") + (own[size_t(s)] < 0 ? "-" : kTitleWords[own[size_t(s)]].key);
     text += "\n";
   }
   std::error_code ec;
@@ -1211,7 +1268,7 @@ int ContenderRowIndex(int title, int slot) {
   if (title < 0 || title > 13) return -1;
   if (title == 12 && slot == 1) return 7;
   if (slot != 0) return -1;
-  auto in_universe = [](int t) {
+  auto in_universe = [](int t) {  // (the brands' titles only: a show's own belt has rows of its own)
     if (!g_belts_own) return t == 0 || t == 1 || t == 4 || t == 5 || t == 7 || t == 11 || t == 12;
     for (size_t i = 0; i < 8; ++i)
       if (g_belts[i] == t) return true;
@@ -1223,6 +1280,10 @@ int ContenderRowIndex(int title, int slot) {
   return row < 8 ? row : -1;
 }
 uint8_t* ExtraUniverseContenderRow(uint8_t* base, int title, int slot) {
+  if (title >= 0 && title <= 13 && g_own_class[size_t(title)] >= 0) {  // (a show's own belt)
+    const uint32_t at = ExtraUniverseOwnRow(0, title, uint32_t(slot));
+    return at ? base + at : nullptr;
+  }
   uint8_t* p = Block(base);
   const int row = ContenderRowIndex(title, slot);
   return p && row >= 0 ? p + 20776 + uint32_t(row) * 4 : nullptr;
@@ -1792,6 +1853,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
   lock.lock();
   p = Block(base);
   if (!p) return;
+  TodayBelts(base);  // (before the game books the day it has arrived on)
   put_back();
   g_last_day = Rd32(p + kDay);
   if (to && g_last_day == next) PutVariant(p, *to, next);
@@ -2019,14 +2081,35 @@ REX_HOOK_RAW(sub_824A12A0) {
 // 4 "none" for a title in no brand, as the game's own unused titles.
 namespace svr2011 {
 int ExtraUniverseBelt(int brand, uint32_t slot) {
-  if (!g_belts_own || !REXCVAR_GET(extra_universe) || brand < 0 || brand > 1 || slot > 3) return -1;
+  if (!BeltsActive() || !REXCVAR_GET(extra_universe) || brand < 0 || brand > 1 || slot > 3) return -1;
+  // (a custom show of this brand is on today and has a belt of its own in this place: that one)
+  if (g_today_brand == brand && g_today_belts[slot] >= 0) return g_today_belts[slot];
   return g_belts[size_t(brand) * 4 + slot];
 }
 int ExtraUniverseBeltClass(uint32_t title) {
-  if (!g_belts_own || !REXCVAR_GET(extra_universe) || title > 13) return -1;
+  if (!BeltsActive() || !REXCVAR_GET(extra_universe) || title > 13) return -1;
+  if (g_own_class[title] >= 0) return g_own_class[title];  // (a show's own belt: one of Universe's titles at all times)
   for (size_t i = 0; i < 8; ++i)
     if (g_belts[i] == int(title)) return int(i % 4);
   return 4;
+}
+// For the row lookup's hook (title_new.cpp, sub_825B6BE0(list, title, slot)): with a show's own belts about, the
+// game's own count of "Universe's titles" would shift the brands' rows and run past the eighth (38.1) - so the
+// brands' titles get their row by our table alone, and an own belt a row of its own in guest memory. 0: the game's.
+uint32_t ExtraUniverseOwnRow(uint32_t list, int title, uint32_t slot) {
+  if (!g_own_any || !REXCVAR_GET(extra_universe) || title < 0 || title > 13) return 0;
+  if (g_own_class[size_t(title)] >= 0) {
+    if (!g_own_rows && g_memory) {
+      g_own_rows = g_memory->SystemHeapAlloc(14 * 8);
+      if (g_own_rows) {
+        uint8_t* r = g_memory->TranslateVirtual<uint8_t*>(g_own_rows);
+        for (uint32_t i = 0; i < 28; ++i) r[i * 4] = 0x02, r[i * 4 + 1] = 0x00, r[i * 4 + 2] = 0x02, r[i * 4 + 3] = 0x00;
+      }
+    }
+    return g_own_rows ? g_own_rows + uint32_t(title) * 8 + (slot & 1) * 4 : 0;
+  }
+  const int row = ContenderRowIndex(title, int(slot & 1));
+  return row >= 0 ? list + uint32_t(row) * 4 : 0;
 }
 }  // namespace svr2011
 
@@ -2071,7 +2154,7 @@ REX_HOOK_RAW(sub_825B8500) {
 // (SmackDown's: 1, 4 or 7 among them).
 namespace svr2011 {
 int ExtraUniverseBookedBelt(uint32_t code, uint32_t title, uint32_t job_world) {
-  if (!g_belts_own || !REXCVAR_GET(extra_universe)) return -1;
+  if (!BeltsActive() || !REXCVAR_GET(extra_universe)) return -1;
   int cls = -1;
   for (uint32_t c : {4u, 8u, 19u}) if (code == c) cls = 0;
   for (uint32_t c : {2u, 6u, 17u, 15u, 25u}) if (code == c) cls = 1;
@@ -2086,6 +2169,7 @@ int ExtraUniverseBookedBelt(uint32_t code, uint32_t title, uint32_t job_world) {
     for (int b = 0; b < 2; ++b)
       if (uint32_t(kStockBelts[size_t(b * 4 + cls)]) == title) brand = b;
   }
+  if (brand >= 0 && g_today_brand == brand && g_today_belts[size_t(cls)] >= 0) return g_today_belts[size_t(cls)];  // (the day's show's own)
   return brand < 0 ? -1 : g_belts[size_t(brand * 4 + cls)].load();
 }
 }  // namespace svr2011
@@ -2187,9 +2271,31 @@ namespace {
 int ContenderRow(int title) { return ContenderRowIndex(title, 0); }
 }  // namespace
 
+// The belts of the custom show that is on today, for the hooks (the lock held).
+void TodayBelts(uint8_t* base) {
+  int brand = -1;
+  std::array<int, 4> own = {-1, -1, -1, -1};
+  const uint8_t* p = g_own_any && g_plan_ok ? Block(base) : nullptr;
+  if (const Entry* e = p ? CustomAt(Rd32(p + kDay)) : nullptr) {
+    const auto it = g_show_belts.find(e->token);
+    if (it != g_show_belts.end() && (e->type == 1 || e->type == 2)) brand = e->type - 1, own = it->second;
+  }
+  static int told = -2;
+  if (brand != g_today_brand) {
+    for (size_t i = 0; i < 4; ++i) g_today_belts[i] = own[i];
+    g_today_brand = brand;
+    if (told != brand) {
+      told = brand;
+      if (brand >= 0) REXLOG_INFO("[svr2011] extra universe: the day's show defends its own belts - world {}, tag team {}, mid-card {}, women's {} (-1: the base brand's)", own[0], own[1], own[2], own[3]);
+      else REXLOG_INFO("[svr2011] extra universe: the day's show has no belts of its own - the brands' again");
+    }
+  }
+}
+
 void ExtraUniverseMatchesTick(uint8_t* base) {
   if (!REXCVAR_GET(extra_universe)) return;  // (the option alone: a week plan is not needed for this)
   std::lock_guard lock(g_mutex);
+  TodayBelts(base);
   uint8_t* p = Block(base);
   const uint32_t save = Rd32(base + kSavePtr);
   if (!p || !save) return;
@@ -3553,6 +3659,26 @@ void ExtraUniverseTestPairs(void* guest_context, uint8_t* base) {
   static const char* const pairs = std::getenv("SVR2011_TEST_PAIR");
   static bool done = false;
   const uint32_t save = Rd32(base + kSavePtr);
+  // Test aid SVR2011_TEST_HOLDER=<title>:<id>[,...]: once, with the hub up, the title's first holder (a singles title)
+  // - a champion for a belt that has none, to see a show's own belt booked and defended.
+  static const char* const hold = std::getenv("SVR2011_TEST_HOLDER");
+  static bool held = false;
+  if (hold && !held && guest_context && save) {
+    held = true;
+    for (const char* at = hold; at && *at;) {
+      const int title = std::atoi(at);
+      const char* colon = std::strchr(at, ':');
+      const int id = colon ? std::atoi(colon + 1) : 0x200;
+      if (title >= 0 && title <= 13 && id >= 0 && id < 0x200) {
+        uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4;
+        const uint32_t was = uint32_t(h[0]) << 8 | h[1];
+        h[0] = uint8_t(id >> 8), h[1] = uint8_t(id), h[2] = 0x02, h[3] = 0x00;
+        REXLOG_INFO("[svr2011] extra universe: test - title {} held by {} (its holder was {})", title, id, was);
+      }
+      at = std::strchr(at, ',');
+      if (at) ++at;
+    }
+  }
   // Test aid SVR2011_TEST_VACATE=<title>[,<title>...]: once, with the hub up, the titles have no holder (both of a
   // title's two places 0x200 at save + 0x7CD70 + title * 4) - to see whether a title match on a vacant belt crowns.
   static const char* const vacate = std::getenv("SVR2011_TEST_VACATE");
