@@ -106,4 +106,7 @@ void CaePicked(uint32_t id);
 void CaeSceneAsked();
 void CaeMenuLoads();
 
+// The installed staff mods of a role ("referee" / "ring_announcer"): (folder, name), as loaded at start.
+std::vector<std::pair<std::string, std::string>> StaffModsOf(const std::string& role);
+
 }  // namespace svr2011

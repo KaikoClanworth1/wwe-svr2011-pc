@@ -28,6 +28,7 @@
 #include "universe_edit.h"
 
 #include "extra_universe.h"
+#include "superstar_mods.h"
 #include "menu_hooks.h"
 
 #include <algorithm>
@@ -1079,7 +1080,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       const bool custom = g_show.stock.empty();
       // (and two more at the end: LOOK - field 5, the pictures it wears; RANKINGS - field 6, the base show's or its own)
       const bool ppv = g_show.stock == "ppv";  // (MATCHES, then its twelve events - fields 5-16)
-      const int first_field = custom ? -1 : ppv ? 4 : 2, fields = ppv ? 13 : (custom ? 7 : 5) - first_field;
+      // (and REFEREE - field 7 - and RING ANNOUNCER - field 8: the show's own staff, staff mods by role)
+      const int first_field = custom ? -1 : ppv ? 4 : 2, fields = ppv ? 13 : (custom ? 9 : 5) - first_field;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, fields - 1);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
@@ -1110,6 +1112,17 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         now = choices[size_t((at + step + int(choices.size())) % int(choices.size()))];
       } else if (step && field == -1) {
         g_show_day = (g_show_day + 1 + step + 8) % 8 - 1;  // (not on the schedule, Monday .. Sunday)
+      } else if (step && (field == 7 || field == 8)) {
+        // (the arena's or the game's own, then each installed staff mod of the role)
+        const std::vector<std::pair<std::string, std::string>> staff = StaffModsOf(field == 7 ? "referee" : "ring_announcer");
+        std::string& now = field == 7 ? g_show.referee : g_show.ring_announcer;
+        const int count = int(staff.size()) + 1;
+        int at = 0;
+        for (int i = 0; i < int(staff.size()); ++i)
+          if (staff[size_t(i)].first == now) at = i + 1;
+        at = (at + step + count) % count;
+        now = at ? staff[size_t(at - 1)].first : std::string();
+        g_page_changed = true;
       } else if (step && field == 6) {
         g_show.own_rankings = !g_show.own_rankings;
         g_page_changed = true;
@@ -1645,6 +1658,14 @@ pad_done:
         if (l.token == g_show.look) look = upper(l.name);
       rows.push_back({"LOOK", look});
       rows.push_back({"RANKINGS", g_show.own_rankings ? "ITS OWN" : "BASE SHOW'S"});
+      auto staff_name = [&](const char* role, const std::string& folder) {
+        if (folder.empty()) return std::string("THE ARENA'S OR THE GAME'S");
+        for (const auto& [f, name] : StaffModsOf(role))
+          if (f == folder) return upper(name);
+        return upper(folder) + " (NOT INSTALLED)";
+      };
+      rows.push_back({"REFEREE", staff_name("referee", g_show.referee)});
+      rows.push_back({"RING ANNOUNCER", staff_name("ring_announcer", g_show.ring_announcer)});
     }
     switch (ppv_page && g_page_row > 0 ? 100 : (g_show.stock.empty() ? -1 : ppv_page ? 4 : 2) + g_page_row) {  // (the help: the cursor's row)
       case 100: help = {"A BRAND'S OWN NIGHT: THE OTHER DEFENDS ON ITS SHOW.", g_ppv_own[size_t(PpvMonth(g_page_row - 1))].empty() ? "Y: NAME THE EVENT." : "Y: NAME THE EVENT.   X: ITS OWN NAME: " + upper(g_ppv_name[size_t(PpvMonth(g_page_row - 1))])}; break;
@@ -1652,6 +1673,7 @@ pad_done:
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
       case 5: help = {"ITS PICTURES: ANOTHER SHOW'S OR A PAINT TOOL IMAGE."}; break;
       case 6: help = {"ITS OWN: ITS MATCHES MOVE ONLY ITS OWN ORDER."}; break;
+      case 7: case 8: help = {"STAFF MODS (MODS\\STAFF), ON THE SHOW'S NIGHTS.", "THE COMMENTATORS STAY THE GAME'S: THE DESK MODELS."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
@@ -1662,6 +1684,15 @@ pad_done:
       help.push_back("Y: RENAME THE SHOW.   X: DELETE IT.");
     }
     bar_row = 1 + g_page_row - ppv_first;
+    {  // (more rows than the panel holds - a custom show's eleven: a window that keeps the cursor's row in sight)
+      const int room = 11 - int(help.size());
+      if (int(rows.size()) > room) {
+        const int first = std::clamp(bar_row - (room - 1), 0, int(rows.size()) - room);
+        rows.erase(rows.begin(), rows.begin() + first);
+        rows.resize(size_t(room));
+        bar_row -= first;
+      }
+    }
   } else if (prow == 1) {
     const std::vector<ExtraShow> shows = g_page == 1 ? g_shows : ExtraUniverseShows();
     const int count = int(shows.size());
