@@ -1919,6 +1919,7 @@ REX_HOOK_RAW(sub_825AFAC8) {
     if (const uint8_t* now = Block(base)) {
       const uint32_t today = Rd32(now + kDay);
       TournamentResults(base, today);
+      RivalryResults(base, today);
       // Test aid (SVR2011_TEST_UNIVERSE_LOG): as a day is left, each finished "#1 contender's" match of the day's
       // show - who was in it, who won, and what the title's row holds - so a row's value can be told from its match.
       if (static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr; log) {
@@ -3260,6 +3261,22 @@ struct Tournament {
 };
 std::vector<Tournament> g_tournaments;
 bool g_tournaments_read = false;
+// A rivalry (CREATE RIVALRY; EXTRA_UNIVERSE.md 39): two superstars of a show from the day it is made to the next
+// pay-per-view their brand is on. Kept in the tournaments' files - lines "#rivalry|..." (a comment to a build
+// without them) - so it goes with each save as the brackets do.
+struct Rivalry {
+  std::string name, show;    // (show: the settings' key - raw, smackdown, superstars, show:<token>)
+  int a = 0x200, b = 0x200;
+  int rule = 0;              // (the final's match rule)
+  bool for_title = false;    // (the final for the title one of the two holds)
+  uint32_t end_day = 0;      // (the pay-per-view's day)
+  int weeks = 0;             // (weekly matches put on the cards so far)
+  uint32_t placed_day = 0;   // (the last day a match of it went on a card)
+  int state = 0;             // (0 running, 1 the final is on the card, 2 over)
+  int winner = -1;           // (of the final; -1 none read)
+  uint32_t made_day = 0, changed_day = 0;
+};
+std::vector<Rivalry> g_rivalries;
 fs::path TournamentsFile() { return g_belts_file.parent_path() / "extra_tournaments.txt"; }
 std::string Ids(const std::vector<int>& v) {
   std::string out;
@@ -3279,6 +3296,7 @@ std::vector<int> IdsOf(const std::string& text) {
 // (file: the live list, or a save's copy - whose first line is "save <day> <hash>": given back through `head`)
 void ReadTournamentsFrom(const fs::path& file, std::string* head) {
   g_tournaments.clear();
+  g_rivalries.clear();
   std::ifstream in(file);
   std::string line;
   while (std::getline(in, line)) {
@@ -3287,13 +3305,25 @@ void ReadTournamentsFrom(const fs::path& file, std::string* head) {
       *head = line;
       continue;
     }
-    if (line.empty() || line[0] == '#') continue;
+    const bool rivalry = line.rfind("#rivalry|", 0) == 0;
+    if (line.empty() || (line[0] == '#' && !rivalry)) continue;
     std::vector<std::string> f;
     for (size_t at = 0;;) {
       const size_t bar = line.find('|', at);
       f.push_back(line.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
       if (bar == std::string::npos) break;
       at = bar + 1;
+    }
+    if (rivalry) {
+      if (f.size() < 14) continue;
+      Rivalry r;
+      r.name = f[1], r.show = f[2], r.a = std::atoi(f[3].c_str()), r.b = std::atoi(f[4].c_str());
+      r.rule = std::atoi(f[5].c_str()), r.for_title = f[6] == "1";
+      r.end_day = uint32_t(std::strtoul(f[7].c_str(), nullptr, 10)), r.weeks = std::atoi(f[8].c_str());
+      r.placed_day = uint32_t(std::strtoul(f[9].c_str(), nullptr, 10)), r.state = std::atoi(f[10].c_str()), r.winner = std::atoi(f[11].c_str());
+      r.made_day = uint32_t(std::strtoul(f[12].c_str(), nullptr, 10)), r.changed_day = uint32_t(std::strtoul(f[13].c_str(), nullptr, 10));
+      if (!r.name.empty() && r.a != r.b && r.a >= 0 && r.a < 0x200 && r.b >= 0 && r.b < 0x200 && r.rule >= 0 && r.rule < 119) g_rivalries.push_back(std::move(r));
+      continue;
     }
     if (f.size() < 14) continue;
     Tournament t;
@@ -3323,6 +3353,10 @@ void WriteTournamentsTo(const fs::path& file, const std::string& head) {
     out << t.name << "|" << t.show << "|" << t.title << "|" << t.prize << "|" << t.size << "|" << (t.qualifying ? 1 : 0) << "|" << t.stage << "|"
         << t.pos << "|" << Ids(t.alive) << "|" << Ids(t.winners) << "|" << t.placed_day << "|" << t.placed_table << "|" << t.placed << "|" << t.winner
         << "|" << t.made_day << "|" << t.changed_day << "\n";
+  // (#rivalry|name|show|a|b|the final's rule|for the title|the pay-per-view's day|weekly matches|day on a card|state|winner|made on day|last change on day)
+  for (const Rivalry& r : g_rivalries)
+    out << "#rivalry|" << r.name << "|" << r.show << "|" << r.a << "|" << r.b << "|" << r.rule << "|" << (r.for_title ? 1 : 0) << "|" << r.end_day << "|"
+        << r.weeks << "|" << r.placed_day << "|" << r.state << "|" << r.winner << "|" << r.made_day << "|" << r.changed_day << "\n";
 }
 void WriteTournaments() { WriteTournamentsTo(TournamentsFile(), std::string()); }
 // With each game save the brackets as they stand go into a copy named for that save - the day in the file and the
@@ -3334,7 +3368,7 @@ fs::path TournamentsSaveBefore() { return g_belts_file.parent_path() / "extra_to
 void TournamentsSaved(uint32_t day, uint32_t hash) {
   if (!g_tournaments_read) ReadTournaments();
   std::error_code ec;
-  if (g_tournaments.empty() && !fs::exists(TournamentsSave(), ec)) return;  // (no tournament ever: no files)
+  if (g_tournaments.empty() && g_rivalries.empty() && !fs::exists(TournamentsSave(), ec)) return;  // (no tournament or rivalry ever: no files)
   // (a save built again - the game does, before its "overwrite?" question and as it writes - replaces its own copy:
   // only another save's copy is kept as the one before)
   const std::string head = fmt::format("save {} {:08X}", day, hash);
@@ -3354,6 +3388,7 @@ void TournamentsSaved(uint32_t day, uint32_t hash) {
 void TournamentsLoaded(uint32_t day, uint32_t hash) {
   if (!g_tournaments_read) ReadTournaments();
   const std::vector<Tournament> live = g_tournaments;
+  const std::vector<Rivalry> live_rivalries = g_rivalries;
   const std::string want = fmt::format("save {} {:08X}", day, hash);
   std::error_code ec;
   for (const fs::path& file : {TournamentsSave(), TournamentsSaveBefore()}) {
@@ -3362,22 +3397,27 @@ void TournamentsLoaded(uint32_t day, uint32_t hash) {
     ReadTournamentsFrom(file, &head);
     if (head == want) {
       WriteTournaments();
-      REXLOG_INFO("[svr2011] extra universe: tournaments - {} with this save (day {}{})", g_tournaments.size(), day,
-                  file == TournamentsSaveBefore() ? ", the copy kept from the save before" : "");
+      REXLOG_INFO("[svr2011] extra universe: tournaments - {} with this save (day {}{}); rivalries - {}", g_tournaments.size(), day,
+                  file == TournamentsSaveBefore() ? ", the copy kept from the save before" : "", g_rivalries.size());
       return;
     }
   }
   // (not a save the copies know - a new game, a save from elsewhere, or this hook run without a load: what has not
   // moved since the save's day stays, what is ahead of it goes)
   g_tournaments.clear();
+  g_rivalries.clear();
   size_t dropped = 0;
   for (const Tournament& t : live) {
     if (t.made_day > day || t.changed_day > day) ++dropped;
     else g_tournaments.push_back(t);
   }
+  for (const Rivalry& r : live_rivalries) {
+    if (r.made_day > day || r.changed_day > day) ++dropped;
+    else g_rivalries.push_back(r);
+  }
   if (dropped) {
     WriteTournaments();
-    REXLOG_INFO("[svr2011] extra universe: tournaments - {} taken off: they belong to a later day than this save's (day {})", dropped, day);
+    REXLOG_INFO("[svr2011] extra universe: tournaments and rivalries - {} taken off: they belong to a later day than this save's (day {})", dropped, day);
   }
 }
 Tournament* RunningOn(const std::string& show) {
@@ -3545,8 +3585,9 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
 namespace {
 void ClearTournaments() {
   g_tournaments_read = true;
-  if (g_tournaments.empty()) return;
+  if (g_tournaments.empty() && g_rivalries.empty()) return;
   g_tournaments.clear();
+  g_rivalries.clear();
   WriteTournaments();
 }
 }  // namespace
@@ -3766,12 +3807,15 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (event) ExclusiveNight(guest_context, base, day, event, belts, my);
   // (a tournament's night on this show: its matches take the added slots, the extras give way)
   if (type != 5 && TournamentNight(base, key, type, week, regular, added_table, day)) return;
+  // (the rivalries' matches of the night: the first added slots - a show's weekly match, a pay-per-view's final)
+  const std::vector<RivalNight> rivals = RivalryTonight(type == 5 ? std::string("ppv") : key, day);
   // (8 rows at most: the game's list of a show's matches - sub_825ABCB0, sub_825ABE98 - holds 8, while its count
   // - sub_825AC908 - is the regular table's size plus every added card in use. A ninth row has no card, and the
   // after-match pass - sub_825B1C90 - reads it without a check: the pay-per-view's crash, 6 + 4. So 2 there.
   // The same goes for an added card whose "after" is not below the rows made so far: counted, not listed.)
-  const int extra = std::min({want - regular, 4, 8 - regular});
-  if (extra <= 0) return;
+  const int rival_slots = std::min(int(rivals.size()), std::min(4, 8 - regular));
+  const int extra = std::max(0, std::min({want - regular, 4 - rival_slots, 8 - regular - rival_slots}));
+  if (extra <= 0 && rival_slots <= 0) return;
   static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
   if (done_day == day) return;
   const int table = type == 5 ? 3 : type;
@@ -3835,6 +3879,66 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     *a = single(), *b = single();  // (no team left: the next two of the ranking)
     return false;
   };
+  // the rivalries first: slots 0 ..
+  int used_slots = 0;
+  for (int n = 0; n < rival_slots; ++n) {
+    const RivalNight& r = rivals[size_t(n)];
+    const bool busy = std::find(on_card.begin(), on_card.end(), r.a) != on_card.end() || std::find(on_card.begin(), on_card.end(), r.b) != on_card.end();
+    UniverseCard card;
+    card.after = regular - 2;
+    if (r.final) {
+      // (the final: the rule picked; for the title one of them holds when asked - then the pay-per-view's own title
+      // match for that title becomes theirs: the rival in the challenger's place, the rule set)
+      card.rule = r.rule, card.title = 255, card.flags = 0, card.kind = 1;
+      const uint32_t save = Rd32(base + kSavePtr);
+      int title = -1, champion = -1;
+      for (int t = 0; r.for_title && save && t < 14; ++t) {
+        const uint8_t* h = base + save + 0x7CD70 + uint32_t(t) * 4;
+        const int h0 = h[0] << 8 | h[1], h1 = h[2] << 8 | h[3];
+        if (h1 == 0x200 && (h0 == r.a || h0 == r.b) && title < 0) title = t, champion = h0;
+      }
+      const int challenger = champion == r.a ? r.b : r.a;
+      bool turned = false;
+      for (int i = 0; title >= 0 && i < regular && !turned; ++i) {
+        uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+        UniverseCard own;
+        if (!c || !ExtraUniverseReadCard(c, &own) || !(own.flags & 1) || own.title != title || own.people.size() != 2) continue;
+        own.rule = r.rule;
+        own.people = {{champion, 0, 0}, {challenger, 1, 0}};
+        own.after = -1;
+        turned = ExtraUniverseWriteCard(c, own);
+        if (turned) REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - pay-per-view day {} match {}: the final, for title {} - champion {} against {} (rule {:02X}; the card's title match made theirs)", r.name, day, i + 1, title, champion, challenger, r.rule);
+      }
+      if (turned) {
+        RivalryPlaced(r.name, day, true);
+        continue;
+      }
+      if (title >= 0) card.title = title, card.flags = 1, card.people = {{champion, 0, 0}, {challenger, 1, 0}};
+      else card.people = {{r.a, 0, 0}, {r.b, 1, 0}};
+    } else {
+      if (busy) {
+        REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: one of the two is on the game's card already, no match of ours tonight", r.name, key, day);
+        continue;
+      }
+      taken.push_back(r.a), taken.push_back(r.b);
+      card.rule = r.tag ? tag_rule : 0, card.title = 255, card.flags = 0, card.kind = r.tag ? 2 : 1;
+      card.people = {{r.a, 0, 0}, {r.b, 1, 0}};
+      if (r.tag) {  // (a partner each: the next of the ranking who is not the other's team-mate)
+        const int pa = single(r.b), pb = single(r.a);
+        if (pa >= 0 && pb >= 0) card.people.push_back({pa, 0, 0}), card.people.push_back({pb, 1, 0});
+        else card.rule = 0, card.kind = 1;  // (nobody free: one on one again)
+      }
+    }
+    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(used_slots));
+    if (!slot || !ExtraUniverseWriteCard(slot, card)) continue;
+    ++used_slots;
+    for (const auto& person : card.people) on_card.push_back(person.id);
+    RivalryPlaced(r.name, day, r.final);
+    std::string who;
+    for (const auto& person : card.people) who += fmt::format("{}{}", who.empty() ? "" : (person.side ? " / " : " & "), person.id);
+    REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: {} (rule {:02X}{}) - {}", r.name, key, day,
+                r.final ? "the final" : card.people.size() == 4 ? "a tag team match" : "one on one", card.rule, card.flags & 1 ? fmt::format(", for title {}", card.title) : std::string(), who);
+  }
   int made = 0;
   for (int k = 0; k < extra; ++k) {
     const bool tag = (k % 2) == 1;
@@ -3849,7 +3953,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});
-    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k));
+    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k + used_slots));
     if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
     ++made;
     REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", a0,
@@ -3999,3 +4103,177 @@ REX_HOOK_RAW(sub_825C2408) {
   }
   __imp__sub_825C2408(ctx, base);
 }
+
+// ---- rivalries (CREATE RIVALRY; EXTRA_UNIVERSE.md 39). The game has one number a pair of superstars and nothing
+// with a start and an end; a rivalry of ours makes the two enemies as it is made (the pair's value through the
+// game's own setter - enemies for the game from -30 down, the strongest level from -110), gets a match a week on
+// its show (ExtraUniverseFillMatches: one on one, then a tag team match with a partner each, by turns) and its
+// final on the next pay-per-view the two's brand is on, in the rule picked. The two stay enemies after it.
+namespace svr2011 {
+namespace {
+int ShowBrand(const std::string& show) {  // (1 RAW, 2 SmackDown, 0 both)
+  if (show == "raw") return 1;
+  if (show == "smackdown") return 2;
+  if (show.rfind("show:", 0) == 0)
+    if (const ShowMod* m = FindShowMod(show.substr(5))) return m->base == 1 || m->base == 2 ? m->base : 0;
+  return 0;
+}
+uint32_t RivalryEnd(uint32_t day, int brand) {  // (the next pay-per-view night the brand is on)
+  for (uint32_t m = 0; m < 13; ++m) {
+    const uint32_t ppv = (day / 28 + m) * 28 + 27;
+    if (ppv <= day) continue;
+    const int event = EventBrand(Month(ppv));
+    if (!event || !brand || event == brand) return ppv;
+  }
+  return (day / 28 + 1) * 28 + 27;
+}
+}  // namespace
+
+std::vector<RivalNight> RivalryTonight(const std::string& key, uint32_t day) {
+  std::lock_guard lock(g_mutex);
+  if (!g_tournaments_read) ReadTournaments();
+  std::vector<RivalNight> out;
+  for (const Rivalry& r : g_rivalries) {
+    if (r.state != 0 || r.placed_day == day || r.made_day == day) continue;
+    if (key == "ppv" ? r.end_day == day : (r.show == key && day < r.end_day))
+      out.push_back({r.name, r.a, r.b, r.weeks % 2 == 1, key == "ppv", r.rule, r.for_title});
+  }
+  return out;
+}
+void RivalryPlaced(const std::string& name, uint32_t day, bool final) {
+  std::lock_guard lock(g_mutex);
+  for (Rivalry& r : g_rivalries)
+    if (r.name == name && r.state == 0) {
+      r.placed_day = day, r.changed_day = day;
+      if (final) r.state = 1;
+      else ++r.weeks;
+      WriteTournaments();
+      return;
+    }
+}
+// As a day is left (the advance's hook, the lock held): a final on that day's card is read - the winner's finishing
+// place is 1 or 3; a rivalry whose pay-per-view has passed without a final on a card ends without one.
+void RivalryResults(uint8_t* base, uint32_t day) {
+  if (!REXCVAR_GET(extra_universe)) return;
+  if (!g_tournaments_read) ReadTournaments();
+  bool changed = false;
+  for (Rivalry& r : g_rivalries) {
+    if (r.state == 2 || day < r.end_day) continue;
+    for (const int table : {3, 13})
+      for (uint32_t i = 0; r.state == 1 && r.winner < 0 && i < (table == 3 ? 6u : 4u); ++i) {
+        UniverseCard card;
+        if (!ExtraUniverseReadCard(ExtraUniverseCardAt(base, table, 0, i), &card) || card.state != 2) continue;
+        bool has_a = false, has_b = false;
+        for (const auto& person : card.people) has_a |= person.id == r.a, has_b |= person.id == r.b;
+        if (!has_a || !has_b) continue;
+        for (const auto& person : card.people)
+          if ((person.place == 1 || person.place == 3) && (person.id == r.a || person.id == r.b)) r.winner = person.id;
+      }
+    REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" is over - {}", r.name,
+                r.winner >= 0 ? fmt::format("{} beat {} in the final", r.winner, r.winner == r.a ? r.b : r.a) : std::string(r.state == 1 ? "its final was not played" : "its pay-per-view passed without a final"));
+    r.state = 2, r.changed_day = day + 1;
+    changed = true;
+  }
+  if (changed) WriteTournaments();
+}
+
+// The title a superstar holds alone (a singles title), -1 none.
+int ExtraUniverseTitleOf(uint8_t* base, int id) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  for (int t = 0; save && t < 14; ++t) {
+    const uint8_t* h = base + save + 0x7CD70 + uint32_t(t) * 4;
+    if ((h[0] << 8 | h[1]) == id && (h[2] << 8 | h[3]) == 0x200) return t;
+  }
+  return -1;
+}
+
+// The superstars a rivalry on the show can be between: the rankings of the show's brand - world and mid-card, or the
+// women's - merged line by line, without those who are in a running rivalry.
+std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women) {
+  std::vector<int> titles;
+  std::vector<int> busy;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_tournaments_read) ReadTournaments();
+    const int brand = ShowBrand(show);
+    for (int b = 1; b <= 2; ++b) {
+      if (brand && brand != b) continue;
+      if (women) titles.push_back(g_belts[size_t(b - 1) * 4 + 3]);
+      else titles.push_back(g_belts[size_t(b - 1) * 4]), titles.push_back(g_belts[size_t(b - 1) * 4 + 2]);
+    }
+    for (const Rivalry& r : g_rivalries)
+      if (r.state < 2) busy.push_back(r.a), busy.push_back(r.b);
+  }
+  std::vector<std::vector<ExtraRank>> lists;
+  for (const int title : titles) lists.push_back(ExtraUniverseRanking(guest_context, base, title));
+  std::vector<ExtraRank> out;
+  for (size_t line = 0; line < 50; ++line)
+    for (const auto& list : lists) {
+      if (line >= list.size()) continue;
+      const int id = list[line].id;
+      if (std::find(busy.begin(), busy.end(), id) != busy.end()) continue;
+      if (std::none_of(out.begin(), out.end(), [&](const ExtraRank& r) { return r.id == id; })) out.push_back(list[line]);
+    }
+  return out;
+}
+
+std::string ExtraUniverseNewRivalry(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int a, int b, int rule, bool for_title) {
+  if (name.empty() || name.find('|') != std::string::npos) return "A NAME, PLEASE.";
+  if (a == b || a < 0 || b < 0 || a >= 0x200 || b >= 0x200) return "TWO SUPERSTARS, PLEASE.";
+  if (rule < 0 || rule >= 119 || (rule >= 20 && rule <= 24) || rule == 86) return "NOT A MATCH FOR TWO.";
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save || !g_memory) return "NOT NOW.";
+  Rivalry r;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_tournaments_read) ReadTournaments();
+    for (const Rivalry& o : g_rivalries) {
+      if (o.name == name) return "A RIVALRY HAS THAT NAME.";
+      if (o.state < 2 && (o.a == a || o.b == a || o.a == b || o.b == b)) return "ONE OF THEM IS IN A RIVALRY ALREADY.";
+    }
+    const uint8_t* p = Block(base);
+    if (!p) return "NOT NOW.";
+    r.name = name, r.show = show, r.a = a, r.b = b, r.rule = rule, r.for_title = for_title;
+    r.made_day = r.changed_day = Rd32(p + kDay);
+    r.end_day = RivalryEnd(r.made_day, ShowBrand(show));
+    g_rivalries.push_back(r);
+    WriteTournaments();
+  }
+  // (enemies at once: the game's own setter, a stand-in object whose +4 is the pair table - as the test aid's)
+  static uint32_t room = 0;
+  if (!room) room = g_memory->SystemHeapAlloc(16);
+  if (room) {
+    Wr32(base + room, 0), Wr32(base + room + 4, save + kUniverse + 3616);
+    Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825AD8E0, {room, uint64_t(a), uint64_t(b), uint64_t(int64_t(-120))});
+  }
+  REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" made - {}: {} against {}, enemies now; the final on day {} (rule {:02X}{})", name, show, a, b, r.end_day, rule, for_title ? ", for the title" : "");
+  return {};
+}
+
+std::vector<ExtraRivalry> ExtraUniverseRivalries(uint8_t* base) {
+  std::lock_guard lock(g_mutex);
+  if (!g_tournaments_read) ReadTournaments();
+  const uint8_t* p = Block(base);
+  const uint32_t day = p ? Rd32(p + kDay) : 0;
+  std::vector<ExtraRivalry> out;
+  for (const Rivalry& r : g_rivalries) {
+    ExtraRivalry e;
+    e.name = r.name, e.show = r.show, e.a = r.a, e.b = r.b, e.rule = r.rule, e.for_title = r.for_title, e.weeks = r.weeks, e.state = r.state, e.winner = r.winner;
+    e.month = int(Month(r.end_day)), e.days_left = r.end_day > day ? int(r.end_day - day) : 0;
+    e.a_name = RosterNameOf(base, uint32_t(r.a)), e.b_name = RosterNameOf(base, uint32_t(r.b));
+    if (r.winner >= 0) e.winner_name = RosterNameOf(base, uint32_t(r.winner));
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+bool ExtraUniverseEndRivalry(int index) {
+  std::lock_guard lock(g_mutex);
+  if (!g_tournaments_read) ReadTournaments();
+  if (index < 0 || index >= int(g_rivalries.size())) return false;
+  REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" taken off the list (the two stay as they are)", g_rivalries[size_t(index)].name);
+  g_rivalries.erase(g_rivalries.begin() + index);
+  WriteTournaments();
+  return true;
+}
+}  // namespace svr2011

@@ -206,6 +206,32 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
 bool ExtraUniverseCancelTournament(int index);
 bool ExtraUniverseTournamentSwap(void* guest_context, uint8_t* base, int index, int slot, int step);
 
+// Rivalries (CREATE RIVALRY; EXTRA_UNIVERSE.md 39): two superstars of a show made enemies, a match a week on the
+// show, a final on the next pay-per-view their brand is on. They stay enemies after it.
+struct ExtraRivalry {
+  std::string name, show, a_name, b_name, winner_name;
+  int a = 0x200, b = 0x200, rule = 0, weeks = 0, state = 0, winner = -1;  // (state: 0 running, 1 the final is on the card, 2 over)
+  bool for_title = false;
+  int month = 0, days_left = 0;  // (the pay-per-view that ends it: its month; days until it)
+};
+std::vector<ExtraRivalry> ExtraUniverseRivalries(uint8_t* base);
+std::vector<ExtraRank> ExtraUniverseRivalryPeople(void* guest_context, uint8_t* base, const std::string& show, bool women);
+int ExtraUniverseTitleOf(uint8_t* base, int id);  // (the singles title the superstar holds, -1 none)
+// "" when made, else the reason in the page's words.
+std::string ExtraUniverseNewRivalry(void* guest_context, uint8_t* base, const std::string& name, const std::string& show, int a, int b, int rule, bool for_title);
+bool ExtraUniverseEndRivalry(int index);
+// (inside the port: a night's rivalry matches for the list's filling, marked once on a card; the result as a day is left)
+struct RivalNight {
+  std::string name;
+  int a = 0x200, b = 0x200;
+  bool tag = false, final = false;
+  int rule = 0;
+  bool for_title = false;
+};
+std::vector<RivalNight> RivalryTonight(const std::string& key, uint32_t day);
+void RivalryPlaced(const std::string& name, uint32_t day, bool final);
+void RivalryResults(uint8_t* base, uint32_t day);  // (the lock held)
+
 // Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
 bool ExtraUniverseTeamsLast();
 void ExtraUniverseSetTeamsLast(bool last);
