@@ -301,8 +301,29 @@ REX_HOOK_RAW(sub_824EAD88) {
   g_cs_rule = ~0u;  // (before: the screen reads its match's name as it's made)
   g_choice = 0;
   g_cs_alive = true;
+  const uint32_t screen = ctx.r3.u32;
   __imp__sub_824EAD88(ctx, base);
   REXLOG_INFO("online rules: CREATE SESSION made (rule {:02X})", g_cs_rule.load());
+  // Test aid SVR2011_TEST_SESSION_RULE=<hex rule> (e.g. 4B, a fatal 4-way TLC): the session's match as made - its
+  // settings (screen +1176) +32, the rule MATCH TYPE sets; svrtest lan's scripted menus can't open that list
+  // (a 4-slot lobby for CPU-slot tests - report 12ef81)
+  if (const char* v = std::getenv("SVR2011_TEST_SESSION_RULE"); v && *v && screen) {
+    auto rd = [&](uint32_t a) { const uint8_t* q = base + a; return uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]; };
+    if (const uint32_t settings = rd(screen + 1176)) {
+      const uint32_t rule = uint32_t(std::strtoul(v, nullptr, 16));
+      uint8_t* q = base + settings + 32;
+      q[0] = uint8_t(rule >> 24), q[1] = uint8_t(rule >> 16), q[2] = uint8_t(rule >> 8), q[3] = uint8_t(rule);
+      REXLOG_INFO("online rules: test - CREATE SESSION's match set to rule {:02X} (SVR2011_TEST_SESSION_RULE)", rule);
+      // (and SVR2011_TEST_SESSION_KIND=<hex>: its kind, +20 - the MATCH TYPE row's, which a joiner's lobby counts its
+      // slots by: 0D with 4B, as report 12ef81's session property 1000000D)
+      if (const char* kv = std::getenv("SVR2011_TEST_SESSION_KIND"); kv && *kv) {
+        const uint32_t kind = uint32_t(std::strtoul(kv, nullptr, 16));
+        uint8_t* w = base + settings + 20;
+        w[0] = uint8_t(kind >> 24), w[1] = uint8_t(kind >> 16), w[2] = uint8_t(kind >> 8), w[3] = uint8_t(kind);
+        REXLOG_INFO("online rules: test - its kind set to {:02X} (SVR2011_TEST_SESSION_KIND)", kind);
+      }
+    }
+  }
 }
 REX_EXTERN(__imp__sub_824EBB78);
 REX_HOOK_RAW(sub_824EBB78) {
