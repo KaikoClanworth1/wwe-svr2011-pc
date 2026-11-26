@@ -323,6 +323,33 @@ REX_HOOK_RAW(sub_824E6510) {
     }
     if ((state == 11 || state == 22) && IsHost(ctx, base))
       svr2011::OnlineRulesLobby(ctx, base, L);  // (the port rules' CPUs: online_rules.h)
+    // Test aid SVR2011_TEST_LOBBY_SLOT=<slot> (a joiner): its lobby cursor held on that slot until it has claimed one,
+    // so its A claims it (svrtest lan: a joiner behind the CPU slots, as report 12ef81's)
+    if (static const char* want = std::getenv("SVR2011_TEST_LOBBY_SLOT"); want && *want && !IsHost(ctx, base) &&
+        Rd32(base + L + 20) >= SlotCount(base, L)) {
+      const uint32_t slot = uint32_t(std::atoi(want));
+      if (slot < SlotCount(base, L) && j != slot) {
+        Wr32(base + screen + 1060, slot);
+        static bool told = false;
+        if (!told) REXLOG_INFO("online cpu: test - the lobby cursor held on slot {} (SVR2011_TEST_LOBBY_SLOT)", slot);
+        told = true;
+      }
+    }
+    // Test aid SVR2011_TEST_LOBBY_CPUS=<slot>,<slot>... (the host): those vacant slots become CPUs as the lobby is up,
+    // as the host's Y on each would make them (svrtest lan: CPUs ahead of a joiner - report 12ef81)
+    if (static const char* cpus = std::getenv("SVR2011_TEST_LOBBY_CPUS");
+        cpus && (state == 11 || state == 22) && REXCVAR_GET(online_cpu_slots) && IsHost(ctx, base)) {  // (before the host's own claim too: the joiner then takes the slot after)
+      static uint32_t made = 0;
+      for (const char* p = cpus; *p; ++p)
+        if (*p >= '0' && *p <= '5') {
+          const uint32_t s = uint32_t(*p - '0');
+          if (!(made >> s & 1) && s > 0 && s < SlotCount(base, L) && Rd32(Record(base, L, s)) < 5) {  // (never slot 0: the host's)
+            made |= 1u << s;
+            REXLOG_INFO("online cpu: test - slot {} made a CPU (SVR2011_TEST_LOBBY_CPUS)", s);
+            MakeCpu(ctx, base, L, s);
+          }
+        }
+    }
     if (pressed && REXCVAR_GET(online_cpu_slots)) {
       if (LogOn()) REXLOG_INFO("online cpu: Y (lobby state {}, cursor slot {})", state, j);
       if ((state == 11 || state == 22) && j < SlotCount(base, L) && IsHost(ctx, base)) {
@@ -539,6 +566,94 @@ REX_HOOK_RAW(sub_82893958) {
     logged = ready ? 0xFFFFFFFF : k;
   }
   if (ready) ctx.r3.u64 = 1;
+}
+
+// The entrances' skip online (report 12ef81: with CPU slots, a joiner behind them couldn't skip his own entrance,
+// nor anyone a CPU's). The game's online skip (sub_8276B988, each entrance's flow): the console whose player owns the
+// entrant reads that pad's press (sub_8276B868(flow): the entrant's pad, character +1152, == this console's,
+// *sub_82573EA8(); a CPU's entrant - person info +12 set - any local pad that presses, sub_8276B7F8: as offline,
+// any player skips a CPU's entrance) and sends "skip entrance k" (sub_82894530(N, k) - k the entrance's number,
+// sub_8274FEB8). Every console, the pressing one too, skips once sub_828938D0(N, k) says it arrived (the handler
+// sub_828947E0 stores it at N + (k+12)*36 for any k < 6). But sub_828938D0 answers only for k < +2236, the entry
+// count - the humans' with CPU slots (sub_824E5398 above): an entrance numbered past it played out on every console.
+// With CPU slots: the same answer for k up to 6. LAN 26 Nov (a 4-way, lobby CPUs in slots 1-2, the joiner in 3,
+// entrances 0 the host's, 1-2 the CPUs', 3 the joiner's): without it, both pressing, entrances 2 and 3 played out on
+// both games (60 s each); with it every entrance skipped on both within ms, and the host's press alone skipped the
+// CPUs' (not the joiner's: his own, as the game has it). Test aid SVR2011_TEST_SKIP_FIX_OFF=1: the game's own.
+namespace {
+bool SkipFixOff() {
+  static const bool off = std::getenv("SVR2011_TEST_SKIP_FIX_OFF") != nullptr;
+  return off;
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_828938D0);
+REX_HOOK_RAW(sub_828938D0) {
+  const uint32_t N = ctx.r3.u32, k = ctx.r4.u32;
+  __imp__sub_828938D0(ctx, base);
+  if (ctx.r3.u32 || !N || k >= 6 || SkipFixOff()) return;
+  const uint32_t L = Lobby(base);
+  if (!L || !CpuCount(base, L) || k < Rd32(base + N + 2236)) return;
+  if (!Rd32(base + N + (k + 12) * 36)) return;
+  ctx.r3.u64 = 1;
+  static uint32_t told = 0;  // (each entrance number once a run: bits)
+  if (!(told >> k & 1)) REXLOG_INFO("online cpu: entrance {} skipped by another console (past the {} entries)", k,
+                                    Rd32(base + N + 2236));
+  told |= 1u << k;
+}
+
+REX_EXTERN(__imp__sub_8276B868);
+REX_HOOK_RAW(sub_8276B868) {
+  __imp__sub_8276B868(ctx, base);
+  const uint32_t owner = ctx.r3.u32;
+  static const bool log = std::getenv("SVR2011_TEST_ENTRANCE_LOG") != nullptr;
+  static uint32_t last = 0xFFFFFFFF;
+  if (log && owner != last) {
+    const uint32_t me = Rd32(base + 0x82E3DDFC);
+    REXLOG_INFO("entrance log: the entrant's pad {} (this console's {})", owner, me ? Rd32(base + me) : 0xFFFFFFFF);
+  }
+  last = owner;
+}
+
+// Research aid SVR2011_TEST_ENTRANCE_LOG=1 (report 12ef81, the entrance skip online): the entrances' start waits -
+// each entrance's task waits in sub_8276F558 -> sub_82894AB0(N, k) (k: the entrance's number, sub_8274FEB8) until
+// every console has reached it; logged when this console reaches point k and when everyone has.
+REX_EXTERN(__imp__sub_82894AB0);
+REX_HOOK_RAW(sub_82894AB0) {
+  const uint32_t k = ctx.r4.u32;
+  __imp__sub_82894AB0(ctx, base);
+  static const bool log = std::getenv("SVR2011_TEST_ENTRANCE_LOG") != nullptr;
+  if (!log) return;
+  static uint32_t last_k = 0xFFFFFFFF;
+  static bool last_ready = false;
+  const bool ready = ctx.r3.u32 != 0;
+  if (k != last_k || ready != last_ready)
+    REXLOG_INFO("entrance log: entrance {} - this console at its start, {}", k, ready ? "everyone there" : "waiting");
+  last_k = k, last_ready = ready;
+}
+
+// (the same aid: the entrance tasks' states - sub_82772AA0 steps a task by the member function at +24, its this
+// offset +28; the entrance task's vtable 0x8206198C. Each change of a task's state function is logged.)
+REX_EXTERN(__imp__sub_82772AA0);
+REX_HOOK_RAW(sub_82772AA0) {
+  static const bool log = std::getenv("SVR2011_TEST_ENTRANCE_LOG") != nullptr;
+  const uint32_t task = ctx.r3.u32;
+  if (!log || !task || Rd32(base + task) != 0x8206198C) return __imp__sub_82772AA0(ctx, base);
+  static uint32_t tasks[8] = {}, states[8] = {};
+  const uint32_t before = Rd32(base + task + 24);
+  __imp__sub_82772AA0(ctx, base);
+  const uint32_t after = Rd32(base + task + 24);
+  int slot = -1;
+  for (int i = 0; i < 8 && slot < 0; ++i)
+    if (tasks[i] == task) slot = i;
+  for (int i = 0; i < 8 && slot < 0; ++i)
+    if (!tasks[i]) tasks[i] = task, states[i] = 0, slot = i;
+  if (slot < 0) return;
+  if (after != states[slot] || before != states[slot]) {
+    REXLOG_INFO("entrance log: task {:08X} state {:08X} -> {:08X} (+16 {}, +20 {})", task, before, after,
+                Rd32(base + task + 16), Rd32(base + task + 20));
+    states[slot] = after;
+  }
 }
 
 // The match's pad exchange - sub_82893BD0(N) sends this machine's pad,
