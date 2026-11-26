@@ -337,9 +337,11 @@ REX_HOOK_RAW(sub_824E6510) {
     }
     // Test aid SVR2011_TEST_LOBBY_CPUS=<slot>,<slot>... (the host): those vacant slots become CPUs as the lobby is up,
     // as the host's Y on each would make them (svrtest lan: CPUs ahead of a joiner - report 12ef81)
+    static uint32_t g_test_cpus_made = 0;  // (slots made CPUs: again in each new lobby - the host alone in it)
+    if (Rd32(base + L + 24) <= 1) g_test_cpus_made = 0;
     if (static const char* cpus = std::getenv("SVR2011_TEST_LOBBY_CPUS");
         cpus && (state == 11 || state == 22) && REXCVAR_GET(online_cpu_slots) && IsHost(ctx, base)) {  // (before the host's own claim too: the joiner then takes the slot after)
-      static uint32_t made = 0;
+      uint32_t& made = g_test_cpus_made;
       for (const char* p = cpus; *p; ++p)
         if (*p >= '0' && *p <= '5') {
           const uint32_t s = uint32_t(*p - '0');
@@ -629,6 +631,12 @@ REX_HOOK_RAW(sub_82894AB0) {
   const bool ready = ctx.r3.u32 != 0;
   if (k != last_k || ready != last_ready)
     REXLOG_INFO("entrance log: entrance {} - this console at its start, {}", k, ready ? "everyone there" : "waiting");
+  if (k == 0 && k != last_k) {  // (a match's first entrance: its net object and the six skip flags, N + (k+12)*36)
+    const uint32_t N = Rd32(base + 0x82EDE914);  // (the match net object)
+    std::string flags;
+    for (uint32_t i = 0; i < 6 && N; ++i) flags += fmt::format(" {}", Rd32(base + N + (i + 12) * 36));
+    REXLOG_INFO("entrance log: a match's first entrance - net object {:08X}, skip flags 0-5:{}", N, flags);
+  }
   last_k = k, last_ready = ready;
 }
 

@@ -36,7 +36,7 @@ $port = Split-Path $tools -Parent
 . (Join-Path $tools "test_guard.ps1")
 
 $o = @{ p = @{}; arena = ""; rule = ""; attire = ""; mods = "none"; pad1 = ""; pad2 = ""; clock = "600,1200,1800"; play = "30s"; name = "lan"; args = @(); picks1 = ""; picks2 = ""; hostenv = @(); hostargs = @(); joinargs = @(); joinenv = @(); session = ""; rumble = $false; joinexe = ""
-       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0; fixture = "" }
+       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0; fixture = ""; starttext = 'svr2011\] match starts' }
 for ($i = 0; $i -lt $Rest.Count; $i++) {
     $a = $Rest[$i]; $v = if ($i + 1 -lt $Rest.Count) { $Rest[$i + 1] } else { "" }
     switch -regex ($a) {
@@ -50,6 +50,9 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--join2-arg$' { $o.join2args += $v; $i++; continue }
         '^--games$' { $o.games = [int]$v; $i++; continue }  # (3: a second joiner, join2)
         '^--fixture$' { $o.fixture = $v; $i++; continue }  # (the standing LAN fixture: see the top)
+        # (--start-text <regex>: the host log line that marks a match started, counted for --again's second; default
+        # "match starts" - online with entrances it never comes: e.g. "match: rule 4B", logged after the entrances)
+        '^--start-text$' { $o.starttext = $v; $i++; continue }
         '^--close$' { $o.close = $true; continue }  # (the games close themselves after the play: exit codes and crash files in the result)
         '^--again$' { $o.again = $true; continue }
         # (--wait <seconds>: how long the picks may take to start the match (default 180) and, with --again, the first
@@ -228,13 +231,13 @@ function Send-Picks([int]$nth) {
         else { In "join2" @("press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 2000", "press A 200", "wait 4000", "press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 1500", "press A 200", "wait 3000", "press A 200", "wait 3000", "press A 200") }
     }
     $until = (Get-Date).AddSeconds($(if ($o.wait) { $o.wait } else { 180 }))
-    while ((Get-Date) -lt $until -and -not (Wait-LogN "host" "svr2011\] match starts" $nth 0.1)) {
+    while ((Get-Date) -lt $until -and -not (Wait-LogN "host" $o.starttext $nth 0.1)) {
         if (AnyExited) { throw "a game exited before the match" }
         if (-not $o.picks1) { In "host" @("press A 200") }; if (-not $o.picks2) { In "join" @("press A 200") }
         if ($o.games -ge 3 -and -not $o.picks3) { In "join2" @("press A 200") }
         Start-Sleep 4
     }
-    if (-not (Wait-LogN "host" "svr2011\] match starts" $nth 0.1)) { throw "no match started ($nth)" }
+    if (-not (Wait-LogN "host" $o.starttext $nth 0.1)) { throw "no match started ($nth)" }
 }
 function Play-Match {
     # the match: each side's pad
