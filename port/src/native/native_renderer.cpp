@@ -4518,6 +4518,89 @@ void InterpCensusDraw(uint64_t frame, const uint64_t key_parts[8], int where, bo
                                   skinned ? " skinned" : indices ? " indexed-bones" : ""));
 }
 
+// Research aid (fps unlock S2, in-between frames): SVR2011_TEST_INTERP_BLEND=<t, 0..1> with SVR2011_TEST_FRAME_SHOT /
+// _SHOTS=3 - the second of the three frames shot is drawn at an in-between pose: every draw matched to itself in the
+// frame before (the census key above) gets its vertex constant rows blended, row = before + (now - before) * t; a
+// draw without a match gets the view rows c50-c57 of its pass blended (the n-th different view x projection of the
+// frame with the n-th of the frame before). t = 0: that frame should look like the one before it (what the rows
+// don't carry stays the newer frame's); t = 1: unchanged. Only that one frame differs; a log line counts its draws.
+struct InterpBlendState {
+  std::unordered_map<uint64_t, std::vector<float>> now, prev;  // key -> 256 vertex rows, as uploaded
+  std::unordered_map<uint64_t, uint32_t> uses;
+  std::vector<std::vector<float>> views_now, views_prev;  // the frame's different c50-c57 blocks, in order
+  uint64_t frame = ~0ull;
+  uint32_t matched = 0, view_only = 0, plain = 0;
+  float max_move = 0;  // (the largest change of a matched row's value: a cut shows as a huge one)
+  bool blending = false;
+};
+InterpBlendState g_interp_blend;
+int g_interp_shots_taken = 0;  // (the frame shots taken so far: PresentFrontBuffer's count)
+
+float InterpBlendT() {
+  static const float t = [] {
+    const char* v = std::getenv("SVR2011_TEST_INTERP_BLEND");
+    return v ? float(std::atof(v)) : -1.0f;
+  }();
+  return t;
+}
+
+// The draw's vertex rows for the GPU, blended - or null: as they are. `key_parts` as the census's.
+const float* InterpBlendRows(uint64_t frame, const uint64_t key_parts[8]) {
+  InterpBlendState& s = g_interp_blend;
+  if (frame != s.frame) {
+    if (s.blending)
+      REXLOG_INFO("[interp blend] t {} in the frame before this one: {} draws blended by their own match, {} by their "
+                  "pass's view only, {} as they were; largest row change {:.3f}", InterpBlendT(), s.matched,
+                  s.view_only, s.plain, s.max_move);
+    s.frame = frame;
+    std::swap(s.now, s.prev), s.now.clear();
+    std::swap(s.views_now, s.views_prev), s.views_now.clear();
+    s.uses.clear();
+    s.matched = s.view_only = s.plain = 0, s.max_move = 0;
+    s.blending = g_match_scene.load() && g_interp_shots_taken == 1;
+  }
+  static thread_local std::vector<float> out;
+  std::vector<float> cur(256 * 4);
+  Swap32(reinterpret_cast<uint8_t*>(cur.data()), Device() + 0x780, 256 * 16);
+  for (uint32_t k = 0; k < g_loaded_draw_count; ++k)
+    if (g_loaded_draw[k] < 256) std::memcpy(&cur[4 * g_loaded_draw[k]], g_gpu_constants[g_loaded_draw[k]], 16);
+  const uint64_t base_key = XXH3_64bits(key_parts, 8 * sizeof(uint64_t));
+  const uint64_t key = base_key + s.uses[base_key]++ * 0x9E3779B97F4A7C15ull;
+  // (the frame's different views, in order)
+  size_t view = 0;
+  for (; view < s.views_now.size(); ++view)
+    if (!std::memcmp(s.views_now[view].data(), &cur[4 * 50], 8 * 16)) break;
+  if (view == s.views_now.size()) s.views_now.emplace_back(cur.begin() + 4 * 50, cur.begin() + 4 * 58);
+  const auto it = s.prev.find(key);
+  const float* result = nullptr;
+  if (s.blending) {
+    const float t = InterpBlendT();
+    if (it != s.prev.end()) {
+      out = cur;
+      const std::vector<float>& before = it->second;
+      for (size_t i = 0; i < out.size(); ++i) {
+        const float a = before[i], b = cur[i];
+        if (a == b || !std::isfinite(a) || !std::isfinite(b)) continue;
+        out[i] = a + (b - a) * t;
+        s.max_move = std::max(s.max_move, std::fabs(b - a));
+      }
+      ++s.matched, result = out.data();
+    } else if (s.views_prev.size() == s.views_now.size() || view < s.views_prev.size()) {
+      out = cur;
+      const std::vector<float>& before = s.views_prev[view];
+      for (size_t i = 0; i < before.size(); ++i) {
+        const float a = before[i], b = cur[4 * 50 + i];
+        if (std::isfinite(a) && std::isfinite(b)) out[4 * 50 + i] = a + (b - a) * t;
+      }
+      ++s.view_only, result = out.data();
+    } else {
+      ++s.plain;
+    }
+  }
+  s.now[key] = std::move(cur);
+  return result;
+}
+
 void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, uint32_t count,
           bool indexed, const PendingUP* up = nullptr) {
   ScopeTimer timer(r->perf_draw_ms);
@@ -5044,6 +5127,21 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
                                            SharedConstants(r, alpha_test, vs, ps, ndc), {}};
     textures::SetCheckEveryUse(false);
     laps.Lap(5);
+    // (research aid SVR2011_TEST_INTERP_BLEND: this draw's vertex rows at an in-between pose - InterpBlendRows)
+    if (InterpBlendT() >= 0.0f && g_match_scene.load()) {
+      uint64_t parts[8] = {0, 0, uint64_t(start), uint64_t(draw_count), uint64_t(uint32_t(draw_base)), vs->hash,
+                           ps->hash, uint64_t(targets.color->width) << 32 | targets.color->height};
+      for (const Element& el : decl)
+        if (el.usage == 0 && el.index == 0 && el.stream < 15 && !up)
+          parts[0] = g_streams[el.stream].buffer, parts[1] = g_streams[el.stream].offset;
+      if (const float* rows = InterpBlendRows(r->frames, parts)) {
+        auto [blend_cpu, blend_gpu] = Allocate(r, kVertexConstantsBytes);
+        if (blend_cpu) {
+          std::memcpy(blend_cpu, rows, kVertexConstantsBytes);
+          constants[0] = blend_gpu;
+        }
+      }
+    }
     auto [cpu, gpu] = Allocate(r, 256);
     if (cpu) {
       const uint32_t n = r->frame_stats.drawn * 2654435761u;
@@ -5933,7 +6031,7 @@ void OnPresent(uint32_t front_buffer) {
       const size_t dot = shot_file.rfind('.');
       shot_file.insert(dot == std::string::npos ? shot_file.size() : dot, "_" + std::to_string(frame_shots_taken));
     }
-    if (requested_file.empty() && !capture) ++frame_shots_taken;
+    if (requested_file.empty() && !capture) g_interp_shots_taken = ++frame_shots_taken;  // (InterpBlendRows)
     shot = r->device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(shot_row) * g_out_h * 4));
     if (shot) {
       Barrier(r, shot_src, RenderTextureLayout::COPY_SOURCE);
