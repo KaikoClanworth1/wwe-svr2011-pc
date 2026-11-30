@@ -1874,3 +1874,18 @@ Next: the A read - every hub call that turns the MATCHES page's row into a match
 5. The button bar hint and the list's header show which 8 are on the page.
 
 PLAY stays in order (the game's rule): the next unplayed match is played, whichever page is shown. **Question 2**: OK, or should PLAY take the page's cursor match?
+
+### 32.9 The proof runs, and a correction to 32.8 (30 November 2026)
+
+**Correction to 32.8:** PLAY does **not** take the first unplayed match. **A on the MATCHES list plays the cursor's match**: the set-up runs in its cursor mode (G+28 = 0) with the row the set-up screen took from the page (`sub_825B3A40(.., setup, match, ..)` builds the rule and people, then `sub_825AB040` reads G+24). Seen: page 2's row 2 set up match index 1 (match 2, already simulated). The "first unplayed" mode (G+28 = 1) is the set-up screen's other path. So PLAY needs the page's offset too. The window shown when A is pressed on the list (the list seen on screen in the last 300 ms) is kept for 10 s, and both of those take + 8 x window. Seen: "the match built from row 2 = match 10", set-up match index 9, the result written to match 9.
+
+Hidden runs in `runs\svrtest\game2` on a copy of the months-in save (day 168 RAW; `proof\pages`):
+- **Pages**: LT / RT change the page at the press (applied in the hub's own tick). Page 2 shows matches 9-11 with the real main event last. The matches are numbered by their true place (page 1: MATCH #4 ... #7). The hint takes turns with the pick's, 3 s each, and fits the bar: "LT/RT: 1-8 (PAGE 1/2)".
+- **Pick the winner**: on page 2 (match 9) and on an added match (5): the pick turned the result in both (a7c22c56's fix, proven).
+- **Simulation**: rows 1-11 went to matches 1-11, the result writer's match numbers 0-10 in the same order, and all 11 were finished (X24).
+- **Fewer matches**: this save's roster gives 11, so the night had 11 at a setting of 12 or 24 ("the night has 11 matches, not 24: only 20 superstars were free"). The added matches' pool now leaves out records named DEFAULT, the empty created-superstar slots that the game's own check `sub_825B75A8(id, 0)` passes (they made two DEFAULT matches before).
+- **The night left**: 168 -> 171 after a night of 11.
+- **8 or fewer** (X0): no page lines, keepers 1 and 5 the same as the game's (31 and 29 times, no DIFFERS), the bar as before.
+- **MAIN EVENT** showed on page 1's last row: `sub_824970D8(page, row)` shows the header on the list's last row (+60 - 1). Now, on a page that isn't the night's last, the list's length is one more for that call.
+- **Not run yet on the final build** (17ea6517): the DEFAULT filter by name, the MAIN EVENT header, and PLAY's people after the `sub_825B3A40` mapping. The run before showed the mapping right, but the card was DEFAULT vs DEFAULT.
+- Kit traps: twice the test game was still running after the route's end (the folder's game.log held open); stopped by its PID. The X24 / X0 routes missed the game's own "proceed to the next event?" question (route only).
