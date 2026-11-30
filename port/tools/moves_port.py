@@ -27,6 +27,9 @@ Options (convert):
     --id N         the 2011 record to use (default: a free one - a record 2011 keeps without
                    motions - with the same name if there is one, else the first free one)
     --name TEXT    the move's name (default: the source game's)
+    --impact-snap off   keep the template's impact sounds (ids 800-808 / 850-854) at their linearly
+                   retimed frames (default on: each moved to the hardest landing in the ported tracks
+                   within 6 frames - IMPACT_SNAP; report d97ff8)
 
 Games:
     wwe12   WWE '12 - motions are WWE '13's ZMOT/YANM curves on the Biped rig: decoded by
@@ -1720,6 +1723,28 @@ def scale_travel(keys, k):
 FLIGHT_LANDED = 3000   # (a dive's attacker root at or past this height, in its turnbuckle frame: down at the mat)
 
 
+# The template's impact sounds (WAZA evt ids 800-808 / 850-854, the body hitting the mat) moved onto the ported
+# move's own landings (report d97ff8): 2011's stock moves put them on the frame a root's fall stops (0-1 frames
+# before it; 70-85% within 2 frames of a stop, 10-15% by chance), the other ids (101-114, 9007-9012 ... - swings,
+# steps, voices) are not tied to the root and keep their retimed frames. A landing: a root falling at least
+# LAND_FALL units a frame (height runs downward: falling = the value growing) and the next frame's fall at most
+# LAND_STOP of it, its strength the speed lost. An impact sound goes to the strongest landing within IMPACT_SNAP
+# frames of its retimed frame, else stays (on stock data: within 2 frames of the true hit 39-56% -> 75-79%).
+IMPACT_IDS = frozenset(range(800, 809)) | frozenset(range(850, 855))
+IMPACT_SNAP = 6
+LAND_FALL, LAND_STOP = 20.0, 0.6
+
+
+def landings(roots):
+    """[(strength, frame)] - the frames a root's fall stops (roots: a key frame's root, one a frame)"""
+    out = []
+    for f in range(1, len(roots) - 1):
+        v, v2 = roots[f][1] - roots[f - 1][1], roots[f + 1][1] - roots[f][1]
+        if v >= LAND_FALL and v2 <= v * LAND_STOP:
+            out.append((v - v2, f))
+    return out
+
+
 def fall_tail(tk):
     """A 2011 dive's flight ends in a drop: the attacker's root falls on past the mat (7000 on the last key -
     Diving Double Axe Handle 3538, Frog Splash 3555) and the game lands the dive when the root reaches the mat.
@@ -2399,6 +2424,7 @@ def convert(a, rep):
     progress(60, 'tracks')
     nmot = 0
     phase_len = {}   # (x -> (ported frames, template frames), the body's keyframe copy)
+    port_roots = {}   # ((x, y) -> the ported track's root, a key frame each: its landings - IMPACT_SNAP)
     ymb_ns, ymb_solved, ymb_built = None, {}, {}
     ymb_shift = None   # (YMBs: the source moved so its attacker starts where the template's does - as the YMKs path)
     landing = {}   # (a dive's drop to the mat: from the keyframe bank, the packed copies too - fall_tail)
@@ -2529,6 +2555,8 @@ def convert(a, rep):
                     ks_.append(dict(frame=f, count=step - 1, root=root, bones=bones, events=evs.pop(f, [])))
                 for f, ev in sorted(evs.items()):
                     ks_.append(dict(frame=f, count=0, root=None, bones=None, events=ev))
+                if not packed and y in (0, 1):   # (the landings the template's impact sounds go to - IMPACT_SNAP)
+                    port_roots[(x, y)] = [k['root'] for k in ks_ if k['root'] is not None]
                 data, frames = ymks.build_motion(ks_, n + 1, packed=packed), n + 1
             else:
                 data, frames = e['data'], e['frames']   # (props, cameras, reversal branches: the template's)
@@ -2547,24 +2575,49 @@ def convert(a, rep):
             nmot += 1
             if y == 0 and not packed and x not in phase_len and e.get('frames'):
                 phase_len[x] = (frames, e['frames'])   # (the phase's ported length, the template's: its sounds' scale)
-    retimed = 0
+    retimed, snap = 0, a.get('impact_snap') != 'off'
+    land, imp = {}, dict(total=0, moved=0, on=0, none=0)   # (x -> the ported phase's landings; impact sounds)
+    snapped = []
     for kind, grp, r, ev in g11.records(tid):
         r = bytearray(r)
         struct.pack_into('<H', r, 0, new_id)
-        if kind == 'evt' and len(r) > 2 and r[2] in phase_len and phase_len[r[2]][0] != phase_len[r[2]][1]:
+        x = r[2] if kind == 'evt' and len(r) > 2 and r[2] in phase_len else None
+        scale = (phase_len[x][0] / float(phase_len[x][1])) if x is not None and phase_len[x][0] != phase_len[x][1] \
+            else None
+        if x is not None and snap and x not in land:
+            land[x] = sorted(set(l for y in (0, 1) for l in landings(port_roots.get((x, y), []))))
+        if x is not None and (scale or (snap and land[x])):
             # (the per-key sounds - impacts, grunts - at the template's frames: scaled to the ported phase's length, as
             # the motions' own events are (retime) and as the 2007-2009 path does; copied as they were, they played
-            # at the template's times on a longer or shorter port - WWE '13's Soda Twist, One and Only, report d97ff8)
-            scale = phase_len[r[2]][0] / float(phase_len[r[2]][1])
+            # at the template's times on a longer or shorter port - WWE '13's Soda Twist, One and Only, report d97ff8).
+            # The impact sounds then go to the ported move's own landings (IMPACT_SNAP).
             ev = bytearray(ev)
             for o in range(0, len(ev) - 3, 4):
                 sid, fr = struct.unpack_from('<Hh', ev, o)
-                struct.pack_into('<Hh', ev, o, sid, max(-32768, min(32767, int(round(fr * scale)))))
-            ev, retimed = bytes(ev), retimed + 1
+                g_ = max(-32768, min(32767, int(round(fr * scale)))) if scale else fr
+                if snap and sid in IMPACT_IDS:
+                    near = [(s, t) for s, t in land[x] if abs(t - g_) <= IMPACT_SNAP]
+                    t = max(near)[1] if near else g_
+                    imp['total'] += 1
+                    imp['moved' if t != g_ else ('on' if near else 'none')] += 1
+                    if t != g_:
+                        snapped.append('x%d y%d sound %d: frame %d -> %d (template %d)' % (x, r[3], sid, g_, t, fr))
+                    g_ = t
+                struct.pack_into('<Hh', ev, o, sid, g_)
+            ev = bytes(ev)
+            retimed += 1 if scale else 0
         lines.append('%s %d %s%s' % (kind, grp, r.hex(), (' ' + ev.hex()) if kind == 'evt' else ''))
     if retimed:
         rep['notes'].append("the template's per-key sounds retimed to the ported phases (%s)" % ', '.join(
             'x%d %d -> %d frames' % (x, t, p) for x, (p, t) in sorted(phase_len.items()) if p != t))
+    if imp['total']:
+        rep['notes'].append("the template's impact sounds on the ported landings: %d of %d moved, %d already on one, "
+                            "%d with none within %d frames (kept)%s" % (imp['moved'], imp['total'], imp['on'],
+                                                                        imp['none'], IMPACT_SNAP,
+                                                                        ''.join('; ' + s for s in dict.fromkeys(snapped))))
+    elif not snap:
+        rep['notes'].append('impact sounds left at their retimed frames (--impact-snap off)')
+    rep['impact_sounds'] = imp
     open(os.path.join(pd, 'pack.txt'), 'w', newline='\n').write('\n'.join(lines) + '\n')
     rep['notes'].append('%d motions in %d banks, %d frames at 30 Hz' % (nmot, len(g11.banks_of(tid)), nf))
     rep['dropped'].append('finger poses (the template\'s); the source\'s own sounds and damage timing (the template\'s, retimed)')
