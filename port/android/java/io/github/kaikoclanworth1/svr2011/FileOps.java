@@ -72,6 +72,38 @@ final class FileOps {
         deleteTree(from);
     }
 
+    // (tests on a PC JVM: -Dsvr2011.test.norename=true makes moveDir's rename fail, as it did on the phone of
+    // report a20de4)
+    static boolean testNoRename = Boolean.getBoolean("svr2011.test.norename");
+
+    // Moves a folder to a name that doesn't exist yet: a rename, else a copy and the source deleted. Report a20de4
+    // (realme RMX5070, Android 16): every Discovery install ended "can't move the new copy in" - the folder rename
+    // from Mods/.new-<kind>-<id> to Mods/<kind>/<id> failed on that phone's storage while writing and renaming files
+    // there worked. -> "" when renamed, else why the rename failed (java.nio's error: it says more than renameTo's
+    // false) - the copy was made then. Throws when the copy fails too; nothing of `to` is left then.
+    static String moveDir(File from, File to) throws IOException {
+        if (!testNoRename && from.renameTo(to)) return "";
+        String why;
+        try {
+            if (testNoRename) throw new IOException("rename turned off (test)");
+            java.nio.file.Files.move(from.toPath(), to.toPath());
+            return "";
+        } catch (Exception e) {
+            why = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+        }
+        if (to.exists()) throw new IOException("can't rename " + from.getName() + " to " + to.getName() + " (" + why
+            + "), and " + to.getName() + " is there already");
+        try {
+            copyTree(from, to);
+        } catch (IOException copyFailed) {
+            deleteTree(to);
+            throw new IOException("can't rename " + from.getName() + " to " + to.getName() + " (" + why
+                + ") nor copy it (" + copyFailed.getMessage() + ")");
+        }
+        deleteTree(from);
+        return why;
+    }
+
     static String stamp() {
         return new SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(new Date());
     }

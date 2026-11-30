@@ -340,6 +340,18 @@ final class ModsPage {
         f.delete();
     }
 
+    // A line for logcat and Mods/.install.log (the install's own record: entrance numbers moved, a folder rename the
+    // storage refused - report a20de4).
+    static void installLog(File mods, String text) {
+        android.util.Log.i("SvR2011", "mods: " + text);
+        try (OutputStream o = new FileOutputStream(new File(mods, ".install.log"), true)) {
+            o.write((new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date())
+                + " " + text.replace("\n", "\n                    ") + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            // (the log is a help, not the install)
+        }
+    }
+
     void pick() {
         if (!InstallActivity.installed()) {
             a_.status("Install the game first.");
@@ -643,15 +655,7 @@ final class ModsPage {
         } catch (IOException clashFailed) {
             android.util.Log.w("SvR2011", "mods: entrance numbers not checked: " + clashFailed.getMessage());
         }
-        if (!clash.isEmpty()) {
-            android.util.Log.i("SvR2011", "mods: " + clash);
-            try (OutputStream o = new FileOutputStream(new File(mods, ".install.log"), true)) {
-                o.write((new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date())
-                    + " " + clash.replace("\n", "\n                    ") + "\n").getBytes(StandardCharsets.UTF_8));
-            } catch (IOException ignored) {
-                // (the log is a help, not the install)
-            }
-        }
+        if (!clash.isEmpty()) installLog(mods, clash);
         deleteTree(fresh);
         deleteTree(old);
         kind.mkdirs();
@@ -667,12 +671,32 @@ final class ModsPage {
             deleteTree(fresh);
             throw new IOException("can't write to the game folder; the installed copy is unchanged");
         }
-        if (dest.exists() && !dest.renameTo(old)) {
-            deleteTree(fresh);
-            throw new IOException("can't replace the installed copy (it is unchanged)");
+        // (FileOps.moveDir: a rename, else a copy - report a20de4's phone refused the folder renames; the folder
+        // names and the reason go to logcat and Mods/.install.log)
+        if (dest.exists()) {
+            try {
+                String why = FileOps.moveDir(dest, old);
+                if (!why.isEmpty()) installLog(mods, "renaming " + kind.getName() + "/" + dest.getName() + " to "
+                    + old.getName() + " failed (" + why + "): copied instead");
+            } catch (IOException asideFailed) {
+                installLog(mods, asideFailed.getMessage());
+                deleteTree(fresh);
+                throw new IOException("can't replace the installed copy (it is unchanged)");
+            }
         }
-        if (!fresh.renameTo(dest)) {
-            if (old.exists()) old.renameTo(dest);
+        try {
+            String why = FileOps.moveDir(fresh, dest);
+            if (!why.isEmpty()) installLog(mods, "renaming " + fresh.getName() + " to " + kind.getName() + "/"
+                + dest.getName() + " failed (" + why + "): copied instead");
+        } catch (IOException inFailed) {
+            installLog(mods, inFailed.getMessage());
+            if (old.exists() && !dest.exists()) {
+                try {
+                    FileOps.moveDir(old, dest);
+                } catch (IOException putBack) {
+                    installLog(mods, "the installed copy could not be put back: " + putBack.getMessage());
+                }
+            }
             deleteTree(fresh);
             throw new IOException("can't move the new copy in (the installed copy is unchanged)");
         }
