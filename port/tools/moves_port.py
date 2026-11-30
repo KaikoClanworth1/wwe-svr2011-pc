@@ -2084,6 +2084,7 @@ def convert(a, rep):
         rep['notes'].append('source start gap %.0f units; root heights at the start: attacker %.0f, victim %.0f' %
                             (gap, R0.keys(att, 2, face)[0][0][1], k1[0][0][1]))
     tid = int(a['template']) if a.get('template') else None
+    corner_named = False   # (steered to CORN by its name: no standing fallback)
     if tid and not usable11(g11.waze, tid):
         rep['warnings'].append("template %d is a move the game can't play (no move record): picked another" % tid)
         tid, a = None, dict(a, template=None)
@@ -2094,7 +2095,15 @@ def convert(a, rep):
             rep['notes'].append('template: the 2011 move of the same name')
         else:
             cat11 = coded_category(g, g11, cat0)
-            if cat11:
+            if cat11 and cat11 != ['CORN'] and re.search(r'\b(TOP ROPE|DIVING)\b', (name or '').upper()):
+                # (a coded category says nothing about where the move starts - WWE '13's DLC2 holds standing and
+                # top-rope moves alike - and the names gave its Top Rope Brainbuster 56220 STN2 and Santino Cobra as
+                # the template, report 19cc6b: a move named for the top rope / a dive goes on a corner template.
+                # Names only: the victim's start height doesn't tell, '13 bases a turnbuckle victim up there.)
+                rep['notes'].append('category %s: named for the top rope / a dive - 2011 CORN, not %s' %
+                                    (cat0.strip(), '/'.join(cat11)))
+                cat11, corner_named = ['CORN'], True
+            elif cat11:
                 rep['notes'].append('category %s = 2011 %s (by the moves both games name alike)' % (cat0.strip(), '/'.join(cat11)))
     # A tag team move: 2011's (MVMT/TEAM, x 0 only) drive three people - y 0 attacker, y 1 victim, y 2 partner - and
     # keep the source's layout: fitted on the 50 WWE '13 tag moves 2011 also has, its victim and partner match 2011's
@@ -2214,7 +2223,7 @@ def convert(a, rep):
         stat = 'STAT' in (cat11 if isinstance(cat11, list) else [cat11.strip() if cat11 else ''])
         # (not for a corner move from up high - WWE '13's Diving Double Axe Handle 1 onto a standing victim got Roll Up)
         high = corner and min(k[0][1] for k in att_keys) < -1000
-        if vic is not None and (tid is None or stat or score > 6) and cat11 not in (['ANAS'], 'ANAS') and not (high and tid):
+        if vic is not None and (tid is None or stat or score > 6) and cat11 not in (['ANAS'], 'ANAS') and not (high and tid) and not (corner_named and tid):
             t2, s2 = choose_template(g11, ['STN1', 'STN2'], nf, gap, reversals=rev, with_score=True)
             if t2 is not None and (tid is None or s2 < score):
                 rep['notes'].append('a poor fit in MVMT/%s (score %.1f): the standing grapples fit better (%.1f)' %
