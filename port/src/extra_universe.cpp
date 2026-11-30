@@ -5263,18 +5263,21 @@ REX_HOOK_RAW(sub_825B5600) {
   t_page_scope = was;
 }
 
+REX_EXTERN(sub_828B5A18);  // (the roster record of an id: not hooked)
 namespace svr2011 {
 bool InUniverse(void* guest_context, uint8_t* base, int id) {
   if (!guest_context || id < 0 || id >= 512) return false;
   if (!Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 0})) return false;
   // (the game's check passes the empty created-superstar slots too - seen: ids 0-3 on a card, "DEFAULT" in the
   // match. Their roster record's name, at +0x22, reads DEFAULT: left out.)
-  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
-  const uint32_t index = RosterIndex(base, uint32_t(id));
-  if (index >= 512) return true;
-  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
-  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return true;
-  return std::memcmp(r + 0x22, "DEFAULT", 8) != 0;  // (the 8th byte: the name's end)
+  // (the record by the game's own lookup - sub_828B5A18(roster, id), as the match line reads names: its +0x20 is a
+  // superstar number, not the card's id, so the record can't be found by matching +0x20)
+  constexpr uint32_t kRoster = 0x82EDEA88;
+  const uint32_t roster = Rd32(base + kRoster);
+  if (!roster) return true;
+  const uint32_t rec = Call(*static_cast<PPCContext*>(guest_context), base, sub_828B5A18, {roster, uint64_t(id)});
+  if (!rec) return true;
+  return std::memcmp(base + rec + 0x22, "DEFAULT", 8) != 0;  // (the 8th byte: the name's end)
 }
 // LT / RT on the MATCHES list, applied in the hub's own tick (each frame) so the page changes at the press.
 void ExtraUniversePageTick(void* guest_context, uint8_t* base) {
@@ -5348,4 +5351,22 @@ REX_HOOK_RAW(sub_824970D8) {
     return;
   }
   __imp__sub_824970D8(ctx, base);
+}
+
+// (the header's text itself: sub_82496B00(page, .., row) takes string 27148, MAIN EVENT, on the list's last row, else
+// the row's MATCH # - seen: sub_824970D8 alone left MAIN EVENT on page 1's last row. The same one-call length.)
+REX_EXTERN(__imp__sub_82496B00);
+REX_HOOK_RAW(sub_82496B00) {
+  using namespace svr2011;
+  const uint32_t page = ctx.r3.u32;
+  const size_t rows = PagedRows(base).size();
+  const int w = rows > 8 ? PageWindow(rows) : 0;
+  if (rows > 8 && size_t(w + 1) * 8 < rows) {
+    const uint32_t len = Rd32(base + page + 60);
+    Wr32(base + page + 60, len + 1);
+    __imp__sub_82496B00(ctx, base);
+    Wr32(base + page + 60, len);
+    return;
+  }
+  __imp__sub_82496B00(ctx, base);
 }
