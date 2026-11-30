@@ -1778,3 +1778,114 @@ So (b): OFF blocks **picker 2 and picker 3** on the show's days; no slot is fill
   - OFF, the same two matches: both pickers took nothing, no scene object but 9000/9100, and both matches played out.
   - OFF with a WWE title match of ours (`SVR2011_TEST_UNIVERSE_OWNCARD`, the champion 139 losing): the title went 139 -> 160, and the new champion got the belt in the ring (`off_new_champion_belt.png`), then the game's own end menu. The first title launch ended its wait too early to tell; a second launch kept the people line.
 - **Not seen**: a custom show or SmackDown / Superstars / the pay-per-view set OFF (same code path, keyed like the match settings); the page by pad (the row's logic is the existing rows' pattern); a script scene (picker 2 took nothing in every play here, ON or OFF); more plays than two a side - scenes are drawn by chance.
+
+### 32.2 More than 8 matches: the seven list keepers, one by one (25 November 2026; read, nothing built)
+
+**The shared list** (`sub_825ABCB0(record, buf)`; the show record from `sub_825ABAD0(type, week)`: +4 the regular count, +8 the regular cards, +12 the four added cards). Each row is 12 bytes: the card's address, its index (the regular number, or the added slot 0-3), and 1 for an added card. The regular cards first, then each added card in use (+3 not 0) put in after the row its +6 names. **At most 8 rows**: a ninth is dropped. `sub_825ABE98(record, i)` answers row i's card, 0 for i >= 8. The count `sub_825AC908` is regular + added in use, so it can pass 8 while the list cannot.
+
+Each keeper below, and whether it breaks with more than 8 (a "row" past 7 = card address 0):
+
+1. **`sub_825AC9C0(this)`** (45 lines; the hub `824967A8`, `825A56A0`, `825A9318`, `825AB160`): **how many of today's cards are booked or played** (+3 not 0). Row 8+ reads byte 3 at guest address 0. **Breaks.** Native: the same count over our rows.
+2. **`sub_825ABF10(record, i)`** (73; the booking poll `825B3738`): **takes added card i off the show.** It needs a card with test bit 3 (`sub_825B6B08`) that is an added one (slot < 4 and the card at added + 88 x slot), moves the later added cards' +6 down by one, and empties it (`sub_825B66C0(card, 119)`). Returns 1 when done. Row 8+: returns 0 (nothing done) - **safe**, but a card of ours past the save's four could never be taken off. Native for our rows; the game's for its own.
+3. **`sub_825AC288(this, set, type, week, match)`** (128; the booking job's build-a-match `825C7908` and the scene picker `825A4F90`): **which script branch a match takes.** A 4 x 8 table on its stack (weeks x matches, each 1 to start); for each earlier week of the month it walks that week's rows, makes 0-3 from the card's +8 / +12 bytes, looks up the week's script record (`sub_825BCDD0` / `sub_825BCCB0`), and the record's link (+92 + 12 x that) writes a later cell. It returns `table[week x 8 + match]`. Row 8+ in an earlier week: card 0, then a read of byte 8 near 0 - **breaks**. A match index of 8+ reads the next week's cell, or past the table on week 3 - wrong, though not a crash. Our extra matches are never script matches, so: native, walking rows 0-7 only, and 1 (the default branch) for a match of 8 and more.
+4. **`sub_825ACD18(this)`** (78; the match set-up screen `8245BD5C`): **is the night over** - 0 when no card is booked; else 0 while any card is still 1 (booked, not played); else 1. Row 8+ reads near 0 - **breaks**. Native: the same over our rows.
+5. **`sub_825ACE50(this, i)`** (80; `825A93DC`, `825AB238`): **row i's place among the booked cards** (0, 1, 2 ...), or 0 when row i is empty. It keeps an 8-int array on its stack whose ninth entry is the row buffer's first word: row 8+ writes into the list it is reading, then reads near 0 - **breaks**. Native: the same over our rows.
+6. **`sub_825AE198(this, out, person)`** (141; a superstar's page, `825AA500`): **a person's record this month** - for every week up to now and every show (RAW, SmackDown, Superstars), each played card (+3 = 2) the person is on: matches, wins (`sub_825C0EB0` = 1), the second count (`sub_82790D38`), and the last finishing place. It checks the card address for 0 and skips it - **safe** past 8, but our extra matches would **not be counted** in the page's record. Native (the same over our rows) if they should count.
+7. **`sub_825AEF60(this)`** (100; `825B3980`): **created superstars taken out of Universe** - for every person on today's cards whose id is below 50 and flagged in the bit set at P+23700, the slot's byte +7 is set to 1 (`sub_825B6798` / `sub_825B6968`); then each flagged id goes (`sub_825AEB80`), the two references at P+20750 / P+20754 are cleared if they name it, and both bit sets are cleared. Row 8+: byte 2 at address 0 - **breaks**. Native: the same over our rows, calling the game's three helpers.
+
+**So**: five break with a count above 8 (1, 3, 4, 5, 7). One is safe but couldn't remove our cards (2). One is safe but leaves our cards out of a record (6). All seven become native ones that walk the rows through one row function of ours: the game's eight, then our table's. Each would be compared with the game's own on a show of 8 or fewer (the same answers) before any show passes 8, as 32.1 stage 2 says. None of the seven writes a result. The writes are 2's emptying a card, 3's stack table, and 7's slot byte +7 and bit sets.
+
+Still to read before any code (32.1 stages 3 and 4): `sub_825B1C90` and the after-match pass with an index of 8+ (30.4's crash), and the hub list's widgets past 8 rows. **Questions for Main / the user:** should a show's extra matches count in a superstar's monthly record (6)? Is the order of work OK: stage 1 (our table, the count and row i past 8), then these seven one at a time with the 8-row comparison, then stages 3 and 4, and only then a show above 8?
+
+### 32.3 More than 8 matches: the after-match pass and the other readers (25 November 2026; read, nothing built)
+
+Main (the user's line): extra matches past 8 **count in a superstar's monthly record** (keeper 6 goes native too). The order is approved: our table inert first, then the seven one at a time with the 8-row comparison, then the after-match pass and the hub list, then a show above 8.
+
+**The after-match pass `sub_825B4E38(this, match, r14)`**: every use of the match index goes through **row i's card** (`sub_825AC5D0` -> `sub_825ABE98`). That includes its helpers `sub_825B1A70`, `sub_825B4328`, `sub_825B1BB0`, `sub_825C1C48`, the relationship pass `sub_825C3D70`, `sub_825B3E30` (through `sub_825AC640` / `sub_825ADED8` / `sub_825AE098`, each of them `sub_825ABE98`) and the title hand-over `sub_825B2710` (its one "8" is a two-step loop of 4 bytes, not a match). **None keeps an 8-row list or a table by match.** The result writer `sub_825AE520`, the card write-back `sub_825AE4B8` and a person's slot `sub_825AE108` go through `sub_825ABE98` too.
+- **`sub_825B1C90(this, i)`** ("is every match but i played", from the after-match pass): walks the count, takes each card through `sub_825AC5D0` **with no check** - row 8+ = card 0, then byte 3 near 0: **30.4's crash**. Once `sub_825ABE98` answers rows past 8 with our cards (stage 1), it reads real cards: **nothing of its own to replace.**
+
+**The other readers of the show record** (not the seven; they take the count and the rows another way):
+- `sub_825ABBC8(record)` - a record's count (as `sub_825AC908`, for any show and week). It needs ours added, as the count does.
+- Three loops on that count that take each card through `sub_825AC520` (-> `sub_825ABE98`) **with no check**: `sub_825CCDD8` (the booking job: has a played kind-10 match for the tag team title, any show, any week of the month), `sub_825CD0F8` (the booking job), `sub_825AA2C8` (a screen, 530 lines). Past 8, **the same crash as `sub_825B1C90`, and the same cure**: stage 1's row answer.
+- `sub_825AC060(record, i)`: row i's regular number, -1 for an added card - through `sub_825ABE98`, so ours read as added (-1). Safe.
+- `sub_825AC0E8` / `sub_825AD240`: the game's own "add a match" - the first free slot among the save's four, an 88-byte copy into it. It only knows those four: when they're full it adds nothing (returns 0). Safe. Our cards past the fourth are written by the port, not by this.
+
+So **stage 1 is the cure for everything that goes through `sub_825ABE98`**: the after-match pass, the result writer, the hub's rows, the booking job's checks. That's two counts (`sub_825AC908`, `sub_825ABBC8`) and one row answer (`sub_825ABE98`) taking our table. **Only the seven keepers have their own 8-row buffer** and must be replaced one by one. Stage 1 stays inert while no show is above 8: our table is empty, the counts and rows are the game's.
+
+Next to read: stage 4, the hub's match list widgets past 8 rows.
+
+### 32.4 More than 8 matches: the hub's MATCHES page (25 November 2026; read, nothing built) - a blocker
+
+The hub page object (the one whose +52 is the button bar's layout, section 24.1) is built for 8 matches:
+- **+3984: eight card copies of 88 bytes** (to +4688), filled by **`sub_824967A8`** (from `82497E08`, `824980A0`, `824983A8`, `8249895C`), which copies **every card of the count** (`sub_825AC640(i)` into +3984 + 88 x i) **with no cap**. Right after them: +4688 the count, +4700 the month, +4704, +4720, +4728, and **+4732 the list of 8 match numbers**, then +4764 / +4768.
+- **`sub_82497B38`** fills the list at +4732 with the booked matches, **at most 8** (the rest left out), and puts its length in +60. The cursor is +56.
+- Readers of the copies (+3984 + 88 x i, +3987 the state): `sub_824965B8`, `sub_824977C0`, `sub_824990E8` (786 lines), `sub_82495F48`, `sub_82498A68`, `sub_82497CD0`, `sub_82498988`. Readers of the list: `sub_82497CD0` and `sub_82498988` (the cursor's row by match number, a loop of 8).
+
+**With a count of 9 or more, `sub_824967A8` writes past the 8 copies, over the page's own count, month and match list. 24 would run about 1.4 KB past the list, maybe past the page object itself.** It's a write into the page, not a read near 0, so the result is unpredictable rather than an at-once crash. Today's limit of 8 (the MATCHES row: 5-8 a show, 7-8 the pay-per-view) is exactly what fits.
+
+The ways past it, each to be read further before choosing:
+- **A. The hub shows 8 at a time**: the copy loop capped at 8, and the hub's page of matches moved by a window (e.g. LEFT / RIGHT on the MATCHES list switches between matches 1-8, 9-16, 17-24). The page's copies and list are refilled for the window; everything outside the hub keeps true match numbers. Needs: every hub reader above to turn a row of the window into the true match number when it calls the game's match functions (play, simulate, pick the winner). The calls from the page with a match number have to be found and read first.
+- **B. A bigger page**: the page object's allocation made larger, with the copies and list moved to the end. Every reader above uses fixed offsets (+3984, +4688, +4732 ...), so all of them would change: by far the largest, and touching UI code that runs every frame.
+- **C. Matches past 8 aren't on the hub list**: the hub lists 8; the rest of the night (9-24) is simulated by the port when the day is left, with the results written through the game's own result writer (the same as the hub's SIMULATE), and seen in the news and records. Smallest, but the player can't play or pick those matches.
+
+**Question for Main / the user:** which way (A, B or C)? A is the likely one if the player should play matches 9-24. C if a show of 12 / 24 is mostly for a fuller card. The seven keepers (32.2) and stage 1 (32.3) are needed in every case.
+
+### 32.5 More than 8 matches, stage 1: our table (25 November 2026; built, not run)
+
+The user's choice (via Main): **A** - the hub shows 8 at a time, LEFT / RIGHT for 9-16 and 17-24, every match playable, simulatable and pickable. Extra matches count in a superstar's monthly record.
+
+Stage 1, **inert while empty**:
+- **Our table**: guest memory for 4 shows (RAW, SmackDown, the pay-per-view, Superstars - the save's added tables 11-14) x 16 cards of 88 bytes, each show's cards stamped with the absolute week (day / 7) they're for. Another week reads as none. A card is in use when +3 is not 0, and the used ones are taken in order.
+- **The answers**: `sub_825AC908` (today's count) and `sub_825ABBC8` (a record's count) add the show's cards in use. `sub_825ABE98` (row i's card) answers a row past the game's rows (regular + the save's added in use, at most 8) with our card i - rows. The show of a record is found from its +12, the save's added table of that show, which the record only has for the current week. With the table empty every show, each costs one atomic load and gives the game's own answer.
+- **With the save**: the side file gets a section "XEX1" after the own belts' rows (the four week stamps and the cards). It's read back with the save; a side file without it means none. An older build stops reading before it.
+- Nothing writes into the table yet: the MATCHES row still offers 5-8. The seven keepers (32.2) come next, one at a time, each compared with the game's own on a show of 8 or fewer.
+
+### 32.6 Stage 1 inert + keepers 1, 4, 5 compared (25 November 2026)
+
+Two hidden launches in `runs\svrtest\game`, the months-in save's copy (day 168, RAW), `SVR2011_TEST_KEEPERS` on (`proof\keepers`):
+- **No "DIFFERS"** in either. Keeper 1 (booked count) agreed with the game's own 23 and 31 times, keeper 5 (a row's place) 21 and 29 times. The match was played as before (with the game's own run-in in the second), and the second launch simulated the rest of the night, left the day (168 -> 171) and saved. **The side file had no XEX1 section** (the table empty) in both.
+- **Keeper 4 (night over) was never called**: its one caller in the match set-up screen asks only on one path (`sub_825A6CD0` = 1 and +1956 = 0) that neither route took. Main: not hunted with more runs; compared once a show above 8 exists.
+- The first launch's route didn't get back to the hub after the match (its own fault: too short a wait before A on EXIT); the second's did.
+
+### 32.7 Stage 2: all seven keepers written (25 November 2026; built, keepers 2/3/6/7 not run)
+
+One commit each, so any one can be backed out: 99e06394 (the native row walk + keeper 1), 6ae4b8b2 (4), 5de15a69 (5), ecb241b7 (3), a95dbc10 (6), b7647641 (2), 04b37966 (7). Debug and release build clean.
+- **Keeper 3** (`sub_825AC288`, the script branch) needed only a guard: it walks the month's *earlier* weeks, which have no added cards and none of ours (`sub_825ABAD0` gives the current week's only), so it never meets a ninth row. A match index of 8+ (a card of ours) takes the default branch, 1, instead of reading past the game's 4 x 8 table.
+- **Keeper 6** (`sub_825AE198`, the monthly record) native over every week's rows, then ours, so extra matches count (Main). Compared beside the game's by `SVR2011_TEST_KEEPERS` (the five output words).
+- **Keeper 2** (`sub_825ABF10`, take an added card off): a row of ours is taken as the game takes its own (bit 3 by `sub_825B6B08`, then emptied by `sub_825B66C0(card, 119)`); the game's rows stay the game's. Nothing to compare until a row of ours exists.
+- **Keeper 7** (`sub_825AEF60`, created superstars out): native only when today has cards of ours. It writes as it goes, so it isn't run beside the game's: no comparison; on any other show the game's runs alone.
+- Keepers 1, 4, 5, 6 and 7 answer natively only when **today's show has cards of ours** (`TodayHasMine`). Keeper 2 when the row is ours, keeper 3 when the index is 8+. With the table empty, every one is the game's own.
+- To see in a run (a folder when one is free): keeper 6 beside the game's on a superstar's page (the months-in save: a person with matches this month). Keepers 2, 4 and 7 only once a show above 8 exists.
+
+Next: the A read - every hub call that turns the MATCHES page's row into a match number (play, simulate, pick the winner), for windows of 8 (32.4).
+
+### 32.8 The A read: how the hub turns a row into a match (30 November 2026; read, nothing built)
+
+- **PLAY needs no mapping.** The match the game plays is G+24, written only by `sub_825AB040`: in the normal mode (G+28 = 1, set by the reset `sub_825A80A0`) it's `sub_825A55B0`, **the first unplayed match** over the whole count (each through `sub_825ADFB8` -> row i's card). With stage 1's full count and rows, that's already a true match number past 8. The game plays a night's matches in order; the hub doesn't choose which.
+- **SIMULATE has one choke point**: `sub_825B5600(this, match, mode)` (simulates match i: `sub_825B11D8` / `sub_825B1388`, then the after-match pass). Its hub callers are `sub_824965B8`, `sub_824966D0` and `sub_824A1430`, which pass **the page's row**. The match set-up screen `sub_8245C2B0` passes a true number.
+- **The page's own calls with its row**: `sub_825ADFB8` (a match's state) from `sub_824965B8`, `sub_824966D0`, `sub_82497200`, `sub_82497E10`, `sub_824A00A0`, `sub_824A1430`; `sub_825AC640` (a card copy) from `sub_82494F00`, `sub_824965B8`, `sub_824967A8` (the filler), `sub_82497200`; `sub_825AC5D0` from `sub_82497B38` (the list) and `sub_8249DE20`; the count `sub_825AC908` from most of them.
+- **Pick the winner** (24): our result-writer hook finds the card with `ExtraUniverseCardAt(type, week, match)`, which knows only the regular cards. A pick on an added match (5-8 today) finds no card and silently keeps the game's result. Fixed by taking row `match` of `ShowRows` instead, which covers the added cards and ours.
+
+**The design (for Main's OK):**
+1. **A window** 0 / 1 / 2 for today's show, used only while today has more than 8 rows (else 0: inert).
+2. **Window scope**: each hub page function above is hooked to raise a scope counter while it runs (one thread, the UI's). Inside the scope, today's count answers the window's (at most 8), and row i of today's record answers row 8 x window + i. So the page's 8 card copies, its list, its state reads and its rows all agree with the window, and nothing outside the hub page (the after-match pass, the booking, the result writer, the native keepers) ever sees it.
+3. **`sub_825B5600` called inside the scope**: the row becomes the true match number (+ 8 x window), and the simulation runs with the scope lowered, so it sees the whole night.
+4. **Switching**: a button on the MATCHES list moves the window, then the page is refilled through the game's own filler and list builder. **Question**: LEFT is the game's own (off the list, towards leaving the day, which the kit routes use), and LB / RB are held for pick-the-winner. Proposal: **LT / RT** switch the pages, with the button bar's hint "LT/RT: MATCHES 9-16". Or another button?
+5. The button bar hint and the list's header show which 8 are on the page.
+
+PLAY stays in order (the game's rule): the next unplayed match is played, whichever page is shown. **Question 2**: OK, or should PLAY take the page's cursor match?
+
+### 32.9 The proof runs, and a correction to 32.8 (30 November 2026)
+
+**Correction to 32.8:** PLAY does **not** take the first unplayed match. **A on the MATCHES list plays the cursor's match**: the set-up runs in its cursor mode (G+28 = 0) with the row the set-up screen took from the page (`sub_825B3A40(.., setup, match, ..)` builds the rule and people, then `sub_825AB040` reads G+24). Seen: page 2's row 2 set up match index 1 (match 2, already simulated). The "first unplayed" mode (G+28 = 1) is the set-up screen's other path. So PLAY needs the page's offset too. The window shown when A is pressed on the list (the list seen on screen in the last 300 ms) is kept for 10 s, and both of those take + 8 x window. Seen: "the match built from row 2 = match 10", set-up match index 9, the result written to match 9.
+
+Hidden runs in `runs\svrtest\game2` on a copy of the months-in save (day 168 RAW; `proof\pages`):
+- **Pages**: LT / RT change the page at the press (applied in the hub's own tick). Page 2 shows matches 9-11 with the real main event last. The matches are numbered by their true place (page 1: MATCH #4 ... #7). The hint takes turns with the pick's, 3 s each, and fits the bar: "LT/RT: 1-8 (PAGE 1/2)".
+- **Pick the winner**: on page 2 (match 9) and on an added match (5): the pick turned the result in both (a7c22c56's fix, proven).
+- **Simulation**: rows 1-11 went to matches 1-11, the result writer's match numbers 0-10 in the same order, and all 11 were finished (X24).
+- **Fewer matches**: this save's roster gives 11, so the night had 11 at a setting of 12 or 24 ("the night has 11 matches, not 24: only 20 superstars were free"). The added matches' pool now leaves out records named DEFAULT, the empty created-superstar slots that the game's own check `sub_825B75A8(id, 0)` passes (they made two DEFAULT matches before).
+- **The night left**: 168 -> 171 after a night of 11.
+- **8 or fewer** (X0): no page lines, keepers 1 and 5 the same as the game's (31 and 29 times, no DIFFERS), the bar as before.
+- **MAIN EVENT** showed on page 1's last row: `sub_824970D8(page, row)` shows the header on the list's last row (+60 - 1). Now, on a page that isn't the night's last, the list's length is one more for that call.
+- **Not run yet on the final build** (17ea6517): the DEFAULT filter by name, the MAIN EVENT header, and PLAY's people after the `sub_825B3A40` mapping. The run before showed the mapping right, but the card was DEFAULT vs DEFAULT.
+- Kit traps: twice the test game was still running after the route's end (the folder's game.log held open); stopped by its PID. The X24 / X0 routes missed the game's own "proceed to the next event?" question (route only).

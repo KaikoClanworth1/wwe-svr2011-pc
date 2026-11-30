@@ -270,6 +270,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base);
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
 void ExtraUniverseSimPick(int side);
+// More than 8 matches (EXTRA_UNIVERSE.md 32.8): the MATCHES page in pages of 8 - the button bar's hint ("" while today
+// has 8 or fewer) and LT / RT on the list (-1 / +1, taken by the page's next function).
+std::string ExtraUniversePageHint(uint8_t* base);
+void ExtraUniversePageStep(int step);
+void ExtraUniversePageTick(void* guest_context, uint8_t* base);  // (the hub's tick: a step applied at once)
+void ExtraUniversePagePlay(uint8_t* base);  // (A on the match list: the set-up takes the page's offset)
 
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
