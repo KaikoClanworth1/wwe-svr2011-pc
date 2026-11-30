@@ -5263,21 +5263,13 @@ REX_HOOK_RAW(sub_825B5600) {
   t_page_scope = was;
 }
 
-REX_EXTERN(sub_828B5A18);  // (the roster record of an id: not hooked)
 namespace svr2011 {
 bool InUniverse(void* guest_context, uint8_t* base, int id) {
   if (!guest_context || id < 0 || id >= 512) return false;
-  if (!Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 0})) return false;
-  // (the game's check passes the empty created-superstar slots too - seen: ids 0-3 on a card, "DEFAULT" in the
-  // match. Their roster record's name, at +0x22, reads DEFAULT: left out.)
-  // (the record by the game's own lookup - sub_828B5A18(roster, id), as the match line reads names: its +0x20 is a
-  // superstar number, not the card's id, so the record can't be found by matching +0x20)
-  constexpr uint32_t kRoster = 0x82EDEA88;
-  const uint32_t roster = Rd32(base + kRoster);
-  if (!roster) return true;
-  const uint32_t rec = Call(*static_cast<PPCContext*>(guest_context), base, sub_828B5A18, {roster, uint64_t(id)});
-  if (!rec) return true;
-  return std::memcmp(base + rec + 0x22, "DEFAULT", 8) != 0;  // (the 8th byte: the name's end)
+  // (the game's own check, as its booking asks it: sub_825B75A8(id, 1) - mode 1 adds sub_828C1288(id), which for a
+  // created superstar asks the created-superstar store whether the slot is in use. Mode 0 skipped that and passed
+  // the empty slots - seen: ids 0-3 on a card, DEFAULT vs DEFAULT.)
+  return Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 1}) != 0;
 }
 // LT / RT on the MATCHES list, applied in the hub's own tick (each frame) so the page changes at the press.
 void ExtraUniversePageTick(void* guest_context, uint8_t* base) {
