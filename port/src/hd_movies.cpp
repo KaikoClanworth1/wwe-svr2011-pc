@@ -30,7 +30,8 @@
 // its output buffers scaled to the frame size on the movie's thread; no
 // decoder for it on the phone: the fallback .bik.
 //
-// Test aid: SVR2011_TEST_HD_MOVIES=1 logs the decoders.
+// Test aids: SVR2011_TEST_HD_MOVIES=1 logs the decoders; SVR2011_TEST_HD_GPU_FAULT=1 faults inside the guarded
+// GPU video device set-up (GpuManager), as a crashing driver or capture hook does.
 
 #include "hd_movies.h"
 
@@ -268,6 +269,63 @@ bool MfOn() {
   return state == 1;
 }
 
+// Reports 8d548b / 32bf32 (a GTX 1050 Ti laptop: NVIDIA Optimus, with OBS's and Bandicam's capture hooks
+// injected): D3D11CreateDevice itself read address 0 inside d3d11.dll at the first HD movie and the whole game
+// closed. The calls that make the GPU video device run under SEH: a fault in the driver or an injected layer
+// is caught here, logged once, and the movies decode on the CPU from then on - with Media Foundation's hardware
+// transforms off as well (a hardware decoder makes its own D3D device). Plain functions with raw pointers only
+// (SEH and C++ objects with destructors don't mix in one function). Nothing in d3d11 is called again after a
+// fault: what the driver held when it faulted is unknown. The game's own renderer is not this device.
+// Test aid: SVR2011_TEST_HD_GPU_FAULT=1 makes the first one read address 0 inside the guard (the reports' fault).
+std::atomic<bool> g_gpu_faulted{false};
+
+int GpuFaultFilter(DWORD code) {
+  switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_IN_PAGE_ERROR:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+      return EXCEPTION_EXECUTE_HANDLER;
+    default:
+      return EXCEPTION_CONTINUE_SEARCH;  // (anything else - a debugger's, a stack overflow - as before)
+  }
+}
+
+// (the test aid's fault: a read of address 0 in a called function, as the reports' was inside d3d11.dll - clang's
+// __try is synchronous, it catches what a call raises, not a fault in its own inlined code)
+__declspec(noinline) int TestGpuFault() {
+  volatile int* volatile zero = nullptr;
+  return *zero;
+}
+
+HRESULT GuardedCreateVideoDevice(ID3D11Device** device, D3D_FEATURE_LEVEL* level, DWORD* fault) {
+  static const bool test_fault = std::getenv("SVR2011_TEST_HD_GPU_FAULT") != nullptr;
+  __try {
+    if (test_fault) TestGpuFault();
+    return D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+                             D3D11_SDK_VERSION, device, level, nullptr);
+  } __except (GpuFaultFilter(*fault = GetExceptionCode())) {
+    return E_FAIL;
+  }
+}
+
+HRESULT GuardedDeviceManager(UINT* token, IMFDXGIDeviceManager** manager, DWORD* fault) {
+  __try {
+    return MFCreateDXGIDeviceManager(token, manager);
+  } __except (GpuFaultFilter(*fault = GetExceptionCode())) {
+    return E_FAIL;
+  }
+}
+
+HRESULT GuardedResetDevice(IMFDXGIDeviceManager* manager, ID3D11Device* device, UINT token, DWORD* fault) {
+  __try {
+    return manager->ResetDevice(device, token);
+  } __except (GpuFaultFilter(*fault = GetExceptionCode())) {
+    return E_FAIL;
+  }
+}
+
 // The GPU's video decoder for the readers: a D3D11 device (video support,
 // shared by the movies' threads) in a DXGI device manager - without one
 // Media Foundation decodes H.264 and scales on the CPU, next to the game's
@@ -285,20 +343,31 @@ ComPtr<IMFDXGIDeviceManager> GpuManager() {
                 uint32_t(device->GetDeviceRemovedReason()));
     device.Reset(), manager.Reset();
   }
-  if (manager || failed) return manager;
+  if (manager || failed || g_gpu_faulted) return manager;
   D3D_FEATURE_LEVEL level;
   ComPtr<ID3D11Device> d;
   ComPtr<IMFDXGIDeviceManager> m;
   UINT token = 0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr,
-                               0, D3D11_SDK_VERSION, &d, &level, nullptr)) ||
-      FAILED(MFCreateDXGIDeviceManager(&token, &m))) {
+  DWORD fault = 0;
+  const char* step = "D3D11CreateDevice";
+  HRESULT hr = GuardedCreateVideoDevice(d.GetAddressOf(), &level, &fault);
+  if (SUCCEEDED(hr) && !fault) step = "MFCreateDXGIDeviceManager", hr = GuardedDeviceManager(&token, m.GetAddressOf(), &fault);
+  if (SUCCEEDED(hr) && !fault) {
+    ComPtr<ID3D10Multithread> mt;
+    if (SUCCEEDED(d.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    step = "ResetDevice", hr = GuardedResetDevice(m.Get(), d.Get(), token, &fault);
+  }
+  if (fault) {
+    // (what the faulting call made is left alone: releasing it would call into the same driver)
+    d.Detach(), m.Detach();
+    g_gpu_faulted = true;
     failed = true;
+    REXLOG_WARN("[svr2011] hd movies: the GPU video device faulted in {} (exception 0x{:08X} - the graphics driver or "
+                "a program hooked into it, e.g. a recorder's overlay) - HD movies decode on the CPU",
+                step, uint32_t(fault));
     return nullptr;
   }
-  ComPtr<ID3D10Multithread> mt;
-  if (SUCCEEDED(d.As(&mt))) mt->SetMultithreadProtected(TRUE);
-  if (FAILED(m->ResetDevice(d.Get(), token))) {
+  if (FAILED(hr)) {
     failed = true;
     return nullptr;
   }
@@ -316,7 +385,9 @@ ComPtr<IMFSourceReader> OpenReader(const fs::path& mp4, uint32_t w, uint32_t h, 
   if (FAILED(MFCreateAttributes(&attrs, 3)) ||
       (manager && FAILED(attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.Get()))) ||
       FAILED(attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE)) ||
-      FAILED(attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE)) ||  // (the GPU's decoder where it has one)
+      // (the GPU's decoder where it has one - not after the GPU video device faulted: a hardware decoder makes
+      // its own D3D device in the same driver)
+      FAILED(attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, g_gpu_faulted ? FALSE : TRUE)) ||
       FAILED(MFCreateSourceReaderFromURL(mp4.wstring().c_str(), attrs.Get(), &reader)))
     return nullptr;
   const DWORD video = DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
