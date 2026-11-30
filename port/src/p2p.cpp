@@ -2552,6 +2552,12 @@ std::optional<uint32_t> Xgi(uint32_t message, uint32_t buffer, uint32_t length) 
       local.host = (flags & 1) != 0;
       Session& s = local.session;
       s.flags = flags, s.public_slots = u32(8), s.private_slots = u32(12);
+      // (test aid SVR2011_TEST_SESSION_RULE, online_rules.cpp: the match set after CREATE SESSION counted its slots -
+      // a 4-person rule's session with 4 public slots, as the game makes one; a joiner's cursor reaches them all)
+      if (const char* r = std::getenv("SVR2011_TEST_SESSION_RULE"); r && *r && (flags & 1) && (flags & 0x20) && s.public_slots < 4) {
+        REXLOG_INFO("p2p: test - the match session's public slots {} -> 4 (SVR2011_TEST_SESSION_RULE)", s.public_slots);
+        s.public_slots = 4;
+      }
       if (local.host) {
         (void)LocalCpuTuning();  // (its first read publishes the CPU tab's settings: before the properties are copied)
         s.id = NewSessionId();

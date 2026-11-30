@@ -5,6 +5,10 @@
 #                   [--pad1 <steps file>] [--pad2 <steps file>] [--clock 600,1200,1800] [--play 30s] [--name lan1] [--arg <game option>]
 #                   [--games 3 [--p3 ..] [--pad3 <steps file>] [--picks3 <steps file>] [--join2-env NAME=VALUE] [--join2-arg <option>]] [--close] [--wait <s>]
 #
+# --fixture <dir>: the test server's accounts, the two players' user data and configs from a standing fixture
+# (E:\SvR2011 Work\lan_fixture: srv\data, ud_host, ud_join, lan_host.toml, lan_join.toml - its README.md), copied
+# fresh into <dir>\work for every run, instead of runs\ent_srv / runs\test_userdata_ent_* (gone since 25 Nov 2026).
+#
 # --games 3: a second joiner (join2: its own account EntUp2, user data lan_ud_join2, p2p port 367xx, address 127.0.0.3)
 # joins after the first and picks two to the right; its dumps are compared with the host's too. --close: after the play
 # the games close themselves (their window's close, as a player would) instead of being killed; the result has their exit
@@ -32,7 +36,7 @@ $port = Split-Path $tools -Parent
 . (Join-Path $tools "test_guard.ps1")
 
 $o = @{ p = @{}; arena = ""; rule = ""; attire = ""; mods = "none"; pad1 = ""; pad2 = ""; clock = "600,1200,1800"; play = "30s"; name = "lan"; args = @(); picks1 = ""; picks2 = ""; hostenv = @(); hostargs = @(); joinargs = @(); joinenv = @(); session = ""; rumble = $false; joinexe = ""
-       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0 }
+       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0; fixture = ""; starttext = 'svr2011\] match starts' }
 for ($i = 0; $i -lt $Rest.Count; $i++) {
     $a = $Rest[$i]; $v = if ($i + 1 -lt $Rest.Count) { $Rest[$i + 1] } else { "" }
     switch -regex ($a) {
@@ -45,6 +49,10 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--join2-env$' { $o.join2env += $v; $i++; continue }  # (the second joiner's environment only: --games 3)
         '^--join2-arg$' { $o.join2args += $v; $i++; continue }
         '^--games$' { $o.games = [int]$v; $i++; continue }  # (3: a second joiner, join2)
+        '^--fixture$' { $o.fixture = $v; $i++; continue }  # (the standing LAN fixture: see the top)
+        # (--start-text <regex>: the host log line that marks a match started, counted for --again's second; default
+        # "match starts" - online with entrances it never comes: e.g. "match: rule 4B", logged after the entrances)
+        '^--start-text$' { $o.starttext = $v; $i++; continue }
         '^--close$' { $o.close = $true; continue }  # (the games close themselves after the play: exit codes and crash files in the result)
         '^--again$' { $o.again = $true; continue }
         # (--wait <seconds>: how long the picks may take to start the match (default 180) and, with --again, the first
@@ -81,6 +89,8 @@ $exe = Join-Path $game "svr2011_dbg.exe"
 if (-not (Test-Path $exe)) { throw "svrtest lan: no $exe" }
 
 $root = Join-Path $port "runs\svrtest"
+# (the private copies' folder: runs\svrtest, or a fixture's work\ - fresh copies of the fixture each run)
+$kit = if ($o.fixture) { Join-Path $o.fixture "work" } else { $root }
 $out = Join-Path $root ("{0}_{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), $o.name)
 New-Item -ItemType Directory -Force (@($out) + @($sides | ForEach-Object { Join-Path $out $_ })) | Out-Null
 
@@ -92,16 +102,29 @@ function Mirror([string]$from, [string]$to) {
 }
 # (the sources: this checkout's runs, or the main checkout's - a worktree's runs may not have them)
 $src = @((Join-Path $port "runs"), "D:\Xbox Games Ports\WWE Smackdown Vs Raw 2011\port\runs") | Where-Object { Test-Path (Join-Path $_ "ent_srv\data") } | Select-Object -Last 1
+if ($o.fixture) {
+    $src = $null
+    foreach ($need in "srv\data", "ud_host", "ud_join", "lan_host.toml", "lan_join.toml") {
+        if (-not (Test-Path (Join-Path $o.fixture $need))) { throw "svrtest lan: the fixture $($o.fixture) has no $need (its README.md)" }
+    }
+    foreach ($pair in @(@("srv\data", "lan_srv\data"), @("ud_host", "lan_ud_host"), @("ud_join", "lan_ud_join"))) {
+        # (game_files_check.txt kept from the last run: without it the game hashes every game file again at start,
+        # about a minute, and turns ONLINE off meanwhile - "Checking your game files" - so the menus' presses miss)
+        robocopy (Join-Path $o.fixture $pair[0]) (Join-Path $kit $pair[1]) /MIR /XF game_files_check.txt /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "svrtest lan: copying the fixture's $($pair[0]) failed" }
+    }
+    if (Test-Path (Join-Path $kit "lan_ud_join2")) { Remove-Item -LiteralPath (Join-Path $kit "lan_ud_join2") -Recurse -Force }
+}
 # (the copies already made by an earlier run are enough: the sources may be gone)
-if (-not $src -and -not ((Test-Path (Join-Path $root "lan_srv\data")) -and (Test-Path (Join-Path $root "lan_ud_host")) -and (Test-Path (Join-Path $root "lan_ud_join")))) { throw "svrtest lan: no runs\ent_srv\data (the test server's accounts) to copy" }
-if ($src) { Mirror (Join-Path $src "ent_srv\data") (Join-Path $root "lan_srv\data") }
+if (-not $src -and -not ((Test-Path (Join-Path $kit "lan_srv\data")) -and (Test-Path (Join-Path $kit "lan_ud_host")) -and (Test-Path (Join-Path $kit "lan_ud_join")))) { throw "svrtest lan: no runs\ent_srv\data (the test server's accounts) to copy - pass --fixture <dir> (E:\SvR2011 Work\lan_fixture)" }
+if ($src) { Mirror (Join-Path $src "ent_srv\data") (Join-Path $kit "lan_srv\data") }
 if ($o.games -ge 3) {  # (the second joiner's token: see its config below)
-    $sqlite = "import sqlite3,hashlib,time;c=sqlite3.connect(r'$(Join-Path $root 'lan_srv\data\community.db')');k=hashlib.sha256(b'rt224join2_RingKing_token_0123456789abcdefghijk').hexdigest();c.execute('DELETE FROM sessions WHERE token=?',(k,));c.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(k,5,time.time(),time.time(),'127.0.0.1'));c.commit()"
+    $sqlite = "import sqlite3,hashlib,time;c=sqlite3.connect(r'$(Join-Path $kit 'lan_srv\data\community.db')');k=hashlib.sha256(b'rt224join2_RingKing_token_0123456789abcdefghijk').hexdigest();c.execute('DELETE FROM sessions WHERE token=?',(k,));c.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(k,5,time.time(),time.time(),'127.0.0.1'));c.commit()"
     & "C:\Users\Ranger\AppData\Local\Programs\Python\Python311\python.exe" -c $sqlite
 }
-if ($src) { Mirror (Join-Path $src "test_userdata_ent_down") (Join-Path $root "lan_ud_host") }
-if ($src) { Mirror (Join-Path $src "test_userdata_ent_up") (Join-Path $root "lan_ud_join") }
-if ($o.games -ge 3) { Mirror (Join-Path $root "lan_ud_join") (Join-Path $root "lan_ud_join2") }  # (the joiner's copy: the main checkout's source may be gone)
+if ($src) { Mirror (Join-Path $src "test_userdata_ent_down") (Join-Path $kit "lan_ud_host") }
+if ($src) { Mirror (Join-Path $src "test_userdata_ent_up") (Join-Path $kit "lan_ud_join") }
+if ($o.games -ge 3) { Mirror (Join-Path $kit "lan_ud_join") (Join-Path $kit "lan_ud_join2") }  # (the joiner's copy: the main checkout's source may be gone)
 $listen = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalPort })
 $spFrom = if ($env:SVRTEST_SERVER_PORT_FROM) { [int]$env:SVRTEST_SERVER_PORT_FROM } else { 8460 }  # (a chat's own range: its first port, 40 ports from it)
 $sp = $spFrom..($spFrom + 39) | Where-Object { $_ -notin $listen } | Select-Object -Last 1
@@ -113,7 +136,7 @@ if (-not $sp -or -not $hp -or -not $jp -or ($o.games -ge 3 -and -not $j2p)) { th
 foreach ($side in @(@{ n = "host"; from = "test_config_ent_down.toml" }, @{ n = "join"; from = "test_config_ent_up_p2.toml" }, @{ n = "join2"; from = "test_config_ent_up_p2.toml" })) {
     if ($side.n -eq "join2" -and $o.games -lt 3) { continue }
     # (no sources: an earlier run's config of this side - the first joiner's for join2 - with this run's server)
-    $from = if ($src) { Join-Path $src $side.from } elseif ($side.n -eq "join2") { Join-Path $root "lan_join.toml" } else { Join-Path $root "lan_$($side.n).toml" }
+    $from = if ($o.fixture) { Join-Path $o.fixture $(if ($side.n -eq "join2") { "lan_join.toml" } else { "lan_$($side.n).toml" }) } elseif ($src) { Join-Path $src $side.from } elseif ($side.n -eq "join2") { Join-Path $kit "lan_join.toml" } else { Join-Path $kit "lan_$($side.n).toml" }
     if (-not (Test-Path $from)) { throw "svrtest lan: no $from (the test player's config) to start from" }
     $t = (Get-Content $from -Raw) -replace '(?m)^online_server = .*$', "online_server = `"http://127.0.0.1:$sp`"" `
          -replace '(?m)^p2p_(port|address|peers) = .*\r?\n', ''
@@ -124,12 +147,12 @@ foreach ($side in @(@{ n = "host"; from = "test_config_ent_down.toml" }, @{ n = 
         $t = $t -replace '(?m)^online_name = .*$', 'online_name = "RingKing"' -replace '(?m)^online_token = .*$', 'online_token = "rt224join2_RingKing_token_0123456789abcdefghijk"' `
                -replace '(?m)^online_xuid = .*$', 'online_xuid = "0009000100000005"'
     }
-    [IO.File]::WriteAllText((Join-Path $root "lan_$($side.n).toml"), $t)  # (no BOM)
+    [IO.File]::WriteAllText((Join-Path $kit "lan_$($side.n).toml"), $t)  # (no BOM)
 }
 
 # ---- the test server
 $py = "C:\Users\Ranger\AppData\Local\Programs\Python\Python311\python.exe"
-$srv = Start-Process $py -ArgumentList "`"$port\server\server.py`" --test-open-accounts --host 127.0.0.1 --port $sp --data `"$(Join-Path $root 'lan_srv\data')`" --log `"$out\server.log`"" -PassThru -WindowStyle Hidden
+$srv = Start-Process $py -ArgumentList "`"$port\server\server.py`" --test-open-accounts --host 127.0.0.1 --port $sp --data `"$(Join-Path $kit 'lan_srv\data')`" --log `"$out\server.log`"" -PassThru -WindowStyle Hidden
 $procs = @{}
 $timings = [ordered]@{}; $ok = $true; $why = ""
 $t0 = Get-Date
@@ -171,8 +194,8 @@ function Close-GameWindows([int]$procId) { [SvrTest.Win32]::CloseAll([uint32]$pr
 function Start-Side([string]$side, [string[]]$extra) {
     $inputFile = Join-Path $out "$side.input.txt"
     Set-Content $inputFile "" -NoNewline
-    $env:SVR2011_CONFIG = Join-Path $root "lan_$side.toml"
-    $env:SVR2011_USER_DATA = Join-Path $root "lan_ud_$side"
+    $env:SVR2011_CONFIG = Join-Path $kit "lan_$side.toml"
+    $env:SVR2011_USER_DATA = Join-Path $kit "lan_ud_$side"
     $env:SVR2011_INPUT_FILE = $inputFile
     $env:SVR2011_MUSIC = Join-Path $root "music"; $env:SVR2011_MOVIES = Join-Path $root "movies"
     $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = "0"; $env:SDL_WINDOW_ACTIVATE_WHEN_RAISED = "0"
@@ -208,13 +231,13 @@ function Send-Picks([int]$nth) {
         else { In "join2" @("press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 2000", "press A 200", "wait 4000", "press RIGHT 200", "wait 1500", "press RIGHT 200", "wait 1500", "press A 200", "wait 3000", "press A 200", "wait 3000", "press A 200") }
     }
     $until = (Get-Date).AddSeconds($(if ($o.wait) { $o.wait } else { 180 }))
-    while ((Get-Date) -lt $until -and -not (Wait-LogN "host" "svr2011\] match starts" $nth 0.1)) {
+    while ((Get-Date) -lt $until -and -not (Wait-LogN "host" $o.starttext $nth 0.1)) {
         if (AnyExited) { throw "a game exited before the match" }
         if (-not $o.picks1) { In "host" @("press A 200") }; if (-not $o.picks2) { In "join" @("press A 200") }
         if ($o.games -ge 3 -and -not $o.picks3) { In "join2" @("press A 200") }
         Start-Sleep 4
     }
-    if (-not (Wait-LogN "host" "svr2011\] match starts" $nth 0.1)) { throw "no match started ($nth)" }
+    if (-not (Wait-LogN "host" $o.starttext $nth 0.1)) { throw "no match started ($nth)" }
 }
 function Play-Match {
     # the match: each side's pad
@@ -233,9 +256,12 @@ function Play-Match {
 }
 try {
     for ($k = 0; $k -lt 40 -and -not (Get-NetTCPConnection -LocalPort $sp -State Listen -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 500 }
+    # (the fixture's fresh save shows first-start screens after the Start Screen, which the dbg boot's START alone
+    # never gets past - no main menu, no ONLINE page: the script's title step first, START / LEFT / A in turn)
+    $first = @(if ($o.fixture) { "title" })
     # host: ONLINE (dbg_boot) -> MATCH (it loads slowly) -> PLAYER MATCH -> CREATE SESSION, entrances off, CONTINUE
     Start-Side "host" @("--p2p_port=$hp")
-    In "host" (@("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
+    In "host" (@($first) + @("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
                 "press DOWN 200", "wait 1200", "press DOWN 200", "wait 1200", "press A 200", "wait 12000"))
     # (CREATE SESSION's settings: --session <step file> instead, e.g. another match type)
     if ($o.session) { In "host" @(Get-Content $o.session) }
@@ -244,7 +270,7 @@ try {
     if (-not (Wait-Log "host" "session .* hosted \(flags 42F" 300)) { throw "the host made no session" }
     $timings.hosted_s = Since
     # joiner: ONLINE -> MATCH -> PLAYER MATCH -> QUICK MATCH -> YES (it finds the host through p2p_peers)
-    $joinSteps = @("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
+    $joinSteps = @($first) + @("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
                 "press A 200", "wait 15000", "press A 200")
     Start-Side "join" @("--p2p_port=$jp", "--p2p_address=127.0.0.2", "--p2p_peers=127.0.0.1:$hp")
     In "join" $joinSteps
