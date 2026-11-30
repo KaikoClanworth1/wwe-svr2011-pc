@@ -49,7 +49,8 @@ final class ProblemReport {
                 + lastExits()
                 + "contents: the newest game logs (logs/), crash reports (crashes/) and svr2011.toml "
                 + "(account token and password removed), dlc_check.txt (the installed DLC packages' names and files), "
-                + "input_devices.txt (the controllers and keyboards the phone sees, by name and kind)"
+                + "input_devices.txt (the controllers and keyboards the phone sees, by name and kind), "
+                + "install_log.txt (the end of Mods/.install.log: what mod installs changed or could not do)"
                 + (withSave ? ", the main save (save/: SaveData.dat - "
                 + "no Created Superstars or Paint Tool)" : "") + "; IP addresses blanked (x.x.x.x)\n";
             // (the player's words first: what a reader looks for)
@@ -71,6 +72,7 @@ final class ProblemReport {
             }
             addSavesCheck(zip, gameFolder);
             addDlcCheck(zip, gameFolder);   // (the installed DLC: report 16947c)
+            addInstallLog(zip, gameFolder);  // (the mods' install record: report a20de4)
             addModsText(zip, gameFolder);
             try {
                 put(zip, "input_devices.txt", inputDevices().getBytes(StandardCharsets.UTF_8));  // (report 344f7f)
@@ -384,6 +386,19 @@ final class ProblemReport {
                 has[5] ? "yes" : "no", has[6] ? "yes" : "no", sdl ? "yes" : "NO"));
         }
         return t.toString();
+    }
+
+    // install_log.txt: the last 200 lines of Mods/.install.log (ModsPage.installLog - entrance numbers moved, a
+    // folder rename the storage refused and why: report a20de4). It only grows, so only its end (64 KB at most).
+    static void addInstallLog(ZipOutputStream zip, File gameFolder) throws IOException {
+        File log = new File(gameFolder, "Mods/.install.log");
+        if (!log.isFile()) return;
+        String[] lines = new String(read(log, 64 << 10), StandardCharsets.UTF_8).split("\n", -1);
+        int from = Math.max(0, lines.length - 201);  // (201: the text after the last newline is an empty "line")
+        if (log.length() > (64 << 10)) from = Math.max(from, 1);  // (a cut first line left out)
+        StringBuilder t = new StringBuilder();
+        for (int i = from; i < lines.length; i++) t.append(lines[i]).append(i + 1 < lines.length ? "\n" : "");
+        put(zip, "install_log.txt", t.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     static void put(ZipOutputStream zip, String name, byte[] data) throws IOException {
