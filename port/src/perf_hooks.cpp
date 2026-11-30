@@ -12,8 +12,12 @@
 
 #include "perf_hooks.h"
 
+#include <atomic>
+#include <algorithm>
+#include <vector>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #if defined(_WIN32)
@@ -26,6 +30,7 @@
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
+#include <rex/logging.h>
 #include <rex/ppc.h>
 
 #include "generated/default/svr2011_init.h"
@@ -35,6 +40,8 @@ REXCVAR_DEFINE_BOOL(gpu_wait_yield, true, "GPU",
 REXCVAR_DEFINE_INT32(process_priority, 1, "GPU",
                      "The game's CPU priority: 0 normal, 1 above normal (busy PCs: background programs at normal "
                      "priority no longer take the game's cores)");
+REXCVAR_DEFINE_BOOL(native_memcpy, true, "GPU",
+                    "The game's own memory copy routine runs as the PC's (the same bytes, less CPU time)");
 
 namespace svr2011 {
 
@@ -115,3 +122,103 @@ REX_HOOK_RAW(sub_82919F18) {
   t_last_poll = std::chrono::steady_clock::now();
 }
 #endif
+
+// The game's memory copy, sub_8215A000(dst, src, bytes) -> dst: 4-8% of the game-logic threads' time in a match
+// or an entrance (recompiled, every word is byte-swapped in and out again). The same bytes land with the host's
+// memcpy - for ranges that lie apart. Overlapping ranges stay with the game's own code, either way round: its
+// forward copy repeats bytes when the target starts inside the source, and its large-copy path clears the target's
+// cache lines ahead of itself, so a source just after the target is not moved as memmove would (the check below
+// found 645 such differences in 4,000 random copies before this rule). So does a copy that crosses the E0000000
+// line (the host offset changes there).
+// Test aids: SVR2011_TEST_NO_NATIVE_MEMCPY=1 (off); SVR2011_TEST_MEMCPY_CHECK=1 - the first copy of 8 KB or more
+// lends its target for 4,000 random copies (odd sizes, every alignment, overlaps both ways) done by the game's code
+// and by ours, compared byte for byte; then every 64th real copy is done both ways and compared too.
+REX_EXTERN(__imp__sub_8215A000);
+
+namespace {
+
+// True when the copy was done here.
+inline bool NativeCopy(uint8_t* base, uint32_t dst, uint32_t src, uint32_t n) {
+  const auto crosses = [n](uint32_t a) { return a < 0xE0000000u && uint64_t(a) + n > 0xE0000000u; };
+  if ((dst > src ? dst - src : src - dst) < n || crosses(dst) || crosses(src) || uint64_t(dst) + n > 0x100000000ull ||
+      uint64_t(src) + n > 0x100000000ull)
+    return false;
+  if (n) std::memcpy(base + dst + REX_PHYS_HOST_OFFSET(dst), base + src + REX_PHYS_HOST_OFFSET(src), n);
+  return true;
+}
+
+void GameCopy(PPCContext& ctx, uint8_t* base, uint32_t dst, uint32_t src, uint32_t n) {
+  PPCContext c = ctx;
+  c.r3.u64 = dst;
+  c.r4.u64 = src;
+  c.r5.u64 = n;
+  __imp__sub_8215A000(c, base);
+}
+
+std::atomic<int> g_copy_checks{0}, g_copy_diffs{0};
+
+// [dst, dst+n) is about to be overwritten by the caller's copy: random copies inside it, both ways.
+void CopySelfTest(PPCContext& ctx, uint8_t* base, uint32_t area, uint32_t size) {
+  uint8_t* host = base + area + REX_PHYS_HOST_OFFSET(area);
+  std::vector<uint8_t> start(size), game(size);
+  uint32_t seed = 0x2011u;
+  const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+  for (uint32_t i = 0; i < size; ++i) start[i] = uint8_t(rnd());
+  int diffs = 0, native = 0, kept = 0;
+  for (int t = 0; t < 4000; ++t) {
+    const uint32_t len = t < 1000 ? rnd() % 40 : t < 3000 ? rnd() % 700 : rnd() % (size / 2);
+    const uint32_t s = rnd() % (size - len), d = (t & 1) ? rnd() % (size - len)
+                                                          : uint32_t(std::min<int64_t>(size - len, std::max<int64_t>(0, int64_t(s) + int64_t(rnd() % 129) - 64)));
+    std::memcpy(host, start.data(), size);
+    GameCopy(ctx, base, area + d, area + s, len);
+    std::memcpy(game.data(), host, size);
+    std::memcpy(host, start.data(), size);
+    if (NativeCopy(base, area + d, area + s, len)) ++native; else { ++kept; continue; }
+    if (std::memcmp(game.data(), host, size) != 0) {
+      if (++diffs <= 5) REXLOG_WARN("memcpy check: DIFFERENT - dst +{} src +{} bytes {}", d, s, len);
+    }
+  }
+  REXLOG_INFO("memcpy check: 4000 random copies in {} bytes at {:08X}: {} done natively, {} left to the game's code "
+              "(overlapping ranges), {} different", size, area, native, kept, diffs);
+  g_copy_diffs += diffs;
+}
+
+}  // namespace
+
+REX_HOOK_RAW(sub_8215A000) {
+  static const bool off = std::getenv("SVR2011_TEST_NO_NATIVE_MEMCPY") != nullptr || !REXCVAR_GET(native_memcpy);
+  static const bool check = std::getenv("SVR2011_TEST_MEMCPY_CHECK") != nullptr;
+  const uint32_t dst = ctx.r3.u32, src = ctx.r4.u32, n = ctx.r5.u32;
+  if (off) {
+    __imp__sub_8215A000(ctx, base);
+    return;
+  }
+  if (check) {
+    static std::atomic<bool> tested{false};
+    if (n >= 8192 && n <= (1u << 20) && dst < 0xE0000000u && uint64_t(dst) + n <= 0xE0000000u && !tested.exchange(true))
+      CopySelfTest(ctx, base, dst, n);
+    static std::atomic<uint32_t> calls{0};
+    if ((++calls & 63) == 0 && n && n <= (1u << 20)) {
+      uint8_t* host = base + dst + REX_PHYS_HOST_OFFSET(dst);
+      std::vector<uint8_t> before(host, host + n);
+      if (NativeCopy(base, dst, src, n)) {
+        std::vector<uint8_t> ours(host, host + n);
+        std::memcpy(host, before.data(), n);
+        GameCopy(ctx, base, dst, src, n);
+        const bool same = std::memcmp(ours.data(), host, n) == 0;
+        if (!same) ++g_copy_diffs;
+        const int done = ++g_copy_checks;
+        if (!same || done == 1 || done % 20000 == 0)
+          REXLOG_INFO("memcpy check: {} real copies compared, {} different (last: {} bytes {:08X} <- {:08X})", done,
+                      g_copy_diffs.load(), n, dst, src);
+        ctx.r3.u64 = dst;
+        return;
+      }
+    }
+  }
+  if (!NativeCopy(base, dst, src, n)) {
+    __imp__sub_8215A000(ctx, base);
+    return;
+  }
+  ctx.r3.u64 = dst;
+}
