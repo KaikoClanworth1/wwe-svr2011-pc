@@ -270,6 +270,7 @@ bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tic
 void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   using namespace rex::input;
   if (!ExtraUniverseOption() || !g_memory) return;
+  ExtraUniversePageTick(guest_context, base);  // (more than 8 matches: LT / RT's page change, at once)
   auto rd = [&](uint32_t a) { return Rd32(base + a); };
   const uint32_t root = rd(kRoot), layout = root ? rd(root + 128) : 0, groups = layout ? rd(layout + 12) : 0;
   auto group = [&](uint32_t g, uint32_t* count) {
@@ -409,9 +410,11 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       static std::map<std::string, uint32_t> page_hints;
       const std::string pages = ExtraUniversePageHint(base);
       uint32_t shown = hint;
-      if (!pages.empty()) {
+      // (the bar has room for one of them after the game's prompts: the two take turns, 3 s each)
+      const bool pages_turn = (std::chrono::steady_clock::now().time_since_epoch() / std::chrono::seconds(3)) % 2 == 0;
+      if (!pages.empty() && pages_turn) {
         uint32_t& t = page_hints[pages];
-        if (!t) t = Text((pages + "   LB/RB + X: PICK WINNER").c_str());
+        if (!t) t = Text(pages.c_str());
         shown = t;
       }
       const uint32_t from = c.at + 8 * kRec;

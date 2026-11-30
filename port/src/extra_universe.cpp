@@ -4003,6 +4003,7 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
     REXLOG_INFO("[svr2011] extra universe: pay-per-view day {} - {} of the other brand's title matches stay: not enough superstars of the brand free", day, moved.size() - at);
 }
 }  // namespace
+bool InUniverse(void* guest_context, uint8_t* base, int id);  // (the game's own check, sub_825B75A8(id, 0): below)
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (!guest_context || !REXCVAR_GET(extra_universe)) return;
   // (one at a time: asked from the pad hook's tick and from the game's own "how many matches" - below - which the
@@ -4088,7 +4089,11 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     for (const auto& list : lists)
       if (line < list.size()) {
         const int id = list[line].id;
-        if (std::find(on_card.begin(), on_card.end(), id) == on_card.end() && std::find(pool.begin(), pool.end(), id) == pool.end()) pool.push_back(id);
+        // (a ranking line the game does not count as in Universe - an empty created superstar, DEFAULT - is left
+        // out: with more than 8 matches the pool reached them. Fewer matches rather than DEFAULT ones.)
+        if (std::find(on_card.begin(), on_card.end(), id) == on_card.end() && std::find(pool.begin(), pool.end(), id) == pool.end() &&
+            InUniverse(guest_context, base, id))
+          pool.push_back(id);
       }
   static const int tag_rule = [] {  // (the game's plain TAG TEAM rule; test aid SVR2011_TEST_EXTRA_TAG_RULE)
     const char* e = std::getenv("SVR2011_TEST_EXTRA_TAG_RULE");
@@ -4962,8 +4967,10 @@ REX_HOOK_RAW(sub_825ACD18) {
 REX_EXTERN(__imp__sub_825ACE50);
 REX_HOOK_RAW(sub_825ACE50) {
   using namespace svr2011;
-  const uint32_t i = ctx.r4.u32;
+  uint32_t i = ctx.r4.u32;
   if (TodayHasMine(base)) {
+    // (inside the MATCHES page, row i of the window: the label "MATCH #<place + 1>" takes the true number)
+    if (t_page_scope > 0 && i < 8) i += uint32_t(PageWindow(TodayRows(base).size())) * 8;
     ctx.r3.u64 = NativePlace(base, i);
     return;
   }
@@ -5150,7 +5157,7 @@ std::string ExtraUniversePageHint(uint8_t* base) {
   const size_t rows = PagedRows(base).size();
   if (rows <= 8) return {};
   const int w = PageWindow(rows), pages = g_page_pages.load();
-  return fmt::format("LT/RT: MATCHES {}-{} (PAGE {}/{})", w * 8 + 1, std::min<size_t>(rows, size_t(w) * 8 + 8), w + 1, pages);
+  return fmt::format("LT/RT: {}-{} (PAGE {}/{})", w * 8 + 1, std::min<size_t>(rows, size_t(w) * 8 + 8), w + 1, pages);
 }
 void ExtraUniversePageStep(int step) { g_page_step = step; }
 }  // namespace svr2011
@@ -5253,3 +5260,15 @@ REX_HOOK_RAW(sub_825B5600) {
   __imp__sub_825B5600(ctx, base);
   t_page_scope = was;
 }
+
+namespace svr2011 {
+bool InUniverse(void* guest_context, uint8_t* base, int id) {
+  if (!guest_context || id < 0 || id >= 512) return false;
+  return Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 0}) != 0;
+}
+// LT / RT on the MATCHES list, applied in the hub's own tick (each frame) so the page changes at the press.
+void ExtraUniversePageTick(void* guest_context, uint8_t* base) {
+  if (!guest_context || !g_page_step.load() || t_page_scope) return;
+  PageStepTaken(*static_cast<PPCContext*>(guest_context), base);
+}
+}  // namespace svr2011
