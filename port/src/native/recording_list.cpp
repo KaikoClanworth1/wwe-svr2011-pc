@@ -132,7 +132,7 @@ uint8_t* RecordingList::Reserve(Op op, size_t bytes) {
   return p + sizeof(Header);
 }
 
-void RecordingList::ReplayAll(plume::RenderCommandList* target, bool alt) {
+void RecordingList::ReplayAll(plume::RenderCommandList* target, int alt) {
   plume::RenderCommandList* const saved = target_;
   target_ = target, alt_ = alt;
   for (size_t chunk = 0, offset = 0; chunk < write_chunk_ || offset < write_offset_;) {
@@ -146,7 +146,7 @@ void RecordingList::ReplayAll(plume::RenderCommandList* target, bool alt) {
     Replay(p);
     offset += h.size;
   }
-  target_ = saved, alt_ = false;
+  target_ = saved, alt_ = 0;
 }
 
 void RecordingList::Reset() {
@@ -309,8 +309,10 @@ size_t RecordingList::Replay(const uint8_t* p) {
     }
     case Op::kRootDescriptorAlt: {
       const auto ref = in.get<plume::RenderBufferReference>();
-      const auto alt = in.get<plume::RenderBufferReference>();
-      t->setGraphicsRootDescriptor(alt_ ? alt : ref, in.get<uint32_t>());
+      plume::RenderBufferReference alts[3];
+      for (auto& a : alts) a = in.get<plume::RenderBufferReference>();
+      t->setGraphicsRootDescriptor(alt_ >= 1 && alt_ <= 3 && alts[alt_ - 1].ref ? alts[alt_ - 1] : ref,
+                                   in.get<uint32_t>());
       break;
     }
     case Op::kIndexBuffer: {
@@ -376,7 +378,7 @@ size_t RecordingList::Replay(const uint8_t* p) {
       const auto box = in.get<plume::RenderBox>();
       // (a shot of the frame image: taken in the replay as recorded - or, with the test aid, of the in-between one)
       if (tex_from_ && (dst.texture == tex_from_ || src.texture == tex_from_)) {
-        if (alt_ != shot_alt_) break;
+        if ((alt_ != 0) != shot_alt_) break;
         if (alt_) {
           auto d = dst, s = src;
           if (d.texture == tex_from_) d.texture = tex_to_;
@@ -465,10 +467,10 @@ void RecordingList::setGraphicsRootDescriptor(plume::RenderBufferReference ref, 
   o.put(ref), o.put(index);
 }
 
-void RecordingList::setGraphicsRootDescriptorAlt(plume::RenderBufferReference ref, plume::RenderBufferReference alt,
-                                                 uint32_t index) {
-  Out o{Reserve(Op::kRootDescriptorAlt, sizeof(ref) * 2 + 4)};
-  o.put(ref), o.put(alt), o.put(index);
+void RecordingList::setGraphicsRootDescriptorAlt(plume::RenderBufferReference ref,
+                                                 const plume::RenderBufferReference alts[3], uint32_t index) {
+  Out o{Reserve(Op::kRootDescriptorAlt, sizeof(ref) * 4 + 4)};
+  o.put(ref), o.put(alts[0]), o.put(alts[1]), o.put(alts[2]), o.put(index);
 }
 
 void RecordingList::setIndexBuffer(const plume::RenderIndexBufferView* view) {

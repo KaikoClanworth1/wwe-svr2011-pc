@@ -39,8 +39,8 @@ class RecordingList final : public plume::RenderCommandList {
   void Finish();
 
   // In-between frames (native_frame_interp): a deferred list is only recorded - no worker replay - and then replayed
-  // whole, more than once: ReplayAll(target, false) as recorded; ReplayAll(target, true) with every
-  // setGraphicsRootDescriptorAlt's second reference and the frame image swapped for the in-between one (SetAlt).
+  // whole, more than once: ReplayAll(target, 0) as recorded; ReplayAll(target, step) (1-3) with every
+  // setGraphicsRootDescriptorAlt's reference for that step and the frame image swapped for the in-between one (SetAlt).
   // Reset() empties it for the next frame.
   void SetDeferred(bool on) { deferred_ = on; }
   bool deferred() const { return deferred_; }
@@ -48,11 +48,11 @@ class RecordingList final : public plume::RenderCommandList {
               const plume::RenderTexture* texture, plume::RenderTexture* alt_texture) {
     fb_from_ = framebuffer, fb_to_ = alt_framebuffer, tex_from_ = texture, tex_to_ = alt_texture;
   }
-  void ReplayAll(plume::RenderCommandList* target, bool alt);
+  void ReplayAll(plume::RenderCommandList* target, int step);
   void Reset();
-  // setGraphicsRootDescriptor with the reference an alt replay binds instead.
-  void setGraphicsRootDescriptorAlt(plume::RenderBufferReference bufferReference, plume::RenderBufferReference alt,
-                                    uint32_t rootDescriptorIndex);
+  // setGraphicsRootDescriptor with the references the in-between replays (steps 1-3) bind instead.
+  void setGraphicsRootDescriptorAlt(plume::RenderBufferReference bufferReference,
+                                    const plume::RenderBufferReference alts[3], uint32_t rootDescriptorIndex);
 
   // plume::RenderCommandList (the calls the renderer makes; others abort).
   void begin() override;
@@ -133,7 +133,8 @@ class RecordingList final : public plume::RenderCommandList {
   size_t Replay(const uint8_t* p);
 
   plume::RenderCommandList* target_ = nullptr;
-  bool deferred_ = false, alt_ = false;
+  bool deferred_ = false;
+  int alt_ = 0;  // (the in-between step being replayed, 0: as recorded)
   // (test aid SVR2011_TEST_INTERP_SHOT=1: a frame shot shows the in-between frame instead of the frame)
   bool shot_alt_ = std::getenv("SVR2011_TEST_INTERP_SHOT") != nullptr;
   const plume::RenderFramebuffer *fb_from_ = nullptr, *fb_to_ = nullptr;

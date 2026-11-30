@@ -8,6 +8,7 @@
 
 #include "android_perf.h"
 #include "frame_rate.h"
+#include "display_modes.h"
 #include "png_write.h"
 #include "native/native_renderer.h"
 
@@ -131,9 +132,11 @@ REXCVAR_DEFINE_BOOL(native_record_thread, kRecordThreadDefault, "GPU",
                     "Native renderer: record the GPU commands on a second thread (recording_list.h), "
                     "off the game's render thread");
 
+REXCVAR_DECLARE(bool, vsync);  // (the SDK presenter's: InterpScreenFits)
 REXCVAR_DEFINE_INT32(native_frame_interp, 0, "GPU",
-                     "Native renderer, in testing (Direct3D 12): 2 - an in-between frame drawn and shown between "
-                     "every two of the game's 60 (120 shown; the world stays at 60 Hz); 0 - off");
+                     "Native renderer, in testing (Direct3D 12): in-between frames drawn and shown between every two "
+                     "of the game's 60 (the world stays at 60 Hz) - 2: one (120 shown), 3: two (180), 4: three (240); "
+                     "0 - off");
 
 REXCVAR_DEFINE_BOOL(native_widescreen, true, "GPU",
                     "Native renderer: matches as wide as a wider-than-16:9 window (the HUD and "
@@ -639,8 +642,9 @@ struct Renderer {
   bool submitted[kFrames] = {};  // the slot's fence has a submission to wait for
   // In-between frames (native_frame_interp, InterpWanted): the frame's commands are recorded (recorder, deferred) and
   // replayed twice - with each draw's blended vertex rows into interp_outputs, shown first, then as they are.
-  std::unique_ptr<plume::RenderCommandList> interp_lists[kFrames];
-  std::unique_ptr<plume::RenderCommandFence> interp_fences[kFrames];
+  std::unique_ptr<plume::RenderCommandList> interp_lists[3][kFrames];  // (per in-between step, 1-3 of them)
+  std::unique_ptr<plume::RenderCommandFence> interp_fences[3][kFrames];
+  int interp_steps = 0;       // (in-between frames a game frame: native_frame_interp - 1)
   bool interp = false;        // (set up: the recorder is deferred)
   bool recording = false;     // (this frame goes through the recorder: always without interp; with it only in the
                               // frames in-between frames are made for - else straight onto the frame's list)
@@ -694,8 +698,8 @@ struct Renderer {
   std::unique_ptr<plume::RenderSampler> default_sampler;
   std::shared_ptr<plume::RenderTexture> outputs[kOutputs];
   std::unique_ptr<plume::RenderFramebuffer> output_framebuffers[kOutputs];
-  std::shared_ptr<plume::RenderTexture> interp_outputs[kOutputs];  // (the in-between frames' images)
-  std::unique_ptr<plume::RenderFramebuffer> interp_output_framebuffers[kOutputs];
+  std::shared_ptr<plume::RenderTexture> interp_outputs[3][kOutputs];  // (the in-between frames' images, per step)
+  std::unique_ptr<plume::RenderFramebuffer> interp_output_framebuffers[3][kOutputs];
   // FSR 1's intermediate (the frame's size: EASU's result, RCAS's source), in the 2D table at kFsrSrv.
   std::shared_ptr<plume::RenderTexture> fsr_image;
   std::unique_ptr<plume::RenderTextureView> fsr_view;
@@ -930,6 +934,7 @@ float g_jitter[2] = {0.0f, 0.0f};
 bool g_fsr2 = false;
 // native_upscale dlss (experimental): FSR 2's path with DLSS's upscaler (g_fsr2 on with it).
 bool g_dlss = false;
+int g_interp_n = 2;  // (in-between frames: frames shown a game frame - native_frame_interp, 2-4)
 // The intermediate's place in the 2D texture table: after the three placeholders, before the texture cache's.
 constexpr uint32_t kFsrSrv = 3;
 
@@ -1674,14 +1679,16 @@ bool CreateOutputs(Renderer* r) {
     r->outputs[i]->setName(fmt::format("frame image {}", i));
     const plume::RenderTexture* color = r->outputs[i].get();
     r->output_framebuffers[i] = r->device->createFramebuffer(plume::RenderFramebufferDesc(&color, 1));
-    r->interp_output_framebuffers[i].reset();
-    r->interp_outputs[i].reset();
-    if (r->interp_lists[0]) {  // (native_frame_interp: none made = no in-between frames, the game goes on)
-      r->interp_outputs[i] = TryCreateTexture(r, d);
-      if (r->interp_outputs[i]) {
-        r->interp_outputs[i]->setName(fmt::format("in-between frame image {}", i));
-        const plume::RenderTexture* between = r->interp_outputs[i].get();
-        r->interp_output_framebuffers[i] = r->device->createFramebuffer(plume::RenderFramebufferDesc(&between, 1));
+    for (int k = 0; k < 3; ++k) {
+      r->interp_output_framebuffers[k][i].reset();
+      r->interp_outputs[k][i].reset();
+      if (k >= r->interp_steps) continue;  // (native_frame_interp: none made = no in-between frames, the game goes on)
+      r->interp_outputs[k][i] = TryCreateTexture(r, d);
+      if (r->interp_outputs[k][i]) {
+        r->interp_outputs[k][i]->setName(fmt::format("in-between frame image {}.{}", k + 1, i));
+        const plume::RenderTexture* between = r->interp_outputs[k][i].get();
+        r->interp_output_framebuffers[k][i] =
+            r->device->createFramebuffer(plume::RenderFramebufferDesc(&between, 1));
       }
     }
   }
@@ -1774,8 +1781,11 @@ bool Initialize() {
     r->lists[i] = r->queue->createCommandList();
     r->fences[i] = r->device->createCommandFence();
     if (REXCVAR_GET(native_frame_interp) >= 2 && backend::ActiveApi() == backend::Api::kD3D12) {
-      r->interp_lists[i] = r->queue->createCommandList();
-      r->interp_fences[i] = r->device->createCommandFence();
+      r->interp_steps = std::clamp(int(REXCVAR_GET(native_frame_interp)), 2, 4) - 1;
+      for (int k = 0; k < r->interp_steps; ++k) {
+        r->interp_lists[k][i] = r->queue->createCommandList();
+        r->interp_fences[k][i] = r->device->createCommandFence();
+      }
     }
     r->rings[i].buffer = r->device->createBuffer(plume::RenderBufferDesc::UploadBuffer(
         kRingSize + kRingSlack,
@@ -1818,12 +1828,13 @@ bool Initialize() {
     svr2011::dlss::Probe(DlssHost(r), nullptr);
 #endif
   if (REXCVAR_GET(native_frame_interp) >= 2 && backend::ActiveApi() == backend::Api::kD3D12 && g_main &&
-      r->interp_lists[0] && r->interp_fences[0]) {
+      r->interp_steps > 0 && r->interp_lists[0][0] && r->interp_fences[0][0]) {
     r->recorder = std::make_unique<RecordingList>();
     r->recorder->SetDeferred(true);
     r->interp = true;
+    g_interp_n = r->interp_steps + 1;
     REXLOG_INFO("native renderer: in-between frames on (native_frame_interp {}): the game's 60 frames a second shown "
-                "as 120", REXCVAR_GET(native_frame_interp));
+                "as {}", REXCVAR_GET(native_frame_interp), 60 * g_interp_n);
   } else if (REXCVAR_GET(native_record_thread)) {
     r->recorder = std::make_unique<RecordingList>();
     REXLOG_INFO("native renderer: GPU commands recorded on a second thread");
@@ -2496,11 +2507,34 @@ constexpr float kInterpCut = 0.15f;
 // its pass's view only. (Measured: under 25 in nearly every match frame; 100-660 where things are put somewhere.)
 constexpr float kInterpJump = 100.0f;
 
+// With VSync on a present waits for the screen's refresh: 120 of them a second only fit a screen of about that rate
+// (110 Hz and up) - on a slower one the waits would hold the game's own frames back. Looked up every 2 s (the window
+// may move to another screen); a rate Windows doesn't tell (0) counts as fitting. Test aid
+// SVR2011_TEST_INTERP_REFRESH=<Hz>: that rate instead.
+bool InterpScreenFits() {
+  static std::chrono::steady_clock::time_point at{};
+  static bool fits = true;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - at < std::chrono::seconds(2)) return fits;
+  at = now;
+  static const int test_hz = EnvInt("SVR2011_TEST_INTERP_REFRESH", 0);
+  const int hz = test_hz ? test_hz : svr2011::GameDisplayRefreshHz();
+  const bool vsync = REXCVAR_GET(vsync);
+  const bool now_fits = !vsync || hz == 0 || hz >= 55 * g_interp_n;
+  static int told = -1;
+  if (int(now_fits) != told) {
+    told = int(now_fits);
+    REXLOG_INFO("frame interp: the screen is at {} Hz, VSync {} - in-between frames {}", hz, vsync ? "on" : "off",
+                now_fits ? "fit" : "don't fit (they need a screen of about the rate shown, or VSync off): none");
+  }
+  return fits = now_fits;
+}
+
 // Is this frame recorded for an in-between one? Matches and entrances only (menus, the title and loading screens
 // stay plain frames), at 60 frames a second (at the 30 setting a frame already runs two world updates: the second
 // replay on top made the world fall behind - measured 30 Nov), and not while it is too slow (below).
 bool InterpRecordFrame() {
-  return g_match_scene.load() && svr2011::FrameRateNow() >= 60 && !g_interp.overloaded;
+  return g_match_scene.load() && svr2011::FrameRateNow() >= 60 && !g_interp.overloaded && InterpScreenFits();
 }
 
 void InterpBeginFrame(Renderer* r) {
@@ -2515,7 +2549,8 @@ void InterpBeginFrame(Renderer* r) {
   r->interp_flushed = false;
 }
 
-// The draw's vertex rows for the in-between frame (256 x 4 floats), or null: as they are.
+// The draw's vertex rows for the in-between frames (256 x 4 floats for each step, one after another), or null: as
+// they are.
 const float* InterpRowsTimed(const uint64_t key_parts[8]);
 const float* InterpRows(const uint64_t key_parts[8]) {
   const auto t0 = std::chrono::steady_clock::now();
@@ -2557,18 +2592,22 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
       ++s.same;
       return nullptr;
     }
-    s.out.resize(1024);
+    const int steps = g_interp_n - 1;
+    s.out.resize(size_t(steps) * 1024);
     float jump = 0;
     for (size_t row = 0; row < 256; ++row) {
       const float* a = before + 4 * row;
       const float* b = cur + 4 * row;
-      float* o = s.out.data() + 4 * row;
       if (!std::memcmp(a, b, 16)) {
-        std::memcpy(o, b, 16);
+        for (int st = 0; st < steps; ++st) std::memcpy(s.out.data() + size_t(st) * 1024 + 4 * row, b, 16);
         continue;
       }
-      for (int k = 0; k < 4; ++k)
-        o[k] = !std::isfinite(a[k]) || !std::isfinite(b[k]) ? b[k] : a[k] + (b[k] - a[k]) * 0.5f;
+      for (int st = 0; st < steps; ++st) {
+        const float t = float(st + 1) / float(g_interp_n);
+        float* o = s.out.data() + size_t(st) * 1024 + 4 * row;
+        for (int k = 0; k < 4; ++k)
+          o[k] = !std::isfinite(a[k]) || !std::isfinite(b[k]) ? b[k] : a[k] + (b[k] - a[k]) * t;
+      }
       // (c74-c137, the world / bone rows: their 4th value is the place)
       if (row >= 74 && row <= 137 && std::isfinite(a[3]) && std::isfinite(b[3]))
         jump = std::max(jump, std::fabs(b[3] - a[3]));
@@ -2578,10 +2617,16 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
     ++s.jumped, --s.matched;  // (moved, not animated: by its pass's view, below)
   }
   if (view < s.prev.views.size()) {
-    s.out.assign(cur, cur + 1024);
-    for (int i = 0; i < 32; ++i) {
-      const float a = s.prev.views[view][i], b = cur[4 * 50 + i];
-      if (std::isfinite(a) && std::isfinite(b)) s.out[4 * 50 + i] = a + (b - a) * 0.5f;
+    const int steps = g_interp_n - 1;
+    s.out.resize(size_t(steps) * 1024);
+    for (int st = 0; st < steps; ++st) {
+      float* o = s.out.data() + size_t(st) * 1024;
+      std::memcpy(o, cur, 1024 * sizeof(float));
+      const float t = float(st + 1) / float(g_interp_n);
+      for (int i = 0; i < 32; ++i) {
+        const float a = s.prev.views[view][i], b = cur[4 * 50 + i];
+        if (std::isfinite(a) && std::isfinite(b)) o[4 * 50 + i] = a + (b - a) * t;
+      }
     }
     ++s.view_only;
     return s.out.data();
@@ -2605,7 +2650,11 @@ bool InterpFrameWanted(Renderer* r) {
     return false;
   }
   const bool usable = !r->interp_flushed && s.prev.complete && !r->hidden_frame && !g_fsr2 && !g_dlss &&
-                      r->interp_outputs[o] && r->interp_output_framebuffers[o] && s.matched > 0;
+                      s.matched > 0 && [&] {
+                        for (int k = 0; k < r->interp_steps; ++k)
+                          if (!r->interp_outputs[k][o] || !r->interp_output_framebuffers[k][o]) return false;
+                        return true;
+                      }();
   if (!usable) {
     ++s.skipped;
     return false;
@@ -2637,7 +2686,9 @@ bool InterpFrameWanted(Renderer* r) {
 struct InterpPacer {
   std::mutex mutex;
   std::condition_variable cv;
-  std::chrono::steady_clock::time_point due{};
+  std::chrono::steady_clock::time_point due{};  // (the first in-between frame's time)
+  std::chrono::steady_clock::duration gap{};    // (to each next one)
+  int steps = 0;                                 // (in-between frames to ask for)
   uint64_t serial = 0, due_serial = 0;  // (frames published; the one `due` is for, 0: none)
   std::atomic<uint32_t> asked{0}, dropped{0};
   bool started = false;
@@ -2646,29 +2697,30 @@ struct InterpPacer {
     std::unique_lock lock(mutex);
     for (;;) {
       cv.wait(lock, [&] { return due_serial != 0; });
-      const auto when = due;
+      const auto first = due;
+      const auto step_gap = gap;
+      const int count = steps;
       const uint64_t mine = due_serial;
-      lock.unlock();
-      std::this_thread::sleep_until(when - std::chrono::microseconds(1500));
-      while (std::chrono::steady_clock::now() < when) std::this_thread::yield();
-      lock.lock();
-      if (due_serial != mine) {  // (a newer frame came before this one's time)
-        ++dropped;
-        continue;
+      for (int k = 0; k < count; ++k) {
+        const auto when = first + step_gap * k;
+        lock.unlock();
+        std::this_thread::sleep_until(when - std::chrono::microseconds(1500));
+        while (std::chrono::steady_clock::now() < when) std::this_thread::yield();
+        lock.lock();
+        if (due_serial != mine || serial != mine) {  // (a newer frame came before this one's time)
+          dropped += uint32_t(count - k);
+          break;
+        }
+        ++asked;
+        rex::external_frame::RequestSwap();
       }
-      due_serial = 0;
-      if (serial != mine) {
-        ++dropped;
-        continue;
-      }
-      ++asked;
-      rex::external_frame::RequestSwap();
+      if (due_serial == mine) due_serial = 0;
     }
   }
 };
 InterpPacer g_interp_pacer;
 
-void InterpPublished(bool between) {
+void InterpPublished(int between) {  // (the in-between frames published with the frame, 0: none)
   InterpState& s = g_interp;
   InterpPacer& p = g_interp_pacer;
   const auto now = std::chrono::steady_clock::now();
@@ -2709,14 +2761,20 @@ void InterpPublished(bool between) {
     std::lock_guard lock(p.mutex);
     if (!p.started) p.started = true, std::thread([&p] { p.Run(); }).detach();
     ++p.serial;
-    if (p.due_serial != 0) ++p.dropped;  // (the frame before's own swap never came: replaced)
     p.due_serial = between ? p.serial : 0;
+    p.steps = between;
+    // (the in-between frames spread evenly up to the game's own swap, expected a frame after its last: the first at
+    // 1/n of a frame after that one - or now, when that has passed)
+    const double interval = std::clamp(s.interval_ms, 8.0, 40.0);
     p.due = now;
-    if (const int64_t fetched = backend::LastFrameFetchNs()) {
+    p.gap = std::chrono::microseconds(int64_t(interval * 1000.0 / double(between + 1)));
+    if (const int64_t fetched = backend::LastFrameFetchNs(); fetched && between) {
       const auto last_swap = std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(fetched));
-      const double interval = std::clamp(s.interval_ms, 8.0, 40.0);
-      const auto want = last_swap + std::chrono::microseconds(int64_t(interval * 500.0));  // (+ a frame - half)
+      const auto own = last_swap + std::chrono::microseconds(int64_t(interval * 1000.0));
+      const auto want = last_swap + p.gap;
       if (want > now && want < now + std::chrono::milliseconds(40)) p.due = want;
+      else if (own > now + std::chrono::milliseconds(1) && own < now + std::chrono::milliseconds(40))
+        p.gap = (own - now) / (between + 1);
     }
   }
   if (between) p.cv.notify_one();
@@ -5511,12 +5569,15 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       for (const Element& el : decl)
         if (el.usage == 0 && el.index == 0 && el.stream < 15 && !up)
           parts[0] = g_streams[el.stream].buffer, parts[1] = g_streams[el.stream].offset;
-      if (const float* rows = InterpRows(parts)) {
-        auto [between_cpu, between_gpu] = Allocate(r, kVertexConstantsBytes);
-        if (between_cpu && constants[0].ref) {
-          std::memcpy(between_cpu, rows, kVertexConstantsBytes);
-          r->recorder->setGraphicsRootDescriptorAlt(constants[0], between_gpu, 0);
+      if (const float* rows = InterpRows(parts); rows && constants[0].ref) {
+        RenderBufferReference alts[3] = {};
+        for (int k = 0; k < r->interp_steps; ++k) {
+          auto [between_cpu, between_gpu] = Allocate(r, kVertexConstantsBytes);
+          if (!between_cpu) break;  // (the ring is full: that step as the frame)
+          std::memcpy(between_cpu, rows + size_t(k) * 1024, kVertexConstantsBytes);
+          alts[k] = between_gpu;
         }
+        r->recorder->setGraphicsRootDescriptorAlt(constants[0], alts, 0);
       }
     }
     std::copy(constants, constants + 4, draw_constants);
@@ -6452,15 +6513,18 @@ void OnPresent(uint32_t front_buffer) {
     if (between) {
       const uint32_t o = r->output_index;
       const auto replay0 = std::chrono::steady_clock::now();
-      r->recorder->SetAlt(r->output_framebuffers[o].get(), r->interp_output_framebuffers[o].get(),
-                          r->outputs[o].get(), r->interp_outputs[o].get());
-      r->recorder->ReplayAll(r->interp_lists[r->back_index].get(), true);
+      for (int k = 0; k < r->interp_steps; ++k) {
+        r->recorder->SetAlt(r->output_framebuffers[o].get(), r->interp_output_framebuffers[k][o].get(),
+                            r->outputs[o].get(), r->interp_outputs[k][o].get());
+        r->recorder->ReplayAll(r->interp_lists[k][r->back_index].get(), k + 1);
+        r->queue->executeCommandLists(r->interp_lists[k][r->back_index].get(),
+                                      r->interp_fences[k][r->back_index].get());
+      }
       g_interp.replay_ms +=
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - replay0).count();
-      r->queue->executeCommandLists(r->interp_lists[r->back_index].get(), r->interp_fences[r->back_index].get());
     }
     const auto plain0 = std::chrono::steady_clock::now();
-    r->recorder->ReplayAll(submit, false);
+    r->recorder->ReplayAll(submit, 0);
     r->recorder->Reset();
     if (!between)  // (recorded, but no in-between frame came of it - a cut, a still or first frame: its replay's time)
       ++g_interp.lone, g_interp.lone_ms +=
@@ -6569,11 +6633,14 @@ void OnPresent(uint32_t front_buffer) {
   // This frame, for the emulator's next swap (rex/external_frame.h).
   g_last_hidden = r->hidden_frame;
   if (!r->hidden_frame) {  // (a frame not shown keeps the last one on screen)
-    if (r->interp)  // (the in-between frame at this swap, the frame itself half a frame later: InterpPublished)
-      backend::PublishInBetween(between ? r->interp_outputs[r->output_index] : nullptr, g_out_w, g_out_h,
-                                between ? r->interp_fences[r->back_index].get() : nullptr);
+    if (r->interp) {  // (the in-between frames, in order, before the frame itself: InterpPublished)
+      backend::PublishInBetween(nullptr, 0, 0, nullptr);
+      for (int k = 0; between && k < r->interp_steps; ++k)
+        backend::PublishInBetween(r->interp_outputs[k][r->output_index], g_out_w, g_out_h,
+                                  r->interp_fences[k][r->back_index].get());
+    }
     backend::PublishFrame(r->outputs[r->output_index], g_out_w, g_out_h, r->fences[r->back_index].get());
-    if (r->interp) InterpPublished(between);
+    if (r->interp) InterpPublished(between ? r->interp_steps : 0);
   }
   r->frame_open = false;
   ++r->frames;
@@ -6773,7 +6840,7 @@ bool FlushFrameAndWait(Renderer* r) {
     r->recorder->Finish();
     submit = r->recorder->target();
     if (r->interp) {  // (the part so far as it is; this frame gets no in-between one)
-      r->recorder->ReplayAll(submit, false);
+      r->recorder->ReplayAll(submit, 0);
       r->recorder->Reset();
       r->interp_flushed = true;
     }
