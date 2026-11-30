@@ -13,6 +13,7 @@
 #include "perf_hooks.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #if defined(_WIN32)
@@ -31,7 +32,7 @@
 
 REXCVAR_DEFINE_BOOL(gpu_wait_yield, true, "GPU",
                     "Let the render thread's GPU waits yield the CPU core instead of spinning");
-REXCVAR_DEFINE_INT32(process_priority, 0, "GPU",
+REXCVAR_DEFINE_INT32(process_priority, 1, "GPU",
                      "The game's CPU priority: 0 normal, 1 above normal (busy PCs: background programs at normal "
                      "priority no longer take the game's cores)");
 
@@ -40,7 +41,9 @@ namespace svr2011 {
 // The process's CPU priority (perf_hooks.h).
 void InstallPerfSettings() {
 #if defined(_WIN32)
-  if (REXCVAR_GET(process_priority) >= 1)
+  // (on by default from 2.2.8: on a busy PC the game's threads otherwise wait behind background programs. Our own
+  // hidden test games stay at normal priority - they run beside the user's own games.)
+  if (REXCVAR_GET(process_priority) >= 1 && !std::getenv("SVR2011_WINDOW_HIDDEN"))
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 #endif
 }
