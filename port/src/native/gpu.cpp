@@ -53,7 +53,12 @@ void PublishFrame(const std::shared_ptr<plume::RenderTexture>& image, uint32_t w
                   uint32_t height, plume::RenderCommandFence* fence) {
   g_backend->PublishFrame(image, width, height, fence);
 }
+void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width, uint32_t height,
+                      plume::RenderCommandFence* fence) {
+  g_backend->PublishInBetween(image, width, height, fence);
+}
 bool GetFrame(rex::external_frame::Frame& frame) { return g_backend && g_backend->GetFrame(frame); }
+int64_t LastFrameFetchNs() { return g_backend ? g_backend->LastFrameFetchNs() : 0; }
 void ClearFrame() {
   if (g_backend) g_backend->ClearFrame();
 }

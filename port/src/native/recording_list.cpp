@@ -47,7 +47,7 @@ enum class RecordingList::Op : uint16_t {
   kNextChunk, kBegin, kEnd, kBarriers, kDraw, kDrawIndexed, kPipeline, kGraphicsLayout, kPushConstants,
   kDescriptorSet, kRootDescriptor, kIndexBuffer, kVertexBuffers, kViewports, kScissors, kFramebuffer,
   kDepthBias, kStencilReference, kBlendFactor, kClearColor, kClearDepthStencil, kCopyTextureRegion,
-  kCopyTexture, kDescriptorSetDynamic,
+  kCopyTexture, kDescriptorSetDynamic, kRootDescriptorAlt,
 };
 
 struct RecordingList::Chunk {
@@ -132,8 +132,32 @@ uint8_t* RecordingList::Reserve(Op op, size_t bytes) {
   return p + sizeof(Header);
 }
 
+void RecordingList::ReplayAll(plume::RenderCommandList* target, bool alt) {
+  plume::RenderCommandList* const saved = target_;
+  target_ = target, alt_ = alt;
+  for (size_t chunk = 0, offset = 0; chunk < write_chunk_ || offset < write_offset_;) {
+    const uint8_t* p = chunks_[chunk]->data + offset;
+    Header h;
+    std::memcpy(&h, p, sizeof(h));
+    if (Op(h.op) == Op::kNextChunk) {
+      ++chunk, offset = 0;
+      continue;
+    }
+    Replay(p);
+    offset += h.size;
+  }
+  target_ = saved, alt_ = false;
+}
+
+void RecordingList::Reset() {
+  fb_from_ = fb_to_ = nullptr, tex_from_ = nullptr, tex_to_ = nullptr;
+  write_chunk_ = write_offset_ = 0;
+  ops_since_publish_ = 0;
+}
+
 void RecordingList::Publish() {
   ops_since_publish_ = 0;
+  if (deferred_) return;  // (replayed whole, by ReplayAll)
   published_.store((uint64_t(write_chunk_) << 32) | write_offset_, std::memory_order_seq_cst);
   // Woken only when asleep (a busy worker picks the new ops up itself):
   // signalling at every publish cost the render thread ~8%.
@@ -144,6 +168,7 @@ void RecordingList::Publish() {
 }
 
 void RecordingList::Finish() {
+  if (deferred_) return;
   Publish();
   const uint64_t end = published_.load(std::memory_order_relaxed);
   // The worker is usually only a few ops behind: yield briefly first.
@@ -231,6 +256,14 @@ size_t RecordingList::Replay(const uint8_t* p) {
       const auto nb = in.get<uint32_t>(), nt = in.get<uint32_t>();
       const auto* b = in.array<plume::RenderBufferBarrier>(nb);
       const auto* tx = in.array<plume::RenderTextureBarrier>(nt);
+      if (alt_ && tex_from_ && nt) {  // (the frame image: the in-between one)
+        thread_local std::vector<plume::RenderTextureBarrier> swapped;
+        swapped.assign(tx, tx + nt);
+        for (auto& s : swapped)
+          if (s.texture == tex_from_) s.texture = tex_to_;
+        t->barriers(stages, b, nb, swapped.data(), nt);
+        break;
+      }
       t->barriers(stages, b, nb, tx, nt);
       break;
     }
@@ -274,6 +307,12 @@ size_t RecordingList::Replay(const uint8_t* p) {
       t->setGraphicsRootDescriptor(ref, in.get<uint32_t>());
       break;
     }
+    case Op::kRootDescriptorAlt: {
+      const auto ref = in.get<plume::RenderBufferReference>();
+      const auto alt = in.get<plume::RenderBufferReference>();
+      t->setGraphicsRootDescriptor(alt_ ? alt : ref, in.get<uint32_t>());
+      break;
+    }
     case Op::kIndexBuffer: {
       const auto view = in.get<plume::RenderIndexBufferView>();
       t->setIndexBuffer(&view);
@@ -298,9 +337,11 @@ size_t RecordingList::Replay(const uint8_t* p) {
       t->setScissors(in.array<plume::RenderRect>(n), n);
       break;
     }
-    case Op::kFramebuffer:
-      t->setFramebuffer(in.get<const plume::RenderFramebuffer*>());
+    case Op::kFramebuffer: {
+      const auto* fb = in.get<const plume::RenderFramebuffer*>();
+      t->setFramebuffer(alt_ && fb == fb_from_ && fb_from_ ? fb_to_ : fb);
       break;
+    }
     case Op::kDepthBias: {
       const auto a = in.get<float>(), b = in.get<float>(), c = in.get<float>();
       t->setDepthBias(a, b, c);
@@ -333,6 +374,17 @@ size_t RecordingList::Replay(const uint8_t* p) {
       const auto x = in.get<uint32_t>(), y = in.get<uint32_t>(), z = in.get<uint32_t>(),
                  has_box = in.get<uint32_t>();
       const auto box = in.get<plume::RenderBox>();
+      // (a shot of the frame image: taken in the replay as recorded - or, with the test aid, of the in-between one)
+      if (tex_from_ && (dst.texture == tex_from_ || src.texture == tex_from_)) {
+        if (alt_ != shot_alt_) break;
+        if (alt_) {
+          auto d = dst, s = src;
+          if (d.texture == tex_from_) d.texture = tex_to_;
+          if (s.texture == tex_from_) s.texture = tex_to_;
+          t->copyTextureRegion(d, s, x, y, z, has_box ? &box : nullptr);
+          break;
+        }
+      }
       t->copyTextureRegion(dst, src, x, y, z, has_box ? &box : nullptr);
       break;
     }
@@ -411,6 +463,12 @@ void RecordingList::setGraphicsDescriptorSetDynamic(plume::RenderDescriptorSet* 
 void RecordingList::setGraphicsRootDescriptor(plume::RenderBufferReference ref, uint32_t index) {
   Out o{Reserve(Op::kRootDescriptor, sizeof(ref) + 4)};
   o.put(ref), o.put(index);
+}
+
+void RecordingList::setGraphicsRootDescriptorAlt(plume::RenderBufferReference ref, plume::RenderBufferReference alt,
+                                                 uint32_t index) {
+  Out o{Reserve(Op::kRootDescriptorAlt, sizeof(ref) * 2 + 4)};
+  o.put(ref), o.put(alt), o.put(index);
 }
 
 void RecordingList::setIndexBuffer(const plume::RenderIndexBufferView* view) {

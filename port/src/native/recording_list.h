@@ -16,6 +16,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -36,6 +37,22 @@ class RecordingList final : public plume::RenderCommandList {
   // Waits until everything recorded so far has been replayed (before the
   // real list is submitted), then reuses the arena.
   void Finish();
+
+  // In-between frames (native_frame_interp): a deferred list is only recorded - no worker replay - and then replayed
+  // whole, more than once: ReplayAll(target, false) as recorded; ReplayAll(target, true) with every
+  // setGraphicsRootDescriptorAlt's second reference and the frame image swapped for the in-between one (SetAlt).
+  // Reset() empties it for the next frame.
+  void SetDeferred(bool on) { deferred_ = on; }
+  bool deferred() const { return deferred_; }
+  void SetAlt(const plume::RenderFramebuffer* framebuffer, const plume::RenderFramebuffer* alt_framebuffer,
+              const plume::RenderTexture* texture, plume::RenderTexture* alt_texture) {
+    fb_from_ = framebuffer, fb_to_ = alt_framebuffer, tex_from_ = texture, tex_to_ = alt_texture;
+  }
+  void ReplayAll(plume::RenderCommandList* target, bool alt);
+  void Reset();
+  // setGraphicsRootDescriptor with the reference an alt replay binds instead.
+  void setGraphicsRootDescriptorAlt(plume::RenderBufferReference bufferReference, plume::RenderBufferReference alt,
+                                    uint32_t rootDescriptorIndex);
 
   // plume::RenderCommandList (the calls the renderer makes; others abort).
   void begin() override;
@@ -116,6 +133,12 @@ class RecordingList final : public plume::RenderCommandList {
   size_t Replay(const uint8_t* p);
 
   plume::RenderCommandList* target_ = nullptr;
+  bool deferred_ = false, alt_ = false;
+  // (test aid SVR2011_TEST_INTERP_SHOT=1: a frame shot shows the in-between frame instead of the frame)
+  bool shot_alt_ = std::getenv("SVR2011_TEST_INTERP_SHOT") != nullptr;
+  const plume::RenderFramebuffer *fb_from_ = nullptr, *fb_to_ = nullptr;
+  const plume::RenderTexture* tex_from_ = nullptr;
+  plume::RenderTexture* tex_to_ = nullptr;
   std::vector<std::unique_ptr<Chunk>> chunks_;
   size_t write_chunk_ = 0, write_offset_ = 0;  // (the producer's)
   size_t ops_since_publish_ = 0;

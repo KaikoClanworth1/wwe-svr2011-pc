@@ -4,6 +4,8 @@
 #include "frame_rate.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -39,6 +41,8 @@ using Microsoft::WRL::ComPtr;
 std::mutex g_frame_mutex;
 ComPtr<ID3D12Resource> g_frame;
 ComPtr<ID3D12Fence> g_frame_fence;
+ComPtr<ID3D12Resource> g_between_held;  // (the in-between frame last handed out: alive until the next one)
+ComPtr<ID3D12Fence> g_between_fence_held;
 uint64_t g_frame_fence_value = 0;
 uint32_t g_frame_w = 0, g_frame_h = 0;
 
@@ -111,9 +115,60 @@ void PublishFrame(const std::shared_ptr<plume::RenderTexture>& image, uint32_t w
   g_frame_fence_value = f->fenceValue - 1;  // (plume counts on past the value it just signaled)
 }
 
+// The in-between frame (native_frame_interp): the next GetFrame gives it, once; later ones the frame itself.
+ComPtr<ID3D12Resource> g_between;
+ComPtr<ID3D12Fence> g_between_fence;
+uint64_t g_between_fence_value = 0;
+uint32_t g_between_w = 0, g_between_h = 0;
+std::chrono::steady_clock::time_point g_between_taken{}, g_between_published{};
+bool g_between_open = false;
+std::atomic<int64_t> g_frame_fetched_ns{0};  // (when the frame itself was last fetched: the game's own swap)
+
+int64_t LastFrameFetchNs() { return g_frame_fetched_ns.load(std::memory_order_relaxed); }
+
+void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width, uint32_t height,
+                      plume::RenderCommandFence* fence) {
+  auto* f = static_cast<plume::D3D12CommandFence*>(fence);
+  std::lock_guard lock(g_frame_mutex);
+  g_between = image ? static_cast<plume::D3D12Texture*>(image.get())->d3d : nullptr;
+  g_between_w = width, g_between_h = height;
+  g_between_fence = f ? f->d3d : nullptr;
+  g_between_fence_value = f ? f->fenceValue - 1 : 0;
+  g_between_published = std::chrono::steady_clock::now();
+}
+
 bool GetFrame(rex::external_frame::Frame& frame) {
   std::lock_guard lock(g_frame_mutex);
+  if (g_between) {
+    frame.resource = g_between.Get();  // (the emulator AddRefs it for as long as it uses it)
+    frame.srv_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    frame.component_mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    frame.width = g_between_w;
+    frame.height = g_between_h;
+    frame.fence = g_between_fence.Get();
+    frame.fence_value = g_between_fence_value;
+    g_between_held = std::move(g_between), g_between_fence_held = std::move(g_between_fence);
+    g_between.Reset(), g_between_fence.Reset();
+    g_between_taken = std::chrono::steady_clock::now(), g_between_open = true;
+    return true;
+  }
   if (!g_frame) return false;
+  g_frame_fetched_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+  // (test log: how long after the in-between frame the frame itself is fetched - half a frame is the aim; and how
+  // long after it was published the in-between one was fetched)
+  if (g_between_open) {
+    g_between_open = false;
+    static double sum = 0, lo = 1e9, hi = 0, wait_sum = 0;
+    static int n = 0;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_between_taken).count();
+    sum += ms, lo = std::min(lo, ms), hi = std::max(hi, ms);
+    wait_sum += std::chrono::duration<double, std::milli>(g_between_taken - g_between_published).count();
+    if (++n == 300) {
+      REXLOG_INFO("frame interp: the frame fetched {:.2f} ms after its in-between one on average ({:.2f} - {:.2f}); the "
+                  "in-between one {:.2f} ms after it was published", sum / n, lo, hi, wait_sum / n);
+      sum = wait_sum = 0, lo = 1e9, hi = 0, n = 0;
+    }
+  }
   frame.resource = g_frame.Get();
   frame.srv_format = DXGI_FORMAT_R8G8B8A8_UNORM;
   frame.component_mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -128,6 +183,7 @@ void ClearFrame() {
   std::lock_guard lock(g_frame_mutex);
   g_frame.Reset();
   g_frame_fence.Reset();
+  g_between.Reset(), g_between_fence.Reset(), g_between_held.Reset(), g_between_fence_held.Reset();
 }
 
 bool DeviceLost(plume::RenderDevice* device) {
@@ -238,7 +294,12 @@ class D3D12Backend final : public Backend {
                     uint32_t height, plume::RenderCommandFence* fence) override {
     d3d12::PublishFrame(image, width, height, fence);
   }
+  void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width, uint32_t height,
+                        plume::RenderCommandFence* fence) override {
+    d3d12::PublishInBetween(image, width, height, fence);
+  }
   bool GetFrame(rex::external_frame::Frame& frame) override { return d3d12::GetFrame(frame); }
+  int64_t LastFrameFetchNs() override { return d3d12::LastFrameFetchNs(); }
   void ClearFrame() override { d3d12::ClearFrame(); }
   bool DeviceLost(plume::RenderDevice* device) override { return d3d12::DeviceLost(device); }
   void ReportDeviceLost(plume::RenderDevice* device) override { d3d12::ReportDeviceLost(device); }
