@@ -780,6 +780,14 @@ struct Renderer {
   std::unordered_map<uint64_t, std::unique_ptr<plume::RenderPipeline>> pipelines;
   std::unordered_map<uint64_t, CachedBuffer> vertex_buffers;  // (address << 32 | size)
   std::unordered_map<uint64_t, CachedBuffer> index_buffers;   // (address << 32 | size)
+  // The last buffers looked up, by key: a draw asks for the buffers the draws before it used, and the maps' own
+  // look-up (a hash, a bucket walk) was 3-4% of the render thread in a 5,000-draw entrance. Entries are never
+  // erased from the maps and their addresses don't change, so a remembered pointer stays good.
+  struct BufferMemo {
+    uint64_t key = 0;
+    CachedBuffer* buffer = nullptr;
+  };
+  BufferMemo vertex_memo[1024], index_memo[1024];
   std::deque<std::pair<uint64_t, std::shared_ptr<void>>> garbage;  // (frame, object)
 
   bool frame_open = false;
@@ -3008,13 +3016,26 @@ void ConvertVertices(uint8_t* dst, const uint8_t* src, uint64_t size, uint32_t s
   std::memcpy(dst, scratch.data(), size);
 }
 
+// A map's entry for `key`, through the last-used memo (Renderer::BufferMemo).
+template <size_t N>
+inline CachedBuffer& MemoBuffer(std::unordered_map<uint64_t, CachedBuffer>& map, Renderer::BufferMemo (&memo)[N],
+                                uint64_t key) {
+  Renderer::BufferMemo& m = memo[(key * 0x9E3779B97F4A7C15ull) >> 54 & (N - 1)];
+  static const bool off = EnvFlag("SVR2011_TEST_NO_BUFFER_MEMO");  // (test aid: every look-up through the map)
+  if (m.buffer && m.key == key && !off) return *m.buffer;
+  CachedBuffer& c = map[key];
+  m.key = key;
+  m.buffer = &c;
+  return c;
+}
+
 // A guest index buffer (16-bit big-endian), converted whole and cached like a
 // static vertex buffer (re-checked every 4th frame) - rather than converting
 // each draw's indices into the ring (~4% of a phone's render thread in
 // heavy entrances). One the game keeps rewriting is left to the ring (null).
 RenderBufferReference IndexBuffer(Renderer* r, uint32_t address, uint32_t size) {
   constexpr uint32_t kRingAfterChanges = 3;
-  CachedBuffer& c = r->index_buffers[(uint64_t(address) << 32) | size];
+  CachedBuffer& c = MemoBuffer(r->index_buffers, r->index_memo, (uint64_t(address) << 32) | size);
   if (c.dynamic || size < 2) return {};
   if (c.resource && r->frames - c.checked_frame < 4 && !NoCache()) return c.resource->at(0);
   const uint8_t* src = ObjectData(address);
@@ -3058,7 +3079,8 @@ RenderBufferReference VertexBuffer(Renderer* r, uint32_t object, uint32_t stream
   uint32_t words[16], count;
   uint64_t layout = HalfWords(decl, stream, words, &count);
   if (layout) layout ^= (uint64_t(s.stride) << 32) ^ s.offset;
-  CachedBuffer& c = r->vertex_buffers[((uint64_t(address) << 32) | size) ^ (layout * 0x9E3779B97F4A7C15ull)];
+  CachedBuffer& c = MemoBuffer(r->vertex_buffers, r->vertex_memo,
+                               ((uint64_t(address) << 32) | size) ^ (layout * 0x9E3779B97F4A7C15ull));
   const uint8_t* src = ObjectData(address);
   if (c.dynamic) {
     // Re-converted only when the contents changed since this frame's last
