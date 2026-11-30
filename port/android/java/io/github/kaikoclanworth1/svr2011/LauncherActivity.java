@@ -1137,8 +1137,16 @@ public class LauncherActivity extends Activity {
         });
 
         cpuCard(c);
-        // (a "Universe" card goes here: Extra Universe Mode - extra_universe - and its week plan page, once branch
-        // extra-universe-launcher is in main)
+        // (src/extra_universe.cpp: extra_universe - off: the stock Universe; the week plan page is WeekPage, the PC
+        // launcher's Settings -> Universe -> Edit week)
+        LinearLayout universe = card(c, "Universe");
+        toggle(universe, "Extra Universe Mode", "Custom shows and your own weekly schedule in WWE Universe. Edit "
+            + "week: which show plays on each day. Off: the stock Universe", "extra_universe", false);
+        Button week = button("Edit week", kRed);
+        week.setMinHeight(dp(44));
+        week.setPadding(dp(16), 0, dp(16), 0);
+        week.setOnClickListener(v -> new WeekPage(this).open(settings_.getBool("extra_universe", false)));
+        row(universe, "Week plan", "Which show plays on each day (Saves/.universe/extra_plan.txt)", week);
         // (the controller's buttons and the VS screen style are set in the game: OPTIONS -> CONTROLS / GRAPHICS)
 
         drivers_ = new Drivers(this, settings_);
@@ -1191,6 +1199,7 @@ public class LauncherActivity extends Activity {
             settings_.setBool("infinite_finishers", false);
             settings_.setBool("per_mod_saves", false);
             settings_.setBool("big_roster", false);
+            settings_.setBool("extra_universe", false);  // (as the PC launcher's defaults; the week plan file stays)
             settings_.setString("native_texture_quality", "high");
             settings_.setString("arena_crowd", "auto");
             saved("Defaults");
