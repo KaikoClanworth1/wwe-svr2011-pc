@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -403,8 +404,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       }();
       static uint32_t hint = 0;
       if (!hint) hint = Text("LB/RB + X: PICK WINNER");
+      // (more than 8 matches: where the page is - "LT/RT: MATCHES 9-16 (PAGE 2/3)" - before the pick's hint;
+      // each text made once, kept by its words)
+      static std::map<std::string, uint32_t> page_hints;
+      const std::string pages = ExtraUniversePageHint(base);
+      uint32_t shown = hint;
+      if (!pages.empty()) {
+        uint32_t& t = page_hints[pages];
+        if (!t) t = Text((pages + "   LB/RB + X: PICK WINNER").c_str());
+        shown = t;
+      }
       const uint32_t from = c.at + 8 * kRec;
-      const uint32_t t = AddText(base, c, from, RdF(base + from + 8), hint, 1.0f);
+      const uint32_t t = AddText(base, c, from, RdF(base + from + 8), shown, 1.0f);
       WrF(base + t + 4, hint_x);
       End(base, c);
     }
@@ -565,6 +576,16 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     // Pick the winner (MATCHES open, the game's own cursor): LB or RB held as X (SIMULATE) is pressed - the left or
     // the right side of the match wins the simulation. The game sees X alone.
     constexpr uint16_t kShoulders = X_INPUT_GAMEPAD_LEFT_SHOULDER | X_INPUT_GAMEPAD_RIGHT_SHOULDER;
+    // More than 8 matches: LT / RT on the MATCHES list move its page (the triggers: pad_state + 6, + 7). The game
+    // sees them as not pressed there.
+    if (open == 0 && !g_active) {
+      static bool lt_was = false, rt_was = false;
+      const bool lt = pad_state[6] > 128, rt = pad_state[7] > 128;
+      if (lt && !lt_was) ExtraUniversePageStep(-1);
+      if (rt && !rt_was) ExtraUniversePageStep(1);
+      lt_was = lt, rt_was = rt;
+      if (!ExtraUniversePageHint(base).empty()) pad_state[6] = pad_state[7] = 0;
+    }
     if (open == 0 && !g_active && (pad & X_INPUT_GAMEPAD_X) && (pad & kShoulders)) {
       if (pressed & X_INPUT_GAMEPAD_X) ExtraUniverseSimPick((pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? 0 : 1);
       const uint16_t seen = uint16_t(pad & ~kShoulders);
@@ -1145,10 +1166,15 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       } else if (step && field == 4) {
         // (the game's own number, then more than it up to 8 - the game's list of a show's matches holds 8 rows:
         // 5-8 a show, 7-8 the pay-per-view)
-        const int low = g_show.stock == "ppv" ? 7 : 5, choices = 8 - low + 2;
-        int at = g_show.matches < low ? 0 : std::min(g_show.matches, 8) - low + 1;
-        at = (at + step + choices) % choices;
-        g_show.matches = at ? low + at - 1 : 0;
+        // (more than 8 - EXTRA_UNIVERSE.md 32: the hub shows them in pages of 8; 24 at most)
+        std::vector<int> choices = {0};
+        for (int n = g_show.stock == "ppv" ? 7 : 5; n <= 8; ++n) choices.push_back(n);
+        for (const int n : {10, 12, 16, 20, 24}) choices.push_back(n);
+        int at = 0;
+        for (int i = 0; i < int(choices.size()); ++i)
+          if (choices[size_t(i)] == g_show.matches) at = i;
+        at = (at + step + int(choices.size())) % int(choices.size());
+        g_show.matches = choices[size_t(at)];
         g_page_changed = true;
       } else if (step && field == 0) {
         static const int kBase[3] = {1, 2, 4};
@@ -1646,7 +1672,7 @@ pad_done:
     const bool ppv_page = g_show.stock == "ppv";
     // (the pay-per-view: MATCHES and the twelve events, eight lines of them at a time with the cursor's in sight)
     const int ppv_first = ppv_page ? std::clamp(g_page_row - 7, 0, 14 - 8) : 0;
-    if (!ppv_page || ppv_first == 0) rows.push_back({"MATCHES", g_show.matches ? std::to_string(std::min(g_show.matches, 8)) : std::string("GAME'S OWN")});
+    if (!ppv_page || ppv_first == 0) rows.push_back({"MATCHES", g_show.matches ? std::to_string(g_show.matches) : std::string("GAME'S OWN")});
     if (ppv_page)
       for (int f = std::max(1, ppv_first); f < ppv_first + 8 && f < 13; ++f) {  // (the events; CUTSCENES below)
         const int m = PpvMonth(f - 1);

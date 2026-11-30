@@ -748,11 +748,15 @@ uint32_t BlockHash(const uint8_t* p) {
 // answers rows past the game's with ours. Empty - every show - nothing is answered (one atomic load a call).
 // Kept with each save in the side file ("XEX1"); a show's cards are for one week and read as none in another.
 constexpr uint32_t kExtraMagic = 0x58455831;  // "XEX1"
-constexpr uint32_t kExtraShows = 4, kExtraCards = 16;
+constexpr uint32_t kExtraShows = 4, kExtraCards = 17;
 constexpr uint32_t kAddedAt[kExtraShows] = {19694, 19342, 20398, 20046};  // RAW, SmackDown, the PPV, Superstars (tables 11-14)
 uint32_t g_extra_cards = 0;  // (guest: kExtraShows x kExtraCards cards of kCard bytes, made on first use)
 std::array<int32_t, kExtraShows> g_extra_week{-1, -1, -1, -1};  // (the absolute week, day / 7, a show's cards are for)
 std::atomic<bool> g_extra_any{false};
+// (the MATCHES page in pages of 8 - below: its scope counter, today's rows, the page's window)
+thread_local int t_page_scope = 0;
+std::vector<uint32_t> TodayRows(uint8_t* base);
+int PageWindow(size_t rows);
 int ExtraShowOfType(int type) { return type == 1 ? 0 : type == 2 ? 1 : type == 5 ? 2 : type == 4 ? 3 : -1; }
 uint8_t* ExtraCardsHost() {
   if (!g_extra_cards && g_memory) {
@@ -1474,7 +1478,7 @@ void ReadMatches() {
     std::string b2 = b;
     if (const size_t c2 = b.find(','); c2 != std::string::npos) {
       b2 = Trim(b.substr(0, c2));
-      m.matches = std::clamp(std::atoi(b.c_str() + c2 + 1), 0, 10);
+      m.matches = std::clamp(std::atoi(b.c_str() + c2 + 1), 0, 24);
     }
     for (int i = 0; i < 3; ++i)
       if (b2 == kContenderWord[i]) m.contenders = i;
@@ -1683,7 +1687,7 @@ void ExtraUniverseSetShow(uint8_t* base, const ExtraShow& show) {
     const int own = show.stock.empty() && show.own_rankings ? 1 : 0;
     if (was.titles != show.title_matches || was.contenders != show.contenders || was.matches != show.matches || was.own_rankings != own ||
         was.no_scenes != int(show.no_scenes)) {
-      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 10), own,
+      g_matches[key] = MatchSet{std::clamp(show.title_matches, 0, 3), std::clamp(show.contenders, 0, 2), std::clamp(show.matches, 0, 24), own,
                                 show.no_scenes ? 1 : 0};
       WriteMatches();
       REXLOG_INFO("[svr2011] extra universe: {} - title matches {}, #1 contender matches {}, cutscenes {} (written by the editor)", key,
@@ -4054,7 +4058,10 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   // after-match pass - sub_825B1C90 - reads it without a check: the pay-per-view's crash, 6 + 4. So 2 there.
   // The same goes for an added card whose "after" is not below the rows made so far: counted, not listed.)
   const int rival_slots = std::min(int(rivals.size()), std::min(4, 8 - regular));
-  const int extra = std::max(0, std::min({want - regular, 4 - rival_slots, 8 - regular - rival_slots}));
+  // (more than 8 - EXTRA_UNIVERSE.md 32: the save's added slots first, as far as the game's 8 rows go, then our
+  // table's cards - kept before the show's last regular card, its main event, by ShowRows)
+  const int save_room = std::max(0, std::min(4, 8 - regular) - rival_slots);
+  const int extra = std::max(0, std::min(want - regular - rival_slots, save_room + int(kExtraCards)));
   if (extra <= 0 && rival_slots <= 0) return;
   static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
   if (done_day == day) return;
@@ -4231,6 +4238,11 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
                 r.final ? "the final" : card.people.size() == 4 ? "a tag team match" : "one on one", card.rule, card.flags & 1 ? fmt::format(", for title {}", card.title) : std::string(), who);
   }
   int made = 0;
+  const int show_k = ExtraShowOfType(type);
+  if (extra > save_room && show_k >= 0 && ExtraCardsHost()) {  // (our table: this show's cards for this week, from empty)
+    std::memset(ExtraCardsHost() + uint32_t(show_k) * kExtraCards * kCard, 0, kExtraCards * kCard);
+    g_extra_week[size_t(show_k)] = int32_t(day / 7);
+  }
   for (int k = 0; k < extra; ++k) {
     const bool tag = (k % 2) == 1;
     UniverseCard card;
@@ -4260,8 +4272,10 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});
-    uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(k + used_slots));
+    uint8_t* slot = k < save_room ? ExtraUniverseCardAt(base, added_table, 0, uint32_t(k + used_slots))
+                    : show_k >= 0 && ExtraCardsHost() ? ExtraCardsHost() + (uint32_t(show_k) * kExtraCards + uint32_t(k - save_room)) * kCard : nullptr;
     if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
+    if (k >= save_room) g_extra_any = true;
     ++made;
     REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", a0,
                 tag ? fmt::format(" & {}{} against {} & {}{}", a1, team_a ? " (a team)" : "", b0, b1, team_b ? " (a team)" : "") : fmt::format(" against {}", b0));
@@ -4318,6 +4332,12 @@ REX_HOOK_RAW(sub_825AC908) {
   if (!p) return;
   const int k = svr2011::ExtraShowOfType(svr2011::StockType(svr2011::Rd32(p + svr2011::kDay)));
   if (k >= 0) ctx.r3.u64 += svr2011::ExtraUsed(base, svr2011::ExtraCardsOf(base, uint32_t(k)));
+  // (the MATCHES page in pages of 8: inside its scope, the window's count)
+  if (svr2011::t_page_scope > 0 && k >= 0 && svr2011::ExtraCardsOf(base, uint32_t(k))) {
+    const size_t rows = svr2011::TodayRows(base).size();
+    const int w = svr2011::PageWindow(rows);
+    ctx.r3.u64 = uint64_t(std::min<int>(8, std::max<int>(0, int(rows) - 8 * w)));
+  }
 }
 
 REX_EXTERN(__imp__sub_825AD8E0);
@@ -4820,22 +4840,6 @@ REX_HOOK_RAW(sub_825ABBC8) {  // (a show record's count: regular + the save's ad
   const int k = svr2011::ExtraShowOfRecord(base, record);
   if (k >= 0) ctx.r3.u64 += svr2011::ExtraUsed(base, svr2011::ExtraCardsOf(base, uint32_t(k)));
 }
-REX_EXTERN(__imp__sub_825ABE98);
-REX_HOOK_RAW(sub_825ABE98) {  // (row i's card: past the game's rows, ours in order)
-  const uint32_t record = ctx.r3.u32, i = ctx.r4.u32;
-  __imp__sub_825ABE98(ctx, base);
-  if (ctx.r3.u32 || !svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
-  const int k = svr2011::ExtraShowOfRecord(base, record);
-  if (k < 0) return;
-  const uint32_t cards = svr2011::ExtraCardsOf(base, uint32_t(k));
-  if (!cards) return;
-  // (the game's rows: regular + the save's added in use, at most 8 - sub_825ABCB0)
-  uint32_t game = svr2011::Rd32(base + record + 4);
-  const uint32_t added = svr2011::Rd32(base + record + 12);
-  for (uint32_t a = 0; added && a < 4; ++a) game += base[added + a * svr2011::kCard + 3] != 0;
-  game = std::min<uint32_t>(game, 8);
-  if (i >= game) ctx.r3.u64 = svr2011::ExtraNth(base, cards, i - game);
-}
 
 
 // ---- more than 8 matches, stage 2 (EXTRA_UNIVERSE.md 32.2): the list keepers made native, walking the rows as the
@@ -4877,7 +4881,9 @@ std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week) {
     if (rows.size() > 8) rows.resize(8);
   }
   const uint32_t mine = ExtraCardsOf(base, uint32_t(k));
-  for (uint32_t n = 0, c; (c = ExtraNth(base, mine, n)) != 0; ++n) rows.push_back(c);
+  std::vector<uint32_t> ours;
+  for (uint32_t n = 0, c; (c = ExtraNth(base, mine, n)) != 0; ++n) ours.push_back(c);
+  if (!ours.empty() && !rows.empty()) rows.insert(rows.end() - 1, ours.begin(), ours.end());  // (the main event last)
   return rows;
 }
 // (today's show: the block's day as the game reads it - sub_825B7788 / sub_825B7828)
@@ -5110,4 +5116,140 @@ REX_HOOK_RAW(sub_825AEF60) {
     if (uint32_t(p[20750] << 8 | p[20751]) == id) p[20750] = 0x02, p[20751] = 0x00;
   }
   Wr32(p + 23700, 0), Wr32(p + 23704, 0);
+}
+
+
+// ---- more than 8 matches: the hub's MATCHES page in pages of 8 (EXTRA_UNIVERSE.md 32.8; the user's choice A). The
+// page holds 8 card copies and an 8-row list. While one of the page's own functions runs (a scope counter, the UI
+// thread), today's count and rows answer the page's window: at most 8, row i = row 8 x window + i. Nothing outside
+// the page sees the window. A simulation asked from inside (sub_825B5600) gets the true match number and runs with
+// the scope lowered. PLAY needs nothing: the game plays the first unplayed match over the whole night. LT / RT on
+// the list move the window; the page is refilled by the game's own list builder and filler.
+namespace svr2011 {
+namespace {
+std::atomic<int> g_page_window{0};
+std::atomic<int> g_page_step{0};       // (LT / RT pressed: -1 / +1, taken by the page's next function)
+std::atomic<uint32_t> g_page_obj{0};   // (the MATCHES page, its last filler call's r3)
+std::atomic<int> g_page_pages{1};      // (for the hint: pages of today's show)
+// (today's rows when today's show has cards of ours, else none - the window then does nothing)
+std::vector<uint32_t> PagedRows(uint8_t* base) { return TodayHasMine(base) ? TodayRows(base) : std::vector<uint32_t>(); }
+int PageWindow(size_t rows) {
+  const int pages = rows > 8 ? int((rows + 7) / 8) : 1;
+  g_page_pages = pages;
+  int w = g_page_window.load();
+  if (w >= pages) w = 0, g_page_window = 0;
+  return w;
+}
+struct PageScope {
+  PageScope() { ++t_page_scope; }
+  ~PageScope() { --t_page_scope; }
+};
+}  // namespace
+// (the button bar's hint: "" while today has 8 or fewer)
+std::string ExtraUniversePageHint(uint8_t* base) {
+  const size_t rows = PagedRows(base).size();
+  if (rows <= 8) return {};
+  const int w = PageWindow(rows), pages = g_page_pages.load();
+  return fmt::format("LT/RT: MATCHES {}-{} (PAGE {}/{})", w * 8 + 1, std::min<size_t>(rows, size_t(w) * 8 + 8), w + 1, pages);
+}
+void ExtraUniversePageStep(int step) { g_page_step = step; }
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_825ABE98);
+REX_HOOK_RAW(sub_825ABE98) {  // (row i's card)
+  using namespace svr2011;
+  const uint32_t record = ctx.r3.u32, i = ctx.r4.u32;
+  const int k = g_extra_any.load(std::memory_order_relaxed) ? ExtraShowOfRecord(base, record) : -1;
+  if (k < 0 || !ExtraCardsOf(base, uint32_t(k))) {
+    __imp__sub_825ABE98(ctx, base);
+    return;
+  }
+  // (a show with cards of ours: every row as ShowRows lists them - the game's, ours before its main event; inside
+  // the MATCHES page's scope, today's rows of the page's window)
+  uint8_t* p = Block(base);
+  const uint32_t day = p ? Rd32(p + kDay) : 0;
+  static const int kTypeOf[4] = {1, 2, 5, 4};
+  const std::vector<uint32_t> rows = ShowRows(base, kTypeOf[k], Week(day));
+  uint32_t at = i;
+  if (t_page_scope > 0 && ExtraShowOfType(StockType(day)) == k) at = i < 8 ? uint32_t(PageWindow(rows.size())) * 8 + i : ~0u;
+  ctx.r3.u64 = at < rows.size() ? rows[at] : 0;
+}
+
+// The MATCHES page's refill after LT / RT: the game's own filler (the 8 card copies, sub_824967A8), list builder
+// (sub_82497B38) and first-unplayed cursor (sub_82497CD0), on the page last filled - inside the scope, so they take
+// the new window.
+REX_EXTERN(__imp__sub_824967A8);
+REX_EXTERN(__imp__sub_82497B38);
+REX_EXTERN(__imp__sub_82497CD0);
+namespace svr2011 {
+namespace {
+void PageStepTaken(PPCContext& ctx, uint8_t* base) {
+  const int step = g_page_step.exchange(0);
+  const uint32_t page = g_page_obj.load();
+  if (!step || !page) return;
+  const size_t rows = PagedRows(base).size();
+  if (rows <= 8) return;
+  const int pages = int((rows + 7) / 8);
+  g_page_window = (PageWindow(rows) + step + pages) % pages;
+  PageScope scope;
+  Call(ctx, base, __imp__sub_824967A8, {page});
+  Call(ctx, base, __imp__sub_82497B38, {page});
+  Call(ctx, base, __imp__sub_82497CD0, {page});
+  REXLOG_INFO("[svr2011] extra universe: MATCHES page {} of {} (matches {}-{})", g_page_window.load() + 1, pages, g_page_window.load() * 8 + 1,
+              std::min<size_t>(rows, size_t(g_page_window.load()) * 8 + 8));
+}
+}  // namespace
+}  // namespace svr2011
+
+// The page's own functions, each run inside the scope (the filler and the list builder also tell which page it is).
+#define SVR_PAGE_SCOPED(name, keep)                \
+  REX_EXTERN(__imp__##name);                       \
+  REX_HOOK_RAW(name) {                             \
+    using namespace svr2011;                       \
+    if (keep) g_page_obj = ctx.r3.u32;             \
+    else if (!t_page_scope) PageStepTaken(ctx, base); \
+    PageScope scope;                               \
+    __imp__##name(ctx, base);                      \
+  }
+SVR_PAGE_SCOPED(sub_82494F00, false)
+SVR_PAGE_SCOPED(sub_824965B8, false)
+SVR_PAGE_SCOPED(sub_824966D0, false)
+REX_HOOK_RAW(sub_824967A8) {
+  using namespace svr2011;
+  g_page_obj = ctx.r3.u32;
+  PageScope scope;
+  __imp__sub_824967A8(ctx, base);
+}
+SVR_PAGE_SCOPED(sub_82497200, false)
+REX_HOOK_RAW(sub_82497B38) {
+  using namespace svr2011;
+  g_page_obj = ctx.r3.u32;
+  PageScope scope;
+  __imp__sub_82497B38(ctx, base);
+}
+SVR_PAGE_SCOPED(sub_82497E10, false)
+SVR_PAGE_SCOPED(sub_8249DE20, false)
+SVR_PAGE_SCOPED(sub_824A00A0, false)
+SVR_PAGE_SCOPED(sub_824A1430, false)
+#undef SVR_PAGE_SCOPED
+
+// A simulation asked from the page (sub_825B5600(this, match, mode)): the page's row becomes the true match number,
+// and the simulation - the result writer, the after-match pass - runs with the scope lowered: the whole night.
+REX_EXTERN(__imp__sub_825B5600);
+REX_HOOK_RAW(sub_825B5600) {
+  using namespace svr2011;
+  if (t_page_scope <= 0) {
+    __imp__sub_825B5600(ctx, base);
+    return;
+  }
+  const size_t rows = PagedRows(base).size();
+  if (rows > 8) {
+    const uint32_t row = ctx.r4.u32;
+    ctx.r4.u64 = uint64_t(PageWindow(rows)) * 8 + row;
+    REXLOG_INFO("[svr2011] extra universe: MATCHES page {} - simulate row {} = match {}", PageWindow(rows) + 1, row + 1, ctx.r4.u32 + 1);
+  }
+  const int was = t_page_scope;
+  t_page_scope = 0;
+  __imp__sub_825B5600(ctx, base);
+  t_page_scope = was;
 }
