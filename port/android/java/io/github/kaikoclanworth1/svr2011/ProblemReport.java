@@ -48,7 +48,9 @@ final class ProblemReport {
                 + "made: " + stamp + "\n"
                 + lastExits()
                 + "contents: the newest game logs (logs/), crash reports (crashes/) and svr2011.toml "
-                + "(account token and password removed), dlc_check.txt (the installed DLC packages' names and files)"
+                + "(account token and password removed), dlc_check.txt (the installed DLC packages' names and files), "
+                + "input_devices.txt (the controllers and keyboards the phone sees, by name and kind), "
+                + "install_log.txt (the end of Mods/.install.log: what mod installs changed or could not do)"
                 + (withSave ? ", the main save (save/: SaveData.dat - "
                 + "no Created Superstars or Paint Tool)" : "") + "; IP addresses blanked (x.x.x.x)\n";
             // (the player's words first: what a reader looks for)
@@ -70,7 +72,13 @@ final class ProblemReport {
             }
             addSavesCheck(zip, gameFolder);
             addDlcCheck(zip, gameFolder);   // (the installed DLC: report 16947c)
+            addInstallLog(zip, gameFolder);  // (the mods' install record: report a20de4)
             addModsText(zip, gameFolder);
+            try {
+                put(zip, "input_devices.txt", inputDevices().getBytes(StandardCharsets.UTF_8));  // (report 344f7f)
+            } catch (RuntimeException listFailed) {
+                put(zip, "input_devices.txt", ("not listed: " + listFailed).getBytes(StandardCharsets.UTF_8));
+            }
             if (withSave) addMainSave(zip, gameFolder);
         }
         return r;
@@ -337,6 +345,60 @@ final class ProblemReport {
             }
         }
         if (out.size() > 0) put(zip, "mods_text.txt", out.toByteArray());
+    }
+
+    // input_devices.txt (report 344f7f: a controller that worked in the app's menus and not in the game, and no
+    // controller in the game's logs): every input device the phone has now - its name, vendor / product ids, the
+    // kinds of input it says it gives, its keyboard type, the game-pad buttons it says it has - and whether the
+    // game's SDL takes it as a controller (SDLControllerManager.isDeviceSDLJoystick's rule: a joystick class source,
+    // or D-pad or gamepad). A pad that only says "keyboard" works in Android's menus (its keys move the focus) but
+    // reaches the game as keyboard keys. No serial numbers or descriptors.
+    static String inputDevices() {
+        StringBuilder t = new StringBuilder("Input devices (as Android lists them now)\n");
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null) continue;
+            int s = d.getSources();
+            StringBuilder kinds = new StringBuilder();
+            int[] bits = {android.view.InputDevice.SOURCE_KEYBOARD, android.view.InputDevice.SOURCE_DPAD,
+                android.view.InputDevice.SOURCE_GAMEPAD, android.view.InputDevice.SOURCE_JOYSTICK,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, android.view.InputDevice.SOURCE_MOUSE,
+                android.view.InputDevice.SOURCE_STYLUS, android.view.InputDevice.SOURCE_TOUCHPAD};
+            String[] names = {"keyboard", "dpad", "gamepad", "joystick", "touchscreen", "mouse", "stylus", "touchpad"};
+            for (int i = 0; i < bits.length; i++)
+                if ((s & bits[i]) == bits[i]) kinds.append(kinds.length() > 0 ? ", " : "").append(names[i]);
+            boolean sdl = (s & android.view.InputDevice.SOURCE_CLASS_JOYSTICK) != 0
+                || (s & android.view.InputDevice.SOURCE_DPAD) == android.view.InputDevice.SOURCE_DPAD
+                || (s & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD;
+            int kb = d.getKeyboardType();
+            boolean[] has = d.hasKeys(android.view.KeyEvent.KEYCODE_BUTTON_A, android.view.KeyEvent.KEYCODE_BUTTON_B,
+                android.view.KeyEvent.KEYCODE_BUTTON_X, android.view.KeyEvent.KEYCODE_BUTTON_Y,
+                android.view.KeyEvent.KEYCODE_BUTTON_START, android.view.KeyEvent.KEYCODE_DPAD_UP,
+                android.view.KeyEvent.KEYCODE_ENTER);
+            t.append(String.format(Locale.ROOT, "%s - vendor 0x%04X product 0x%04X%s%s\n  gives: %s (sources 0x%08X)\n"
+                    + "  keyboard type: %s; has A/B/X/Y/Start: %s%s%s%s%s, D-pad up: %s, Enter: %s\n"
+                    + "  the game's SDL takes it as a controller: %s\n",
+                d.getName(), d.getVendorId(), d.getProductId(), d.isVirtual() ? ", virtual" : "",
+                Build.VERSION.SDK_INT >= 29 && d.isExternal() ? ", external" : "", kinds.length() > 0 ? kinds : "-",
+                s, kb == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC ? "alphabetic"
+                    : kb == android.view.InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC ? "non-alphabetic" : "none",
+                has[0] ? "A" : "-", has[1] ? "B" : "-", has[2] ? "X" : "-", has[3] ? "Y" : "-", has[4] ? "S" : "-",
+                has[5] ? "yes" : "no", has[6] ? "yes" : "no", sdl ? "yes" : "NO"));
+        }
+        return t.toString();
+    }
+
+    // install_log.txt: the last 200 lines of Mods/.install.log (ModsPage.installLog - entrance numbers moved, a
+    // folder rename the storage refused and why: report a20de4). It only grows, so only its end (64 KB at most).
+    static void addInstallLog(ZipOutputStream zip, File gameFolder) throws IOException {
+        File log = new File(gameFolder, "Mods/.install.log");
+        if (!log.isFile()) return;
+        String[] lines = new String(read(log, 64 << 10), StandardCharsets.UTF_8).split("\n", -1);
+        int from = Math.max(0, lines.length - 201);  // (201: the text after the last newline is an empty "line")
+        if (log.length() > (64 << 10)) from = Math.max(from, 1);  // (a cut first line left out)
+        StringBuilder t = new StringBuilder();
+        for (int i = from; i < lines.length; i++) t.append(lines[i]).append(i + 1 < lines.length ? "\n" : "");
+        put(zip, "install_log.txt", t.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     static void put(ZipOutputStream zip, String name, byte[] data) throws IOException {
