@@ -150,8 +150,17 @@ slot can't be tested with a forced start in a normal match.
   - Follow-up, not done: two-person corner moves whose victim starts off the template's in x / z only (WWE '13's
     Stratusfaction 2 on 23201: 1658 units) would take the same anchoring; left out until seen in-game.
 - **Per-key sounds** (WAZA evt records) are scaled per phase to the ported phase's length, as the motions' own
-  events are (2.2.7, report d97ff8). They are still the template's sounds at its moments: a source's own impacts
-  aren't followed (a different-length template, or another move's sounds, still sounds off).
+  events are (2.2.7, report d97ff8). They are still the template's sounds, not the source's.
+- **Impact sounds on the ported landings** (2.2.7, report d97ff8, potential: the user's listen decides). 2011's
+  stock moves put sound ids 800-808 / 850-854 (the body hitting the mat) on the frame a root's fall stops: 70-85%
+  within 2 frames of a stop against 10-15% by chance, measured on all stock WAZA evt records. The other ids
+  (101-114, 9007-9012 ...: swings, steps, voices) aren't tied to the root and keep their retimed frames. A landing
+  is a frame where either person's root falls at least 20 units (height runs downward) and the next frame falls at
+  most 0.6 of that. Each impact sound goes to the strongest landing within 6 frames of its retimed frame, else
+  stays (simulated on stock data: within 2 frames of the true hit 39-56% -> 75-79%; about 6-9% end on a wrong
+  landing). Matching every template hit to a source hit in order was tried and dropped (61%). The report logs
+  each moved sound's frame (old -> new). `--impact-snap off` keeps today's retimed frames. Impact cues inside the
+  tracks (op 193) are not moved: about 1.6% of stock impact sounds.
 
 ### 2.6 Face events
 
