@@ -232,7 +232,13 @@ void FpsOverlay::OnDraw(ImGuiIO& io) {
     const ImVec4 colour = t.fps >= cap * 0.97   ? ImVec4(0.45f, 1.0f, 0.45f, 1.0f)
                           : t.fps >= cap * 0.75 ? ImVec4(1.0f, 0.85f, 0.3f, 1.0f)
                                                 : ImVec4(1.0f, 0.4f, 0.4f, 1.0f);
-    ImGui::TextColored(colour, "FPS %.0f", t.fps);
+#ifndef SVR2011_D3D_TRACE
+    // (in-between frames on: the game's frames and, after the arrow, the frames shown)
+    if (const float shown = native::InBetweenShownFps(); shown > 0.0f)
+      ImGui::TextColored(colour, "FPS %.0f -> %.0f", t.fps, shown);
+    else
+#endif
+      ImGui::TextColored(colour, "FPS %.0f", t.fps);
     ImGui::SameLine();
     ImGui::TextDisabled("%.1f ms  1%% low %.0f", t.frame_ms, t.low_1pct_fps);
 #ifndef SVR2011_D3D_TRACE  // the census build has no native renderer

@@ -2719,6 +2719,7 @@ struct InterpPacer {
   }
 };
 InterpPacer g_interp_pacer;
+std::atomic<float> g_interp_shown_fps{0.0f};
 
 void InterpPublished(int between) {  // (the in-between frames published with the frame, 0: none)
   InterpState& s = g_interp;
@@ -2778,6 +2779,19 @@ void InterpPublished(int between) {  // (the in-between frames published with th
     }
   }
   if (between) p.cv.notify_one();
+  // (the FPS counter's "frames shown": over the last half second, 0 while no in-between frames are made)
+  {
+    static std::chrono::steady_clock::time_point at{};
+    static uint64_t shown_at = 0;
+    static uint32_t made = 0;
+    made += uint32_t(between);
+    if (const double secs = std::chrono::duration<double>(now - at).count(); secs >= 0.5) {
+      const uint64_t shown = rex::ui::HostNewGuestFramePresentCount();
+      g_interp_shown_fps.store(made && secs < 2.0 ? float(double(shown - shown_at) / secs) : 0.0f,
+                               std::memory_order_relaxed);
+      at = now, shown_at = shown, made = 0;
+    }
+  }
   if (s.stats_at == std::chrono::steady_clock::time_point{})
     s.stats_at = now, s.shown_at = rex::ui::HostNewGuestFramePresentCount(), s.presents_at = rex::ui::HostPresentCount(),
     s.swaps_at = rex::external_frame::SwapCount();
@@ -2787,11 +2801,12 @@ void InterpPublished(int between) {  // (the in-between frames published with th
     REXLOG_INFO("frame interp: {:.1f} swaps/s on the GPU thread", double(swaps - s.swaps_at) / secs);
     s.swaps_at = swaps;
     REXLOG_INFO("frame interp: {:.1f} game frames/s, {:.1f} frames shown/s ({:.1f} presents/s); in {:.0f} s: {} "
-                "in-between frames drawn, {} second swaps asked, {} dropped (late), {} cuts, {} frames without one "
+                "game frames with in-between frames ({} drawn), {} extra swaps asked, {} dropped (late), {} cuts, {} frames without one "
                 "(first / read-back / hidden), {} outside a match or at 30, {} still; last frame {} draws by match ({} of "
                 "them unmoved), {} by view ({} moved too far), {} plain",
                 s.frames / secs, double(shown - s.shown_at) / secs, double(presents - s.presents_at) / secs, secs,
-                s.drawn, p.asked.exchange(0), p.dropped.exchange(0), s.cuts, s.skipped, s.menus, s.still, s.matched,
+                s.drawn, s.drawn * uint32_t(std::max(1, g_interp_n - 1)), p.asked.exchange(0), p.dropped.exchange(0),
+                s.cuts, s.skipped, s.menus, s.still, s.matched,
                 s.same, s.view_only, s.jumped, s.plain);
     REXLOG_INFO("frame interp: cost a game frame - rows {:.2f} ms, in-between replay {:.2f} ms; largest view change "
                 "not taken as a cut {:.1f}% (cut: over {:.0f}%); largest bone move {:.1f}, frames with one over "
@@ -5792,6 +5807,8 @@ FrameCosts LastFrameCosts() {
   std::lock_guard lock(g_costs_mutex);
   return g_costs;
 }
+
+float InBetweenShownFps() { return g_interp_shown_fps.load(std::memory_order_relaxed); }
 
 std::string RendererLabel() {
   if (g_failed) return "Native - stopped";
