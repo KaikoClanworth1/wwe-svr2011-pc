@@ -318,6 +318,63 @@ if(SVR2011_DEBUG_SUITE)
 endif()
 
 rexglue_setup_target(svr2011 GPU_PLUGINS xenos)
+# Whole-program optimisation (30 Nov perf look): the recompiled game is ~400 files of small functions that call each
+# other across files (per-thread lookups of four lines, register save helpers, small vector maths); without it none
+# of them inline. ThinLTO over the game's recompiled code and the port's own code only - the SDK's libraries stay as
+# they are (their output folder is shared between work trees). SVR2011_LTO_JOBS: link-time compile threads.
+# SVR2011_PGO_GEN=<folder>: an instrumented build writing profiles there; SVR2011_PGO_USE=<file.profdata>: built
+# with that profile (llvm-profdata merge).
+option(SVR2011_LTO "ThinLTO over the recompiled game code and the port's code" OFF)
+set(SVR2011_LTO_JOBS "4" CACHE STRING "ThinLTO link threads")
+set(SVR2011_PGO_GEN "" CACHE STRING "Instrumented build: folder the profiles are written to")
+set(SVR2011_PGO_USE "" CACHE FILEPATH "Build with this merged profile (.profdata)")
+foreach(svr_opt_target svr2011 svr2011_recomp)
+    if(TARGET ${svr_opt_target})
+        if(SVR2011_LTO)
+            target_compile_options(${svr_opt_target} PRIVATE -flto=thin)
+        endif()
+        if(SVR2011_PGO_GEN)
+            target_compile_options(${svr_opt_target} PRIVATE -fprofile-generate=${SVR2011_PGO_GEN})
+        elseif(SVR2011_PGO_USE)
+            target_compile_options(${svr_opt_target} PRIVATE -fprofile-use=${SVR2011_PGO_USE}
+                -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+        endif()
+    endif()
+endforeach()
+if(SVR2011_LTO)
+    target_link_options(svr2011 PRIVATE -flto=thin)
+    if(WIN32)
+        target_link_options(svr2011 PRIVATE -Wl,/opt:lldltojobs=${SVR2011_LTO_JOBS}
+            -Wl,/lldltocache:${CMAKE_CURRENT_BINARY_DIR}/lto_cache)
+    else()
+        target_link_options(svr2011 PRIVATE -Wl,--thinlto-jobs=${SVR2011_LTO_JOBS})
+    endif()
+endif()
+if(SVR2011_PGO_GEN)
+    target_link_options(svr2011 PRIVATE -fprofile-generate=${SVR2011_PGO_GEN})
+endif()
+# Direct calls (tools/direct_calls.py): game functions nobody in port/src names are called by their bodies, not by
+# their weak never-inlined hook symbols - so, with SVR2011_LTO, small ones inline into their callers. The header is
+# written again by every build and changes only when the set of named functions does (the generated code is then
+# recompiled). Off: every call goes through the weak symbol, as before.
+option(SVR2011_DIRECT_CALLS "Call unhooked game functions directly (inlinable with SVR2011_LTO)" OFF)
+if(SVR2011_DIRECT_CALLS AND TARGET svr2011_recomp)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(SVR2011_DIRECT_CALLS_HEADER ${CMAKE_CURRENT_BINARY_DIR}/direct_calls/svr2011_direct_calls.h)
+    set(SVR2011_DIRECT_CALLS_COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/direct_calls.py
+        ${CMAKE_CURRENT_SOURCE_DIR}/generated/default ${SVR2011_DIRECT_CALLS_HEADER}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/switch ${CMAKE_CURRENT_SOURCE_DIR}/android
+        --touch ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/svr2011_recomp.dir/cmake_pch.hxx
+                ${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/svr2011_recomp.dir/cmake_pch.hxx.cxx)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/generated/default/svr2011_init.cpp)
+        execute_process(COMMAND ${SVR2011_DIRECT_CALLS_COMMAND})
+    endif()
+    add_custom_target(svr2011_direct_calls COMMAND ${SVR2011_DIRECT_CALLS_COMMAND}
+        BYPRODUCTS ${SVR2011_DIRECT_CALLS_HEADER} VERBATIM)
+    add_dependencies(svr2011_direct_calls svr2011_codegen)
+    add_dependencies(svr2011_recomp svr2011_direct_calls)
+    target_precompile_headers(svr2011_recomp PRIVATE ${SVR2011_DIRECT_CALLS_HEADER})
+endif()
 # The SDK stages the GPU plugin (loaded at run time, never linked) only when
 # the exe relinks: a change to the plugin alone would leave a stale copy
 # beside the exe (and in Game Files / the release). Stage it on every build.
