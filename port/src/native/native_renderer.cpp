@@ -4423,6 +4423,101 @@ void DrawFsr2SkinMotion(Renderer* r, DepthTarget* depth, uint32_t w, uint32_t h)
 }
 #endif
 
+// Research aid (fps unlock, in-between frames): SVR2011_TEST_INTERP_CENSUS=1 - in a match, every 300th frame and the
+// one after it are compared draw by draw: each draw's key (its vertex data, range, shaders and target - what would
+// match it to itself a frame later), where its vertices come from (a buffer kept across frames, one the game
+// rewrites, or vertices handed over with the draw) and which constant rows differ from the same draw a frame before
+// (the view x projection c50-c57, the world / bone rows c74-c137, other vertex rows, pixel rows). One summary per
+// pair in the log: what share of the picture could be drawn at an in-between pose. Logs only - nothing drawn changes.
+struct InterpCensusRow {
+  uint32_t draws = 0, prims = 0, matched = 0, repeat = 0;
+  uint32_t same = 0, vp = 0, bones = 0, vs_other = 0, ps = 0;  // (of the matched)
+};
+struct InterpCensusState {
+  std::unordered_map<uint64_t, std::vector<uint8_t>> prev;  // key -> 512 constant rows (16 bytes each)
+  std::unordered_map<uint64_t, uint32_t> uses;              // base key -> uses in this frame
+  std::map<std::string, InterpCensusRow> rows;
+  uint32_t vs_rows[256] = {}, ps_rows[256] = {};  // (matched draws in which the row differs)
+  std::vector<std::string> notes;                 // (the bigger draws with no match / rewritten vertices)
+  uint64_t frame = ~0ull;
+  int phase = 0;  // 0 idle, 1 storing, 2 comparing
+  int pairs = 0;
+};
+InterpCensusState g_interp_census;
+
+void InterpCensusFlush(InterpCensusState& s) {
+  if (s.phase != 2) return;
+  REXLOG_INFO("[interp census] pair {} (match frame {}):", s.pairs, Be32(Virtual(0x82E3CD0C)));
+  for (const auto& [name, r] : s.rows)
+    REXLOG_INFO("[interp census]   {}: draws {} prims {} matched {} (2nd+ use of a key {}) | same {} vp {} bones {} "
+                "other-vs {} ps {}", name, r.draws, r.prims, r.matched, r.repeat, r.same, r.vp, r.bones, r.vs_other,
+                r.ps);
+  std::string v, p;
+  for (int i = 0; i < 256; ++i) {
+    if (s.vs_rows[i] && !(i >= 50 && i <= 57) && !(i >= 74 && i <= 137)) v += fmt::format(" c{}:{}", i, s.vs_rows[i]);
+    if (s.ps_rows[i]) p += fmt::format(" c{}:{}", i, s.ps_rows[i]);
+  }
+  REXLOG_INFO("[interp census]   other vertex rows differing (row:draws):{}", v.empty() ? std::string(" none") : v);
+  REXLOG_INFO("[interp census]   pixel rows differing (row:draws):{}", p.empty() ? std::string(" none") : p);
+  for (const std::string& u : s.notes) REXLOG_INFO("[interp census]   {}", u);
+}
+
+// At a drawn draw. `where`: 0 kept buffer, 1 rewritten buffer (in the frame's ring), 2 vertices with the draw.
+void InterpCensusDraw(uint64_t frame, const uint64_t key_parts[8], int where, bool skinned, bool indices,
+                      const char* pass, uint32_t prims, uint64_t vs_hash, uint64_t ps_hash, uint32_t blend) {
+  InterpCensusState& s = g_interp_census;
+  if (frame != s.frame) {  // (a new frame)
+    InterpCensusFlush(s);
+    s.frame = frame;
+    s.uses.clear();
+    if (s.phase == 1) {
+      s.phase = 2, ++s.pairs;
+      s.rows.clear(), s.notes.clear();
+      std::fill(std::begin(s.vs_rows), std::end(s.vs_rows), 0u);
+      std::fill(std::begin(s.ps_rows), std::end(s.ps_rows), 0u);
+    } else {
+      s.prev.clear();
+      s.phase = g_match_scene.load() && frame % 300 == 0 && s.pairs < 40 ? 1 : 0;
+    }
+  }
+  if (s.phase == 0) return;
+  const uint64_t base_key = XXH3_64bits(key_parts, 8 * sizeof(uint64_t));
+  const uint32_t use = s.uses[base_key]++;
+  const uint64_t key = base_key + use * 0x9E3779B97F4A7C15ull;
+  const uint8_t* c = Device() + guest::RegisterOffset(0x4000);
+  if (s.phase == 1) {
+    s.prev[key].assign(c, c + 512 * 16);
+    return;
+  }
+  static const char* const kinds[3] = {"kept", "rewritten", "with-draw"};
+  InterpCensusRow& r = s.rows[fmt::format("{} / {} / {}", pass, kinds[where],
+                                          skinned ? "skinned" : indices ? "indexed-bones" : "plain")];
+  ++r.draws, r.prims += prims, r.repeat += use ? 1 : 0;
+  const auto it = s.prev.find(key);
+  const bool matched = it != s.prev.end();
+  if (matched) {
+    ++r.matched;
+    const uint8_t* q = it->second.data();
+    bool vp = false, bones = false, other = false, ps = false;
+    for (int i = 0; i < 512; ++i) {
+      if (!std::memcmp(c + 16 * i, q + 16 * i, 16)) continue;
+      if (i >= 256) {
+        ps = true, ++s.ps_rows[i - 256];
+      } else {
+        ++s.vs_rows[i];
+        if (i >= 50 && i <= 57) vp = true;
+        else if (i >= 74 && i <= 137) bones = true;
+        else other = true;
+      }
+    }
+    r.vp += vp, r.bones += bones, r.vs_other += other, r.ps += ps, r.same += !(vp || bones || other || ps);
+  }
+  if ((!matched || where != 0) && prims >= 64 && s.notes.size() < 60)
+    s.notes.push_back(fmt::format("{} {} draw: {} prims, {}, vs {:016X} ps {:016X} blend {:08X}{}", pass,
+                                  kinds[where], prims, matched ? "matched" : "NO match", vs_hash, ps_hash, blend,
+                                  skinned ? " skinned" : indices ? " indexed-bones" : ""));
+}
+
 void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, uint32_t count,
           bool indexed, const PendingUP* up = nullptr) {
   ScopeTimer timer(r->perf_draw_ms);
@@ -5041,6 +5136,28 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
   }
   laps.Lap(7);
   ++r->frame_stats.drawn;
+  // (research aid SVR2011_TEST_INTERP_CENSUS: see InterpCensusDraw)
+  if (static const bool interp_census = std::getenv("SVR2011_TEST_INTERP_CENSUS") != nullptr; interp_census) {
+    uint64_t parts[8] = {0, 0, uint64_t(start), uint64_t(draw_count), uint64_t(uint32_t(draw_base)), vs->hash,
+                         ps->hash, uint64_t(targets.color->width) << 32 | targets.color->height};
+    bool has_weights = false, has_indices = false;
+    int where = up ? 2 : 0;
+    const plume::RenderBuffer* ring = r->rings[r->back_index].buffer.get();
+    for (const Element& el : decl) {
+      has_weights |= el.usage == 1, has_indices |= el.usage == 2;
+      if (el.usage == 0 && el.index == 0 && el.stream < 15 && !up) {
+        parts[0] = g_streams[el.stream].buffer, parts[1] = g_streams[el.stream].offset;
+        if (views[el.stream].buffer.ref == ring) where = 1;
+      }
+    }
+    const bool shadow_pass = targets.color->width == 1120 && targets.color->height == 1120 &&
+                             targets.color->format == RenderFormat::R32_FLOAT;
+    const char* pass = shadow_pass ? "shadow"
+                       : !((Reg(RB_DEPTHCONTROL) >> 1) & 1) ? "no-depth"
+                       : SceneTarget(targets.color->width, targets.color->height) ? "scene-3d" : "other-3d";
+    InterpCensusDraw(r->frames, parts, where, has_weights && has_indices, has_indices, pass, draw_count, vs->hash,
+                     ps->hash, Reg(RB_BLENDCONTROL0));
+  }
 #if SVR2011_FSR2
   // FSR 2's masks: this draw noted for them (drawn again at the scene's resolve) when it is the HUD (no depth
   // test - the ring's no-depth quad, blend 01860186, aside), blended over the scene, or skinned (the wrestlers,
