@@ -108,8 +108,8 @@ FACING_GAP = {'wwe2k15': 1500, 'wwe13': 1500, 'wwe12': 1500,   # (WWE '13: the s
 # nothing subtracted; the victim always faces the attacker (facings 180 degrees apart - Texas Piledriver, Powerslam 6,
 # Flip Bottom, Tiger Bomb 2) and a standing grapple's bases end up this many root units apart, straight ahead
 PAIR_GAP = 1500
-# (a corner template's start this far - root units, height included - from the standing layout's: each person anchored
-# to the template's own start, report 19cc6b)
+# (a corner template's attacker start this much higher or lower than the source's - root units: a top-rope grapple,
+# each person anchored to the template's own start, report 19cc6b)
 CORNER_LAYOUT_OFF = 400
 
 
@@ -2335,7 +2335,9 @@ def convert(a, rep):
         if v_t and keys_of[0][1] and any(p.startswith('MVMT/CORN') for p, kd, ks in g11.banks_of(tid) if kd == 'YMKs'):
             v0, dy = keys_of[0][1][0][0], r0[1] - a0[1]
             dv = (v_t[0] - v0[0], v_t[1] - v0[1], v_t[2] - v0[2])
-            if max(abs(dy), math.sqrt(sum(c * c for c in dv))) > CORNER_LAYOUT_OFF:
+            # (on the attacker's height gap alone - the top-rope grapples, ~1000; a corner move's victim off in x / z
+            # only - WWE '13's Stratusfaction 2, 1658 units - is left as it was: not seen in-game, Main 30 Nov)
+            if abs(dy) > CORNER_LAYOUT_OFF:
                 offset, victim_off = (offset[0], dy, offset[2]), dv
                 rep['notes'].append("corner template: each person's start anchored to the template's (attacker height "
                                     "%+.0f, victim %+.0f / %+.0f / %+.0f root units)" % ((dy,) + dv))
