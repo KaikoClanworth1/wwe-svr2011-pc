@@ -4285,7 +4285,9 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     REXLOG_INFO("[svr2011] extra universe: {} day {} - an added match ({}): {}{}", key, day, tag ? "tag team" : "one on one", a0,
                 tag ? fmt::format(" & {}{} against {} & {}{}", a1, team_a ? " (a team)" : "", b0, b1, team_b ? " (a team)" : "") : fmt::format(" against {}", b0));
   }
-  if (made < extra) REXLOG_INFO("[svr2011] extra universe: {} day {} - {} of {} added matches made ({} superstars free)", key, day, made, extra, pool.size());
+  if (made < extra)  // (the roster ran out - only people the game has in Universe are taken: fewer matches, never DEFAULT ones)
+    REXLOG_INFO("[svr2011] extra universe: {} day {} - the night has {} matches, not {}: only {} superstars were free for the added matches", key, day,
+                regular + rival_slots + made, regular + rival_slots + extra, pool.size());
 }
 }  // namespace svr2011
 
