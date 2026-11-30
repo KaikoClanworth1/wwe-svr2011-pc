@@ -27,6 +27,7 @@
 #include <rex/ppc.h>
 
 #include "cae_mod_motions.h"
+#include "caller_nv.h"
 #include "generated/default/svr2011_init.h"
 #include "rtwm_streak.h"
 #include "script_input.h"
@@ -465,7 +466,9 @@ namespace svr2011 {
 void RtwmBrawlPad(PPCContext& ctx) {
   constexpr uint32_t kBuilderCall = 0x8252E584;  // (sub_8252E4A8's call of sub_828BB290)
   if (!g_brawl_build || BrawlOld() || ctx.lr != kBuilderCall || ctx.r5.u32 != g_swap_id || ctx.r6.s32 != -1) return;
-  ctx.r6.u64 = ctx.r26.u64;  // (the builder's player pad, as the CAW would get)
+  // (r26 is the caller's saved register: a local of the recompiled function on Switch - caller_nv.h, and the
+  // entry for 0x8252E580 in switch/svr2011_codegen.toml)
+  ctx.r6.u64 = SVR_CALLER_NV(ctx, r26);  // (the builder's player pad, as the CAW would get)
   REXLOG_INFO("[svr2011] rtwm streak: the brawl's person {} (the mod {}) gets the player's pad {}", ctx.r4.u32, g_swap_id,
               ctx.r6.s32);
 }
