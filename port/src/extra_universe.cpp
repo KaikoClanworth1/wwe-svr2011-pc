@@ -2864,6 +2864,11 @@ void ExtraUniverseSimPick(int side) {
   REXLOG_INFO("[svr2011] extra universe: pick the winner - the {} side, for the match simulated next", side ? "right" : "left");
 }
 }  // namespace svr2011
+namespace svr2011 {
+namespace {
+std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week);  // (the more-than-8 part, below)
+}  // namespace
+}  // namespace svr2011
 REX_HOOK_RAW(sub_825AE520) {
   using namespace svr2011;
   static const bool log = std::getenv("SVR2011_TEST_UNIVERSE_LOG") != nullptr;
@@ -2873,7 +2878,10 @@ REX_HOOK_RAW(sub_825AE520) {
   const int side = g_sim_pick.exchange(-1);
   if (side >= 0 && std::chrono::steady_clock::now() - g_sim_pick_at < std::chrono::seconds(5) && ctx.r7.u32 < 6 && ctx.r8.u32 < 6) {
     const uint32_t type = ctx.r4.u32;
-    const uint8_t* card = ExtraUniverseCardAt(base, type == 5 ? 3 : int(type), ctx.r5.u32, ctx.r6.u32);
+    // (row `match` of the show's week as the game lists it: the regular cards, the added ones - matches 5-8 - and
+    // ours past 8. ExtraUniverseCardAt knew the regular cards only: a pick on an added match found no card.)
+    const std::vector<uint32_t> rows = ShowRows(base, int(type), ctx.r5.u32);
+    const uint8_t* card = ctx.r6.u32 < rows.size() ? base + rows[ctx.r6.u32] : nullptr;
     const bool big = card && ((card[0] >= 20 && card[0] <= 24) || card[0] == 86);
     if (card && !big && card[3] != 2) {
       auto side_of = [&](uint32_t slot) { return int(card[16 + slot * 12 + 3]); };
