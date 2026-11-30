@@ -642,6 +642,8 @@ struct Renderer {
   std::unique_ptr<plume::RenderCommandList> interp_lists[kFrames];
   std::unique_ptr<plume::RenderCommandFence> interp_fences[kFrames];
   bool interp = false;        // (set up: the recorder is deferred)
+  bool recording = false;     // (this frame goes through the recorder: always without interp; with it only in the
+                              // frames in-between frames are made for - else straight onto the frame's list)
   bool interp_flushed = false;  // (this frame was submitted in parts - a resolve read back: no in-between frame)
   plume::RenderCommandList* list = nullptr;  // this frame's
   std::unique_ptr<plume::RenderPipelineLayout> layout;
@@ -2458,16 +2460,48 @@ struct InterpState {
   std::unordered_map<uint64_t, uint32_t> uses;
   std::vector<float> out;
   uint64_t frame = ~0ull;
-  uint32_t matched = 0, view_only = 0, plain = 0;
+  uint32_t matched = 0, view_only = 0, plain = 0, same = 0;  // (same: matched, no row differs - bound as it is)
+  uint32_t jumped = 0;  // (matched, but moved too far: by its view only)
   float view_change = 0;  // (the largest relative change of a view x projection block from the frame before)
-  // The last 5 s: frames, in-between frames drawn, cuts, frames without one for another reason.
-  uint32_t frames = 0, drawn = 0, cuts = 0, skipped = 0;
+  float bone_jump = 0;    // (the largest change of a matched draw's world / bone row's 4th value: a teleport)
+  // The last 5 s: frames, in-between frames drawn, cuts, frames without one for another reason, outside matches.
+  uint32_t frames = 0, drawn = 0, cuts = 0, skipped = 0, menus = 0, still = 0;
+  float calm_view = 0;    // (the largest view change of the frames not taken as cuts: the cut test's margin)
+  float jump_max = 0;     // (the largest bone_jump of a frame)
+  uint32_t jumps[4] = {};  // (frames with a bone_jump over 25 / 50 / 100 / 200)
+  double rows_ms = 0, replay_ms = 0;  // (the render thread's time in InterpRows / the in-between replay)
+  // Frames recorded that made no in-between frame (their replay's time), and frames not recorded at all (straight
+  // onto the frame's list: nothing of this feature runs in them).
+  uint32_t lone = 0, direct = 0;
+  double lone_ms = 0;
+  // Too slow for them: the game's own frames come later than its rate with the in-between frames drawn - none then,
+  // and no work for them, until `retry`; the wait doubles (2 s to 16 s) while each try ends the same way.
+  bool overloaded = false;
+  std::chrono::steady_clock::time_point retry{}, on_since{};
+  double retry_s = 2.0;
+  uint32_t draws = 0, overload_draws = 0;  // (the frame's draws; those of the frame it got too slow at)
+  bool late[60] = {};  // (the last 60 frames with an in-between one: a quarter over the game's frame time)
+  uint32_t late_at = 0, late_count = 0;
+  uint32_t overloads = 0, off_frames = 0;
   std::chrono::steady_clock::time_point stats_at{}, last_publish{};
   uint64_t shown_at = 0, presents_at = 0, swaps_at = 0;
   double interval_ms = 16.667;  // (between the game's frames, smoothed)
+  double frame_ms = 16.667;     // (the last one)
 };
 InterpState g_interp;
-constexpr float kInterpCut = 0.25f;  // (a view block changing by more than this share of itself: a cut)
+// A view block changing by more than this share of itself: a cut. (Measured 30 Nov, matches and entrances: 0.2-2.5%
+// at most between two frames of a moving camera, 57% and far more at the cuts.)
+constexpr float kInterpCut = 0.15f;
+// A world / bone row's place moving by more than this between two frames: the draw was moved, not animated - it gets
+// its pass's view only. (Measured: under 25 in nearly every match frame; 100-660 where things are put somewhere.)
+constexpr float kInterpJump = 100.0f;
+
+// Is this frame recorded for an in-between one? Matches and entrances only (menus, the title and loading screens
+// stay plain frames), at 60 frames a second (at the 30 setting a frame already runs two world updates: the second
+// replay on top made the world fall behind - measured 30 Nov), and not while it is too slow (below).
+bool InterpRecordFrame() {
+  return g_match_scene.load() && svr2011::FrameRateNow() >= 60 && !g_interp.overloaded;
+}
 
 void InterpBeginFrame(Renderer* r) {
   InterpState& s = g_interp;
@@ -2477,12 +2511,19 @@ void InterpBeginFrame(Renderer* r) {
   std::swap(s.now, s.prev);
   s.now.clear();
   s.uses.clear();
-  s.matched = s.view_only = s.plain = 0, s.view_change = 0;
+  s.matched = s.view_only = s.plain = s.same = s.jumped = 0, s.view_change = 0, s.bone_jump = 0;
   r->interp_flushed = false;
 }
 
 // The draw's vertex rows for the in-between frame (256 x 4 floats), or null: as they are.
+const float* InterpRowsTimed(const uint64_t key_parts[8]);
 const float* InterpRows(const uint64_t key_parts[8]) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const float* rows = InterpRowsTimed(key_parts);
+  g_interp.rows_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return rows;
+}
+const float* InterpRowsTimed(const uint64_t key_parts[8]) {
   InterpState& s = g_interp;
   const uint32_t place = uint32_t(s.now.rows.size() / 1024);
   s.now.rows.resize(s.now.rows.size() + 1024);
@@ -2511,13 +2552,30 @@ const float* InterpRows(const uint64_t key_parts[8]) {
   if (!s.prev.complete) return nullptr;
   if (const auto it = s.prev.index.find(key); it != s.prev.index.end()) {
     const float* before = s.prev.rows.data() + size_t(it->second) * 1024;
-    s.out.resize(1024);
-    for (size_t i = 0; i < 1024; ++i) {
-      const float a = before[i], b = cur[i];
-      s.out[i] = a == b || !std::isfinite(a) || !std::isfinite(b) ? b : a + (b - a) * 0.5f;
-    }
     ++s.matched;
-    return s.out.data();
+    if (!std::memcmp(before, cur, 1024 * sizeof(float))) {  // (nothing moved: bound as it is)
+      ++s.same;
+      return nullptr;
+    }
+    s.out.resize(1024);
+    float jump = 0;
+    for (size_t row = 0; row < 256; ++row) {
+      const float* a = before + 4 * row;
+      const float* b = cur + 4 * row;
+      float* o = s.out.data() + 4 * row;
+      if (!std::memcmp(a, b, 16)) {
+        std::memcpy(o, b, 16);
+        continue;
+      }
+      for (int k = 0; k < 4; ++k)
+        o[k] = !std::isfinite(a[k]) || !std::isfinite(b[k]) ? b[k] : a[k] + (b[k] - a[k]) * 0.5f;
+      // (c74-c137, the world / bone rows: their 4th value is the place)
+      if (row >= 74 && row <= 137 && std::isfinite(a[3]) && std::isfinite(b[3]))
+        jump = std::max(jump, std::fabs(b[3] - a[3]));
+    }
+    s.bone_jump = std::max(s.bone_jump, jump);
+    if (jump <= kInterpJump) return s.out.data();
+    ++s.jumped, --s.matched;  // (moved, not animated: by its pass's view, below)
   }
   if (view < s.prev.views.size()) {
     s.out.assign(cur, cur + 1024);
@@ -2537,16 +2595,35 @@ bool InterpFrameWanted(Renderer* r) {
   InterpState& s = g_interp;
   ++s.frames;
   const uint32_t o = r->output_index;
+  s.draws = r->frame_stats.draws;
+  if (s.overloaded) {
+    ++s.off_frames;
+    return false;
+  }
+  if (!r->recording) {  // (InterpRecordFrame: outside a match, or the 30 setting)
+    ++s.menus;
+    return false;
+  }
   const bool usable = !r->interp_flushed && s.prev.complete && !r->hidden_frame && !g_fsr2 && !g_dlss &&
                       r->interp_outputs[o] && r->interp_output_framebuffers[o] && s.matched > 0;
   if (!usable) {
     ++s.skipped;
     return false;
   }
+  s.jump_max = std::max(s.jump_max, s.bone_jump);
+  const float steps[4] = {25.0f, 50.0f, 100.0f, 200.0f};
+  for (int i = 0; i < 4; ++i) s.jumps[i] += s.bone_jump > steps[i];
   if (s.view_change > kInterpCut) {
-    if (++s.cuts <= 3)
-      REXLOG_INFO("frame interp: a cut - the view changed by {:.0f}% of itself; no in-between frame",
-                  s.view_change * 100.0f);
+    static uint32_t told = 0;
+    ++s.cuts;
+    if (++told <= 40)
+      REXLOG_INFO("frame interp: a cut - the view changed by {:.0f}% of itself; no in-between frame (match frame {})",
+                  s.view_change * 100.0f, Be32(Virtual(0x82E3CD0C)));
+    return false;
+  }
+  s.calm_view = std::max(s.calm_view, s.view_change);
+  if (s.matched == s.same && s.view_only == 0) {  // (nothing moved - a held frame: the frame alone)
+    ++s.still;
     return false;
   }
   ++s.drawn;
@@ -2597,9 +2674,37 @@ void InterpPublished(bool between) {
   const auto now = std::chrono::steady_clock::now();
   if (s.last_publish != std::chrono::steady_clock::time_point{}) {
     const double ms = std::chrono::duration<double, std::milli>(now - s.last_publish).count();
+    s.frame_ms = ms;
     if (ms > 4.0 && ms < 100.0) s.interval_ms += (ms - s.interval_ms) * 0.1;
   }
   s.last_publish = now;
+  // The game's frames against its rate (60, or 30 in a match set to it): over 5.5% late on average - too slow.
+  {
+    const double target_ms = 1000.0 / double(std::max(30, svr2011::FrameRateNow()));
+    if (!s.overloaded) {
+      if (between) {
+        if (s.on_since == std::chrono::steady_clock::time_point{}) s.on_since = now;
+        const bool is_late = s.frame_ms > target_ms * 1.25;
+        s.late_count += int(is_late) - int(s.late[s.late_at]);
+        s.late[s.late_at] = is_late, s.late_at = (s.late_at + 1) % 60;
+      }
+      if (s.late_count >= 12) {  // (a fifth of the last 60: the game's own frames don't keep their rate)
+        // (held for 5 s before this: the wait starts again at 2 s)
+        if (now - s.on_since > std::chrono::seconds(5)) s.retry_s = 2.0;
+        s.overloaded = true, ++s.overloads;
+        s.overload_draws = s.draws;
+        s.retry = now + std::chrono::milliseconds(int64_t(s.retry_s * 1000.0));
+        s.retry_s = std::min(8.0, s.retry_s * 2.0);
+      }
+    } else if (now >= s.retry &&
+               // (tried again once the picture got lighter - under 3/4 of the draws it failed at - or after 20 s more)
+               (s.draws * 4 < s.overload_draws * 3 || now >= s.retry + std::chrono::seconds(20))) {
+      s.overloaded = false;
+      std::fill(std::begin(s.late), std::end(s.late), false);
+      s.late_count = 0, s.late_at = 0;
+      s.on_since = {};
+    }
+  }
   {
     std::lock_guard lock(p.mutex);
     if (!p.started) p.started = true, std::thread([&p] { p.Run(); }).detach();
@@ -2625,12 +2730,27 @@ void InterpPublished(bool between) {
     s.swaps_at = swaps;
     REXLOG_INFO("frame interp: {:.1f} game frames/s, {:.1f} frames shown/s ({:.1f} presents/s); in {:.0f} s: {} "
                 "in-between frames drawn, {} second swaps asked, {} dropped (late), {} cuts, {} frames without one "
-                "(first / read-back / hidden); last frame {} draws by match, {} by view, {} plain",
+                "(first / read-back / hidden), {} outside a match or at 30, {} still; last frame {} draws by match ({} of "
+                "them unmoved), {} by view ({} moved too far), {} plain",
                 s.frames / secs, double(shown - s.shown_at) / secs, double(presents - s.presents_at) / secs, secs,
-                s.drawn, p.asked.exchange(0), p.dropped.exchange(0), s.cuts, s.skipped, s.matched, s.view_only,
-                s.plain);
+                s.drawn, p.asked.exchange(0), p.dropped.exchange(0), s.cuts, s.skipped, s.menus, s.still, s.matched,
+                s.same, s.view_only, s.jumped, s.plain);
+    REXLOG_INFO("frame interp: cost a game frame - rows {:.2f} ms, in-between replay {:.2f} ms; largest view change "
+                "not taken as a cut {:.1f}% (cut: over {:.0f}%); largest bone move {:.1f}, frames with one over "
+                "25 / 50 / 100 / 200: {} / {} / {} / {}",
+                s.rows_ms / std::max(1u, s.frames), s.replay_ms / std::max(1u, s.frames), s.calm_view * 100.0f,
+                kInterpCut * 100.0f, s.jump_max, s.jumps[0], s.jumps[1], s.jumps[2], s.jumps[3]);
     s.stats_at = now, s.shown_at = shown, s.presents_at = presents;
-    s.frames = s.drawn = s.cuts = s.skipped = 0;
+    if (s.overloads || s.off_frames)
+      REXLOG_INFO("frame interp: too slow for in-between frames {} times in this time ({} frames without them); next "
+                  "try after {:.0f} s", s.overloads, s.off_frames, s.retry_s);
+    s.overloads = s.off_frames = 0;
+    REXLOG_INFO("frame interp: {} frames not recorded at all (0 ms of record / replay); {} recorded without an "
+                "in-between frame, their replay {:.2f} ms in all", s.direct, s.lone, s.lone_ms);
+    s.lone = s.direct = 0, s.lone_ms = 0;
+    s.frames = s.drawn = s.cuts = s.skipped = s.menus = s.still = 0;
+    s.calm_view = s.jump_max = 0, s.rows_ms = s.replay_ms = 0;
+    s.jumps[0] = s.jumps[1] = s.jumps[2] = s.jumps[3] = 0;
   }
 }
 
@@ -2652,7 +2772,8 @@ bool BeginFrame(Renderer* r) {
     r->garbage.pop_front();
   }
   r->list = r->lists[r->back_index].get();
-  if (r->recorder) {
+  r->recording = r->recorder && (!r->interp || InterpRecordFrame());
+  if (r->recording) {
     r->recorder->SetTarget(r->list);
     r->list = r->recorder.get();
   }
@@ -5384,7 +5505,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
     }
     BindConstants(r, constants);
     // (native_frame_interp: the vertex rows an in-between frame's replay binds instead - InterpRows)
-    if (r->interp && !r->interp_flushed) {
+    if (r->interp && r->recording && !r->interp_flushed) {
       uint64_t parts[8] = {0, 0, uint64_t(start), uint64_t(draw_count), uint64_t(uint32_t(draw_base)), vs->hash,
                            ps->hash, uint64_t(targets.color->width) << 32 | targets.color->height};
       for (const Element& el : decl)
@@ -6320,23 +6441,32 @@ void OnPresent(uint32_t front_buffer) {
     REXLOG_WARN("native renderer: test stall at frame {}", r->frames);
   }
   plume::RenderCommandList* submit = r->list;
-  if (r->recorder) {
+  if (r->recording) {
     r->recorder->Finish();  // (the worker has recorded the whole frame)
     submit = r->recorder->target();
   }
   bool between = false;  // (an in-between frame was drawn: shown first, below)
-  if (r->interp) {
+  if (r->interp && !r->recording) InterpFrameWanted(r);  // (counted; never wanted)
+  if (r->interp && r->recording) {
     between = InterpFrameWanted(r);
     if (between) {
       const uint32_t o = r->output_index;
+      const auto replay0 = std::chrono::steady_clock::now();
       r->recorder->SetAlt(r->output_framebuffers[o].get(), r->interp_output_framebuffers[o].get(),
                           r->outputs[o].get(), r->interp_outputs[o].get());
       r->recorder->ReplayAll(r->interp_lists[r->back_index].get(), true);
+      g_interp.replay_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - replay0).count();
       r->queue->executeCommandLists(r->interp_lists[r->back_index].get(), r->interp_fences[r->back_index].get());
     }
+    const auto plain0 = std::chrono::steady_clock::now();
     r->recorder->ReplayAll(submit, false);
     r->recorder->Reset();
+    if (!between)  // (recorded, but no in-between frame came of it - a cut, a still or first frame: its replay's time)
+      ++g_interp.lone, g_interp.lone_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - plain0).count();
   }
+  if (r->interp && !r->recording) ++g_interp.direct;
   {
     ScopeTimer t(r->perf_submit_ms);  // (with the wait for the queue, shared with the emulator)
     r->queue->executeCommandLists(submit, r->fences[r->back_index].get());
@@ -6639,7 +6769,7 @@ bool FlushFrameAndWait(Renderer* r) {
   if (!r->frame_open) return true;
   r->list->end();
   plume::RenderCommandList* submit = r->list;
-  if (r->recorder) {
+  if (r->recording) {
     r->recorder->Finish();
     submit = r->recorder->target();
     if (r->interp) {  // (the part so far as it is; this frame gets no in-between one)
