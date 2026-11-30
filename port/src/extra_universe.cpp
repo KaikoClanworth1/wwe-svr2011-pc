@@ -4085,16 +4085,27 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   std::vector<std::vector<ExtraRank>> lists;
   for (const int title : titles) lists.push_back(ExtraUniverseRanking(guest_context, base, title));
   std::vector<int> pool;
+  // (who may be booked, as the game's own booking does: in Universe by its own check, and with a brand - RAW or
+  // SmackDown, the roster's +17. A brandless one - a created superstar never given a brand, DEFAULT - stays out: with
+  // more than 8 matches the pool reached them. RAW / SmackDown and shows built on them take their brand's people,
+  // an exclusive pay-per-view its brand's; Superstars and a shared pay-per-view either brand. Fewer matches rather
+  // than DEFAULT ones.)
+  const int want_brand = event ? event : type == 1 ? 1 : type == 2 ? 2 : 0;
+  int seen = 0, no_brand = 0, other_brand = 0, not_in = 0;
   for (size_t line = 0; line < 50; ++line)
     for (const auto& list : lists)
       if (line < list.size()) {
         const int id = list[line].id;
-        // (a ranking line the game does not count as in Universe - an empty created superstar, DEFAULT - is left
-        // out: with more than 8 matches the pool reached them. Fewer matches rather than DEFAULT ones.)
-        if (std::find(on_card.begin(), on_card.end(), id) == on_card.end() && std::find(pool.begin(), pool.end(), id) == pool.end() &&
-            InUniverse(guest_context, base, id))
-          pool.push_back(id);
+        if (std::find(on_card.begin(), on_card.end(), id) != on_card.end() || std::find(pool.begin(), pool.end(), id) != pool.end()) continue;
+        ++seen;
+        const int brand = BrandOf(base, id);
+        if (!brand) ++no_brand;
+        else if (want_brand && brand != want_brand) ++other_brand;
+        else if (!InUniverse(guest_context, base, id)) ++not_in;
+        else pool.push_back(id);
       }
+  REXLOG_INFO("[svr2011] extra universe: {} day {} - the added matches' pool: {} free in the rankings, {} taken; left out: {} without a brand, "
+              "{} of the other brand, {} the game does not book", key, day, seen, pool.size(), no_brand, other_brand, not_in);
   static const int tag_rule = [] {  // (the game's plain TAG TEAM rule; test aid SVR2011_TEST_EXTRA_TAG_RULE)
     const char* e = std::getenv("SVR2011_TEST_EXTRA_TAG_RULE");
     return e ? std::atoi(e) : 3;  // (the rule table: 0 single, 1-2 single with managers, 3 TAG TEAM, 5-6 tag with
