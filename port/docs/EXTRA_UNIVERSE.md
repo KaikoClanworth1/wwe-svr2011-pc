@@ -1858,3 +1858,19 @@ One commit each, so any one can be backed out: 99e06394 (the native row walk + k
 - To see in a run (a folder when one is free): keeper 6 beside the game's on a superstar's page (the months-in save: a person with matches this month). Keepers 2, 4 and 7 only once a show above 8 exists.
 
 Next: the A read - every hub call that turns the MATCHES page's row into a match number (play, simulate, pick the winner), for windows of 8 (32.4).
+
+### 32.8 The A read: how the hub turns a row into a match (30 November 2026; read, nothing built)
+
+- **PLAY needs no mapping.** The match the game plays is G+24, written only by `sub_825AB040`: in the normal mode (G+28 = 1, set by the reset `sub_825A80A0`) it's `sub_825A55B0`, **the first unplayed match** over the whole count (each through `sub_825ADFB8` -> row i's card). With stage 1's full count and rows, that's already a true match number past 8. The game plays a night's matches in order; the hub doesn't choose which.
+- **SIMULATE has one choke point**: `sub_825B5600(this, match, mode)` (simulates match i: `sub_825B11D8` / `sub_825B1388`, then the after-match pass). Its hub callers are `sub_824965B8`, `sub_824966D0` and `sub_824A1430`, which pass **the page's row**. The match set-up screen `sub_8245C2B0` passes a true number.
+- **The page's own calls with its row**: `sub_825ADFB8` (a match's state) from `sub_824965B8`, `sub_824966D0`, `sub_82497200`, `sub_82497E10`, `sub_824A00A0`, `sub_824A1430`; `sub_825AC640` (a card copy) from `sub_82494F00`, `sub_824965B8`, `sub_824967A8` (the filler), `sub_82497200`; `sub_825AC5D0` from `sub_82497B38` (the list) and `sub_8249DE20`; the count `sub_825AC908` from most of them.
+- **Pick the winner** (24): our result-writer hook finds the card with `ExtraUniverseCardAt(type, week, match)`, which knows only the regular cards. A pick on an added match (5-8 today) finds no card and silently keeps the game's result. Fixed by taking row `match` of `ShowRows` instead, which covers the added cards and ours.
+
+**The design (for Main's OK):**
+1. **A window** 0 / 1 / 2 for today's show, used only while today has more than 8 rows (else 0: inert).
+2. **Window scope**: each hub page function above is hooked to raise a scope counter while it runs (one thread, the UI's). Inside the scope, today's count answers the window's (at most 8), and row i of today's record answers row 8 x window + i. So the page's 8 card copies, its list, its state reads and its rows all agree with the window, and nothing outside the hub page (the after-match pass, the booking, the result writer, the native keepers) ever sees it.
+3. **`sub_825B5600` called inside the scope**: the row becomes the true match number (+ 8 x window), and the simulation runs with the scope lowered, so it sees the whole night.
+4. **Switching**: a button on the MATCHES list moves the window, then the page is refilled through the game's own filler and list builder. **Question**: LEFT is the game's own (off the list, towards leaving the day, which the kit routes use), and LB / RB are held for pick-the-winner. Proposal: **LT / RT** switch the pages, with the button bar's hint "LT/RT: MATCHES 9-16". Or another button?
+5. The button bar hint and the list's header show which 8 are on the page.
+
+PLAY stays in order (the game's rule): the next unplayed match is played, whichever page is shown. **Question 2**: OK, or should PLAY take the page's cursor match?
