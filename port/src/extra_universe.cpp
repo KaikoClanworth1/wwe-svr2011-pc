@@ -5266,7 +5266,15 @@ REX_HOOK_RAW(sub_825B5600) {
 namespace svr2011 {
 bool InUniverse(void* guest_context, uint8_t* base, int id) {
   if (!guest_context || id < 0 || id >= 512) return false;
-  return Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 0}) != 0;
+  if (!Call(*static_cast<PPCContext*>(guest_context), base, __imp__sub_825B75A8, {uint64_t(id), 0})) return false;
+  // (the game's check passes the empty created-superstar slots too - seen: ids 0-3 on a card, "DEFAULT" in the
+  // match. Their roster record's name, at +0x22, reads DEFAULT: left out.)
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
+  const uint32_t index = RosterIndex(base, uint32_t(id));
+  if (index >= 512) return true;
+  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return true;
+  return std::memcmp(r + 0x22, "DEFAULT", 8) != 0;  // (the 8th byte: the name's end)
 }
 // LT / RT on the MATCHES list, applied in the hub's own tick (each frame) so the page changes at the press.
 void ExtraUniversePageTick(void* guest_context, uint8_t* base) {
@@ -5274,3 +5282,70 @@ void ExtraUniversePageTick(void* guest_context, uint8_t* base) {
   PageStepTaken(*static_cast<PPCContext*>(guest_context), base);
 }
 }  // namespace svr2011
+
+// PLAY from a page (EXTRA_UNIVERSE.md 32.9): A on the MATCHES list plays the CURSOR's match - the set-up runs in its
+// cursor mode (G+28 = 0) with G+24 the page's row (seen: page 2's row 2 set up match index 1). So the window shown
+// when A was pressed is kept, and the set-up (sub_825AB040, once per match load) adds 8 x window to G+24 before the
+// game reads it. G+28 = 1 (the game's own "first unplayed") is left alone.
+namespace svr2011 {
+namespace {
+std::atomic<int> g_play_window{-1};
+std::chrono::steady_clock::time_point g_play_at{};
+// (the page of the A just pressed: for 10 s - an A on a row that starts nothing must not reach a later match)
+int PlayWindow() {
+  const int w = g_play_window.load();
+  return w > 0 && std::chrono::steady_clock::now() - g_play_at < std::chrono::seconds(10) ? w : -1;
+}
+}  // namespace
+void ExtraUniversePagePlay(uint8_t* base) {
+  if (!base || PagedRows(base).size() <= 8) return;
+  g_play_at = std::chrono::steady_clock::now();
+  g_play_window = PageWindow(PagedRows(base).size());
+}
+}  // namespace svr2011
+REX_EXTERN(__imp__sub_825AB040);
+// The match built from the set-up screen's row (sub_825B3A40(.., setup, match, ..): the rule and people of match
+// r5 - before sub_825AB040): the same offset.
+REX_EXTERN(__imp__sub_825B3A40);
+REX_HOOK_RAW(sub_825B3A40) {
+  using namespace svr2011;
+  const int w = PlayWindow();
+  if (w > 0 && ctx.r5.u32 < 8) {
+    REXLOG_INFO("[svr2011] extra universe: MATCHES page {} - the match built from row {} = match {}", w + 1, ctx.r5.u32 + 1, ctx.r5.u32 + uint32_t(w) * 8 + 1);
+    ctx.r5.u64 += uint64_t(w) * 8;
+  }
+  __imp__sub_825B3A40(ctx, base);
+}
+REX_HOOK_RAW(sub_825AB040) {
+  using namespace svr2011;
+  const int w = PlayWindow();
+  g_play_window = -1;
+  const uint32_t g = Rd32(base + 0x82EC4B50u);
+  if (w > 0 && g && Rd32(base + g + 28) != 1) {
+    const uint32_t row = Rd32(base + g + 24);
+    if (row < 8) {
+      Wr32(base + g + 24, row + uint32_t(w) * 8);
+      REXLOG_INFO("[svr2011] extra universe: MATCHES page {} - play row {} = match {}", w + 1, row + 1, row + uint32_t(w) * 8 + 1);
+    }
+  }
+  __imp__sub_825AB040(ctx, base);
+}
+
+// MAIN EVENT on the night's last match only (32.9): the page's row widgets (sub_824970D8(page, row)) show the MAIN
+// EVENT header on the list's last row (+60 - 1). On a page that is not the night's last, the list's length is one
+// more for that call: its last row keeps its MATCH # header.
+REX_EXTERN(__imp__sub_824970D8);
+REX_HOOK_RAW(sub_824970D8) {
+  using namespace svr2011;
+  const uint32_t page = ctx.r3.u32;
+  const size_t rows = PagedRows(base).size();
+  const int w = rows > 8 ? PageWindow(rows) : 0;
+  if (rows > 8 && size_t(w + 1) * 8 < rows) {
+    const uint32_t len = Rd32(base + page + 60);
+    Wr32(base + page + 60, len + 1);
+    __imp__sub_824970D8(ctx, base);
+    Wr32(base + page + 60, len);
+    return;
+  }
+  __imp__sub_824970D8(ctx, base);
+}

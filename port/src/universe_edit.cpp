@@ -267,6 +267,7 @@ bool UniverseEditHubUp() { return g_layout != 0; }
 
 bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tick, as the game reads it)
 
+std::chrono::steady_clock::time_point g_list_seen_at{};  // (the MATCHES list last seen on screen)
 void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   using namespace rex::input;
   if (!ExtraUniverseOption() || !g_memory) return;
@@ -384,6 +385,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const uint32_t g6 = group(6, &n6);
     const bool on_list = g6 && n6 == 20 && std::memcmp(base + g6 + 16 * kRec + 96, "font000_01", 11) == 0 &&
                          RdF(base + g6 + 16 * kRec + 200) > 0.9f && RdF(base + g6 + 17 * kRec + 200) < 0.9f;
+    if (on_list) g_list_seen_at = std::chrono::steady_clock::now();  // (the pad's A on the list: more than 8 matches)
     if (bar_log && g6 && n6 == 20) {  // (test aid: MATCHES' rows, bars and texts when they change - list or not)
       static std::string was;
       static int lines = 0;
@@ -588,6 +590,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (rt && !rt_was) ExtraUniversePageStep(1);
       lt_was = lt, rt_was = rt;
       if (!ExtraUniversePageHint(base).empty()) pad_state[6] = pad_state[7] = 0;
+      // (A on the match list - SELECT MATCH's list on screen a moment ago: the game plays the cursor's row of the
+      // page; the set-up is told which page it was)
+      if ((pressed & X_INPUT_GAMEPAD_A) && std::chrono::steady_clock::now() - g_list_seen_at < std::chrono::milliseconds(300))
+        ExtraUniversePagePlay(base);
     }
     if (open == 0 && !g_active && (pad & X_INPUT_GAMEPAD_X) && (pad & kShoulders)) {
       if (pressed & X_INPUT_GAMEPAD_X) ExtraUniverseSimPick((pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? 0 : 1);

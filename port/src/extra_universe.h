@@ -275,6 +275,7 @@ void ExtraUniverseSimPick(int side);
 std::string ExtraUniversePageHint(uint8_t* base);
 void ExtraUniversePageStep(int step);
 void ExtraUniversePageTick(void* guest_context, uint8_t* base);  // (the hub's tick: a step applied at once)
+void ExtraUniversePagePlay(uint8_t* base);  // (A on the match list: the set-up takes the page's offset)
 
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
