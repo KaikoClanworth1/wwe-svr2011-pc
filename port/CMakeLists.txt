@@ -352,6 +352,7 @@ if(SVR2011_LTO)
 endif()
 if(SVR2011_PGO_GEN)
     target_link_options(svr2011 PRIVATE -fprofile-generate=${SVR2011_PGO_GEN})
+    target_compile_definitions(svr2011 PRIVATE SVR2011_PGO_GEN_BUILD)  # (perf_hooks.cpp writes the profile every 20 s)
 endif()
 # Direct calls (tools/direct_calls.py): game functions nobody in port/src names are called by their bodies, not by
 # their weak never-inlined hook symbols - so, with SVR2011_LTO, small ones inline into their callers. The header is

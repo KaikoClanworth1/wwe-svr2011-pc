@@ -43,10 +43,27 @@ REXCVAR_DEFINE_INT32(process_priority, 1, "GPU",
 REXCVAR_DEFINE_BOOL(native_memcpy, true, "GPU",
                     "The game's own memory copy routine runs as the PC's (the same bytes, less CPU time)");
 
+#if defined(SVR2011_PGO_GEN_BUILD)
+// An instrumented (profile-collecting) build: test games are stopped, not closed, so the profile's own write at
+// exit never runs - a thread writes it every 20 s instead. The file name's %m merges each write into the file, so
+// the counters are cleared after a write: without that every write adds the whole run so far again (the first
+// profile's counts were inflated that way - still good enough to show a gain).
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_reset_counters(void);
+#endif
+
 namespace svr2011 {
 
 // The process's CPU priority (perf_hooks.h).
 void InstallPerfSettings() {
+#if defined(SVR2011_PGO_GEN_BUILD)
+  std::thread([] {
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::seconds(20));
+      if (__llvm_profile_write_file() == 0) __llvm_profile_reset_counters();
+    }
+  }).detach();
+#endif
 #if defined(_WIN32)
   // (on by default from 2.2.8: on a busy PC the game's threads otherwise wait behind background programs. Our own
   // hidden test games stay at normal priority - they run beside the user's own games.)
