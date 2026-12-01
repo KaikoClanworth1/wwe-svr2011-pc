@@ -723,6 +723,30 @@ Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out) {
   return Lookup::kPending;
 }
 
+bool LoadMenuReplacement(const uint8_t* stock_dds, size_t size, svrfmt::Image& image) {
+  const auto hash = DdsBaseHash(stock_dds, size);
+  if (!hash) return false;
+  Start();
+  fs::path path;
+  {
+    std::lock_guard lock(g_mutex);
+    const auto it = g_files.find(hash);
+    if (it == g_files.end()) return false;
+    path = it->second;
+  }
+  svrfmt::Bytes bytes;
+  if (!ReadAll(path, bytes)) return false;
+  if (Lower(path.extension().string()) == ".dds") {
+    svrfmt::DdsInfo info;
+    return svrfmt::DdsInfoOf(bytes, info) && info.w > 0 && info.h > 0 &&
+           uint32_t(info.w) <= kMaxSide && uint32_t(info.h) <= kMaxSide && svrfmt::DdsDecode(bytes, image);
+  }
+  Replacement replacement;
+  if (!DecodePng(bytes, replacement)) return false;
+  image = {int(replacement.width), int(replacement.height), std::move(replacement.levels.front())};
+  return true;
+}
+
 bool WantDump(uint64_t hash) {
   if (!Dumping()) return false;
   std::lock_guard lock(g_mutex);

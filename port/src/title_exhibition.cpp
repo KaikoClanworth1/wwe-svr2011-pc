@@ -110,7 +110,7 @@ REX_HOOK_RAW(sub_82463090) {
 }
 
 // End of a match: the game's route for a staked title.
-REX_HOOK_RAW(sub_8243D680) {
+void TitleExhibitionFinish(PPCContext& ctx, uint8_t* base) {
   const auto holder = [](PPCContext& c, uint8_t* b, uint32_t t) {
     const auto keep = c;
     c.r3.u64 = t, c.r4.u64 = 0, c.r5.u64 = 1;

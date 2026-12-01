@@ -720,13 +720,11 @@ bool MenuTouchTap(float fx, float fy, MenuTouchPress press) {
 
 }  // namespace svr2011
 
-REX_EXTERN(__imp__sub_823D4008);
-REX_HOOK_RAW(sub_823D4008) {
+void svr2011::MenuTouchDrawElement(PPCContext& ctx, uint8_t* base) {
   if (g_log) LogElement(base, ctx.r3.u32, ctx.r4.u32);
   NoteText(base, ctx.r3.u32, ctx.r4.u32);
   NoteMarker(base, ctx.r3.u32, ctx.r4.u32);
   RowMoveTick();
   SlotMoveTick();
   ShotAid();
-  __imp__sub_823D4008(ctx, base);
 }

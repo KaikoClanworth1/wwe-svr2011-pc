@@ -1,0 +1,416 @@
+#include "svr2011_funcs.h"
+// Native routines adapted for wider Universe cards only. Generated originals
+// remain untouched and are used for disabled Universe and protected Road events.
+#include "universe_card_engine.h"
+#include "universe_card_limits.h"
+#include "universe_calendar_model.h"
+#include "universe_ppv_model.h"
+#include <rex/system/xmemory.h>
+#include <rex/cvar.h>
+#include <map>
+#include <mutex>
+#include <cstring>
+#include "svr2011_funcs.14.h"
+#include "svr2011_funcs.153.h"
+#include "svr2011_funcs.156.h"
+#include "svr2011_funcs.164.h"
+#include "svr2011_funcs.172.h"
+#include "svr2011_funcs.23.h"
+#include "svr2011_funcs.27.h"
+#include "svr2011_funcs.38.h"
+#include "svr2011_funcs.46.h"
+#include "svr2011_funcs.50.h"
+#include "svr2011_funcs.66.h"
+#include "svr2011_funcs.88.h"
+REX_EXTERN(sub_825C7080);
+REX_EXTERN(sub_825AC060);
+namespace svr2011 {
+namespace {std::recursive_mutex engine_mutex;std::map<uint32_t,uint32_t> extra_records;rex::memory::Memory* engine_memory=nullptr;}
+bool UniverseWideCardsEnabled(uint8_t* b){
+ if(!rex::cvar::Query<bool>("universe_five_matches"))return false;
+ auto read=[&](uint32_t a){return uint32_t(b[a])<<24|uint32_t(b[a+1])<<16|uint32_t(b[a+2])<<8|b[a+3];};
+ const auto root=read(0x82E407B4);
+ if(!root || !engine_memory)return false;
+ const uint64_t last=uint64_t(root)+0x364B4+23700;
+ auto heap=engine_memory->LookupHeap(root);rex::memory::HeapAllocationInfo info{};
+ if(!heap || !heap->QueryRegionInfo(root,&info) || !(info.state&rex::memory::kMemoryAllocationCommit) || !(info.protect&rex::memory::kMemoryProtectRead) || last>uint64_t(info.base_address)+info.region_size)return false;
+ return !PpvRumbleDate(read(root+0x364B4+23696));
+}
+uint32_t UniverseBookerRecord(uint32_t object,uint32_t index){
+ if(index<8)return object+20+index*868;
+ if(index>=kUniversePpvMax)return 0;
+ std::lock_guard lock(engine_mutex);auto found=extra_records.find(object);
+ return found==extra_records.end()?0:found->second+(index-8)*868;
+}
+void InstallUniverseCardEngine(rex::memory::Memory* memory){engine_memory=memory;}
+void UniverseCardEngineReset(){
+ std::lock_guard lock(engine_mutex);
+ // Clear records on reset, retain allocations for reuse.
+ if(engine_memory)for(const auto& item:extra_records)std::memset(engine_memory->virtual_membase()+item.second,0,4*868);
+}
+void Wide_825AC9C0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825AC9C0 20dc6d1a2d06dfe3762fbc055eefb2dafee709f9879075c67a8b0cd92dc83d2c
+// @rex-copy 825AC9C0 0 5
+	ea = -640 + ctx.r1.u32;
+// @rex-copy 825AC9C0 6 10
+	ctx.r30.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825AC9C0 17 15
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825AC9C0 34 2
+	ctx.r4.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825AC9C0 37 6
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825AC9C0 44 14
+	ctx.r1.s64 = ctx.r1.s64 + 640;
+// @rex-copy 825AC9C0 59 2
+}
+
+
+// The native scene catalog and its weekly history use native card positions.
+static uint32_t NativeSceneCardSize(uint32_t show) {
+  switch (show) {
+    case 1:
+    case 2: return 4;
+    case 4: return 3;
+    case 5: return 6;
+    default: return 0;
+  }
+}
+
+int32_t UniverseNativeSceneTemplateRow(PPCContext& context, uint8_t* base,
+                                      uint32_t universe_ref, uint32_t show, uint32_t logical_row) {
+  auto query = context;
+  const auto universe = REX_LOAD_U32(universe_ref + 4);
+  if (!universe) return -1;
+  const auto descriptor = context.r1.u32 - 64;
+  query.r1.u64 = descriptor - 32;
+  query.r3.u64 = REX_LOAD_U32(universe + 23696);
+  sub_825B7828(query, base);
+  query.r5.u64 = query.r3.u32;
+  query.r3.u64 = descriptor;
+  query.r4.u64 = show;
+  sub_825ABAD0(query, base);
+  const auto count = REX_LOAD_U32(descriptor + 4);
+  const auto native_count = NativeSceneCardSize(show);
+  if (!native_count || count <= native_count || count > kUniversePpvMax) return -2;
+  query.r3.u64 = descriptor;
+  query.r4.u64 = logical_row;
+  sub_825AC060(query, base);
+  if (query.r3.u32 >= count) return -1;
+  return int32_t(CalendarTemplateIndex(query.r3.u32, native_count, count));
+}
+
+void Wide_825AC288(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825AC288 9b586f63735d955d76e8aa0d9f3c6b323aed6485477cb728e452b7e5a913642d
+// @rex-copy 825AC288 0 5
+	ea = -816 + ctx.r1.u32;
+// @rex-copy 825AC288 6 10
+	ctx.r1.s64 = ctx.r1.s64 + 816;
+// @rex-copy 825AC288 17 65
+	ctx.r29.s64 = ctx.r1.s64 + 432;
+// @rex-copy 825AC288 83 1
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 432;
+// @rex-copy 825AC288 86 2
+	ctx.r4.s64 = ctx.r1.s64 + 432;
+// @rex-copy 825AC288 89 6
+	ctx.cr6.compare<uint32_t>(ctx.r30.u32, 12, ctx.xer);
+// @rex-copy 825AC288 96 3
+	if (!ctx.r11.u32) goto loc_825AC448;
+// @rex-copy 825AC288 99 11
+	{
+// @rex-copy 825AC288 110 4
+	const auto history_count = REX_LOAD_U32(ctx.r1.u32 + 84);
+	const auto history_card = REX_LOAD_U32(ctx.r1.u32 + 88);
+	const auto history_record = REX_LOAD_U32(ctx.r29.u32);
+	const auto relative = history_record >= history_card ? history_record - history_card : UINT32_MAX;
+	const auto original_count = NativeSceneCardSize(ctx.r21.u32);
+	auto native_row = ctx.r30.u32;
+	if (original_count && history_count > original_count && history_count <= kUniversePpvMax &&
+	    history_card && relative % 88 == 0 && relative / 88 < history_count) {
+		native_row = CalendarTemplateIndex(relative / 88, original_count, history_count);
+	}
+	ctx.r11.u64 = ctx.r28.u64 + native_row;
+	if (native_row >= 8 || ctx.r11.u64 >= 32) goto loc_825AC448;
+// @rex-copy 825AC288 115 2
+	ctx.r4.u64 = native_row;
+// @rex-copy 825AC288 118 19
+	if (ctx.r6.u32 < 32) REX_STORE_U32(ctx.r5.u32 + ctx.r7.u32, ctx.r8.u32);
+	}
+// @rex-copy 825AC288 138 16
+	ctx.r3.u64 = ctx.r20.u32 < 8 && ctx.r9.u64 < 32 ? REX_LOAD_U32(ctx.r8.u32 + ctx.r10.u32) : 1;
+	ctx.r1.s64 = ctx.r1.s64 + 816;
+// @rex-copy 825AC288 156 2
+}
+
+
+void Wide_825ACE50(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825ACE50 3836edd2c26bb7985d50e4fb55a32b3e955c591322401132f6d9a214415efbd7
+// @rex-copy 825ACE50 0 5
+	ea = -688 + ctx.r1.u32;
+// @rex-copy 825ACE50 6 26
+	ctx.r1.s64 = ctx.r1.s64 + 688;
+// @rex-copy 825ACE50 33 25
+	ctx.r30.s64 = ctx.r1.s64 + 304;
+// @rex-copy 825ACE50 59 15
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 304;
+// @rex-copy 825ACE50 76 2
+	ctx.r4.s64 = ctx.r1.s64 + 304;
+// @rex-copy 825ACE50 79 6
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ACE50 86 18
+	ctx.r1.s64 = ctx.r1.s64 + 688;
+// @rex-copy 825ACE50 105 2
+}
+
+
+void Wide_825AEF60(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825AEF60 c07e831a33502d080186a0839cd6fd0d1ff54db5d97d9f5ad9829fee01d3f99c
+// @rex-copy 825AEF60 0 5
+	ea = -672 + ctx.r1.u32;
+// @rex-copy 825AEF60 6 10
+	ctx.r26.s64 = ctx.r1.s64 + 288;
+// @rex-copy 825AEF60 17 16
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 288;
+// @rex-copy 825AEF60 35 2
+	ctx.r4.s64 = ctx.r1.s64 + 288;
+// @rex-copy 825AEF60 38 6
+	ctx.cr6.compare<uint32_t>(ctx.r27.u32, 12, ctx.xer);
+// @rex-copy 825AEF60 45 78
+	ctx.r1.s64 = ctx.r1.s64 + 672;
+// @rex-copy 825AEF60 124 2
+}
+
+
+void Wide_825AE198(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825AE198 e205647d81f10cf74e5c0ec966d32fcfffd5de67d958a61f18c44fd36465bbf6
+// @rex-copy 825AE198 0 5
+	ea = -768 + ctx.r1.u32;
+// @rex-copy 825AE198 6 18
+	ctx.r1.s64 = ctx.r1.s64 + 768;
+// @rex-copy 825AE198 25 63
+	ctx.r28.s64 = ctx.r1.s64 + 384;
+// @rex-copy 825AE198 89 6
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 384;
+// @rex-copy 825AE198 97 2
+	ctx.r4.s64 = ctx.r1.s64 + 384;
+// @rex-copy 825AE198 100 5
+	ctx.cr6.compare<uint32_t>(ctx.r29.u32, 12, ctx.xer);
+// @rex-copy 825AE198 106 65
+	ctx.r1.s64 = ctx.r1.s64 + 768;
+// @rex-copy 825AE198 172 2
+}
+
+
+void Wide_825ABF10(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825ABF10 978142977f6e185fe34e99dbc4dbd88dd6c7eab87b88d28760e9215992a43968
+// @rex-copy 825ABF10 0 6
+	ea = -592 + ctx.r1.u32;
+// @rex-copy 825ABF10 7 4
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABF10 13 2
+	ctx.r4.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABF10 16 3
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ABF10 20 6
+	ctx.r10.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABF10 27 57
+	ctx.r1.s64 = ctx.r1.s64 + 592;
+// @rex-copy 825ABF10 85 5
+}
+
+
+void Wide_825ACD18(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825ACD18 15bd8013616c03547cba3bd5851ab94aedeac44373bd8ffa087adad92ba1f5ef
+// @rex-copy 825ACD18 0 5
+	ea = -624 + ctx.r1.u32;
+// @rex-copy 825ACD18 6 9
+	ctx.r30.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 16 15
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 33 2
+	ctx.r4.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 36 6
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ACD18 43 12
+	ctx.r1.s64 = ctx.r1.s64 + 624;
+// @rex-copy 825ACD18 56 4
+	ctx.r30.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 61 15
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 78 2
+	ctx.r4.s64 = ctx.r1.s64 + 240;
+// @rex-copy 825ACD18 81 6
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ACD18 88 11
+	ctx.r1.s64 = ctx.r1.s64 + 624;
+// @rex-copy 825ACD18 100 2
+}
+
+
+void Wide_825ABE98(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825ABE98 37393dd42c68f3dbd9afd53c003539ee1cea6248404f12ef8c47af01df0974ff
+// @rex-copy 825ABE98 0 6
+	ea = -592 + ctx.r1.u32;
+// @rex-copy 825ABE98 7 4
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABE98 13 2
+	ctx.r4.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABE98 16 9
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ABE98 26 2
+	ctx.r10.s64 = ctx.r1.s64 + 208;
+// @rex-copy 825ABE98 29 4
+	ctx.r1.s64 = ctx.r1.s64 + 592;
+// @rex-copy 825ABE98 34 5
+}
+
+
+void Wide_825ABCB0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825ABCB0 958dcafab6d8164b01257d4ba023c228773402b8b8455769c8aa308d838b23e7
+// @rex-copy 825ABCB0 0 5
+	ea = -640 + ctx.r1.u32;
+// @rex-copy 825ABCB0 6 8
+	ctx.r1.s64 = ctx.r1.s64 + 640;
+// @rex-copy 825ABCB0 15 15
+	ctx.cr6.compare<uint32_t>(ctx.r29.u32, 12, ctx.xer);
+// @rex-copy 825ABCB0 31 23
+	if (ctx.r29.u32 >= kUniversePpvMax) goto loc_825ABE8C;
+// @rex-copy 825ABCB0 54 9
+	ctx.r4.s64 = 144;
+	ctx.r3.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825ABCB0 65 3
+	ctx.cr6.compare<uint32_t>(ctx.r31.u32, 12, ctx.xer);
+// @rex-copy 825ABCB0 69 1
+	ctx.r5.s64 = 144;
+// @rex-copy 825ABCB0 71 1
+	ctx.r3.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825ABCB0 73 5
+	ctx.r10.s64 = ctx.r1.s64 + 256;
+	ctx.r11.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825ABCB0 80 3
+	ctx.cr6.compare<uint32_t>(ctx.r9.u32, 12, ctx.xer);
+// @rex-copy 825ABCB0 84 17
+	ctx.r11.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825ABCB0 102 9
+	ctx.r8.s64 = ctx.r1.s64 + 268;
+// @rex-copy 825ABCB0 112 5
+	ctx.cr6.compare<uint32_t>(ctx.r8.u32, 12, ctx.xer);
+// @rex-copy 825ABCB0 118 1
+	ctx.cr6.compare<uint32_t>(ctx.r9.u32, 12, ctx.xer);
+// @rex-copy 825ABCB0 120 16
+	ctx.r5.s64 = 144;
+	ctx.r4.s64 = ctx.r1.s64 + 256;
+// @rex-copy 825ABCB0 138 11
+	ctx.r1.s64 = ctx.r1.s64 + 640;
+// @rex-copy 825ABCB0 150 2
+}
+
+
+void Wide_825C80B0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825C80B0 a4bf852a43a8e1e5772987a8863772cb2bfbe051adcdca2f0c5ef119ae6f106c
+// @rex-copy 825C80B0 0 5
+	ctx.r12.s64 = -32336;
+// @rex-copy 825C80B0 6 55
+	ctx.r11.s64 = ctx.r1.s64 + 31952;
+// @rex-copy 825C80B0 62 133
+	ctx.cr6.compare<uint32_t>(ctx.r26.u32, 12, ctx.xer);
+// @rex-copy 825C80B0 196 3
+	ctx.r31.u64 = UniverseBookerRecord(ctx.r28.u32,ctx.r26.u32);
+// @rex-copy 825C80B0 200 122
+	ctx.r31.s64 = ctx.r1.s64 + 31952;
+// @rex-copy 825C80B0 323 13
+	ctx.r4.u64 = UniverseBookerRecord(ctx.r28.u32,REX_LOAD_U32(ctx.r31.u32));
+// @rex-copy 825C80B0 337 28
+	ctx.r31.u64 = UniverseBookerRecord(ctx.r28.u32,0)+8;
+// @rex-copy 825C80B0 366 10
+	ctx.r31.u64 = UniverseBookerRecord(ctx.r28.u32,ctx.r30.u32)+8;
+// @rex-copy 825C80B0 377 24
+	ctx.r1.s64 = ctx.r1.s64 + 32336;
+// @rex-copy 825C80B0 402 2
+}
+
+
+void Wide_825C6DC8(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825C6DC8 c05928482d67f5a622f0ec182057ed8380964e4659cdc2de8652f42bee48b6c7
+// @rex-copy 825C6DC8 0 36
+	ctx.r31.u64 = UniverseBookerRecord(ctx.r23.u32,ctx.r22.u32);
+// @rex-copy 825C6DC8 37 181
+}
+
+
+void Wide_825CDE00(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825CDE00 fbf0b3302701e995192b2fc7121d3b05942fc98d40921d50d782ae9417cd55d4
+// @rex-copy 825CDE00 0 28
+	ctx.r29.u64 = UniverseBookerRecord(ctx.r25.u32,0);
+// @rex-copy 825CDE00 29 7
+	ctx.r29.u64 = UniverseBookerRecord(ctx.r25.u32,ctx.r31.u32);
+// @rex-copy 825CDE00 37 100
+ if(!ctx.r26.u32 || ctx.r26.u32>kUniversePpvMax)goto loc_825CE01C;
+// @rex-copy 825CDE00 137 1
+	ctx.r31.u64 = UniverseBookerRecord(ctx.r25.u32,ctx.r26.u32-1)+848;
+// @rex-copy 825CDE00 139 34
+}
+
+
+void Wide_825C7080(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825C7080 7cbeefaedc3e0ffd596ff4084c78a905a948959c9da4d40736ec4b68607debda
+// @rex-copy 825C7080 0 25
+	ctx.r9.u64 = UniverseBookerRecord(ctx.r31.u32,0)+16;
+// @rex-copy 825C7080 26 25
+	ctx.r9.u64 = UniverseBookerRecord(ctx.r31.u32,ctx.r6.u32)+16;
+// @rex-copy 825C7080 52 14
+}
+
+void Wide_825CE028(PPCContext& ctx,uint8_t* base) {
+// @rex-check 825CE028 a8f15773762534ffd90c779edae76def4a96e8a7fe43cb29ec7b5e0bb9836ab1
+// @rex-copy 825CE028 0 159
+	ctx.r30.u64 = UniverseBookerRecord(ctx.r28.u32,0);
+// @rex-copy 825CE028 160 9
+	ctx.r30.u64 = UniverseBookerRecord(ctx.r28.u32,ctx.r17.u32-ctx.r31.u32);
+// @rex-copy 825CE028 170 6
+}
+
+bool UniverseEnsureBookerRecords(uint32_t object){
+ std::lock_guard lock(engine_mutex);if(extra_records.contains(object))return true;
+ if(!engine_memory)return false;const auto address=engine_memory->SystemHeapAlloc(4*868);
+ if(!address)return false;extra_records[object]=address;std::memset(engine_memory->virtual_membase()+address,0,4*868);return true;
+}
+void UniverseWideBooker(PPCContext& c,uint8_t* b){
+ std::lock_guard lock(engine_mutex);if(!UniverseEnsureBookerRecords(c.r3.u32)){c.r3.u64=0;return;}Wide_825C80B0(c,b);
+}
+
+void UniverseWideSerialize(PPCContext& c,uint8_t* b){Wide_825C6DC8(c,b);}
+void UniverseWideMerge(PPCContext& c,uint8_t* b){Wide_825ABCB0(c,b);}
+void UniverseWideAccess(PPCContext& c,uint8_t* b){Wide_825ABE98(c,b);}
+}
+REX_EXTERN(__imp__sub_825AC9C0);
+REX_HOOK_RAW(sub_825AC9C0){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825AC9C0(ctx,base);else __imp__sub_825AC9C0(ctx,base);}
+REX_EXTERN(__imp__sub_825AC288);
+REX_HOOK_RAW(sub_825AC288){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825AC288(ctx,base);else __imp__sub_825AC288(ctx,base);}
+REX_EXTERN(__imp__sub_825ACE50);
+REX_HOOK_RAW(sub_825ACE50){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825ACE50(ctx,base);else __imp__sub_825ACE50(ctx,base);}
+REX_EXTERN(__imp__sub_825AEF60);
+REX_HOOK_RAW(sub_825AEF60){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825AEF60(ctx,base);else __imp__sub_825AEF60(ctx,base);}
+REX_EXTERN(__imp__sub_825AE198);
+REX_HOOK_RAW(sub_825AE198){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825AE198(ctx,base);else __imp__sub_825AE198(ctx,base);}
+REX_EXTERN(__imp__sub_825ABF10);
+REX_HOOK_RAW(sub_825ABF10){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825ABF10(ctx,base);else __imp__sub_825ABF10(ctx,base);}
+REX_EXTERN(__imp__sub_825ACD18);
+REX_HOOK_RAW(sub_825ACD18){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825ACD18(ctx,base);else __imp__sub_825ACD18(ctx,base);}
+REX_EXTERN(__imp__sub_825CDE00);
+REX_HOOK_RAW(sub_825CDE00){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825CDE00(ctx,base);else __imp__sub_825CDE00(ctx,base);}
+
+REX_EXTERN(__imp__sub_825C7080);
+REX_HOOK_RAW(sub_825C7080){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825C7080(ctx,base);else __imp__sub_825C7080(ctx,base);}
+
+REX_EXTERN(__imp__sub_825CE028);
+REX_HOOK_RAW(sub_825CE028){if(svr2011::UniverseWideCardsEnabled(base))svr2011::Wide_825CE028(ctx,base);else __imp__sub_825CE028(ctx,base);}

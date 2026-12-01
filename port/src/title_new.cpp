@@ -1,6 +1,8 @@
 // WWE SmackDown vs. Raw 2011 - new titles (title_new.h).
 
 #include "title_new.h"
+#include "universe_titles.h"
+#include "universe_native_editor.h"
 
 #include <algorithm>
 #include <cctype>
@@ -327,6 +329,8 @@ void NewTitlesTestCheck(PPCContext& ctx, uint8_t* base) {
 
 // Is the title in play (unlocked ...).
 REX_HOOK_RAW(sub_828C22E0) {
+  if(ctx.r3.u32<14 && svr2011::UniverseTitleEnabled(ctx.r3.u32)==1){ctx.r3.u64=1;return;}
+  if(ctx.r3.u32==12){ctx.r3.u64=0;return;}
   if (Row(ctx.r3.s32)) {
     ctx.r3.u64 = 1;
     return;
@@ -348,6 +352,7 @@ REX_HOOK_RAW(sub_828BD4A8) {
 
 // Is it a tag title (the table's +12 == 2).
 REX_HOOK_RAW(sub_828BD508) {
+  if(ctx.r3.u32==12){ctx.r3.u64=1;return;} // Independent tag division, same as titles 2/3.
   if (const NewTitle* t = Row(ctx.r3.s32)) {
     ctx.r3.u64 = t->tag ? 1 : 0;
     return;
@@ -357,6 +362,7 @@ REX_HOOK_RAW(sub_828BD508) {
 
 // The table's +8.
 REX_HOOK_RAW(sub_828BD530) {
+  if(const int brand=svr2011::UniverseTitleBrand(ctx.r3.u32);brand>=0){ctx.r3.u64=brand;return;}
   if (const NewTitle* t = Row(ctx.r3.s32)) {
     ctx.r3.u64 = uint64_t(t->brand < 0 ? 7 : t->brand);
     return;
@@ -375,16 +381,30 @@ REX_HOOK_RAW(sub_828BD548) {
 
 // A holder set: (title, id, slot).
 REX_HOOK_RAW(sub_828BD5B8) {
+  if(svr2011::UniverseTitlePreparingVacant(ctx.r3.u32) && ctx.r4.u32<512)return;
   if (NewTitle* t = Row(ctx.r3.s32)) {
-    t->holder[ctx.r5.u32 & 1] = ctx.r4.u32 & 0xFFFF;
+    if(ctx.r4.u32>=512 && t->tag)t->holder[0]=t->holder[1]=kNoHolder;else t->holder[ctx.r5.u32 & 1] = ctx.r4.u32 & 0xFFFF;
     REXLOG_INFO("[svr2011] new titles: {} holder {} is now {}", t->folder, ctx.r5.u32 & 1, ctx.r4.u32 & 0xFFFF);
     return;
   }
+  const auto title=ctx.r3.u32,id=ctx.r4.u32;auto saved=ctx;
   __imp__sub_828BD5B8(ctx, base);
+  if(id>=512 && svr2011::UniverseTitleTag(title)){
+    for(unsigned slot=0;slot<2;++slot){auto clear=saved;clear.r3.u64=title;clear.r4.u64=512;clear.r5.u64=slot;__imp__sub_828BD5B8(clear,base);}
+  }
 }
 
 // A title's holders back to its defaults.
 REX_HOOK_RAW(sub_828BD6C8) {
+  if(ctx.r3.u32==12){
+    // The native setter leaves the save pointer in r3, so both calls
+    // must supply the title ID independently.
+    for(unsigned slot=0;slot<2;++slot){
+      auto clear=ctx;clear.r3.u64=12;clear.r4.u64=512;clear.r5.u64=slot;
+      __imp__sub_828BD5B8(clear,base);
+    }
+    ctx.r3.u64=1;return;
+  }
   if (NewTitle* t = Row(ctx.r3.s32)) {
     t->holder[0] = t->holder[1] = kNoHolder;
     ctx.r3.u64 = 1;
@@ -396,13 +416,10 @@ REX_HOOK_RAW(sub_828BD6C8) {
 // The titles a superstar holds: (id, out u32[], 0 singles / 1 tag / else both, check in play) -> count. The callers'
 // lists have room for the game's 14.
 REX_HOOK_RAW(sub_828BDB38) {
-  if (g_new.empty()) {
-    __imp__sub_828BDB38(ctx, base);
-    return;
-  }
   const uint32_t id = ctx.r3.u32, out = ctx.r4.u32, which = ctx.r5.u32;
   __imp__sub_828BDB38(ctx, base);
-  uint32_t n = ctx.r3.u32;
+  uint32_t n = ctx.r3.u32;uint32_t kept=0;
+  for(uint32_t i=0;i<n;++i){const auto t=Be32(base+out+i*4);if(t!=12 || svr2011::UniverseTitleEnabled(t)==1){std::memmove(base+out+kept*4,base+out+i*4,4);++kept;}}n=kept;
   for (size_t k = 0; k < g_new.size() && n < uint32_t(kStockTitles); ++k) {
     const NewTitle& t = g_new[k];
     if (t.tag ? which == 0 : which == 1) continue;
@@ -433,7 +450,7 @@ REX_HOOK_RAW(sub_82588698) {
 // the cursor goes back. The game's own 11 rows are the top, as it filled them.
 namespace {
 struct ListRow {
-  uint32_t title = 255, name = 0, holder = 0;
+  uint32_t title = 255, name = 0, holder = 0, art = 0;
   uint8_t name_on = 0, holder_on = 0;
   uint32_t fade_a = 0, fade_b = 0;  // (the row's floats: a title not in play is dimmed)
 };
@@ -447,8 +464,7 @@ constexpr int kListRows = 11;
 // widget's +0x4C, its alpha +0xD4. Scrolled, each row's widget gets the picture of the title now on it; a new title has
 // none yet and shows no art.
 constexpr uint32_t kArtWidget[kListRows] = {1343, 1342, 1344, 1345, 1347, 1350, 1349, 1346, 1348, 1351, 1352};
-uint32_t g_art_picture[kListRows] = {};
-bool g_art_known = false;
+std::map<uint32_t,uint32_t> g_stock_title_art;
 
 uint32_t Rd(const uint8_t* base, uint32_t a) { return Be32(base + a); }
 void Wr(uint8_t* base, uint32_t a, uint32_t v) {
@@ -458,9 +474,10 @@ void Wr(uint8_t* base, uint32_t a, uint32_t v) {
 
 void ShowFrom(uint8_t* base, int top) {
   g_list.top = top;
+  Wr(base,g_list.self-196,uint32_t(std::min<size_t>(kListRows,g_list.rows.size())));
   for (int i = 0; i < kListRows; ++i) {
     const uint32_t w = g_list.widgets + 0x53300 + uint32_t(i) * 256;
-    const ListRow& r = g_list.rows[size_t(top + i)];
+    const ListRow blank{};const ListRow& r = size_t(top+i)<g_list.rows.size()?g_list.rows[size_t(top+i)]:blank;
     Wr(base, w - 2600, r.name);
     Wr(base, w + 216, r.holder);
     base[w - 2669] = r.name_on;
@@ -468,15 +485,12 @@ void ShowFrom(uint8_t* base, int top) {
     Wr(base, w - 2604, r.fade_a), Wr(base, w + 212, r.fade_b);
     Wr(base, g_list.self + 400 + uint32_t(i) * 4, r.title);
     const uint32_t art = g_list.widgets + kArtWidget[i] * 256;
-    const int stock = top + i;
-    // (the picture is an index in this screen's own table, +0x50 its name; a new title has its belt= title's, if this
-    // screen lists that one)
-    int picture = stock < kListRows ? stock : -1;
-    if (const NewTitle* t = picture < 0 ? Row(int32_t(r.title)) : nullptr)
-      for (int k = 0; k < kListRows; ++k)
-        if (g_list.rows[size_t(k)].title == uint32_t(t->belt_of)) picture = k;
-    Wr(base, art + 0xD4, picture >= 0 ? 0x3F800000 : 0);
-    if (picture >= 0) Wr(base, art + 0x4C, g_art_picture[picture]);
+    if (r.art) {
+      Wr(base, art + 0x4C, r.art);
+      Wr(base, art + 0xD4, 0x3F800000);
+    } else {
+      Wr(base, art + 0xD4, 0);
+    }
   }
   REXLOG_INFO("[svr2011] new titles: title list from row {} of {}", top, g_list.rows.size());
 }
@@ -498,13 +512,17 @@ REX_HOOK_RAW(sub_8244C9B0) {
     r.name = Rd(base, w - 2600), r.holder = Rd(base, w + 216);
     r.name_on = base[w - 2669], r.holder_on = base[w + 147];
     r.fade_a = Rd(base, w - 2604), r.fade_b = Rd(base, w + 212);
-    g_list.rows.push_back(r);
+    if(r.title==12 && svr2011::UniverseTitleEnabled(12)!=1)continue;
+    if(!g_stock_title_art.contains(r.title))g_stock_title_art[r.title]=Rd(base,g_list.widgets+kArtWidget[i]*256+0x4C);
+    r.art=g_stock_title_art[r.title];g_list.rows.push_back(r);
   }
   const auto saved = ctx;
   for (size_t k = 0; k < g_new.size(); ++k) {
     const NewTitle& t = g_new[k];
     ListRow r = g_list.rows[0];  // (an in-play row's look: rows 0 and 1 always are)
     r.title = uint32_t(kFirstNew + k);
+    auto art = g_stock_title_art.find(uint32_t(t.belt_of));
+    r.art = art == g_stock_title_art.end() ? 0 : art->second;
     r.name = t.guest_name, r.name_on = 5;
     bool shown = t.holder[0] != kNoHolder && t.holder[0] < 322;
     if (shown) {  // (as the game's rows: a holder it can show)
@@ -525,10 +543,6 @@ REX_HOOK_RAW(sub_8244C9B0) {
   }
   ctx = saved;
   g_list.last_cursor = 0;
-  if (!g_art_known) {  // (the first time: the layout's own; later ones may be as a scrolled list left them)
-    g_art_known = true;
-    for (int i = 0; i < kListRows; ++i) g_art_picture[i] = Rd(base, g_list.widgets + kArtWidget[i] * 256 + 0x4C);
-  }
   ShowFrom(base, 0);
   REXLOG_INFO("[svr2011] new titles: title list has {} rows", g_list.rows.size());
 }
@@ -559,8 +573,8 @@ void NewTitlesTick(uint8_t* base) {
 // an end the rows scroll first.
 REX_HOOK_RAW(sub_8244CF50) {
   const uint32_t list = ctx.r3.u32 + 228;
-  if (!g_new.empty() && list == g_list.self && !g_list.rows.empty()) {
-    const int cursor = int(Rd(base, list - 200)), bottom = kListRows - 1, most = int(g_list.rows.size()) - kListRows;
+  if (list == g_list.self && !g_list.rows.empty()) {
+    const int cursor = int(Rd(base, list - 200)), bottom = int(std::min<size_t>(kListRows,g_list.rows.size())) - 1, most = std::max(0,int(g_list.rows.size()) - kListRows);
     const int last = g_list.last_cursor;
     int to = cursor;
     if (last == bottom && cursor == 0) {  // (down past the last row)
@@ -777,10 +791,7 @@ void NewTitleArt_824998F8(PPCRegister& r5, PPCRegister& r8, PPCRegister& r9) {
   }
 }
 
-REX_EXTERN(__imp__sub_825B2710);
-REX_HOOK_RAW(sub_825B2710) {
-  const uint32_t k = ctx.r3.u32;
-  __imp__sub_825B2710(ctx, base);
+void SettlePlayedNewTitle(PPCContext& ctx, uint8_t* base, uint32_t match) {
   // A played match on a new title: the winner takes it, by the function the game hands a simulated match's title over
   // with (sub_825B7EB0: reads the card's result; a winner already holding it keeps it).
   if (g_new.empty()) return;
@@ -789,7 +800,7 @@ REX_HOOK_RAW(sub_825B2710) {
   const uint32_t list = ctx.r1.u32 + 80;
   ctx.r3.u64 = list;
   sub_825AC1E8(ctx, base);
-  ctx.r3.u64 = list, ctx.r4.u64 = k;
+  ctx.r3.u64 = list, ctx.r4.u64 = match;
   sub_825AC5D0(ctx, base);
   const uint32_t card = ctx.r3.u32;
   if (card && Row(base[card + 1]) && (base[card + 4] & 1)) {
@@ -864,7 +875,21 @@ REX_HOOK_RAW(sub_825B3738) {
 }
 
 // sub_825C1EA0 lists the show's people and the holders of every title in a heap block of 96 B: room for the new titles' too.
-void NewTitleList_825C1EF8(PPCRegister& r3) { r3.u64 += uint64_t(g_new.size()) * 4; }
+void NewTitleList_825C1EF8(PPCRegister& r3, PPCRegister& matches) {
+  // The native list appends (without deduplication) every competing person
+  // plus both holder slots of every title. The old 96-byte limit is unsafe
+  // for wide cards. Thirty entrants also covers the native Royal Rumble.
+  r3.u64 = std::max<uint64_t>(96, (uint64_t(matches.u32) * 30 + (14 + uint64_t(g_new.size())) * 2) * 2);
+}
+
+void NewTitleListUnits_825C1F04(PPCRegister& r3, PPCRegister& matches) {
+  NewTitleList_825C1EF8(r3, matches);
+  r3.u64 = (r3.u64 + 15) / 16;
+}
+
+bool NewTitleListMissing_825C1F18(PPCRegister& list) {
+  return list.u32 == 0;
+}
 
 // sub_824AC5B8, a holder's message: the title's text from a table of 14. A new title goes through as the title whose belt it
 // carries, and its own name replaces the text.
@@ -885,6 +910,7 @@ void NewTitleSay_824AC680(PPCRegister& r30) {
 // Is the title one of Universe's: (title).
 REX_EXTERN(__imp__sub_828BDA98);
 REX_HOOK_RAW(sub_828BDA98) {
+  if(const int enabled=svr2011::UniverseTitleEnabled(ctx.r3.u32);enabled>=0){ctx.r3.u64=enabled;return;}
   if (const NewTitle* t = Row(ctx.r3.s32)) {
     ctx.r3.u64 = t->brand >= 0 ? 1 : 0;
     return;
@@ -895,6 +921,7 @@ REX_HOOK_RAW(sub_828BDA98) {
 // A title's rank class, the field of a superstar's Universe record it counts in: (title) -> 0-4.
 REX_EXTERN(__imp__sub_825B74D0);
 REX_HOOK_RAW(sub_825B74D0) {
+  if(const int rank=svr2011::UniverseTitleClass(ctx.r3.u32);rank>=0){ctx.r3.u64=rank;return;}
   if (const NewTitle* t = Row(ctx.r3.s32)) ctx.r3.u64 = uint64_t(t->like);
   __imp__sub_825B74D0(ctx, base);
 }
@@ -903,12 +930,18 @@ REX_HOOK_RAW(sub_825B74D0) {
 // A new title's row is beside the save.
 REX_EXTERN(__imp__sub_825B6BE0);
 REX_HOOK_RAW(sub_825B6BE0) {
+  if(const int enabled=svr2011::UniverseTitleEnabled(ctx.r4.u32);enabled>=0){
+    svr2011::UniverseTitleValidateContenders(ctx,base,ctx.r4.u32);
+    ctx.r3.u64=enabled?svr2011::UniverseTitleContender(ctx.r4.u32,ctx.r5.u32):0;return;
+  }
   const int64_t k = int64_t(ctx.r4.s32) - kFirstNew;
   if (k >= 0 && k < int64_t(g_new.size())) {
     ctx.r3.u64 = g_new[size_t(k)].brand >= 0 ? g_contenders + uint32_t(k) * 4 + (ctx.r5.u32 & 1) * 2 : 0;
     return;
   }
+  const auto title=ctx.r4.u32;
   __imp__sub_825B6BE0(ctx, base);
+  if(!ctx.r3.u32)ctx.r3.u64=svr2011::UniverseTitleContender(title);
 }
 
 // Universe's rankings screen (sub_8249B208): 4 rows a brand, in fixed widgets, the third with two faces for the tag
@@ -972,7 +1005,9 @@ void ShowRank(PPCContext& ctx, uint8_t* base, int pos) {
 REX_EXTERN(__imp__sub_8249B208);
 REX_HOOK_RAW(sub_8249B208) {
   const uint32_t self = ctx.r3.u32;
+  const int previous=svr2011::UniverseTitleRankBegin(base,self);
   __imp__sub_8249B208(ctx, base);
+  svr2011::UniverseTitleRankEnd(ctx,base,self,previous);
   if (g_new.empty() || Rd(base, self + 940) != 0) return;
   const int brand = int(Rd(base, self + 932));
   if (brand != 0 && brand != 1) return;
@@ -1017,23 +1052,32 @@ REX_HOOK_RAW(sub_8249B600) {
     g_rank.last = to;
   }
   ctx.r3.u64 = self;
+  svr2011::UniverseTitleRankRefresh(ctx,base,self);
+  svr2011::UniverseTitleRankPrepare(base,self);
   __imp__sub_8249B600(ctx, base);
+  svr2011::UniverseTitleRankRefresh(ctx,base,self);
+  svr2011::UniverseNativeEditorRankPaint(base,self);
 }
 
 // The picked title's page is filled (from +2944).
 REX_EXTERN(__imp__sub_8249CAC8);
 REX_HOOK_RAW(sub_8249CAC8) {
   const uint32_t self = ctx.r3.u32;
+  if(svr2011::UniverseTitleThirdRankUnassigned(base,self)){ctx.r3.u64=0;return;}
   if (self == g_rank.self && g_rank.pos > 0 && Rd(base, self + 56) == 3)
     Wr(base, self + 2944, uint32_t(kFirstNew + g_rank.titles[size_t(g_rank.pos - 1)]));
+  if(uint32_t(ctx.lr)==0x8249D6E0)svr2011::UniverseTitleRankPick(base,self);
   __imp__sub_8249CAC8(ctx, base);
+  svr2011::UniverseTitleRankRefresh(ctx,base,self);
 }
 
 // A row picked: on the last row, the new title.
 REX_EXTERN(__imp__sub_8249D4B0);
 REX_HOOK_RAW(sub_8249D4B0) {
   const uint32_t self = ctx.r3.u32;
+  svr2011::UniverseTitleThirdPick(base,self);
   __imp__sub_8249D4B0(ctx, base);
+  svr2011::UniverseTitleRankHeader(ctx,base,self);
   if (self == g_rank.self && g_rank.pos > 0 && Rd(base, self + 56) == 3) {
     const int k = g_rank.titles[size_t(g_rank.pos - 1)];
     Wr(base, self + 2944, uint32_t(kFirstNew + k));

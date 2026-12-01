@@ -25,6 +25,7 @@
 // The select screen shows them in the EXTRA list (managers.cpp, the M tile).
 #include "caller_nv.h"
 #include "big_roster.h"
+#include "universe_ppv.h"
 #include "cae_mod_motions.h"
 #include "no_mods.h"
 #include "caw_limits.h"
@@ -4948,11 +4949,13 @@ REX_HOOK_RAW(sub_82BA38B8) {
 
 REX_EXTERN(__imp__sub_825B75A8);
 REX_HOOK_RAW(sub_825B75A8) {  // (id, need owned) -> in Universe
+  const auto candidate_id=ctx.r3.u32;
   if (ModOf(ctx.r3.u32) && !svr2011::UniverseModIn(ctx.r3.u32)) {  // (a mod past the side table's room)
     ctx.r3.u64 = 0;
     return;
   }
   __imp__sub_825B75A8(ctx, base);
+  if(ctx.r3.u32 && !svr2011::UniversePpvCandidateAllowed(ctx,base,candidate_id))ctx.r3.u64=0;
 }
 REX_EXTERN(__imp__sub_825B7660);
 namespace {
@@ -5781,6 +5784,29 @@ uint32_t SuperstarModIdOf(const std::string& folder) {
 }
 fs::path SuperstarModsSavesDir() { return g_save_file.empty() ? fs::path() : g_save_file.parent_path(); }
 
+std::vector<fs::path> SuperstarPreviewModelFiles(uint32_t id) {
+  if (id < 50) {
+    if (g_save_file.empty()) return {};
+    return {g_save_file.parent_path() / fmt::format("{:02}CreateSuperStar.cas", id)};
+  }
+  const auto filename = fmt::format("ch{:03}.pac", id);
+  const auto overlay = g_game / "Mods" / "PacOverlay";
+  std::vector<fs::path> files;
+  if (const auto* mod = ModOf(id)) {
+    files.push_back(g_game / "Mods" / "SuperstarOverlay" / fmt::format("ch{:03}.pac", mod->key));
+  } else if (id >= 100) {
+    files.push_back(overlay / "ch" / filename);
+    files.push_back(g_game / "pac" / "ch" / filename);
+  }
+  for (const auto& [dlc_id, path] : DlcCharacterPacs()) {
+    if (dlc_id != id) continue;
+    const auto pkg = path.parent_path().parent_path().parent_path().filename();
+    files.push_back(overlay / "dlc" / pkg / path.filename());
+    files.push_back(path);
+  }
+  return files;
+}
+
 void AddOverlayMount(const std::string& file) { g_extra_mounts.push_back("smods:\\" + file); }
 
 // Attire mods replacing an attire the game's own pac has: the game finds the
@@ -6284,6 +6310,7 @@ REX_EXTERN(__imp__sub_8258EB90);
 REX_HOOK_RAW(sub_8258EB90) {
   if (!MoveLogIds().empty()) REXLOG_INFO("[svr2011] move log: data read {:08X} size {}", ctx.r3.u32, ctx.r4.u32);
   __imp__sub_8258EB90(ctx, base);
+  svr2011::CaptureUniverseDefaultTeams(base);
 }
 
 // Test aid (SVR2011_TEST_MOVE_LOG set): the per-superstar match bank's move id

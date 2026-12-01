@@ -439,12 +439,17 @@ REX_HOOK_RAW(sub_828C3AC8) {
 // as if A was pressed (above: pick and attire at once) - whatever superstar
 // the cursor rests on, the hidden pick takes its place (sub_828BBEF0).
 // Backing out of the COM panel (the player's panel open again) arms it again.
+namespace svr2011 {
+void UniverseSelectAutoReady(PPCContext&,uint8_t*,uint32_t);
+}
 REX_EXTERN(__imp__sub_82465038);
 REX_HOOK_RAW(sub_82465038) {
   const uint32_t cursor = ctx.r3.u32;
+  auto ready=ctx;
   const bool mod_shown = svr2011::RtwmShowModBegin(base);  // (RTWM's Streak list: its panel shows the mod)
   __imp__sub_82465038(ctx, base);
   svr2011::RtwmShowModEnd(base, mod_shown);
+  svr2011::UniverseSelectAutoReady(ready,base,cursor);
   if (!g_on.load() || !cursor) return;
   if (!g_player_ready.load()) {
     g_auto_done = false;

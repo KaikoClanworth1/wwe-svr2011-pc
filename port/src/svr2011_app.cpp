@@ -37,6 +37,8 @@
 #include <rex/input/input_system.h>
 
 #include "achievements_page.h"
+#include "universe_calendar_page.h"
+#include "universe_native_editor.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
 #include "report_page.h"
@@ -866,6 +868,7 @@ void Svr2011App::OnConfigureFonts(ImFontAtlas* atlas) {
   svr2011::SetWeaponsPageFonts(menu, title ? title : menu);
   svr2011::SetReportPageFonts(menu, title ? title : menu);
   svr2011::SetMatchHudFonts(menu, title ? title : menu);
+  svr2011::SetUniverseEditorFont(menu);
 }
 
 void Svr2011App::OnPostLoadXexImage() {
@@ -1137,6 +1140,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::InstallFrameRate(runtime()->memory());
   svr2011::InstallPerfSettings();  // (perf_hooks.h)
   if (imgui_drawer()) {
+    svr2011::InstallUniverseEditorInput(imgui_drawer(),immediate_drawer(),static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     // MY WWE -> ACHIEVEMENTS (achievements_page.h).
     svr2011::InstallAchievementsPage(
         imgui_drawer(), immediate_drawer(), runtime(),

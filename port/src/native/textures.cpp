@@ -930,7 +930,7 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   RenderFormat resource_format = gamma && host.gamma != RenderFormat::UNKNOWN ? host.gamma : host.format;
   // (an icon page with PlayStation pictures - pad_icons.h - recognized below)
   const bool pad_candidate = (format == TF::k_DXT4_5 || format == TF::k_DXT1) && !is_3d && !is_cube &&
-                             array_size == 1 && guest_levels == 1 && svr2011::PadIconsCandidate(width, height);
+                             array_size == 1 && ((guest_levels == 1 && svr2011::PadIconsCandidate(width, height)) || (width == 256 && (height == 256 || height == 64)));
 
   // A re-upload (guest data changed) reuses the texture and its view: the
   // entry's key fixes the layout, and frames still in flight keep a valid

@@ -106,6 +106,40 @@ REX_HOOK_RAW(sub_82448A90) {
   if (REXCVAR_GET(managers_tile) && out) FillManagers(base, out + kManagerList * kListSize);
 }
 
+// Resolve the existing booked/player id before native by-id lookup. Mods are
+// intentionally absent from the disc/DLC grid, so searching list 6 substitutes
+// its first eligible wrestler. List 7 contains their real ids; keep the native
+// availability check, panel update and subsequent A/attire flow intact.
+namespace {
+void BookedModList(PPCContext& ctx,uint8_t* base,uint32_t cursor) {
+  if(!REXCVAR_GET(managers_tile) || !cursor)return;
+  const auto screen=Rd32(base,cursor+kScreen),match=Rd32(base,0x82EDE630);
+  if(!screen || !match || Rd32(base,screen+42240)>=2)return;
+  const auto saved=ctx;
+  ctx.r3.u64=match;ctx.r4.u64=Rd32(base,cursor+kPlayer);
+  sub_827323B8(ctx,base);
+  const auto player=ctx.r3.u32;
+  const auto id=player?Rd32(base,player):322u;
+  ctx=saved;
+  const auto mods=svr2011::SuperstarModIds();
+  if(std::find(mods.begin(),mods.end(),id)==mods.end())return;
+  FillManagers(base,cursor+kLists+kManagerList*kListSize);
+  Wr32(base,cursor+kListIndex,kManagerList);
+  Wr32(base,cursor+kListMode,1);
+  REXLOG_INFO("[svr2011] character select: booked mod {} resolved through EXTRA for player {}",id,Rd32(base,cursor+kPlayer));
+}
+}
+REX_EXTERN(__imp__sub_8245E2C8);
+REX_HOOK_RAW(sub_8245E2C8) {
+  BookedModList(ctx,base,ctx.r3.u32);
+  __imp__sub_8245E2C8(ctx,base);
+}
+REX_EXTERN(__imp__sub_82462CF8);
+REX_HOOK_RAW(sub_82462CF8) {
+  BookedModList(ctx,base,ctx.r3.u32);
+  __imp__sub_82462CF8(ctx,base);
+}
+
 // The other rebuild of the cursor's lists (screen, out, player): sub_82462CF8 takes it when the slot isn't the grid's,
 // then looks for the slot's character in the open list and picks the list's first if it isn't there.
 REX_EXTERN(__imp__sub_8244B238);

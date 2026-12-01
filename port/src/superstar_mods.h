@@ -77,6 +77,7 @@ uint32_t SuperstarModBase(uint32_t id);
 uint32_t SuperstarModIdOf(const std::string& folder);
 // The saves folder SetSuperstarModsSaves was given ("" before).
 std::filesystem::path SuperstarModsSavesDir();
+std::vector<std::filesystem::path> SuperstarPreviewModelFiles(uint32_t id);
 // The game's text for string id (menu_hooks.cpp's lookup): a mod's attire
 // names, else 0.
 uint32_t SuperstarModString(uint32_t id);

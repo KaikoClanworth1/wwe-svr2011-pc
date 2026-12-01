@@ -6,6 +6,10 @@
 - Designs the features: the launcher, entrance music and movies, and the extra logos.
 - Tests every build and plays it on their own PC.
 
+## BryanCisf: Universe contributor
+
+- Leads the design and development of the Universe expansion, including its match card, divisions, rankings, and booking features.
+
 ## gitSothib: contributor
 
 - [Pull request #3](https://github.com/KaikoClanworth1/wwe-svr2011-pc/pull/3), groundwork for peer-to-peer online sessions: the layouts of the game's Xbox LIVE session messages (XGI) and the idea of one session object per session. The port's online matches (`port/src/p2p.cpp`) are built on them.

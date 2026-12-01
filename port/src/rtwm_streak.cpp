@@ -10,6 +10,7 @@
 // CAW's pick ends in 0 there, which no model pac has) and the story still finds its player by the CAW's id
 // (sub_825344E0's hook) and numbers its people by it (sub_8253D008's). Picking a CAW plays the story as it is.
 
+#include "universe_native_editor.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -311,13 +312,19 @@ void ShownTheMod(PPCContext& ctx, uint8_t* base) {
 }
 }  // namespace
 REX_EXTERN(__imp__sub_82466830);
-REX_HOOK_RAW(sub_82466830) { ShownTheMod<__imp__sub_82466830>(ctx, base); }
+REX_HOOK_RAW(sub_82466830) {
+ const auto cursor=ctx.r3.u32;ShownTheMod<__imp__sub_82466830>(ctx, base);
+ svr2011::UniverseMainSelectionBackground(ctx,base,cursor);
+}
 REX_EXTERN(__imp__sub_82465E88);
 REX_HOOK_RAW(sub_82465E88) { ShownTheMod<__imp__sub_82465E88>(ctx, base); }
 // (name, brand and overall: sub_824678C8 and under it sub_82465728 / sub_824613E0 - with the others alone the panel
 // had the mod's picture and badge over DEFAULT / 78)
 REX_EXTERN(__imp__sub_824678C8);
-REX_HOOK_RAW(sub_824678C8) { ShownTheMod<__imp__sub_824678C8>(ctx, base); }
+REX_HOOK_RAW(sub_824678C8) {
+ const auto cursor=ctx.r3.u32;ShownTheMod<__imp__sub_824678C8>(ctx, base);
+ svr2011::UniverseMainSelectionBadge(ctx,base,cursor);
+}
 
 // The story finds its player's character by his person id (sub_825344E0(id): the characters table, each one's
 // person +80 -> sub_828B7028). That id is the CAW's; the character playing him is the mod's: without this the walk
