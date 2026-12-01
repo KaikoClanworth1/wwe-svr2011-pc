@@ -697,9 +697,46 @@ def align(a, b):
     return np.eye(3) + V + V @ V / (1 + c)
 
 
-def pose(nodes):
+_TEMPLATE_JOINTS = {}
+
+
+def template_joints(template):
+    """the 2011 template's own rest skeleton {bone: world position} (None: svr11_skeleton.json's). The builder keeps
+    the template's bone turns and moves only the joints, so the model must be posed onto the template's rest pose: the
+    divas' templates (ch143, ch164 ...) hold the arms 25-31 degrees lower than svr11_skeleton.json (a man's) and ch164
+    the legs straight down - posed onto the man's, a diva port's limbs sat that far off their bones and every motion
+    put them wrong (report e12f6b, SvR 2006 Torrie Wilson on base 164)."""
+    if not template:
+        return None
+    key = os.path.abspath(template)
+    if key not in _TEMPLATE_JOINTS:
+        out = None
+        try:
+            import w13_char as W
+            c = W.Conv(template)
+            out, Wn = {}, []
+            for j, nd in enumerate(c.tnodes):
+                fr = c.tframe[j]
+                p = fr['parent'] if j else -1
+                M = np.eye(4)
+                M[:3, :3] = W.rot(fr['r'])
+                M[:3, 3] = nd['t']
+                Wn.append(M if p < 0 else Wn[p] @ M)
+                out[nd['name']] = Wn[-1][:3, 3].copy()
+        except Exception:   # (an unreadable template: svr11_skeleton.json's pose, as before)
+            out = None
+        _TEMPLATE_JOINTS[key] = out
+    return _TEMPLATE_JOINTS[key]
+
+
+def pose(nodes, ref=None):
     """the PS2 skeleton turned into 2011's A-pose: per node (rotation D, posed position) so that a vertex
-    bound to node i goes to p'_i + D_i (v - p_i)"""
+    bound to node i goes to p'_i + D_i (v - p_i). ref: the target rest skeleton {bone: world position} (the
+    template's, template_joints); bones it lacks take svr11_skeleton.json's"""
+    ref = ref or {}
+
+    def target(n):
+        return np.array(ref[n], float) if n in ref else np.array(B11[n]['world'], float)
     P = [nd['world'][3, :3] for nd in nodes]
     idx = {nd['name']: i for i, nd in enumerate(nodes)}
     D, Q = [], []
@@ -711,7 +748,7 @@ def pose(nodes):
         c = SEGMENT.get(nd['name'])
         if c and c in idx and nd['name'] in B11 and c in B11:
             src = Dp @ (P[idx[c]] - P[i])
-            dst = np.array(B11[c]['world']) - np.array(B11[nd['name']]['world'])
+            dst = target(c) - target(nd['name'])
             if np.linalg.norm(src) > 1e-6 and np.linalg.norm(dst) > 1e-6:
                 R = align(src / np.linalg.norm(src), dst / np.linalg.norm(dst)) @ Dp
         D.append(R)
@@ -807,7 +844,7 @@ def part_nodes(part, body):
 def build_model(body, parts, tex, out_dir, template, tag, old_materials=False):
     """-> (model.json dict, info)"""
     names11, folded = map_names(body['nodes'])
-    D, Q = pose(body['nodes'])
+    D, Q = pose(body['nodes'], template_joints(template))
     P = [nd['world'][3, :3] for nd in body['nodes']]
     helpers = weight_helpers(body)
     # textures used -> png
