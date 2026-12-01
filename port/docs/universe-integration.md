@@ -13,9 +13,8 @@ used for recompilation and the generated output are local to the build.
 The native adapters use reviewed templates filled from the local ReXGlue
 output at build time. If that output changes, the checksum check stops the
 build and identifies the adapter that needs review.
-The settings menu uses the existing fallback artwork. Title and show art
-use the local game or installed mod resources where available. As a result,
-some logos and missing portraits may look different from the standalone beta.
+The Customize Universe thumbnails are original AI-generated mod artwork.
+Title and show art use local game or installed mod resources where available.
 
 From a Visual Studio developer shell with Python and the C++ tools available:
 

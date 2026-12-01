@@ -14,6 +14,12 @@
 /port/generated/
 /port/assets/*
 !/port/assets/README.md
+!/port/assets/universe-settings/
+/port/assets/universe-settings/*
+!/port/assets/universe-settings/README.md
+!/port/assets/universe-settings/calendar.png
+!/port/assets/universe-settings/brands.png
+!/port/assets/universe-settings/reset.png
 /port/out/
 /port/runs/
 /port/*.txt
