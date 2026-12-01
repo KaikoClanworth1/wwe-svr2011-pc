@@ -47,6 +47,7 @@ set(SVR2011_SOURCES
     src/leaderboards.cpp
     src/menu_hooks.cpp
     src/perf_hooks.cpp
+    src/caller_nv.cpp
     src/saves.cpp
     src/dlc.cpp
     src/caw_logos.cpp
@@ -354,6 +355,15 @@ if(SVR2011_PGO_GEN)
     target_link_options(svr2011 PRIVATE -fprofile-generate=${SVR2011_PGO_GEN})
     target_compile_definitions(svr2011 PRIVATE SVR2011_PGO_GEN_BUILD)  # (perf_hooks.cpp writes the profile every 20 s)
 endif()
+# Registers as locals (30 Nov performance look, item 2): the game's code generated with ctr / xer / cr / reserved /
+# the saved registers r14-r31 as local variables of each function (the Switch build's form). The generated code
+# itself comes from the codegen options (see docs: a config with the five *_as_local options and
+# switch/svr2011_codegen.toml's entries); this option only tells the port's hooks (caller_nv.h).
+option(SVR2011_NV_LOCALS "The generated code keeps r14-r31 as locals (hooks read a caller's through SVR_CALLER_NV)" OFF)
+if(SVR2011_NV_LOCALS)
+    target_compile_definitions(svr2011 PRIVATE SVR2011_NV_LOCALS)
+endif()
+
 # Direct calls (tools/direct_calls.py): game functions nobody in port/src names are called by their bodies, not by
 # their weak never-inlined hook symbols - so, with SVR2011_LTO, small ones inline into their callers. The header is
 # written again by every build and changes only when the set of named functions does (the generated code is then

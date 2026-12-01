@@ -7,7 +7,8 @@
 
 #include <cstdint>
 
-#ifdef __SWITCH__
+// (SVR2011_NV_LOCALS: the same generated code on PC / Android - the CMake option of that name, src/caller_nv.cpp)
+#if defined(__SWITCH__) || defined(SVR2011_NV_LOCALS)
 namespace svr2011 {
 extern thread_local uint32_t t_caller_nv;
 }
