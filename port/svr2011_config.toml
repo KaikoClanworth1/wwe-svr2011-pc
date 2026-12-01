@@ -183,8 +183,21 @@ after_instruction = true
 [[midasm_hook]]
 name = "NewTitleList_825C1EF8"
 address = 0x825C1EF8
-registers = ["r3"]
+registers = ["r3", "r27"]
 after_instruction = true
+
+[[midasm_hook]]
+name = "NewTitleListUnits_825C1F04"
+address = 0x825C1F04
+registers = ["r3", "r27"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "NewTitleListMissing_825C1F18"
+address = 0x825C1F18
+registers = ["r21"]
+after_instruction = false
+jump_address_on_true = 0x825C21AC
 
 [[midasm_hook]]
 name = "NewTitleSay_824AC5FC"
@@ -472,3 +485,33 @@ name = "BigRosterList_82438C70"
 address = 0x82438C70
 registers = ["r11", "r31"]
 after_instruction = true
+
+[[midasm_hook]]
+name = "Schedule_824A03EC"
+address = 0x824A03EC
+registers = ["r31", "r11", "r10"]
+after_instruction = false
+
+[[midasm_hook]]
+name = "Schedule_824A0514"
+address = 0x824A0514
+registers = ["r31", "r11", "r10"]
+after_instruction = false
+
+[[midasm_hook]]
+name = "Schedule_824A0E74"
+address = 0x824A0E74
+registers = ["r31", "r11", "r10"]
+after_instruction = false
+
+[[midasm_hook]]
+name = "Schedule_824A10FC"
+address = 0x824A10FC
+registers = ["r31", "r11", "r10"]
+after_instruction = false
+
+[[midasm_hook]]
+name = "Schedule_824A17F4"
+address = 0x824A17F4
+registers = ["r31", "r30"]
+after_instruction = false

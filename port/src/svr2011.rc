@@ -42,3 +42,8 @@ BEGIN
         VALUE "Translation", 0x409, 1200
     END
 END
+
+// Original AI-generated Universe settings artwork.
+3101 RCDATA "../assets/universe-settings/calendar.png"
+3102 RCDATA "../assets/universe-settings/brands.png"
+3103 RCDATA "../assets/universe-settings/reset.png"

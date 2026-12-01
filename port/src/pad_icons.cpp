@@ -21,6 +21,9 @@
 // that version's data instead.
 
 #include "pad_icons.h"
+#include "universe_appearance.h"
+#include "universe_native_editor.h"
+#include "../modmaker/svrfmt/texture.h"
 #include "mystery_opponent.h"
 #include "menu_touch.h"
 
@@ -480,6 +483,9 @@ struct Seen {
 };
 std::mutex g_seen_mutex;
 std::unordered_map<uint32_t, Seen> g_seen;
+std::unordered_map<uint32_t,uint64_t> g_selection_seen,g_selection_badges;
+const Sprite kSelectionSurface=[](){Sprite s;s.width=s.height=256;return s;}();
+const Sprite kSelectionBadge=[](){Sprite s;s.width=256;s.height=64;return s;}();
 std::atomic<size_t> g_seen_count{0};
 
 // A print of a picture's guest bytes (FNV-1a 64 of 2 KB at its start and 2 KB at its middle).
@@ -612,6 +618,14 @@ uint32_t MakeCopy(uint32_t object, const Sprite& sp, const std::vector<uint8_t>&
 
 }  // namespace
 
+std::string PadIconsYLabel() {
+  switch (CurrentKind(false)) {
+    case kKeyboard: return ShownKey("keybind_y");
+    case kPlayStation: return "△";
+    default: return "Y";
+  }
+}
+
 void InstallPadIconsKeys(rex::ui::Window* window) {
   if (!window) return;
   // (test aid: SVR2011_TEST_PAD_KEYS=O,Shift+Up - those keys pressed, as the window would send them)
@@ -685,6 +699,10 @@ PadIconsPicture PadIconsAtlas(uint32_t page_width, uint32_t page_height, uint64_
 }
 
 void PadIconsTextureUploaded(uint32_t physical_base, uint32_t width, uint32_t height, uint64_t hash) {
+  const bool badge=UniverseSelectionNativeBadgeTexture(width,height,hash);
+  {std::lock_guard lock(g_seen_mutex);if(badge && g_memory)g_selection_badges[physical_base]=Print(physical_base,kSelectionBadge);else g_selection_badges.erase(physical_base);}
+  const bool selection=UniverseSelectionNativeTexture(width,height,hash);
+  {std::lock_guard lock(g_seen_mutex);if(selection && g_memory)g_selection_seen[physical_base]=Print(physical_base,kSelectionSurface);else g_selection_seen.erase(physical_base);}
   if (!g_enabled) return;
   const auto it = hash ? g_sprites.find(hash) : g_sprites.end();
   const Sprite* sp = it != g_sprites.end() && it->second.width == width && it->second.height == height ? &it->second
@@ -1095,6 +1113,7 @@ std::mutex g_records_mutex;
 // record takes the oldest (record -> {the game's object, our copy}, ...).
 struct QueuedWant {
   uint32_t original, copy;
+  uint32_t offset;
   bool own;  // (a player's Xbox picture: the game's own, not the last pressed controller's - SetTexture below)
 };
 thread_local bool t_keep_own = false;
@@ -1103,12 +1122,81 @@ constexpr size_t kMaxQueued = 64;  // (commands recorded and never played back: 
 std::atomic<uint64_t> g_queued{0}, g_bound{0};  // (debug: SVR2011_PAD_ICONS_LOG - the two keep step)
 std::atomic<uint64_t> g_drawn_xbox{0}, g_drawn_version{0}, g_drawn_kb{0};  // (debug: at SetTexture, below)
 
+uint32_t UniverseImageObject(uint32_t object,const UniverseNativeImage& image){
+  if(!g_memory || !Readable(object) || (Rd32(g_base+object)&15)!=3)return 0;
+  const auto dimensions=Rd32(g_base+object+0x24);
+  const uint32_t original_width=(dimensions&8191)+1,original_height=((dimensions>>13)&8191)+1;
+  if(image.exact_size && (original_width!=image.image.width || original_height!=image.image.height))return 0;
+  const auto requested=image.native_resolution?1u:std::max({1u,(image.image.width+original_width-1)/original_width,(image.image.height+original_height-1)/original_height});
+  const auto factor=std::min(requested,std::max(1u,512u/std::max(original_width,original_height)));
+  const uint32_t scaled_width=original_width*factor,scaled_height=original_height*factor;
+  const auto bound=image.native_resolution?256u:512u;
+  const auto shrink=std::max(1u,(std::max(scaled_width,scaled_height)+bound-1)/bound);
+  const uint32_t width=std::max(1u,scaled_width/shrink),height=std::max(1u,scaled_height/shrink);
+  // Cache immutable replacement content, not transient menu-resource addresses.
+  // Reopening menus otherwise filled the cache with identical copies and made
+  // later custom logos silently fall back to the month's native artwork.
+  const uint32_t pitch=(width*4+255)&~255u;
+  rex::graphics::xenos::xe_gpu_texture_fetch_t fetch;auto* words=&fetch.dword_0;
+  for(int i=0;i<6;++i)words[i]=Rd32(g_base+object+0x1C+i*4);
+  fetch.format=rex::graphics::xenos::TextureFormat::k_8_8_8_8;fetch.tiled=0;fetch.pitch=(pitch/4)>>5;fetch.endianness=rex::graphics::xenos::Endian::kNone;
+  fetch.base_address=0;fetch.mip_address=0;fetch.mip_min_level=0;fetch.mip_max_level=0;fetch.packed_mips=0;fetch.size_2d.width=width-1;fetch.size_2d.height=height-1;
+  std::array<uint32_t,6> layout{};for(unsigned i=0;i<6;++i)layout[i]=words[i];
+  using Key=std::tuple<std::array<uint32_t,6>,const UniverseNativeImage*>;
+  static std::map<Key,uint32_t> copies;static std::mutex copies_mutex;std::lock_guard copy_lock(copies_mutex);
+  const Key key{layout,&image};
+  if(auto it=copies.find(key);it!=copies.end())return it->second;
+  if(copies.size()>=256)return 0;
+  const auto& source=image.image;
+  if(!source.width || !source.height || source.rgba.empty())return 0;
+  const float scale=image.cover?std::max(float(width)/source.width,float(height)/source.height):
+    std::min(float(width)/source.width,float(height)/source.height);
+  const int w=std::max(1,int(source.width*scale)),h=std::max(1,int(source.height*scale));
+  const auto resized=svrfmt::Resize({int(source.width),int(source.height),source.rgba},w,h);
+  svrfmt::Image fitted{int(width),int(height),std::vector<uint8_t>(size_t(width)*height*4)};
+  const int x=(int(width)-w)/2,y=(int(height)-h)/2;
+  for(int row=std::max(0,-y);row<std::min(h,int(height)-y);++row){
+    const int start=std::max(0,-x),end=std::min(w,int(width)-x);
+    if(end>start)std::memcpy(fitted.rgba.data()+(size_t(y+row)*width+size_t(x+start))*4,
+      resized.rgba.data()+(size_t(row)*w+start)*4,size_t(end-start)*4);
+  }
+  const auto data=g_memory->SystemHeapAlloc(pitch*height+4096,4096,rex::memory::kSystemHeapPhysical);
+  if(!data)return 0;
+  const auto copy=g_memory->SystemHeapAlloc(64,32);
+  if(!copy)return 0;
+  const auto physical=g_memory->GetPhysicalAddress(data);
+  auto* destination=g_memory->TranslatePhysical<uint8_t*>(physical);
+  for(uint32_t row=0;row<height;++row)std::memcpy(destination+size_t(row)*pitch,fitted.rgba.data()+size_t(row)*width*4,width*4);
+  std::memcpy(g_base+copy,g_base+object,52);
+  fetch.base_address=physical>>12;fetch.mip_address=0;fetch.mip_min_level=0;fetch.mip_max_level=0;fetch.packed_mips=0;
+  fetch.size_2d.width=width-1;fetch.size_2d.height=height-1;
+  for(int i=0;i<6;++i)Wr32(g_base+copy+0x1C+i*4,words[i]);
+  copies.emplace(key,copy);
+  return copy;
+}
+
+bool SelectionSurfaceObject(uint32_t object,bool badge=false){
+ if(!g_memory || !Readable(object) || (Rd32(g_base+object)&15)!=3)return false;
+ const auto dimensions=Rd32(g_base+object+0x24);if((dimensions&8191)!=255 || ((dimensions>>13)&8191)!=(badge?63u:255u))return false;
+ const auto physical=g_memory->GetPhysicalAddress(Rd32(g_base+object+0x20)&0xFFFFF000u);
+ std::lock_guard lock(g_seen_mutex);const auto& seen=badge?g_selection_badges:g_selection_seen;const auto it=seen.find(physical);
+ return it!=seen.end() && it->second && it->second==Print(physical,badge?kSelectionBadge:kSelectionSurface);
+}
 void QueueRecordObject(uint32_t record, Kind kind, bool owned) {
   constexpr uint32_t kTextureRecord = 0x8205CF48;  // (vtable)
-  if (!Readable(record) || Rd32(g_base + record) != kTextureRecord || Rd32(g_base + record + 52) != 0) return;
-  const uint32_t original = Rd32(g_base + record + 80);
+  if (!Readable(record) || Rd32(g_base + record) != kTextureRecord) return;
+  auto image=UniverseDrawingImage();
+  const auto texture_kind=Rd32(g_base+record+52);
+  if(texture_kind>2 || (texture_kind!=0 && !image))return;
+  const auto offset=80+texture_kind*4;
+  const uint32_t original = Rd32(g_base + record + offset);
+  if(image && image->selection_panel_only && !SelectionSurfaceObject(original))image=nullptr;
+  if(image && image->selection_badge_only && !SelectionSurfaceObject(original,true))image=nullptr;
   const uint64_t layout = kind == kKeyboard ? kPadMapStandard : CurrentLayout();
-  const uint32_t want = kind == kPlayStation || kind == kKeyboard || layout != kPadMapStandard ? VersionOf(original, kind, layout) : 0;
+  const uint32_t want=image?UniverseImageObject(original,*image):
+    texture_kind == 0 && (kind == kPlayStation || kind == kKeyboard || layout != kPadMapStandard)
+        ? VersionOf(original, kind, layout) : 0;
+  if(image && !want){static std::set<std::pair<uint32_t,const UniverseNativeImage*>> failed;const auto key=std::make_pair(original,image);if(failed.size()<24 && failed.insert(key).second)REXLOG_WARN("Universe artwork: texture replacement unavailable; object {:08X}, source {}x{}, native dimensions {:08X}, record kind {}",original,image->image.width,image->image.height,Readable(original)?Rd32(g_base+original+0x24):0,texture_kind);}
   std::lock_guard lock(g_records_mutex);
   if (g_record_queue.size() > 4096)  // (records long gone: their queues emptied by now)
     for (auto it = g_record_queue.begin(); it != g_record_queue.end();) it = it->second.empty() ? g_record_queue.erase(it) : std::next(it);
@@ -1121,7 +1209,7 @@ void QueueRecordObject(uint32_t record, Kind kind, bool owned) {
                   q.size());
     q.clear();
   }
-  q.push_back(QueuedWant{original, want, owned && !want});
+  q.push_back(QueuedWant{original, want, offset, image || (owned && !want)});
   ++g_queued;
 }
 
@@ -1230,7 +1318,7 @@ REX_HOOK_RAW(sub_826DE6B0) {
   // before it: the "glitched" keyboard picture on character select; a copy
   // of the record in the sprite's pair - +0x110, its own - isn't bound at
   // playback either, the picture showed the font page again)
-  if (g_enabled && ctx.r4.u32) {
+  if ((g_enabled || UniverseDrawingImage()) && ctx.r4.u32) {
     const uint32_t record = Readable(ctx.r4.u32) ? Rd32(base + ctx.r4.u32 + 4) : 0;
     // (the bottom bar's controller pictures: each its own player's - the
     // keyboard player's showed as an Xbox pad, the bar's player 1's)
@@ -1360,15 +1448,17 @@ REX_HOOK_RAW(sub_826E6060) {
   using namespace svr2011;
   const uint32_t record = ctx.r3.u32;
   uint32_t original = 0, copy = 0;
+  const auto kind=svr2011::Rd32(base+record+52);
+  const uint32_t offset=80+4*std::min(kind,2u);
   bool own = false;
-  if (g_enabled) {
+  if (g_memory) {
     std::lock_guard lock(g_records_mutex);
     if (auto it = g_record_queue.find(record); it != g_record_queue.end() && !it->second.empty()) {
       auto& q = it->second;
-      const uint32_t now = Rd32(base + record + 80);
-      while (!q.empty() && q.front().original != now) q.pop_front();  // (the record holds another picture now)
+      const uint32_t now = Rd32(base + record + offset);
+      while (!q.empty() && (q.front().original != now || q.front().offset!=offset)) q.pop_front();  // (the record holds another picture now)
       if (!q.empty()) {
-        if (q.front().copy && Rd32(base + record + 52) == 0) original = q.front().original, copy = q.front().copy;
+        if (q.front().copy && kind<=2) original = q.front().original, copy = q.front().copy;
         own = q.front().own;
         static const bool debug_bind = std::getenv("SVR2011_PAD_ICONS_LOG") != nullptr;
         static std::set<uint64_t> logged;
@@ -1390,11 +1480,11 @@ REX_HOOK_RAW(sub_826E6060) {
                   g_bound.load(), waiting, g_drawn_xbox.load(), g_drawn_version.load(), g_drawn_kb.load());
     }
   }
-  if (copy) Wr32(base + record + 80, copy);
+  if (copy) Wr32(base + record + offset, copy);
   t_keep_own = own;
   __imp__sub_826E6060(ctx, base);
   t_keep_own = false;
-  if (copy) Wr32(base + record + 80, original);
+  if (copy) Wr32(base + record + offset, original);
 }
 
 // - a character select panel: sub_82467C18(cursor + 28), the slot at +256;
@@ -1403,6 +1493,10 @@ REX_HOOK_RAW(sub_82467C18) {
   using namespace svr2011;
   MysterySelectFrame(base);  // (mystery_opponent.h)
   MenuTouchPanel(ctx, base, ctx.r3.u32 - 28);  // (menu_touch.h)
+  // READY has its own badge layout. Scope the selected wrestler's brand to
+  // this panel; content matching excludes its text, controls and other art.
+  std::optional<UniverseImageScope> brand;
+  if(const auto image=UniverseMainSelectionReadyLogo(ctx,base,ctx.r3.u32-28))brand.emplace(image);
   OwnerScope scope(g_enabled ? SlotPort(Rd32(base + ctx.r3.u32 + 256)) : -1);
   __imp__sub_82467C18(ctx, base);
 }

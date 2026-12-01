@@ -19,6 +19,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace rex::memory {
@@ -39,6 +40,7 @@ void InstallPadIconsKeys(rex::ui::Window* window);
 // none). PadIconsMouseClick: one was (also the page's test aid).
 const char* TakePadIconsMouseClick();
 void PadIconsMouseClick(const char* name);
+std::string PadIconsYLabel();
 
 // The taller picture for an icon page (the FNV-1a 64 of its base level as the
 // renderer converted it), or null: RGBA8, width x height.

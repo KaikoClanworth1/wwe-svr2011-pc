@@ -1,3 +1,4 @@
+#include "universe_ppv.h"
 // More exhibition match types - see match_types.h.
 //
 // Game side (docs/MATCH_TYPES_RESEARCH.md): a match is a rule record (misc.pac
@@ -4063,7 +4064,9 @@ REX_HOOK_RAW(sub_828C48E8) {
         for (uint32_t i = 0; i < uint32_t(kGePeople); ++i) base[match + kSlots + i * kSlotSize + 5] = uint8_t(i);
   }
   const uint32_t rule = ctx.r3.u32, live = ctx.r4.u32, saved = ctx.r5.u32;
-  const bool elim = g_elimination && (rule == kTripleThreat || rule == kFatal4Way) && saved;
+  const bool survivor=svr2011::UniversePpvSurvivorElimination(base,rule);
+  const bool elim = saved && ((g_elimination && (rule == kTripleThreat || rule == kFatal4Way)) || survivor);
+  if(survivor)REXLOG_INFO("Universe Survivor Series: 3-on-3 elimination enabled through native MATCH CREATOR");
   const bool extreme_bytes = g_weapons && WeaponsRule(rule) && (rule < kExtremeFirst || rule > kExtremeLast);
   const uint8_t was = elim ? base[saved + kSavedElimination] : 0;
   if (elim) base[saved + kSavedElimination] = 1;

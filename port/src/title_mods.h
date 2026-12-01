@@ -1,7 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - title mods: a championship's name, belt and pictures replaced
 // (Mods\Titles\<folder>, docs/TITLE_MODS.md).
 //
-// A title mod's manifest.txt: type=title, title=<key> (IC, US, WWE, WHC, WWE_TAG, WORLD_TAG, ECW, DIVAS,
+// A title mod's manifest.txt: type=title, title=<key> (IC, US, WWE, WHC, WWE_TAG, WORLD_TAG, UNIFIED_TAG, ECW, DIVAS,
 // WOMENS, HARDCORE, CRUISER, MILLION, WCW), name=<the title's new name>. Its parts:
 //  - the name: the game's string lookup (menu_hooks.cpp) asks TitleModString for every string; the ids that
 //    name a title (kTitleStrings: found by text in the English string.pac, the same ids in every language)

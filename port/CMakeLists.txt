@@ -101,7 +101,19 @@ set(SVR2011_SOURCES
     src/superstar_mods.cpp
     src/superstar_threads.cpp
     src/universe_mods.cpp
+    src/universe_schedule_native.cpp
+    src/universe_menu.cpp
+    src/universe_locale.cpp
+    src/universe_native_editor.cpp
+    src/universe_editor_input.cpp
+    src/universe_shows.cpp
+    src/universe_appearance.cpp
+    src/universe_stories.cpp
+    src/universe_rosters.cpp
+    src/universe_calendar_page.cpp
+    src/universe_ppv.cpp
     src/universe_welcome.cpp
+    src/universe_tournaments.cpp
     src/crowd_signs.cpp
     src/media_mods.cpp
     src/vs_styles.cpp
@@ -186,6 +198,15 @@ endif()
 # The version and commit, for the log's first lines (src/build_info.h): the
 # release version from VERSION.txt; the commit from BUILD_COMMIT.txt (git
 # archive fills it in: export-subst), else from git (a working tree).
+# Version of the Universe contribution shown in its settings menu.
+set(SVR2011_UNIVERSE_VERSION "0.5.3")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/universe_version_inc/universe_version.h"
+    CONTENT [=[#pragma once
+#define SVR2011_UNIVERSE_VERSION "@SVR2011_UNIVERSE_VERSION@"
+]=] @ONLY)
+set_property(SOURCE src/universe_native_editor.cpp APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/universe_version_inc")
+
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt" SVR2011_PORT_VERSION LIMIT_COUNT 1)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/BUILD_COMMIT.txt" SVR2011_BUILD_COMMIT LIMIT_COUNT 1)
 if(NOT SVR2011_BUILD_COMMIT OR SVR2011_BUILD_COMMIT MATCHES "Format")
@@ -309,6 +330,34 @@ if(SVR2011_DEBUG_SUITE)
     endif()
 endif()
 
+# Keep the scope of the Universe 0.5.3 release.
+target_compile_definitions(svr2011 PRIVATE SVR2011_WITHOUT_TOURNAMENTS=1)
+
+
+# Generate the native parts of the Universe adapters from this build's disc.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(_universe_adapter_names universe_card_engine universe_card_menu universe_titles universe_scene_adapter)
+set(_universe_adapter_binary "${CMAKE_CURRENT_BINARY_DIR}/universe_adapters")
+set(_universe_adapter_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_universe_adapters.py")
+file(GLOB _universe_native_inputs CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/svr2011_recomp.*.cpp")
+foreach(_adapter IN LISTS _universe_adapter_names)
+    list(APPEND _universe_adapter_templates "${CMAKE_CURRENT_SOURCE_DIR}/src/${_adapter}.cpp.in")
+    list(APPEND _universe_adapter_headers "${_universe_adapter_binary}/${_adapter}.cpp")
+endforeach()
+add_custom_command(
+    OUTPUT ${_universe_adapter_headers}
+    COMMAND "${Python3_EXECUTABLE}" "${_universe_adapter_tool}"
+        --generated "${CMAKE_CURRENT_SOURCE_DIR}/generated/default"
+        --output "${_universe_adapter_binary}"
+        ${_universe_adapter_templates}
+    DEPENDS "${_universe_adapter_tool}" ${_universe_adapter_templates} ${_universe_native_inputs}
+    COMMENT "Generating Universe adapters from the local ReXGlue output"
+    VERBATIM)
+# The generated sources live outside src/, so local and relative includes
+# are resolved through the same source directory as the rest of the port.
+target_include_directories(svr2011 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_sources(svr2011 PRIVATE ${_universe_adapter_headers})
 rexglue_setup_target(svr2011 GPU_PLUGINS xenos)
 # The SDK stages the GPU plugin (loaded at run time, never linked) only when
 # the exe relinks: a change to the plugin alone would leave a stale copy

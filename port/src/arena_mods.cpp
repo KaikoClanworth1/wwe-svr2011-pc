@@ -1,3 +1,4 @@
+#include "universe_appearance.h"
 // Arena mods (arenas branch).
 //
 // How an arena file is opened: the game preloads its pac files through the
@@ -1459,6 +1460,7 @@ REX_HOOK_RAW(sub_82773F00) {
 }
 
 REX_EXTERN(__imp__sub_826AEF10);
+#include "universe_shows.h"
 REX_HOOK_RAW(sub_826AEF10) {
   if (g_bpe_log) {
     const uint8_t* s = base + ctx.r3.u32;
@@ -1473,6 +1475,7 @@ REX_HOOK_RAW(sub_826AEF10) {
   if (dst && size) SwapDecoded(base + dst, size);
   if (dst && size) CardDecoded(base + dst, size);
   if (dst && size) svr2011::BackgroundsDecoded(base + dst, size);  // (custom menu pictures: backgrounds_page.h)
+  if (dst && size) svr2011::UniverseShowDecoded(base + dst, size);
   if (dst && size) {  // (an arena's light bank: ARENA BRIGHTNESS, the arena mod's light keys - arena_lights.h)
     const auto* chosen = static_cast<const CustomArena*>(g_redirected_custom);
     svr2011::ArenaLightsDecoded(base + dst, size, chosen ? chosen->manifest : std::string());
@@ -1895,6 +1898,200 @@ bool UseArenaMod(const std::string& folder, int tile) {
     return true;
   }
   return false;
+}
+
+std::vector<UniverseArenaChoice> UniverseArenaChoices(){
+  static constexpr const char* names[]={"SMACKDOWN","RAW","ECW","TRIBUTE TO THE TROOPS","SUMMERSLAM","BREAKING POINT",
+    "HELL IN A CELL","SURVIVOR SERIES","TLC","ROYAL RUMBLE","ELIMINATION CHAMBER","WRESTLEMANIA XXVI","BACKLASH",
+    "JUDGMENT DAY","NIGHT OF CHAMPIONS","THE BASH","EXTREME RULES","SUPERSTARS","BRAGGING RIGHTS","DRUID ARENA"};
+  std::vector<UniverseArenaChoice> choices;
+  for(const auto& tile:kTiles)choices.push_back({tile.arena,{},names[tile.arena]});
+  std::error_code ec;
+  if(std::filesystem::is_regular_file(g_game/"UserData/0000000000000000/5451085D/00000002/7EB63AE4F4F56ED80256DA17FE080E2C3D28AA4D54/pac/bg/bg50.pac",ec))
+    choices.insert(choices.begin(),{50,{},"NXT (DLC)"});
+  if(std::filesystem::is_regular_file(g_game/"UserData/0000000000000000/5451085D/00000002/52B7C1961DDC44C3F03C32EE0927BE54EEB5990554/pac/bg/bg51.pac",ec))
+    choices.push_back({51,{},"WCW NITRO (DLC)"});
+  for(const auto& mod:g_customs){
+    const auto folder=g_game/"Mods"/"Arenas"/mod.id;
+    if(std::filesystem::is_regular_file(folder/"arena.pac",ec) && !std::filesystem::exists(folder/"disabled",ec))
+      choices.push_back({mod.base_arena>=0?mod.base_arena:1,mod.id,mod.name});
+  }
+  return choices;
+}
+namespace {
+int UniverseBuiltinLogo(const std::string& mod){
+ return mod=="builtin-breaking-point"?5:mod=="builtin-judgment-day"?13:mod=="builtin-wcw-nitro"?51:-1;
+}
+UniversePreviewImage UniverseNitroPicture(bool logo){
+ static const auto pictures=[]{
+  std::array<UniversePreviewImage,2> result;
+  svrfmt::Bytes bytes;svrfmt::Epac pac;
+  const auto path=g_game/"UserData/0000000000000000/5451085D/00000002/52B7C1961DDC44C3F03C32EE0927BE54EEB5990554/pac/menu/MatchHD_dlc03.pac";
+  if(!svrfmt::ReadFile(path.string(),bytes)||!svrfmt::EpacRead(bytes,pac))return result;
+  for(const auto& group:pac.groups)for(const auto& entry:group.entries)if(entry.name=="M51I"){
+   std::vector<svrfmt::PachEntry> children;if(!svrfmt::PachRead(entry.data,children))continue;
+   for(const auto& child:children){std::vector<svrfmt::BundleTexture> textures;if(!svrfmt::BundleRead(svrfmt::Unpack(child.data),textures))continue;
+    for(const auto& texture:textures){const int slot=texture.name=="wcw_logo"?1:texture.name=="wcw_bg"?0:-1;if(slot<0||result[slot].width)continue;
+     svrfmt::Image decoded;if(!svrfmt::DdsDecode(texture.data,decoded))continue;
+     // The DLC logo atlas holds two vertically stacked frames; use the first.
+     if(slot==1 && decoded.h==decoded.w*2){decoded.h/=2;decoded.rgba.resize(size_t(decoded.w)*decoded.h*4);}
+     result[slot]={uint32_t(decoded.w),uint32_t(decoded.h),std::move(decoded.rgba)};
+    }
+   }
+  }
+  return result;
+ }();
+ return pictures[logo?1:0];
+}
+}
+UniversePreviewImage LoadUniverseArenaPreview(int arena,const std::string& mod,bool logo){
+  if(const int builtin=UniverseBuiltinLogo(mod);builtin>=0)return LoadUniverseArenaPreview(builtin,{},logo);
+  if(arena==51 && mod.empty())return UniverseNitroPicture(logo);
+  if(logo && mod.starts_with("paint-"))return LoadUniversePaintLogo(mod);
+  svrfmt::Image image;
+
+  if(logo && !mod.empty())for(const auto& entry:g_customs){
+    if(entry.id==mod && entry.card.w && entry.card.h){
+      std::error_code ec;const auto folder=g_game/"Mods"/"Arenas"/mod;
+      if(fs::is_regular_file(folder/"arena.pac",ec) && !fs::exists(folder/"disabled",ec))
+        return {uint32_t(entry.card.w),uint32_t(entry.card.h),entry.card.rgba};
+    }
+  }
+  if(!mod.empty() && mod.find_first_of("/\\:")==std::string::npos && mod!="." && mod!=".."){
+    const auto folder=g_game/"Mods"/"Arenas"/mod;
+    std::error_code ec;
+    svrfmt::Bytes dds;
+    if(!fs::exists(folder/"disabled",ec) && svrfmt::ReadFile((folder/"banner.dds").string(),dds) &&
+       !BannerBlocks(dds).empty() && svrfmt::DdsDecode(dds,image))
+      return {uint32_t(image.w),uint32_t(image.h),std::move(image.rgba)};
+  }
+  static const auto pictures=[] {
+    std::map<int,svrfmt::Image> result;
+    svrfmt::Bytes data;svrfmt::Epac pac;
+    if(!svrfmt::ReadFile((g_game/"pac"/"menu"/"MatchHD.pac").string(),data) || !svrfmt::EpacRead(data,pac))return result;
+    for(const auto& group:pac.groups)for(const auto& entry:group.entries){
+      if(entry.name!="MASI")continue;
+      std::vector<svrfmt::PachEntry> children;if(!svrfmt::PachRead(entry.data,children))continue;
+      for(const auto& child:children){
+        std::vector<svrfmt::BundleTexture> textures;
+        if(!svrfmt::BundleRead(svrfmt::Unpack(child.data),textures))continue;
+        for(const auto& texture:textures){
+          const int id=ArenaOfBanner(texture.name);
+          svrfmt::Image decoded;
+          if(id>=0 && !result.contains(id) && svrfmt::DdsDecode(texture.data,decoded))result.emplace(id,std::move(decoded));
+        }
+      }
+    }
+    return result;
+  }();
+  auto found=pictures.find(arena==50?17:arena);
+  if(found==pictures.end())return {};
+  return {uint32_t(found->second.w),uint32_t(found->second.h),found->second.rgba};
+}
+
+UniversePreviewImage LoadUniverseArenaPresentation(int arena,const std::string& mod,bool logo){
+  if(const int builtin=UniverseBuiltinLogo(mod);builtin>=0)return LoadUniverseArenaPresentation(builtin,{},logo);
+  if(arena==51 && mod.empty())return UniverseNitroPicture(logo);
+  if(logo && mod.starts_with("paint-"))return LoadUniversePaintLogo(mod);
+  svrfmt::Image image;
+  if(!mod.empty())for(const auto& entry:g_customs)if(entry.id==mod){
+    std::error_code ec;const auto folder=g_game/"Mods"/"Arenas"/mod;
+    if(fs::is_regular_file(folder/"arena.pac",ec) && !fs::exists(folder/"disabled",ec)){
+      if(logo && entry.card.w && entry.card.h)return {uint32_t(entry.card.w),uint32_t(entry.card.h),entry.card.rgba};
+      for(const auto& [name,blocks]:entry.vs){
+        auto lower=name;for(auto& c:lower)c=char(std::tolower(uint8_t(c)));
+        const bool candidate=logo?lower.find("logo")!=std::string::npos:
+          lower.find("bg")!=std::string::npos && lower.find("logo")==std::string::npos;
+        svrfmt::Bytes dds;
+        if(candidate && svrfmt::ReadFile((folder/"vs"/(name+".dds")).string(),dds) && svrfmt::DdsDecode(dds,image)){
+          bool transparent=false;
+          for(size_t i=3;i<image.rgba.size();i+=4)if(image.rgba[i]<240){transparent=true;break;}
+          if((logo && transparent) || (!logo && image.w>=512 && image.h>=128))
+            return {uint32_t(image.w),uint32_t(image.h),std::move(image.rgba)};
+        }
+      }
+      // Mods made with an arena-selection banner only must keep their identity.
+      // Reuse that exact artwork rather than silently showing the host RAW logo.
+      // This is deliberately a logo fallback: never stretch a small banner as a background.
+      if(logo){
+        svrfmt::Bytes banner;
+        if(svrfmt::ReadFile((folder/"banner.dds").string(),banner) && !BannerBlocks(banner).empty() &&
+           svrfmt::DdsDecode(banner,image))
+          return {uint32_t(image.w),uint32_t(image.h),std::move(image.rgba)};
+      }
+    }
+    arena=entry.base_arena>=0?entry.base_arena:1;
+    break;
+  }
+  // Separate logos and backgrounds from the original presentation resources.
+  // Arena-selection banners are deliberately excluded from this collection.
+  static const auto pictures=[]{
+    std::map<std::string,svrfmt::Image> result;
+    for(const auto file:{"menuHD.pac","MatchHD.pac"}){
+      svrfmt::Bytes bytes;svrfmt::Epac pac;
+      if(!svrfmt::ReadFile((g_game/"pac"/"menu"/file).string(),bytes) || !svrfmt::EpacRead(bytes,pac))continue;
+      for(const auto& group:pac.groups)for(const auto& entry:group.entries){
+        const bool menu=entry.name=="CHSI" || entry.name=="USMI";
+        const bool match=entry.name.size()==4 && entry.name[0]=='M' && entry.name[3]=='I' && entry.name[1]<='2';
+        if(!menu && !match)continue;
+        std::vector<svrfmt::PachEntry> children;if(!svrfmt::PachRead(entry.data,children))continue;
+        for(const auto& child:children){
+          std::vector<svrfmt::BundleTexture> textures;
+          if(!svrfmt::BundleRead(svrfmt::Unpack(child.data),textures))continue;
+          for(const auto& texture:textures){
+            const auto key=entry.name+"/"+texture.name;
+            if(result.contains(key))continue;
+            auto lower=texture.name;for(auto& c:lower)c=char(std::tolower(uint8_t(c)));
+            if(lower.find("logo")==std::string::npos && lower.find("bg")==std::string::npos &&
+               lower.find("ppv_")==std::string::npos && lower.find("super")==std::string::npos)continue;
+            svrfmt::Image decoded;
+            if(svrfmt::DdsDecode(texture.data,decoded))result.emplace(key,std::move(decoded));
+          }
+        }
+      }
+    }
+    return result;
+  }();
+  std::string key;
+  if(logo){
+    if(arena==0 || arena==1 || arena==2)key=std::string("CHSI/brandlogo_")+(arena==0?"SD":arena==1?"RAW":"ECW");
+    else{
+      constexpr const char* names[]={"","","","","BG","logo","logo","sur_logo","logo","logo","logo","wm_logo","","logo","NoC_tex06","logo01","","mh_super","logo00"};
+      if(arena>=0 && arena<int(std::size(names)) && *names[arena]){
+        char group[8];std::snprintf(group,sizeof(group),"M%02dI/",arena);key=std::string(group)+names[arena];
+      }
+    }
+  }else if(arena==2)key="USMI/PPV_BG_raw";
+  else{
+    constexpr const char* backgrounds[]={"SD","raw","raw","raw","summer","back","hell","sur","TLC","rr","chamber","WM","back","judg","Noc","bash","ex","super","brag"};
+    key=std::string("USMI/PPV_BG_")+(arena>=0 && arena<int(std::size(backgrounds))?backgrounds[arena]:"raw");
+  }
+  if(logo){
+    constexpr const char* clean[]={"PPV_sd","PPV_raw","","","PPV_Slam","","PPV_HinC","PPV_SS","PPV_TLC","PPV_RR","PPV_EC","PPV_WM26","PPV_back","PPV_JD","PPV_NoC","PPV_BASH","PPV_EXT","PPV_super","PPV_BR"};
+    if(arena>=0 && arena<int(std::size(clean)) && *clean[arena])key=std::string("USMI/")+clean[arena];
+  }
+  auto found=pictures.find(key);
+  // An absent event logo must never be reported as a successful RAW lookup.
+  if(found==pictures.end() && !logo)found=pictures.find("USMI/PPV_BG_raw");
+  if(found==pictures.end())return {};
+  return {uint32_t(found->second.w),uint32_t(found->second.h),found->second.rgba};
+}
+
+int ApplyUniverseArena(const ShowAppearance& appearance,int fallback){
+  static const CustomArena* universe_redirect=nullptr;
+  if(!appearance.arena_mod.empty())for(const auto& mod:g_customs){
+    if(mod.id!=appearance.arena_mod)continue;
+    const auto folder=g_game/"Mods"/"Arenas"/mod.id;
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(folder/"arena.pac",ec) || std::filesystem::exists(folder/"disabled",ec))break;
+    const int host=mod.base_arena>=0?mod.base_arena:1;
+    if(g_redirected_custom!=&mod || g_redirected_host!=host)PointAt(&mod,host);
+    universe_redirect=&mod;
+    return host;
+  }
+  if(universe_redirect && g_redirected_custom==universe_redirect)PointAt(nullptr,-1);
+  universe_redirect=nullptr;
+  return appearance.arena>=0?appearance.arena:fallback;
 }
 
 int ArenaNumberFor(int arena) {

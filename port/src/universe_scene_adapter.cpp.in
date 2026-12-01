@@ -1,0 +1,27 @@
+#include "svr2011_pch.h"
+#include "svr2011_funcs.h"
+#include <rex/hook.h>
+#include "universe_card_engine.h"
+#include "universe_shows.h"
+
+// Preserve the native scene path while selecting a template for an expanded card.
+REX_HOOK_RAW(sub_825A4E90) {
+// @rex-check 825A4E90 967b72f5f914e90412daf1ad91478f9df34064d181c3fde982a728dc1359811b
+// @rex-copy 825A4E90 0 2
+	bool expanded_scene_catalog = false;
+// @rex-copy 825A4E90 2 74
+	if (!ctx.r3.u32) goto loc_825A5034;
+// @rex-copy 825A4E90 76 9
+	if (svr2011::UniverseWideCardsEnabled(base)) {
+		const auto template_row = svr2011::UniverseNativeSceneTemplateRow(
+		    ctx, base, ctx.r1.u32 + 96, ctx.r5.u32, ctx.r27.u32);
+		if (template_row == -1) goto loc_825A5034;
+		if (template_row >= 0) {
+			ctx.r27.u64 = uint32_t(template_row);
+			expanded_scene_catalog = true;
+		}
+	}
+// @rex-copy 825A4E90 85 11
+	if (expanded_scene_catalog) ctx.r4.u64 = ctx.r27.u64;
+// @rex-copy 825A4E90 96 88
+}

@@ -378,9 +378,13 @@ std::string GameString(PPCContext& ctx, uint8_t* base, uint32_t id) { return Lab
 
 }  // namespace svr2011
 
+#include "universe_shows.h"
+#include "universe_native_editor.h"
 // String lookup: sub_82153EF8(manager, id) -> (r3) the string.
 REX_EXTERN(__imp__sub_82153EF8);
 REX_HOOK_RAW(sub_82153EF8) {
+  if(const auto s=svr2011::UniverseNativeEditorString(ctx.r4.u32)){ctx.r3.u64=s;return;}
+  if (const auto s = svr2011::UniverseShowString(ctx.r4.u32,uint32_t(ctx.lr))) { ctx.r3.u64=s; return; }
   if (!g_string_manager) g_string_manager = ctx.r3.u32;  // (for the log's menu names)
   if (const uint32_t s = svr2011::TitleModString(ctx, base)) {  // (title mods' names: title_mods.h)
     ctx.r3.u64 = s;

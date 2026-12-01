@@ -25,9 +25,12 @@
 // uncompressed) keeps its own mips.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
+
+namespace svrfmt { struct Image; }
 
 namespace svr2011::native::texture_packs {
 
@@ -52,6 +55,9 @@ enum class Lookup { kNone, kPending, kReady };
 // read (asked for now if not yet); kReady: *out holds it (handed over once;
 // asked again later it is read again).
 Lookup Find(uint64_t hash, std::shared_ptr<const Replacement>* out);
+
+// Resolve menu artwork from the same pack precedence as native textures.
+bool LoadMenuReplacement(const uint8_t* stock_dds, size_t size, svrfmt::Image& image);
 
 // A texture shown (once per hash; later calls are ignored): its top level as
 // RGBA8 rows, as it looks (the fetch constant's swizzle applied). `format`:

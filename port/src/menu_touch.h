@@ -30,5 +30,6 @@ namespace svr2011 {
 
 // (pad_icons' hook on a character select panel; the guest's thread)
 void MenuTouchPanel(PPCContext& ctx, uint8_t* base, uint32_t cursor);
+void MenuTouchDrawElement(PPCContext& ctx, uint8_t* base);
 
 }  // namespace svr2011

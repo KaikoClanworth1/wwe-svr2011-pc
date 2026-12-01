@@ -206,10 +206,14 @@ REX_HOOK_RAW(sub_825740C8) {
 }
 
 REX_EXTERN(__imp__sub_8247B6C8);
+#include "universe_shows.h"
+#include "universe_native_editor.h"
 REX_HOOK_RAW(sub_8247B6C8) {
+  const auto caller=uint32_t(ctx.lr);
   svr2011::ScreenArenaRead(base, ctx.r3.u32);
   SetScreenArena(base, ctx.r3.u32);
   __imp__sub_8247B6C8(ctx, base);
+  ctx.r3.u64=svr2011::UniverseShowArenaForComparison(ctx.r3.u32,caller);
 }
 
 REX_EXTERN(__imp__sub_828BC5E8);
@@ -347,6 +351,8 @@ REX_HOOK_RAW(sub_828BC5E8) {
     }
     svr2011::SetSuperstarLoading(load);
   }
+  svr2011::UniverseCommitPlayAs(ctx, base);
+  svr2011::UniverseCommitVacantTitleMatch(ctx, base);
   __imp__sub_828BC5E8(ctx, base);
   svr2011::FastStartPeopleCommitted(base);  // (back from Road to WrestleMania: on to the main menu)
 }

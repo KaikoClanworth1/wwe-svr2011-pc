@@ -5,12 +5,15 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <vector>
+struct PPCContext;
 
 namespace rex::memory {
 class Memory;
 }
 
 namespace svr2011 {
+struct StoryPerson;
 
 void InstallUniverseMods(rex::memory::Memory* memory, const std::filesystem::path& saves);
 // sub_825B7660 for a mod: a "virtual place" k whose entry math (P + 16 + 24k, 32-bit) lands on the mod's side entry;
@@ -38,7 +41,14 @@ void UniverseModsTick(uint8_t* base);
 // +0 u16 members, +2 five u16 superstar ids (0x200 none), +0x50 the name. About twice a second: a team made,
 // changed or gone is logged with its members and what was going on (a match running or not), and the whole list
 // when a save comes in.
+void CaptureUniverseDefaultTeams(uint8_t* base);
+bool UniverseDefaultTeamsReady();
+void UniverseResetDefaultTeams(uint8_t* base);
+void UniverseRestoreDefaultRelationships(PPCContext&,uint8_t*);
 void UniverseTeamsTick(uint8_t* base);
+bool UniverseCanRegisterChampionshipTeam(uint8_t*,uint32_t,uint32_t);
+bool UniverseRegisterChampionshipTeam(PPCContext&,uint8_t*,uint32_t,uint32_t);
+void UniverseEnsureTagTeams(PPCContext&,uint8_t*,uint32_t title,const std::vector<StoryPerson>&,bool allow_creation=true);
 // Test aid SVR2011_TEST_TEAM_ENTRANCE=<team>,...: that team (0-69) for a superstar who is one of its members, else
 // -1 - always -1 outside a test game (the exe in runs\svrtest\). The test match makes those slots the team.
 int TestTeamOf(uint8_t* base, uint32_t id);

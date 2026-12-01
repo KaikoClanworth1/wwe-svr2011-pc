@@ -11,6 +11,7 @@
 #include "frame_rate.h"
 #include "free_cam.h"
 #include "graphics_page.h"
+#include "universe_native_editor.h"
 #include "platform.h"
 #include "cpu_difficulty.h"
 #include "crowd_off.h"
@@ -52,6 +53,7 @@
 #include <rex/ui/windowed_app_context.h>
 
 #include "achievements_page.h"
+#include "universe_calendar_page.h"
 #include "fps_overlay.h"
 #include "jukebox.h"
 #include "native/native_renderer.h"
@@ -1923,7 +1925,8 @@ void InstallGraphicsPage(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window,
 bool GuestPagesHoldInput() {
   return g_open.load() || g_wait_release.load() || AchievementsPageHoldsInput() || JukeboxPageHoldsInput() ||
          BackgroundsPageHoldsInput() || WeaponsPageHoldsInput() || TouchControlsHoldInput() || OnlineOverlayHoldsInput() ||
-         MysteryOpponentHoldsInput() || ReportPageHoldsInput();
+         MysteryOpponentHoldsInput() || ReportPageHoldsInput() || UniverseCalendarHoldsInput() ||
+         UniverseNativeEditorHoldsInput();
 }
 
 void SetGraphicsPageFonts(ImFont* menu, ImFont* title) {

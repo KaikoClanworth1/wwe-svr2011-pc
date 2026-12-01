@@ -1,0 +1,255 @@
+#include "svr2011_funcs.h"
+// Expanded native match-menu caches, outside the fixed native object.
+#include "universe_card_engine.h"
+#include "universe_native_editor.h"
+#include <rex/system/xmemory.h>
+#include <map>
+#include <bit>
+#include <algorithm>
+#include <mutex>
+#include "svr2011_funcs.1.h"
+#include "svr2011_funcs.102.h"
+#include "svr2011_funcs.114.h"
+#include "svr2011_funcs.120.h"
+#include "svr2011_funcs.152.h"
+#include "svr2011_funcs.155.h"
+#include "svr2011_funcs.46.h"
+#include "svr2011_funcs.53.h"
+#include "svr2011_funcs.59.h"
+#include "svr2011_funcs.78.h"
+#include "svr2011_funcs.79.h"
+
+extern void NewTitleArt_824998F8(PPCRegister&,PPCRegister&,PPCRegister&);
+REX_EXTERN(sub_82497200);
+REX_EXTERN(sub_824973A8);
+REX_EXTERN(sub_82496448);
+REX_EXTERN(sub_8243FE00);
+REX_EXTERN(sub_825B0888);
+namespace svr2011 {
+namespace {rex::memory::Memory* menu_memory=nullptr;std::recursive_mutex menu_mutex;std::map<uint32_t,uint32_t> menu_cache;}
+void InstallUniverseCardMenu(rex::memory::Memory* memory){menu_memory=memory;}
+uint32_t UniverseMenuRecordCache(uint32_t self){
+ if(!menu_memory || !UniverseWideCardsEnabled(menu_memory->virtual_membase()))return self+3984;
+ std::lock_guard lock(menu_mutex);auto& address=menu_cache[self];
+ if(!address){address=menu_memory->SystemHeapAlloc(12*88+12*4);if(!address)return self+3984;std::memset(menu_memory->virtual_membase()+address,0,12*88+12*4);}
+ return address;
+}
+uint32_t UniverseMenuRowMap(uint32_t self){const auto address=UniverseMenuRecordCache(self);return address==self+3984?self+4732:address+12*88;}
+// BEGIN extended row geometry (also exercised by the isolated diagnostic).
+float UniverseMenuRowDelta(uint8_t* base,uint32_t self,uint32_t row){
+ if(row<8 || row>=12)return 0.f;
+ const auto ui=REX_LOAD_U32(self+272),flat=REX_LOAD_U32(ui+8);
+ const auto first=std::bit_cast<float>(REX_LOAD_U32(flat+107*256+8));
+ const auto next=std::bit_cast<float>(REX_LOAD_U32(flat+108*256+8));
+ return (next-first)*float(row-7);
+}
+uint32_t UniverseMenuFocusSlot(uint32_t row){return std::min(row,7u);}
+bool UniverseMenuWritesFocus(uint32_t row,uint32_t selected){return row<8 || row==selected;}
+// The authored screen has eight position markers and eight focus sprites.
+// Reuse the last focus sprite for an extra selected row, then restore its
+// authored position. Never treat portrait/text widgets 130+ as focus sprites.
+class UniverseMenuFrameScope {
+ uint8_t* base;uint32_t node=0,y=0;
+public:
+ UniverseMenuFrameScope(uint8_t* memory,uint32_t self):base(memory){
+  const auto row=REX_LOAD_U32(self+816),count=REX_LOAD_U32(self+60);
+  if(row<8 || row>=12 || row>=count)return;
+  const auto ui=REX_LOAD_U32(self+272),flat=REX_LOAD_U32(ui+8);
+  node=flat+129*256+8;y=REX_LOAD_U32(node);
+  REX_STORE_U32(node,std::bit_cast<uint32_t>(std::bit_cast<float>(y)+UniverseMenuRowDelta(base,self,row)));
+ }
+ ~UniverseMenuFrameScope(){if(node)REX_STORE_U32(node,y);}
+};
+// END extended row geometry.
+void WideMenu_82497560(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82497560 1a6e6fb0005cf6ae71ee496adf418a5c021be85cc3621599d1e24a51b58e25d2
+ const auto menu_self=ctx.r3.u32,logical_row=ctx.r7.u32;
+// @rex-copy 82497560 0 14
+	ctx.r8.s64 = UniverseMenuFocusSlot(logical_row) + 107;
+// @rex-copy 82497560 15 22
+	ctx.f11.f64 = double(temp.f32)+UniverseMenuRowDelta(base,menu_self,logical_row);
+// @rex-copy 82497560 38 153
+}
+
+void WideMenu_82496150(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82496150 22ebfe18ccacd11debf89cee98c30a93ed2b39a7ad09bd8d60d404140c0aadf0
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82496150 0 4
+	ctx.r3.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r10.u32-4732);
+// @rex-copy 82496150 5 1
+}
+
+
+void WideMenu_82495F48(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82495F48 071f764e7f01fb322262d6dc5cda122ba7070e3578ae4e12df3f3dc8edfbd862
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82495F48 0 19
+	ctx.r11.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r31.s64-menu_self)+3;
+// @rex-copy 82495F48 20 23
+}
+
+
+void WideMenu_824965B8(PPCContext& ctx,uint8_t* base) {
+// @rex-check 824965B8 a2e0c9d9a5c91f1cb521fc22bacb607b352e59bdc99241402fca50ad6175749b
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 824965B8 0 21
+	ctx.r4.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r9.u32-4732);
+// @rex-copy 824965B8 22 9
+	ctx.r4.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r10.u32-4732);
+// @rex-copy 824965B8 32 6
+	ctx.r5.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r8.u32-4732);
+// @rex-copy 824965B8 39 2
+	ctx.r4.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r11.s64-menu_self)+0;
+// @rex-copy 824965B8 42 43
+}
+
+
+void WideMenu_824967A8(PPCContext& ctx,uint8_t* base) {
+// @rex-check 824967A8 c2f25bb847a79e9c31c2e148fd21f9182c5845544c36d11a3dd0e772723a0f50
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 824967A8 0 192
+	ctx.r29.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r31.s64-menu_self)+0;
+// @rex-copy 824967A8 193 32
+}
+
+
+void WideMenu_824977C0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 824977C0 7f4252140c9430564660fb3fafe672210aa8b94d9ddc8365fce25e536ec06913
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 824977C0 0 18
+	ctx.r9.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r10.u32-4732);
+// @rex-copy 824977C0 19 2
+	ctx.r4.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r11.s64-menu_self)+0;
+// @rex-copy 824977C0 22 262
+}
+
+
+void WideMenu_82497B38(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82497B38 607f2a85f629b384b978706278b7a3ee44de7dec3b0eef04ff48a784c753d955
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82497B38 0 12
+	ctx.r10.s64 = 12;
+// @rex-copy 82497B38 13 2
+	ctx.r29.s64 = UniverseMenuRowMap(menu_self)+uint32_t(ctx.r3.s64-menu_self)+0;
+// @rex-copy 82497B38 16 38
+	ctx.cr6.compare<int32_t>(ctx.r27.s32, 12, ctx.xer);
+// @rex-copy 82497B38 55 75
+}
+
+
+void WideMenu_82497CD0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82497CD0 04b2b135f483c1dcbc6e946515ccca8f1bd442295af1d53609f63d3a4c1fe473
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82497CD0 0 16
+	ctx.r11.s64 = UniverseMenuRowMap(menu_self)+uint32_t(ctx.r31.s64-menu_self)+0;
+// @rex-copy 82497CD0 17 4
+	ctx.r6.u64 = REX_LOAD_U8(UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r7.u32-menu_self)+3);
+// @rex-copy 82497CD0 22 22
+}
+
+
+void WideMenu_82498988(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82498988 81d4649520ab4a374a7b1216129c6a08c1af30a7538a49f89dfc204dbc8a942b
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82498988 0 9
+	ctx.r30.s64 = UniverseMenuRowMap(menu_self)+uint32_t(ctx.r3.s64-menu_self)+0;
+// @rex-copy 82498988 10 11
+	ctx.cr6.compare<int32_t>(ctx.r10.s32, 12, ctx.xer);
+// @rex-copy 82498988 22 24
+	ctx.r6.u64 = REX_LOAD_U8(UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r7.u32-menu_self)+3);
+// @rex-copy 82498988 47 23
+}
+
+
+void WideMenu_82498A68(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82498A68 637ebd56fb05c3fe4dca2ee10d6b49c55d835aca94ac5023434d547af310afdc
+ const auto menu_self=ctx.r3.u32;
+// @rex-copy 82498A68 0 128
+	ctx.r11.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r3.u32-4732);
+// @rex-copy 82498A68 129 2
+	ctx.r3.u64 = REX_LOAD_U8(UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r10.u32-menu_self)+0);
+// @rex-copy 82498A68 132 388
+}
+
+
+void WideMenu_824990E8(PPCContext& ctx,uint8_t* base) {
+// @rex-check 824990E8 a5829aa70a47709b5ef456ed50bbc36854b6ef274233e4ca282395c46b7ace09
+ const auto menu_self=ctx.r3.u32;
+ UniverseMenuFrameScope focus_scope(base,menu_self);
+// @rex-copy 824990E8 0 56
+	ctx.r4.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r11.s64-menu_self)+0;
+// @rex-copy 824990E8 57 120
+	ctx.r9.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r10.u32-4732);
+// @rex-copy 824990E8 178 2
+	ctx.r4.s64 = UniverseMenuRecordCache(menu_self)+uint32_t(ctx.r11.s64-menu_self)+0;
+// @rex-copy 824990E8 181 518
+	ctx.r11.s64 = UniverseMenuFocusSlot(ctx.r16.u32) + 122;
+// @rex-copy 824990E8 700 9
+ // Extra unselected rows have no private native sprite to hide.
+ if(!UniverseMenuWritesFocus(ctx.r16.u32,REX_LOAD_U32(menu_self+816)))goto loc_82499A50;
+// @rex-copy 824990E8 709 1
+	ctx.r11.s64 = UniverseMenuFocusSlot(ctx.r16.u32) + 122;
+// @rex-copy 824990E8 711 120
+	ctx.r10.s64 = UniverseMenuFocusSlot(ctx.r11.u32) + 122;
+// @rex-copy 824990E8 832 128
+}
+
+
+void WideMenu_82497E10(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82497E10 0f428594fcba9557c4b17b5f1ca28a610af2d2940d03ed4a5c69c70ea2872c58
+ // These callbacks receive the input subobject at Matches+28.
+ const auto menu_self=ctx.r3.u32-28;
+// @rex-copy 82497E10 0 20
+	ctx.r4.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r8.u32-4704);
+// @rex-copy 82497E10 21 37
+	ctx.r4.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r10.u32-4704);
+// @rex-copy 82497E10 59 38
+}
+
+void WideMenu_82497FB0(PPCContext& ctx,uint8_t* base) {
+// @rex-check 82497FB0 0aa072a5c3814853a1efe3f1d33862053e46df9a0768de6b605cdf462921599c
+ // These callbacks receive the input subobject at Matches+28.
+ const auto menu_self=ctx.r3.u32-28;
+// @rex-copy 82497FB0 0 21
+	ctx.r6.u64 = REX_LOAD_U32(UniverseMenuRowMap(menu_self)+ctx.r7.u32-4704);
+// @rex-copy 82497FB0 22 2
+	ctx.r4.u64 = UniverseMenuRecordCache(menu_self)+ctx.r11.u32-(menu_self+28);
+// @rex-copy 82497FB0 25 44
+}
+
+void UniverseWideSimulateAction(PPCContext& c,uint8_t* b){WideMenu_824965B8(c,b);}
+}
+REX_EXTERN(__imp__sub_82496150);
+REX_HOOK_RAW(sub_82496150){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82496150(ctx,base);else __imp__sub_82496150(ctx,base);}
+REX_EXTERN(__imp__sub_82495F48);
+REX_HOOK_RAW(sub_82495F48){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82495F48(ctx,base);else __imp__sub_82495F48(ctx,base);}
+REX_EXTERN(__imp__sub_824967A8);
+REX_HOOK_RAW(sub_824967A8){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_824967A8(ctx,base);else __imp__sub_824967A8(ctx,base);}
+REX_EXTERN(__imp__sub_824977C0);
+REX_HOOK_RAW(sub_824977C0){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_824977C0(ctx,base);else __imp__sub_824977C0(ctx,base);}
+REX_EXTERN(__imp__sub_82497B38);
+REX_HOOK_RAW(sub_82497B38){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82497B38(ctx,base);else __imp__sub_82497B38(ctx,base);}
+REX_EXTERN(__imp__sub_82497CD0);
+REX_HOOK_RAW(sub_82497CD0){
+ const auto screen=ctx.r3.u32;
+ if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82497CD0(ctx,base);else __imp__sub_82497CD0(ctx,base);
+ svr2011::UniverseNativeEditorRestoreMatchFocus(base,screen);
+}
+REX_EXTERN(__imp__sub_82498988);
+REX_HOOK_RAW(sub_82498988){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82498988(ctx,base);else __imp__sub_82498988(ctx,base);}
+REX_EXTERN(__imp__sub_82498A68);
+REX_HOOK_RAW(sub_82498A68){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82498A68(ctx,base);else __imp__sub_82498A68(ctx,base);}
+REX_EXTERN(__imp__sub_824990E8);
+REX_HOOK_RAW(sub_824990E8){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_824990E8(ctx,base);else __imp__sub_824990E8(ctx,base);}
+
+REX_EXTERN(__imp__sub_82497560);
+REX_HOOK_RAW(sub_82497560){
+ if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82497560(ctx,base);
+ else __imp__sub_82497560(ctx,base);
+}
+
+REX_EXTERN(__imp__sub_82497E10);
+REX_HOOK_RAW(sub_82497E10){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82497E10(ctx,base);else __imp__sub_82497E10(ctx,base);}
+
+REX_EXTERN(__imp__sub_82497FB0);
+REX_HOOK_RAW(sub_82497FB0){if(svr2011::UniverseWideCardsEnabled(base))svr2011::WideMenu_82497FB0(ctx,base);else __imp__sub_82497FB0(ctx,base);}

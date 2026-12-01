@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - online services (see online.h).
 
 #include "online.h"
+#include "universe_native_editor.h"
 
 #include "generated/default/svr2011_init.h"
 
@@ -609,6 +610,7 @@ REX_HOOK_RAW(sub_82746358) {
     svr2011::OnlineNoteHelpBar(ctx.r4.u32);
   }
   __imp__sub_82746358(ctx, base);
+  if (ctx.r3.u32 && svr2011::UniverseNativeEditorHelpSlots(base + out, 3)) return;
   // (the bar ends at its first empty slot: the ones after a removed one
   // move up)
   uint8_t* slots = base + out;
