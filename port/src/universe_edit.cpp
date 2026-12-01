@@ -171,7 +171,9 @@ std::vector<std::string> g_choices;
 bool g_page_changed = false;
 std::string g_reset_note;  // (RESET UNIVERSE, page 6: the backup's name, or why nothing was reset)
 bool g_reset_done = false;
-bool g_saving = false;  // (RESET UNIVERSE's save started: the hub is left when it is done)
+bool g_saving = false;  // (the hub's own save started - RESET UNIVERSE: the hub is left when it is done)
+bool g_save_leaves = false;  // (true: RESET UNIVERSE's - the hub is left after the save; false: EDIT BRANDS' - it stays)
+bool g_brands_changed = false;  // (EDIT BRANDS: a move made since the page opened - saved when it is left)
 std::chrono::steady_clock::time_point g_save_started_at{};
 int g_leave_frames = 0;  // (after a reset: B for the game, so the hub is left - it books the first show when entered again)
 // EDIT BRANDS (EXTRA_UNIVERSE.md 46): page 70 a brand's members (row 0 the brand), 71 ADD SUPERSTAR (everyone else,
@@ -214,6 +216,7 @@ bool BrandMove(uint8_t* base, ExtraBrandPerson& who, int brand) {
   }
   ExtraUniverseSetBrand(base, who.id, brand);
   who.brand = brand;
+  g_brands_changed = true;
   g_brand_msg = BrandUpper(who.name) + " NOW " + BrandName(brand) + ".";
   return true;
 }
@@ -662,8 +665,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (built && built_at == std::chrono::steady_clock::time_point{}) built_at = now;
       if ((built && now - built_at > std::chrono::seconds(6)) || now - g_save_started_at > std::chrono::seconds(40)) {
         g_saving = false, built_at = {};
-        g_leave_frames = 20;
-        REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE's save {} - leaving the hub", built ? "written" : "NOT seen in 40 s");
+        if (g_save_leaves) g_leave_frames = 20;
+        REXLOG_INFO("[svr2011] universe edit: {} save {} - {}", g_save_leaves ? "RESET UNIVERSE's" : "EDIT BRANDS'", built ? "written" : "NOT seen in 40 s", g_save_leaves ? "leaving the hub" : "the hub stays");
       }
       std::memset(pad_state + 4, 0, 12);
     }
@@ -786,6 +789,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         if (g_row == 4) {  // EDIT BRANDS (EXTRA_UNIVERSE.md 46): RAW's members first
           g_brand_people = ExtraUniverseBrandPeople(guest_context, base);
           g_brand_tab = 0, g_brand_row = 0, g_brand_msg.clear();
+          g_brands_changed = false;
           g_page = 70;
           {
             std::string line;
@@ -1168,6 +1172,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           g_active = false;
           g_save_started_at = std::chrono::steady_clock::now();
           g_saving = ExtraUniverseStartSave(guest_context, base) != 0;
+          g_save_leaves = true;
           if (!g_saving) g_leave_frames = 20;
         }
         g_wait_release = !g_reset_done;
@@ -1398,6 +1403,15 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (pressed & X_INPUT_GAMEPAD_B) {
         g_page = -1;
         g_wait_release = true;
+        // (the moves saved at once by the hub's own save, as RESET UNIVERSE's - Main, 1 December; only after a change.
+        // The hub stays.)
+        if (g_brands_changed) {
+          g_brands_changed = false;
+          g_save_started_at = std::chrono::steady_clock::now();
+          g_saving = ExtraUniverseStartSave(guest_context, base) != 0;
+          g_save_leaves = false;
+          REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS left after changes - the hub's save {}", g_saving ? "started" : "NOT started");
+        }
       }
     } else if (g_page == 71) {
       // ADD SUPERSTAR: everyone not on the brand - A marks / unmarks, START moves the marked ones here, B back

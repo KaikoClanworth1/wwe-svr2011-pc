@@ -5653,7 +5653,7 @@ uint32_t ExtraUniverseStartSave(void* guest_context, uint8_t* base) {
   sub_8248B810(c, base);
   const uint32_t r = c.r3.u32;
   c = keep;
-  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the hub's save {}", r ? "started" : "NOT started (the hub was busy)");
+  REXLOG_INFO("[svr2011] extra universe: the hub's own save {} (RESET UNIVERSE / EDIT BRANDS)", r ? "started" : "NOT started (the hub was busy)");
   return r;
 }
 // (the save built since the reset's save was started: ExtraUniverseForSave's after - the file's write follows)
