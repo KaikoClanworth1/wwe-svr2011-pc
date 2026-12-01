@@ -831,7 +831,8 @@ void UniverseEnsureTagTeams(PPCContext& context,uint8_t* b,uint32_t title,const 
  std::vector<uint32_t> pool;for(const auto& p:people)if(!p.woman&&p.id<512&&UniverseTitleRosterAllows(context,b,p.id,title))pool.push_back(p.id);
  std::sort(pool.begin(),pool.end());pool.erase(std::unique(pool.begin(),pool.end()),pool.end());
  std::vector<UniverseAllianceCandidate> allies;
- for(size_t a=0;a<pool.size();++a)for(size_t z=a+1;z<pool.size();++z){const AlliancePair pair{pool[a],pool[z]};if(!UniverseTitlePairAllows(context,b,pair[0],pair[1],title))continue;
+ for(size_t a=0;a<pool.size();++a)for(size_t z=a+1;z<pool.size();++z){const AlliancePair pair{pool[a],pool[z]};if(UniverseTitleRosterHome(context,b,pair[0])!=UniverseTitleRosterHome(context,b,pair[1]) ||
+     !UniverseTitlePairAllows(context,b,pair[0],pair[1],title))continue;
   const int score=TeamRelation(context,b,root,pair[0],pair[1]);const auto age=ObserveAlliance(pair[0],pair[1],score,day);
   if(score>=64&&UniverseTagAffinity(TeamOverall(b,pair[0]),TeamOverall(b,pair[1]),score,age))allies.push_back({pair,day-age,uint32_t(score)});
  }

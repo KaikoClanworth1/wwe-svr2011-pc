@@ -296,7 +296,11 @@ UniverseRosterPlan UniverseRosterDraft(const std::array<uint32_t,3>& days){
   }
   const auto titles=std::array{UniverseTitlesFor(1),UniverseTitlesFor(2)};
   std::lock_guard lock(mutex);
-  if(loaded)return draft;
+  if(loaded){
+    auto result=draft;
+    for(unsigned brand=0;brand<2;++brand)result.shows[brand].titles=titles[brand];
+    return result;
+  }
   UniverseRosterPlan result;
   for(uint32_t i=0;i<3;++i){
     result.shows[i].kind=i<2?RosterShowKind::Major:RosterShowKind::Minor;
@@ -484,11 +488,12 @@ void UniverseRosterSaveUpdated(){
 void InstallUniverseRosterRankings(uint32_t address){tools=address;}
 // Shared divisions for third-brand rankings, roster previews and PPV booking.
 namespace {
-std::vector<std::array<uint32_t,2>> CollectRosterTagPairs(PPCContext& c,uint8_t* b,uint32_t title,const std::vector<StoryPerson>* people){
+std::vector<std::array<uint32_t,2>> CollectRosterTagPairs(PPCContext& c,uint8_t* b,uint32_t title,const std::vector<StoryPerson>* people,bool contenders_only){
  std::vector<std::array<uint32_t,2>> pairs;const auto root=Read32(b,0x82E407B4);if(!root)return pairs;
  const auto holders=UniverseTitleHolderIds(c,b,title);
  const auto add=[&](uint32_t a,uint32_t z){
-  if(a>=512 || z>=512 || a==z || a==holders[0] || a==holders[1] || z==holders[0] || z==holders[1] || !UniverseTitlePairAllows(c,b,a,z,title))return;
+  if(a>=512 || z>=512 || a==z || !UniverseTitlePairAllows(c,b,a,z,title))return;
+  if(contenders_only && (a==holders[0] || a==holders[1] || z==holders[0] || z==holders[1]))return;
   if(people){
    const auto available=[&](uint32_t id){return std::any_of(people->begin(),people->end(),[&](const auto& p){return p.id==id && !p.woman;});};
    if(!available(a)||!available(z))return;
@@ -512,10 +517,21 @@ std::vector<std::array<uint32_t,2>> CollectRosterTagPairs(PPCContext& c,uint8_t*
 }
 }
 std::vector<std::array<uint32_t,2>> UniverseRosterTagPairs(PPCContext& c,uint8_t* b,uint32_t title,const std::vector<StoryPerson>& people){
- return CollectRosterTagPairs(c,b,title,&people);
+ return CollectRosterTagPairs(c,b,title,&people,true);
 }
 std::vector<std::array<uint32_t,2>> UniverseRosterEligibleTagPairs(PPCContext& c,uint8_t* b,uint32_t title){
- return CollectRosterTagPairs(c,b,title,nullptr);
+ return CollectRosterTagPairs(c,b,title,nullptr,true);
+}
+uint32_t UniverseRosterTagPartner(PPCContext& c,uint8_t* b,uint32_t title,uint32_t id,uint32_t preferred){
+ const auto teams=CollectRosterTagPairs(c,b,title,nullptr,false);
+ uint32_t partner=512;
+ for(const auto& pair:teams){
+  if(pair[0]!=id && pair[1]!=id)continue;
+  const auto other=pair[pair[0]==id?1:0];
+  if(other==preferred)return other;
+  if(partner>=512)partner=other;
+ }
+ return partner;
 }
 std::vector<std::array<uint32_t,2>> UniverseRosterRankedTagPairs(PPCContext& c,uint8_t* b,uint32_t title){
  static thread_local bool ranking_query=false;

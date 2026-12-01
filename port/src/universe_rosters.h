@@ -70,6 +70,7 @@ std::vector<std::array<uint32_t,2>> UniverseRosterTagPairs(PPCContext&,uint8_t*,
 // Rankings reflect saved teams. Booking still uses its eligible personnel pool.
 // Membership only: safe inside the native ranking filter; never queries rankings.
 std::vector<std::array<uint32_t,2>> UniverseRosterEligibleTagPairs(PPCContext&,uint8_t*,uint32_t);
+uint32_t UniverseRosterTagPartner(PPCContext&,uint8_t*,uint32_t title,uint32_t id,uint32_t preferred);
 std::vector<std::array<uint32_t,2>> UniverseRosterRankedTagPairs(PPCContext&,uint8_t*,uint32_t);
 std::array<uint32_t,2> UniverseDivisionChampions(PPCContext&,uint8_t*,const UniverseRosterPlan&,uint32_t brand);
 void UniverseRosterEnrollCrownedChampion(PPCContext&,uint8_t*,uint32_t id,uint32_t title);

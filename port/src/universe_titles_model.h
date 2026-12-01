@@ -7,6 +7,8 @@ namespace svr2011 {
 using UniverseTitleSlots=std::array<uint32_t,4>;
 using UniverseTitleBrands=std::array<UniverseTitleSlots,2>;
 inline constexpr UniverseTitleBrands kDefaultUniverseTitles{{{0,5,2,11},{1,4,3,7}}};
+// Keep the stock Unified division until explicit title assignments are saved.
+inline constexpr UniverseTitleBrands kStockUniverseTitles{{{0,5,12,11},{1,4,12,7}}};
 inline constexpr const char* kUniverseTitleRoles[]={"WORLD","SINGLES","TAG TEAM","WOMEN"};
 inline bool UniverseTitleTag(uint32_t t){return t==2 || t==3 || t==12;}
 inline bool UniverseTitleWomen(uint32_t t){return t==7 || t==11;}

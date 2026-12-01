@@ -73,7 +73,7 @@ REX_EXTERN(__restgprlr_29);
 namespace svr2011 {
 namespace {
 std::recursive_mutex title_mutex;
-UniverseTitleBrands assignments=kDefaultUniverseTitles;
+UniverseTitleBrands assignments=kStockUniverseTitles;
 std::filesystem::path vacancy_file;
 bool vacancy_dirty=false;
 uint32_t manual_title_changes=0;
@@ -285,7 +285,7 @@ void InstallUniverseTitles(rex::memory::Memory* memory,const std::filesystem::pa
  ranking_file=saves/".universe/title_rankings.cfg";LoadManualRankings(UniverseCachedSaveHash(game_save));
  vacancy_file=saves/".universe/title_vacancy.cfg";vacant_since.fill(100000);vacancy_dirty=false;contenders_seen={};
  {std::ifstream in(vacancy_file);std::string magic;if(in>>magic && magic=="SVRVAC1"){uint32_t title,day;while(in>>title>>day)if(title<14 && day<100000)vacant_since[title]=day;}}
- assignments=kDefaultUniverseTitles;configured=false;title_writable=true;refresh_hash=0;refresh_brands=0;committed_holders.clear();
+ assignments=kStockUniverseTitles;configured=false;title_writable=true;refresh_hash=0;refresh_brands=0;committed_holders.clear();
  if(!std::filesystem::exists(title_file))return;
  std::ifstream in(title_file);std::string magic,extra;UniverseTitleBrands candidate{};
  if(!(in>>magic) || (magic!="SVRTITLES1" && magic!="SVRTITLES2")){title_writable=false;return;}
@@ -340,7 +340,7 @@ bool UniverseTitleRosterAllows(PPCContext& c,uint8_t* b,uint32_t id,uint32_t tit
 }
 bool UniverseTitlePairAllows(PPCContext& c,uint8_t* b,uint32_t a,uint32_t z,uint32_t title){
  if(!title_memory || !Read(b,0x82E407B4))return true;
- return a!=z&&UniverseTitleGenderAllows(c,b,a,title)&&UniverseTitleGenderAllows(c,b,z,title)&&TitleRosterPair(UniverseTitleOwningBrands(title),UniverseTitleRosterHome(c,b,a),UniverseTitleRosterHome(c,b,z));
+ return a!=z&&UniverseTitleGenderAllows(c,b,a,title)&&UniverseTitleGenderAllows(c,b,z,title)&&TitleRosterTagPair(UniverseTitleOwningBrands(title),UniverseTitleRosterHome(c,b,a),UniverseTitleRosterHome(c,b,z));
 }
 bool UniverseTitleCardRosterValid(PPCContext& c,uint8_t* b,uint32_t address,uint32_t count){
  if(!address || count>kUniversePpvMax)return true;
@@ -507,7 +507,7 @@ static UniverseRankSeed UpdateRankProtection(PPCContext& c,uint8_t* b,uint32_t t
  if(tag && available){
   const auto eligible=UniverseRosterEligibleTagPairs(c,b,title);
   const bool registered=std::find(eligible.begin(),eligible.end(),pair)!=eligible.end();
-  available=RankBookingAvailable(c,b,pair[1]) && UniverseTitleRosterHome(c,b,pair[1])==home &&
+  available=RankBookingAvailable(c,b,pair[1]) &&
       pair[1]!=holders[0] && pair[1]!=holders[1] &&
       registered;
   if(registered)seed.temporary_tag=false;
@@ -1007,10 +1007,9 @@ static uint32_t FilterTitleRankings(PPCContext& c,uint8_t* b,uint32_t title,uint
  return kept;
 }
 UniverseTitleSlots UniverseTitlesFor(uint32_t show){std::lock_guard lock(title_mutex);return assignments[show==2?1:0];}
-bool SaveUniverseTitles(uint32_t show,const UniverseTitleSlots& slots,std::string& error){
- std::lock_guard lock(title_mutex);
- if((show!=1&&show!=2) || !title_writable || title_file.empty()){error="Title settings could not be opened safely.";return false;}
- auto next=assignments;next[show==2?1:0]=slots;if(!UniverseTitleValidate(next,error))return false;
+static bool WriteUniverseTitleAssignments(const UniverseTitleBrands& next,std::string& error){
+ if(!title_writable || title_file.empty()){error="Title settings could not be opened safely.";return false;}
+ if(!UniverseTitleValidate(next,error))return false;
  std::error_code ec;std::filesystem::create_directories(title_file.parent_path(),ec);
  if(ec){error="Could not create title settings folder.";return false;}
  if(std::filesystem::exists(title_file)){std::filesystem::copy_file(title_file,title_file.string()+".bak",std::filesystem::copy_options::overwrite_existing,ec);if(ec){error="Could not back up title settings.";return false;}}
@@ -1019,6 +1018,16 @@ bool SaveUniverseTitles(uint32_t show,const UniverseTitleSlots& slots,std::strin
  if(!out){error="Could not write title settings.";return false;}
  std::filesystem::rename(tmp,title_file,ec);if(ec){error="Could not commit title settings.";return false;}
  assignments=next;configured=true;PersistContenders();return true;
+}
+bool SaveUniverseTitles(uint32_t show,const UniverseTitleSlots& slots,std::string& error){
+ std::lock_guard lock(title_mutex);
+ if(show!=1 && show!=2){error="Title settings could not be opened safely.";return false;}
+ auto next=assignments;next[show==2?1:0]=slots;
+ return WriteUniverseTitleAssignments(next,error);
+}
+bool SaveUniverseTitleDefaults(std::string& error){
+ std::lock_guard lock(title_mutex);
+ return WriteUniverseTitleAssignments(kDefaultUniverseTitles,error);
 }
 namespace {
 UniverseNativeTitlePolicy NativeTitlePolicy(uint32_t title){
@@ -1988,10 +1997,8 @@ REX_HOOK_RAW(sub_824AA978){
   if(!svr2011::UniverseTitleRosterAllows(ctx,base,id,title)){ctx.r3.u64=2;return;}
   if(svr2011::UniverseTitleTag(title)){
    const auto holders=svr2011::UniverseTitleHolderIds(ctx,base,title);const auto other=holders[slot?0:1];
-   if(other==id){ctx.r3.u64=3;return;}
-   if(title==12 && other>=512){
-    const auto teams=svr2011::UniverseRosterRankedTagPairs(ctx,base,title);
-    if(std::none_of(teams.begin(),teams.end(),[&](const auto& team){return team[0]==id||team[1]==id;})){ctx.r3.u64=3;return;}
+   if(title==12?svr2011::UniverseRosterTagPartner(ctx,base,title,id,other)>=512:other==id){
+    ctx.r3.u64=3;return;
    }
   }
   ctx.r3.u64=0;return;
@@ -2006,12 +2013,12 @@ REX_HOOK_RAW(sub_8243B068){
   auto clear=ctx;for(uint32_t member=0;member<(svr2011::UniverseTitleTag(title)?2u:1u);++member){clear.r3.u64=title;clear.r4.u64=member;clear.r5.u64=512;__imp__sub_8243B068(clear,base);}return;
  }
  if(title==12 && slot<2){
-  const auto holders=svr2011::UniverseTitleHolderIds(ctx,base,title);
-  if(holders[slot?0:1]>=512){
-   const auto teams=svr2011::UniverseRosterRankedTagPairs(ctx,base,title);
-   const auto team=std::find_if(teams.begin(),teams.end(),[&](const auto& pair){return pair[0]==id||pair[1]==id;});
-   if(team==teams.end())return;
-   auto partner=ctx;partner.r4.u64=slot?0:1;partner.r5.u64=(*team)[0]==id?(*team)[1]:(*team)[0];__imp__sub_8243B068(partner,base);
+  const auto holders=svr2011::RawHolders(base,title);
+  const auto other=holders[slot^1u];
+  const auto partner=svr2011::UniverseRosterTagPartner(ctx,base,title,id,other);
+  if(partner>=512)return;
+  if(partner!=other){
+   auto set_partner=ctx;set_partner.r4.u64=slot^1u;set_partner.r5.u64=partner;__imp__sub_8243B068(set_partner,base);
   }
  }
  __imp__sub_8243B068(ctx,base);

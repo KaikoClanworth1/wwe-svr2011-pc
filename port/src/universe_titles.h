@@ -20,6 +20,7 @@ bool UniverseTitleCardRosterValid(PPCContext&,uint8_t*,uint32_t address,uint32_t
 void UniverseTitleValidateContenders(PPCContext&,uint8_t*,uint32_t title);
 UniverseTitleSlots UniverseTitlesFor(uint32_t show);
 bool SaveUniverseTitles(uint32_t show,const UniverseTitleSlots&,std::string& error);
+bool SaveUniverseTitleDefaults(std::string& error);
 int UniverseTitleClass(uint32_t title);
 int UniverseTitleBrand(uint32_t title);
 int UniverseTitleEnabled(uint32_t title);

@@ -669,7 +669,7 @@ bool UniverseResetMode(PPCContext& context,uint8_t* b,std::string& message){
  // Persist explicit defaults so native reset/unification state cannot restore
  // the combined championship as either brand's tag division.
  std::string title_error;
- if(!SaveUniverseTitles(1,kDefaultUniverseTitles[0],title_error))
+ if(!SaveUniverseTitleDefaults(title_error))
   REXLOG_ERROR("Universe reset title defaults: {}",title_error);
  for(uint32_t slot=0;slot<2;++slot){auto clear=context;clear.r3.u64=12;clear.r4.u64=512;clear.r5.u64=slot;sub_828BD5B8(clear,b);}
  // Choose a complete existing team from each belt's assigned brand.
