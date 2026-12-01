@@ -237,6 +237,9 @@ The in-game **Graphics** page has two tabs (**LB / RB**). **Display** holds the 
 
 ## Features
 
+See the [Universe guide](port/docs/universe.md) for the calendar, brands,
+rankings, match-card tools, and their controls.
+
 <p align="center">
   <img src="docs/images/entrance-media.svg" alt="Your music and your videos, used in Create An Entrance" width="100%">
 </p>
