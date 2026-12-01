@@ -1366,6 +1366,7 @@ void UniverseStoryValidateBooking(PPCContext& context,uint8_t* b,uint32_t object
  ApplyBookingDivisions(context,b,object,live,roster,used);
  const uint32_t limit=std::min(plan_count,kUniversePpvMax);
  std::array<unsigned,512> appearances{};
+ bool has_tag=false;
  for(uint32_t slot=0;slot<limit;++slot){
   const auto record=UniverseBookerRecord(object,slot);
   if(!record || Read(b,record+8)!=1)continue;
@@ -1377,8 +1378,40 @@ void UniverseStoryValidateBooking(PPCContext& context,uint8_t* b,uint32_t object
    if(id<512)++appearances[id];
    if(!Read(b,member+12) && side<2)++sides[side];
   }
-  if(sides[0]>=2 && sides[1]>=2)return; // The native card already has a tag bout.
+  has_tag|=sides[0]>=2 && sides[1]>=2;
  }
+ // The native RAW/SD booker can simply leave a descriptor empty, especially
+ // when early templates reserve four people. Fill only ordinary weekly gaps
+ // from the remaining eligible roster, after title/contender validation.
+ const int weekly_brand=CalendarShowIndex(plan_show);
+ if(weekly_brand>=0 && live.shows[weekly_brand].kind==RosterShowKind::Major){
+  std::array<std::vector<uint32_t>,2> free;
+  for(const auto& person:roster){
+   if(person.id>=512 || person.brand!=uint32_t(weekly_brand) || appearances[person.id])continue;
+   ++appearances[person.id]; // Deduplicate the roster pool.
+   free[person.woman].push_back(person.id);
+  }
+  for(uint32_t slot=0;slot<limit;++slot){
+   const auto record=UniverseBookerRecord(object,slot);
+   if(!record || Read(b,record+8)==1 || b[record+24]==kNativeContenderChallenge)continue;
+   if(slot<plan.matches.size()){
+    const auto& match=plan.matches[slot];
+    if(match.tournament || match.rivalry || match.title>=0 || match.protected_title<14 || match.billing>=200)continue;
+   }
+   auto& pool=free[free[0].size()>=free[1].size()?0:1];
+   if(pool.size()<2)break;
+   const auto a=pool.back();pool.pop_back();
+   const auto z=pool.back();pool.pop_back();
+   auto init=context;init.r3.u64=record;sub_825C6B78(init,b);
+   Write(b,record,0);Write(b,record+4,255);Write(b,record+8,1);Write(b,record+12,0);Write(b,record+16,2);
+   Write(b,record+28,a);Write(b,record+32,0);Write(b,record+40,0);
+   Write(b,record+56,z);Write(b,record+60,1);Write(b,record+68,0);
+   if(slot<plan.matches.size())plan.matches[slot]={{a,z},-1,uint32_t(weekly_brand),0,0};
+   UNIVERSE_LOG_INFO("Universe booking: day {} show {} filled empty slot {} with {} vs {}",plan_day,plan_show,slot,a,z);
+  }
+  for(const auto& pool:free)for(auto id:pool)--appearances[id];
+ }
+ if(has_tag)return;
  for(uint32_t slot=0;slot+1<limit;++slot){
   const auto record=UniverseBookerRecord(object,slot);
   if(!record || Read(b,record+8)!=1 || Read(b,record+16)!=2 ||

@@ -2925,6 +2925,34 @@ void UniverseDiscardPendingPreviewStakes(){
  if(participant_edit && participant_edit->full)participant_edit->choice.reset();
 }
 
+static void PublishMatchCardRows(uint8_t* b,uint32_t screen,const UniverseProtectedCard& card){
+ const auto cache=UniverseMenuRecordCache(screen);
+ const auto capacity=cache==screen+3984?8u:kUniversePpvMax;
+ for(uint32_t slot=0;slot<std::min(card.count,capacity);++slot){
+  const auto* source=card.data.data()+slot*kRecord;
+  auto* row=b+cache+slot*kRecord;
+  std::memcpy(row,source,kRecord);
+  // Native display records group entrants by side. A raw card record can
+  // interleave them, and the menu renders teammates in adjacent slots.
+  if(row[3]!=1 || row[2]<4 || row[2]>6)continue;
+  const auto count=row[2];
+  std::array<unsigned,2> wrestlers{};
+  bool two_sides=true;
+  for(unsigned i=0;i<count;++i){
+   const auto* entrant=source+16+i*12;
+   if(entrant[3]>=wrestlers.size()){two_sides=false;break;}
+   if(!entrant[2])++wrestlers[entrant[3]];
+  }
+  if(!two_sides || wrestlers[0]<2 || wrestlers[1]<2)continue;
+  unsigned output=0;
+  for(unsigned side=0;side<2;++side)for(unsigned i=0;i<count;++i){
+   const auto* entrant=source+16+i*12;
+   if(entrant[3]==side)std::memcpy(row+16+12*output++,entrant,12);
+  }
+ }
+ Write(b,screen+840,0xFFFFFFFF);
+}
+
 void UniverseRefreshMatchStakesCardMenu(PPCContext& ctx,uint8_t* b,uint32_t screen){
  std::lock_guard lock(g_mutex);
  if(!pending_stakes_card_refresh)return;
@@ -2936,10 +2964,7 @@ void UniverseRefreshMatchStakesCardMenu(PPCContext& ctx,uint8_t* b,uint32_t scre
  const auto card=ReadResultCard(b,current.show,current.week,current.day);
  if(!card.address || pending.slot>=card.count || card.count>kUniversePpvMax ||
     current.record!=card.address+pending.slot*kRecord)return;
- const auto cache=UniverseMenuRecordCache(screen);
- const auto capacity=cache==screen+3984?8u:kUniversePpvMax;
- std::memcpy(b+cache,card.data.data(),std::min(card.count,capacity)*kRecord);
- Write(b,screen+840,0xFFFFFFFF);
+ PublishMatchCardRows(b,screen,card);
 }
 
 void UniverseMatchStakesPreviewFrame(PPCContext& ctx,uint8_t* b,uint32_t bar){
@@ -3159,10 +3184,7 @@ bool UniverseSaveCardOrder(PPCContext& context,uint8_t* b,const UniverseCardEdit
   const auto slot=Read(b,mode+24);
   if(slot<card.count)Write(b,mode+24,destination[slot]);
  }
- if(screen){
-  std::memcpy(b+UniverseMenuRecordCache(screen),card.data.data(),card.count*kRecord);
-  Write(b,screen+840,0xFFFFFFFF);
- }
+ if(screen)PublishMatchCardRows(b,screen,card);
  UniverseStoryReorder(card.day,card.show,order);
  UniversePpvBeforeSave(b);
  UNIVERSE_LOG_INFO("Universe match order: saved day {} show {} count {} main event moved from slot {} to {}",card.day,card.show,card.count,order.back(),card.count-1);
