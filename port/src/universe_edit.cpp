@@ -171,6 +171,8 @@ std::vector<std::string> g_choices;
 bool g_page_changed = false;
 std::string g_reset_note;  // (RESET UNIVERSE, page 6: the backup's name, or why nothing was reset)
 bool g_reset_done = false;
+bool g_saving = false;  // (RESET UNIVERSE's save started: the hub is left when it is done)
+std::chrono::steady_clock::time_point g_save_started_at{};
 int g_leave_frames = 0;  // (after a reset: B for the game, so the hub is left - it books the first show when entered again)
 uint32_t g_layout = 0;
 uint16_t g_pad_was = 0;
@@ -609,6 +611,19 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       pad_state[4] = uint8_t(seen >> 8), pad_state[5] = uint8_t(seen & 0xFF);
     }
     if (take) std::memset(pad_state + 4, 0, 12);  // (the game sees an idle controller: buttons, triggers, sticks)
+    if (g_saving) {  // (RESET UNIVERSE's save under way: the hub left 6 s after its image is built - "Save Successful"
+                     // came 4.6 s after it in the runs - or after 40 s; the player's buttons wait)
+      static std::chrono::steady_clock::time_point built_at{};
+      const auto now = std::chrono::steady_clock::now();
+      const bool built = ExtraUniverseSaveBuilt();
+      if (built && built_at == std::chrono::steady_clock::time_point{}) built_at = now;
+      if ((built && now - built_at > std::chrono::seconds(6)) || now - g_save_started_at > std::chrono::seconds(40)) {
+        g_saving = false, built_at = {};
+        g_leave_frames = 20;
+        REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE's save {} - leaving the hub", built ? "written" : "NOT seen in 40 s");
+      }
+      std::memset(pad_state + 4, 0, 12);
+    }
     if (g_leave_frames > 0) {  // (B, pressed for a moment and let go: the hub goes back to the main menu)
       std::memset(pad_state + 4, 0, 12);
       if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
@@ -1086,7 +1101,13 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // RESET UNIVERSE's result: A (or B) - done: the hub is left (the game books the first show when entered again)
       if (pressed & (X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_B)) {
         g_page = -1;
-        if (g_reset_done) g_active = false, g_leave_frames = 20;
+        if (g_reset_done) {
+          // the reset saved at once, by the hub's own save (as after a night); the hub is left once it is done
+          g_active = false;
+          g_save_started_at = std::chrono::steady_clock::now();
+          g_saving = ExtraUniverseStartSave(guest_context, base) != 0;
+          if (!g_saving) g_leave_frames = 20;
+        }
         g_wait_release = !g_reset_done;
         g_reset_done = false;
       }

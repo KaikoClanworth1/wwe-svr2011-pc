@@ -45,6 +45,8 @@ REX_EXTERN(sub_828BD6C8);
 // (RESET UNIVERSE: the game's own Universe reset - the Universe block only, never the save-wide set-up. Found by
 // BryanCisf for his Universe mod.)
 REX_EXTERN(sub_825A6798);
+REX_EXTERN(sub_825A63F0);  // (G's "save needed" mark: +3040 = r4)
+REX_EXTERN(sub_825A66F8);  // (the game's relationship loader: hooked below, to keep its start-up input)
 
 REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
                     "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
@@ -106,6 +108,13 @@ Stash g_stash;
 uint32_t g_hold_day = 0;
 // The Universe block as the game makes it at start, before any save loads (day 84): RESET UNIVERSE puts it back.
 std::vector<uint8_t> g_default_block;
+// (RESET UNIVERSE, EXTRA_UNIVERSE.md 45: the game's team table as the disc has it - 70 records of 270 bytes at save
+// + 0xF5C8 - taken before a save loads, once it holds the seven stock teams; and the input the game's relationship
+// loader sub_825A66F8 got at start (its hook below). Both as BryanCisf's Universe mod does it.)
+std::vector<uint8_t> g_default_teams;
+std::vector<uint8_t> g_default_relationships;  // (under g_rel_mutex: the loader's hook can run under g_mutex)
+std::mutex g_rel_mutex;
+std::atomic<int> g_reset_save_built{0};  // (RESET UNIVERSE's save: the image built - ExtraUniverseForSave's after)
 bool g_save_loaded = false;
 uint32_t g_last_day = 0;  // (the day last seen: a smaller one is a new Universe)
 // A custom show is booked from another script variant than its base show (the same variant gives nearly the base
@@ -1305,6 +1314,7 @@ void ExtraUniverseLoaded(uint8_t* base) {
 }
 
 void ExtraUniverseForSave(uint8_t* base, bool before) {
+  if (!before) g_reset_save_built = 1;
   if (!before && !g_plan_file.empty()) {  // (a RESET UNIVERSE saved: its marker goes - EXTRA_UNIVERSE.md 45)
     std::error_code ec;
     if (fs::remove(ResetMarker(g_plan_file.parent_path().parent_path()), ec))
@@ -1944,6 +1954,49 @@ bool ExtraUniverseReset(uint8_t* base, void* guest_context, std::string* note) {
     sub_825A6798(c, base);
     c = keep;
     p[20750] = 0x02, p[20751] = 0x00;
+    // the stock tag teams back (the table as at start) and the relationships the game set at start, through its
+    // own loader again; the save to come (its own path): the game's "save needed" mark G + 3040, set by its setter
+    // sub_825A63F0(G, 1) - the hub's B (left below by the page) then saves as after a played night. All three as
+    // BryanCisf's mod (the teams, the loader) or found for this (the mark).
+    // (a record is a team's identity - the count and its five members before +0x50, its name from +0x50, a C string
+    // of up to 48 - then bytes that differ between the start-up table and any loaded save's in empty records too:
+    // what follows the name's end and much of +128..+269 - not the team. Only a record whose identity differs is put
+    // back, its first 128 bytes; the rest stays as it is. Seen 1 December.)
+    int teams_changed = -1;
+    if (const uint32_t save = Rd32(base + kSavePtr); save && g_default_teams.size() == 70 * 270) {
+      teams_changed = 0;
+      for (uint32_t t = 0; t < 70; ++t) {
+        uint8_t* r = base + save + 0xF5C8 + t * 270;
+        const uint8_t* z = g_default_teams.data() + t * 270;
+        const size_t rn = strnlen(reinterpret_cast<const char*>(r + 0x50), 48), zn = strnlen(reinterpret_cast<const char*>(z + 0x50), 48);
+        if (!std::memcmp(r, z, 0x50) && rn == zn && !std::memcmp(r + 0x50, z + 0x50, rn)) continue;
+        std::memcpy(r, z, 128);
+        ++teams_changed;
+      }
+    }
+    std::vector<uint8_t> rel;
+    {
+      std::lock_guard rl(g_rel_mutex);
+      rel = g_default_relationships;
+    }
+    if (!rel.empty() && g_memory) {
+      if (const uint32_t in = g_memory->SystemHeapAlloc(uint32_t(rel.size()))) {
+        std::memcpy(base + in, rel.data(), rel.size());
+        c = keep;
+        c.r1.u64 = keep.r1.u64 - 2048;
+        c.r3.u64 = in, c.r4.u64 = rel.size();
+        sub_825A66F8(c, base);
+        g_memory->SystemHeapFree(in);
+      }
+    }
+    if (const uint32_t g = Rd32(base + 0x82EC4B50u)) {
+      c = keep;
+      c.r1.u64 = keep.r1.u64 - 2048;
+      c.r3.u64 = g, c.r4.u64 = 1;
+      sub_825A63F0(c, base);
+    }
+    REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - stock teams {} ({} put back), relationships {}, the game's save asked for",
+                g_default_teams.size() == 70 * 270 ? "back" : "NOT KEPT", teams_changed, rel.empty() ? "NOT KEPT" : "back");
     for (uint64_t title = 0; title < 14; ++title) {
       c = keep;
       c.r1.u64 = keep.r1.u64 - 2048;
@@ -2088,6 +2141,22 @@ void ExtraUniverseTestTick(uint8_t* base) {
     std::lock_guard lock(g_mutex);
     const uint8_t* p = Block(base);
     if (p && Rd32(p + kDay) == 84) g_default_block.assign(p, p + kBlockSize);
+  }
+  if (g_default_teams.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
+    // (the seven stock teams' first members in their places, the rest empty: the start-up table, not a save's)
+    constexpr int kFirst[7] = {281, 104, 131, 175, 135, 103, 102};
+    const uint32_t save = Rd32(base + kSavePtr);
+    bool stock = save != 0;
+    for (uint32_t t = 0; stock && t < 70; ++t) {
+      const uint8_t* r = base + save + 0xF5C8 + t * 270;
+      const int first = int(r[2] << 8 | r[3]);
+      stock = t < 7 ? first == kFirst[t] : (first == 512 || first == 0);
+    }
+    if (stock) {
+      std::lock_guard lock(g_mutex);
+      g_default_teams.assign(base + save + 0xF5C8, base + save + 0xF5C8 + 70 * 270);
+      REXLOG_INFO("[svr2011] extra universe: the stock tag teams kept (for RESET UNIVERSE)");
+    }
   }
   // Test aid SVR2011_TEST_EXTRA_LAYOUT_DUMP=<folder>: every 4 s while the hub's layout is up, all its sprite groups
   // (layout_<n>.bin: per group u32 number, u32 count, then count x 256 bytes) - up to 16 files, to read its menus.
@@ -5520,3 +5589,41 @@ REX_HOOK_RAW(sub_82496B00) {
   }
   __imp__sub_82496B00(ctx, base);
 }
+
+// The game's Universe relationship loader (r3 its input, r4 the size): the first input kept for RESET UNIVERSE (as
+// BryanCisf's Universe mod does it, EXTRA_UNIVERSE.md 45).
+REX_EXTERN(__imp__sub_825A66F8);
+REX_HOOK_RAW(sub_825A66F8) {
+  using namespace svr2011;
+  const uint32_t in = ctx.r3.u32, size = ctx.r4.u32;
+  if (in && size && size <= 1024 * 1024) {
+    std::lock_guard lock(g_rel_mutex);
+    if (g_default_relationships.empty()) {
+      g_default_relationships.assign(base + in, base + in + size);
+      REXLOG_INFO("[svr2011] extra universe: the start-up relationships kept ({} bytes, for RESET UNIVERSE)", size);
+    }
+  }
+  __imp__sub_825A66F8(ctx, base);
+}
+
+// RESET UNIVERSE's save (EXTRA_UNIVERSE.md 45): the hub's own start-a-save, sub_8248B810(hub, 0) - hub = *0x82E3DBBC,
+// the call every save path of the hub makes. -> its answer (0: the hub is busy, not started).
+REX_EXTERN(sub_8248B810);
+namespace svr2011 {
+uint32_t ExtraUniverseStartSave(void* guest_context, uint8_t* base) {
+  const uint32_t hub = Rd32(base + 0x82E3DBBCu);
+  if (!guest_context || !hub) return 0;
+  PPCContext& c = *static_cast<PPCContext*>(guest_context);
+  const PPCContext keep = c;
+  c.r1.u64 = keep.r1.u64 - 2048;
+  c.r3.u64 = hub, c.r4.u64 = 0;
+  g_reset_save_built = 0;  // (before: the image may be built inside the call)
+  sub_8248B810(c, base);
+  const uint32_t r = c.r3.u32;
+  c = keep;
+  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the hub's save {}", r ? "started" : "NOT started (the hub was busy)");
+  return r;
+}
+// (the save built since the reset's save was started: ExtraUniverseForSave's after - the file's write follows)
+bool ExtraUniverseSaveBuilt() { return g_reset_save_built.load() != 0; }
+}  // namespace svr2011
