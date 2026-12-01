@@ -1,0 +1,54 @@
+diff --git a/include/rex/graphics/d3d11/command_processor.h b/include/rex/graphics/d3d11/command_processor.h
+--- a/include/rex/graphics/d3d11/command_processor.h
++++ b/include/rex/graphics/d3d11/command_processor.h
+@@ -40,6 +40,9 @@
+   void ShutdownContext() override;
+ 
+   void OnGammaRamp256EntryTableValueWritten() override { gamma_ramp_up_to_date_ = false; }
++  // [svr2011] Float shader constants stored in one go (CommandProcessor::ExecutePacketType0): this processor
++  // keeps nothing per constant (it has no WriteRegister of its own), so there is nothing to note afterwards.
++  bool FastFloatConstants() const override { return true; }
+ 
+   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
+                      const uint32_t* host_address, uint32_t dword_count) override;
+diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
+--- a/include/rex/graphics/d3d12/command_processor.h
++++ b/include/rex/graphics/d3d12/command_processor.h
+@@ -200,6 +200,9 @@
+   void ShutdownContext() override;
+ 
+   void WriteRegister(uint32_t index, uint32_t value) override;
++  // [svr2011] Float shader constants stored in one go (CommandProcessor::ExecutePacketType0), as on Vulkan.
++  bool FastFloatConstants() const override { return true; }
++  void FloatConstantsWritten(uint32_t first_index, uint32_t count) override;
+   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) override;
+   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, uint32_t packet,
+                                           uint32_t count) override;
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -1827,6 +1827,24 @@
+   }
+ }
+ 
++// [svr2011] (see CommandProcessor::ExecutePacketType0) What WriteRegister does for each float constant, for a
++// whole run of them: a constant the current vertex / pixel shader uses puts its constant buffer out of date.
++void D3D12CommandProcessor::FloatConstantsWritten(uint32_t first_index, uint32_t count) {
++  if (!frame_open_ || !count) return;
++  const uint32_t first = (first_index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
++  const uint32_t last = (first_index + count - 1 - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
++  for (uint32_t constant = first; constant <= last; ++constant) {
++    if (constant < 256) {
++      if (current_float_constant_map_vertex_[constant >> 6] & (1ull << (constant & 63)))
++        cbuffer_binding_float_vertex_.up_to_date = false;
++    } else {
++      const uint32_t pixel = constant - 256;
++      if (current_float_constant_map_pixel_[pixel >> 6] & (1ull << (pixel & 63)))
++        cbuffer_binding_float_pixel_.up_to_date = false;
++    }
++  }
++}
++
+ void D3D12CommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
+                                                   uint32_t num_registers) {
+   if (!num_registers) {
