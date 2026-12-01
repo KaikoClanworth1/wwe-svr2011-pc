@@ -3369,6 +3369,9 @@ std::string RosterNameOf(uint8_t* base, uint32_t id) {
   if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id) return {};
   return std::string(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
 }
+}  // namespace
+std::string ExtraUniversePersonName(uint8_t* base, int id) { return id < 0 ? std::string() : RosterNameOf(base, uint32_t(id)); }
+namespace {
 int PlaceOf(PPCContext& ctx, uint8_t* base, int id) {
   const PPCContext was = ctx;
   ctx.r1.u64 = was.r1.u64 - 1024;

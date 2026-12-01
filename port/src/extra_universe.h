@@ -33,6 +33,7 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id);
 
 // The option extra_universe (on or off, whatever the plan).
 bool ExtraUniverseOption();
+std::string ExtraUniversePersonName(uint8_t* base, int id);  // (the roster's name for a person, "" none)
 
 // The in-game editor (universe_edit.cpp). A day's choice is the word its plan line would hold: none, raw, smackdown,
 // superstars, or a custom show (a show mod's folder; or "<name>,<base>[,<arena>]").
