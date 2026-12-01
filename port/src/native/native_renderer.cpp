@@ -244,7 +244,15 @@ constexpr uint32_t kFrames = 3;                   // frames in flight
 // enough that one is never redrawn while the emulator's queue may still
 // read it.
 constexpr uint32_t kOutputs = 6;
-constexpr uint64_t kRingSize = 64ull << 20;       // per-frame upload ring
+// The per-frame upload ring's size: 64 MB. (Test aid SVR2011_TEST_RING_MB=<MB>: another size - is a fault a full or
+// overwritten ring?)
+const uint64_t kRingSize = [] {
+  const char* v = std::getenv("SVR2011_TEST_RING_MB");
+  const uint64_t mb = v ? std::strtoull(v, nullptr, 10) : 0;
+  return (mb >= 16 && mb <= 1024 ? mb : 64) << 20;
+}();
+uint64_t g_ring_peak = 0;     // (the most of a frame's ring used, since the last 5 s line)
+uint32_t g_ring_refused = 0;  // (allocations that didn't fit, since then)
 // Mapped past the ring's end: shaders indexing constants may read up to a
 // constant buffer view's 64 KB past an allocation near the end.
 constexpr uint64_t kRingSlack = 64ull << 10;
@@ -1970,9 +1978,13 @@ void Barrier(Renderer* r, plume::RenderTexture* texture, RenderTextureLayout lay
 std::pair<uint8_t*, RenderBufferReference> Allocate(Renderer* r, uint64_t size, uint64_t align = 256) {
   UploadRing& ring = r->rings[r->back_index];
   ring.offset = (ring.offset + align - 1) & ~(align - 1);
-  if (ring.offset + size > kRingSize) return {nullptr, {}};
+  if (ring.offset + size > kRingSize) {
+    ++g_ring_refused;
+    return {nullptr, {}};
+  }
   auto result = std::make_pair(ring.cpu + ring.offset, ring.buffer->at(ring.offset));
   ring.offset += size;
+  g_ring_peak = std::max(g_ring_peak, ring.offset);
   return result;
 }
 
@@ -2621,6 +2633,13 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const flo
 // number in the frame, kind (rows blended or not), shader, size, target - and for each in-between step how far its
 // rows are from the draw's own (the most any bone turns / moves, the camera rows, any other row). The frame the
 // picture check names is then read draw by draw, step by step.
+// (the draw's targets and depth state, for the dump's line: set by the draw before InterpRows)
+struct InterpDumpDraw {
+  const void* color = nullptr;
+  const void* depth = nullptr;
+  uint32_t depth_control = 0, blend = 0;
+  float vp[4] = {};
+} g_interp_dump_draw;
 void InterpDump(const uint64_t key_parts[8], bool effect, const float* uploaded, const float* rows) {
   static FILE* const file = [] {
     const char* v = std::getenv("SVR2011_TEST_INTERP_DUMP");
@@ -2638,9 +2657,15 @@ void InterpDump(const uint64_t key_parts[8], bool effect, const float* uploaded,
   std::fprintf(file, "%d %d %s%s vs %08X ps %08X n %llu t %llux%llu", shot, draw++, rows ? "B" : "-", effect ? "e" : "",
                uint32_t(key_parts[5]), uint32_t(key_parts[6]), (unsigned long long)key_parts[3],
                (unsigned long long)(key_parts[7] >> 32), (unsigned long long)(key_parts[7] & 0xFFFFFFFF));
+  std::fprintf(file, " c %p d %p dc %08X bl %08X vp %.0f,%.0f %.0fx%.0f", g_interp_dump_draw.color, g_interp_dump_draw.depth,
+               g_interp_dump_draw.depth_control, g_interp_dump_draw.blend, g_interp_dump_draw.vp[0],
+               g_interp_dump_draw.vp[1], g_interp_dump_draw.vp[2], g_interp_dump_draw.vp[3]);
   for (int st = 0; rows && st < g_interp_n - 1; ++st) {
     const float* o = rows + size_t(st) * 1024;
     float turn = 0, move = 0, view = 0, other = 0;
+    int bad = 0, bad_own = 0;  // (values that are not numbers: in the step's rows, in the draw's own)
+    for (int i = 0; i < 1024; ++i) bad += !std::isfinite(o[i]), bad_own += !std::isfinite(uploaded[i]);
+    if (bad || bad_own) std::fprintf(file, " | s%d NOT FINITE %d (own %d)", st + 1, bad, bad_own);
     for (int i = 0; i < 1024; ++i) {
       const float d = std::fabs(o[i] - uploaded[i]);
       if (!(d > 0)) continue;
@@ -2730,6 +2755,17 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const flo
   ++s.now.view_draws[view];
   if (!s.prev.complete) return nullptr;
   // The draw's partner in the frame before: the only one with its key, or the nearest of several (kInterpPair).
+  // A partner must have been drawn with the camera that is this draw's camera's partner (the very block). "Nearly
+  // the same camera" (under the cut share) was not enough: arena 9 draws 11 pieces of its stands twice in some
+  // frames, the second time with a camera whose block differs by 1.2 in a few values - a small share of the block.
+  // In the frame those second draws stopped, each piece took the nearest copy, which was the second camera's, and
+  // was drawn half-way to that camera: the stands' seats alone filled the whole in-between frame (1 Dec, 1-3 times
+  // in 300 frames at 120).
+  const int own_view_partner = s.now.view_partner[view];
+  const auto same_camera = [&](const float* before) {
+    return own_view_partner >= 0 &&
+           !std::memcmp(before + 4 * 50, s.prev.views[size_t(own_view_partner)].data(), 32 * 4);
+  };
   int64_t partner = -1;
   bool repeated = false;
   s.effects += effect;
@@ -2758,7 +2794,7 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const flo
         // (and seen by nearly the same camera: the same model is drawn into several small targets a frame, each
         // from its own side - the crowd's pictures; a copy paired with another one's camera drew an empty picture
         // and the crowd was gone for that frame)
-        if (InterpViewShare(before + 4 * 50, cur + 4 * 50) > kInterpCut) {
+        if (!same_camera(before)) {
           ++s.camera_refused;
           continue;
         }
@@ -2768,8 +2804,7 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const flo
       }
     }
     // (the only one of its kind: still not a partner when its camera is another one - a pass that changed its view)
-    if (partner >= 0 && !repeated &&
-        InterpViewShare(s.prev.rows.data() + size_t(partner) * 1024 + 4 * 50, cur + 4 * 50) > kInterpCut)
+    if (partner >= 0 && !repeated && !same_camera(s.prev.rows.data() + size_t(partner) * 1024))
       partner = -1, ++s.camera_refused;
     if (partner >= 0) s.prev.claimed[size_t(partner)] = 1;
     else if (static const bool log = EnvInt("SVR2011_TEST_INTERP_LOG", 0) != 0; log && g_interp_shots_taken > 0)
@@ -3103,6 +3138,9 @@ void InterpPublished(int between) {  // (the in-between frames published with th
     s.overloads = s.off_frames = 0;
     REXLOG_INFO("frame interp: {} frames not recorded at all (0 ms of record / replay); {} recorded without an "
                 "in-between frame, their replay {:.2f} ms in all", s.direct, s.lone, s.lone_ms);
+    REXLOG_INFO("frame interp: upload ring - {:.1f} MB of {} MB used at most in a frame, {} allocations that didn't fit",
+                double(g_ring_peak) / 1048576.0, kRingSize >> 20, g_ring_refused);
+    g_ring_peak = 0, g_ring_refused = 0;
     REXLOG_INFO("frame interp: {} partners refused for another camera, {} effect draws without a partner, {} bones "
                 "taken as now (turned too far)", s.camera_refused, s.effects, s.bones_as_now);
     s.camera_refused = s.effects = 0, s.bones_as_now = 0;
@@ -5880,6 +5918,10 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       const bool interp_effect = ((interp_blend & 0x1F) != 1 || ((interp_blend >> 8) & 0x1F) != 0) &&
                                  !((Reg(RB_DEPTHCONTROL) >> 2) & 1);
       // (the rows this draw really has: the latest upload's - GpuConstants keeps them)
+      g_interp_dump_draw.color = targets.color, g_interp_dump_draw.depth = targets.depth;
+      g_interp_dump_draw.depth_control = Reg(RB_DEPTHCONTROL), g_interp_dump_draw.blend = interp_blend;
+      g_interp_dump_draw.vp[0] = vp.x, g_interp_dump_draw.vp[1] = vp.y;
+      g_interp_dump_draw.vp[2] = vp.width, g_interp_dump_draw.vp[3] = vp.height;
       const float* interp_uploaded = constants[0].ref ? g_interp_vs_rows : nullptr;
       if (const float* rows = interp_uploaded ? InterpRows(parts, interp_effect, interp_uploaded) : nullptr;
           rows && constants[0].ref) {

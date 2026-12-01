@@ -315,7 +315,10 @@ size_t RecordingList::Replay(const uint8_t* p) {
       // (research aid SVR2011_TEST_INTERP_SAME=1: every step binds step 1's rows - is a fault in a later step's
       // picture in its rows, or in the step's own list / image?)
       static const bool same = std::getenv("SVR2011_TEST_INTERP_SAME") != nullptr;
-      const int which = same && alt_ >= 1 ? 1 : alt_;
+      // (research aid SVR2011_TEST_INTERP_PLAIN=1: the in-between replays bind the draw's own rows - everything of an
+      // in-between frame but its rows; a fault that stays is not in the rows)
+      static const bool plain = std::getenv("SVR2011_TEST_INTERP_PLAIN") != nullptr;
+      const int which = plain ? 0 : same && alt_ >= 1 ? 1 : alt_;
       t->setGraphicsRootDescriptor(which >= 1 && which <= 3 && alts[which - 1].ref ? alts[which - 1] : ref,
                                    in.get<uint32_t>());
       break;
