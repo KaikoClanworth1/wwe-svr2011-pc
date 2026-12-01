@@ -2137,6 +2137,36 @@ void ExtraUniverseTestTick(uint8_t* base) {
                   ok ? "written" : "REFUSED", table, week, index, c.rule, c.title, c.flags, c.people.size(), c.people.empty() ? -1 : c.people[0].id);
     }
   }
+  // Test aid SVR2011_TEST_BRAND_WATCH=1 (EDIT BRANDS step 0): each change of a roster record's brand bytes (+16, +17)
+  // and of the team table's identities (count, members, name) logged as it happens.
+  if (static const bool watch = std::getenv("SVR2011_TEST_BRAND_WATCH") != nullptr; watch) {
+    static std::vector<uint8_t> brands, teams;
+    const uint32_t save = Rd32(base + kSavePtr);
+    std::vector<uint8_t> b(1024), t(70 * 128);
+    for (uint32_t i = 0; i < 512; ++i) {
+      const uint8_t* r = base + RosterEntry(0x82E407C0, 260, i);
+      b[i * 2] = r[16], b[i * 2 + 1] = r[17];
+    }
+    if (save) for (uint32_t k = 0; k < 70; ++k) std::memcpy(&t[k * 128], base + save + 0xF5C8 + k * 270, 128);
+    int changed = 0;  // (a save load rewrites hundreds at once: only a few changes logged)
+    if (!brands.empty())
+      for (uint32_t i = 0; i < 512; ++i) changed += b[i * 2] != brands[i * 2] || b[i * 2 + 1] != brands[i * 2 + 1];
+    if (!brands.empty() && changed <= 6)
+      for (uint32_t i = 0; i < 512; ++i)
+        if (b[i * 2] != brands[i * 2] || b[i * 2 + 1] != brands[i * 2 + 1]) {
+          const uint8_t* r = base + RosterEntry(0x82E407C0, 260, i);
+          REXLOG_INFO("[svr2011] extra universe: test - brand of record {} (id {}) +16 {}->{} +17 {}->{}", i, r[32] << 8 | r[33],
+                      brands[i * 2], b[i * 2], brands[i * 2 + 1], b[i * 2 + 1]);
+        }
+    if (!teams.empty() && save)
+      for (uint32_t k = 0; k < 70; ++k)
+        if (std::memcmp(&t[k * 128], &teams[k * 128], 0x50) || std::strncmp(reinterpret_cast<const char*>(&t[k * 128 + 0x50]), reinterpret_cast<const char*>(&teams[k * 128 + 0x50]), 48)) {
+          const uint8_t* r = &t[k * 128];
+          REXLOG_INFO("[svr2011] extra universe: test - team {} now {} members {} {} {} {} {} \"{}\"", k, r[0] << 8 | r[1], r[2] << 8 | r[3], r[4] << 8 | r[5],
+                      r[6] << 8 | r[7], r[8] << 8 | r[9], r[10] << 8 | r[11], std::string(reinterpret_cast<const char*>(r + 0x50), strnlen(reinterpret_cast<const char*>(r + 0x50), 48)));
+        }
+    brands = std::move(b), teams = std::move(t);
+  }
   if (g_default_block.empty() && !g_save_loaded && REXCVAR_GET(extra_universe)) {
     std::lock_guard lock(g_mutex);
     const uint8_t* p = Block(base);
@@ -5598,7 +5628,9 @@ REX_HOOK_RAW(sub_825A66F8) {
   const uint32_t in = ctx.r3.u32, size = ctx.r4.u32;
   if (in && size && size <= 1024 * 1024) {
     std::lock_guard lock(g_rel_mutex);
-    if (g_default_relationships.empty()) {
+    // (only before a save is loaded: the game's start-up data, never a save's - Main's check, 1 December; in the runs
+    // the first call came before even the start-up day-84 load)
+    if (g_default_relationships.empty() && !g_save_loaded) {
       g_default_relationships.assign(base + in, base + in + size);
       REXLOG_INFO("[svr2011] extra universe: the start-up relationships kept ({} bytes, for RESET UNIVERSE)", size);
     }
@@ -5626,4 +5658,58 @@ uint32_t ExtraUniverseStartSave(void* guest_context, uint8_t* base) {
 }
 // (the save built since the reset's save was started: ExtraUniverseForSave's after - the file's write follows)
 bool ExtraUniverseSaveBuilt() { return g_reset_save_built.load() != 0; }
+}  // namespace svr2011
+
+// ---- EDIT BRANDS (EXTRA_UNIVERSE.md 46)
+namespace svr2011 {
+std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint8_t* base) {
+  std::vector<ExtraBrandPerson> out;
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!guest_context || !save) return out;
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32, kName = 34;
+  for (uint32_t id = 0; id < 0x200; ++id) {
+    const uint32_t index = RosterIndex(base, id);
+    if (index >= 512) continue;
+    const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+    if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id || !r[kName] || r[17] == 4) continue;
+    if (!InUniverse(guest_context, base, int(id))) continue;
+    ExtraBrandPerson p;
+    p.id = int(id);
+    p.name.assign(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
+    p.brand = r[17];
+    for (int t = 0; t < 14 && p.title < 0; ++t)
+      for (int n = 0; n < 2; ++n) {
+        const uint8_t* h = base + save + 0x7CD70 + uint32_t(t) * 4 + uint32_t(n) * 2;
+        if ((h[0] << 8 | h[1]) == int(id)) p.title = t;
+      }
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+void ExtraUniverseSetBrand(uint8_t* base, int id, int brand) {
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
+  const uint32_t index = RosterIndex(base, uint32_t(id));
+  if (id < 0 || id >= 0x200 || index >= 512) return;
+  uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != uint32_t(id)) return;
+  const int was = r[17];
+  r[17] = uint8_t(brand);
+  REXLOG_INFO("[svr2011] extra universe: EDIT BRANDS - {} ({}) brand {} -> {}", RosterNameOf(base, uint32_t(id)), id, was, brand);
+}
+std::vector<int> ExtraUniverseTeamPartners(uint8_t* base, int id) {
+  std::vector<int> out;
+  const uint32_t save = Rd32(base + kSavePtr);
+  for (uint32_t t = 0; save && t < 70 && out.empty(); ++t) {
+    const uint8_t* r = base + save + 0xF5C8 + t * 270;
+    std::vector<int> members;
+    for (int m = 0; m < 5; ++m) {
+      const int who = int(r[2 + m * 2] << 8 | r[3 + m * 2]);
+      if (who != 512 && who != 0) members.push_back(who);
+    }
+    if (members.size() < 2 || std::find(members.begin(), members.end(), id) == members.end()) continue;
+    for (const int who : members)
+      if (who != id) out.push_back(who);
+  }
+  return out;
+}
 }  // namespace svr2011

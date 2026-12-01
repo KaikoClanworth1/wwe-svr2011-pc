@@ -174,6 +174,21 @@ struct ExtraPerson {
 std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base);
 void ExtraUniverseSetDivision(int id, int division);
 
+// ---- EDIT BRANDS (EXTRA_UNIVERSE.md 46): the roster record's Universe brand byte +17 - 0 RAW, 1 SmackDown, 6 free
+// agent (4 the legends, 2 / 3 / 5 the selector's other logos) - the byte MY WWE's own brand page writes (+16 is left
+// as it is, as there). In the save with the game's save.
+struct ExtraBrandPerson {
+  int id = 0;
+  std::string name;
+  int brand = 0;   // (+17)
+  int title = -1;  // (a title they hold, 0-13; -1 none)
+};
+// Everyone the game has in Universe (its own check), the legends left out, in the roster's order.
+std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint8_t* base);
+void ExtraUniverseSetBrand(uint8_t* base, int id, int brand);
+// A Universe tag team's other members (the save's team table), empty: in no team.
+std::vector<int> ExtraUniverseTeamPartners(uint8_t* base, int id);
+
 // ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial behind a test switch).
 // The same three steps the hub's TEAMS page takes to rename a team, from the pad hook (guest_context: the hook's
 // PPCContext, left as it was). ExtraUniverseTypeStart: the text input made (false: not possible now);
