@@ -15,25 +15,30 @@
  }  // namespace rex::external_frame
 --- a/src/core/external_frame.cpp
 +++ b/src/core/external_frame.cpp
-@@ -58,4 +58,25 @@
+@@ -58,4 +58,30 @@
  
  uint64_t SwapCount() { return g_swaps.load(std::memory_order_relaxed); }
  
 +namespace {
-+std::atomic<bool> g_swap_requested{false};
++std::atomic<int> g_swap_requests{0};  // (asked for and not yet taken: each one is its own swap)
 +std::mutex g_waker_mutex;
 +std::function<void()> g_swap_waker;
 +}  // namespace
 +
 +void RequestSwap() {
-+  g_swap_requested.store(true, std::memory_order_release);
++  g_swap_requests.fetch_add(1, std::memory_order_acq_rel);
 +  std::lock_guard lock(g_waker_mutex);
 +  if (g_swap_waker) g_swap_waker();
 +}
 +
-+bool SwapRequested() { return g_swap_requested.load(std::memory_order_acquire); }
++bool SwapRequested() { return g_swap_requests.load(std::memory_order_acquire) > 0; }
 +
-+bool TakeSwapRequest() { return g_swap_requested.exchange(false, std::memory_order_acq_rel); }
++bool TakeSwapRequest() {
++  int n = g_swap_requests.load(std::memory_order_acquire);
++  while (n > 0)
++    if (g_swap_requests.compare_exchange_weak(n, n - 1, std::memory_order_acq_rel)) return true;
++  return false;
++}
 +
 +void SetSwapWaker(std::function<void()> waker) {
 +  std::lock_guard lock(g_waker_mutex);
@@ -102,3 +107,14 @@
        // Wait.
        if (wait >= 0x100) {
          PrepareForWait();
+@@ -1078,7 +1092,9 @@
+           // User wants it fast and dangerous.
+           rex::thread::MaybeYield();
+         } else {
+-          rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
++          // [svr2011] (the sleep ends at once on rex::external_frame::RequestSwap - the waker sets this event; a
++          // guest write setting it only ends this sleep early: the condition is polled again)
++          rex::thread::Wait(write_ptr_index_event_.get(), true, std::chrono::milliseconds(wait / 0x100));
+         }
+         rex::thread::SyncMemory();
+         ReturnFromWait();
