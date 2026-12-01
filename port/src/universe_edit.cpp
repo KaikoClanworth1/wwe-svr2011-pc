@@ -169,6 +169,8 @@ int g_page_row = 0;
 std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
 std::vector<std::string> g_choices;
 bool g_page_changed = false;
+std::string g_reset_note;  // (RESET UNIVERSE, page 6: the backup's name, or why nothing was reset)
+bool g_reset_done = false;
 int g_leave_frames = 0;  // (after a reset: B for the game, so the hub is left - it books the first show when entered again)
 uint32_t g_layout = 0;
 uint16_t g_pad_was = 0;
@@ -612,7 +614,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (--g_leave_frames >= 10) pad_state[4] = uint8_t(X_INPUT_GAMEPAD_B >> 8), pad_state[5] = uint8_t(X_INPUT_GAMEPAD_B & 0xFF);
     }
 
-    // Test aid SVR2011_TEST_EDIT_GOTO=<create | tournament | tournaments | schedule | shows | championships | rankings>: once, when the game's
+    // Test aid SVR2011_TEST_EDIT_GOTO=<create | tournament | tournaments | schedule | shows | championships | rankings | reset>: once, when the game's
     // cursor comes onto TEAMS (the row ours hang under), the cursor is put on that row of ours (rankings: the
     // RANKINGS page opened) - a route presses down until the log says so ("pressuntil DOWN universe edit: test -
     // gone to") instead of counting steps: the count to TEAMS is not the same in every state of the hub.
@@ -623,7 +625,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       const std::string where = go_to;
       g_active = true, g_page = -1;
       g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" || where == "rivalry" || where == "rivalries" || where == "division" ? 0 : 1;
-      g_row = where == "division" ? 7 : where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
+      g_row = where == "reset" ? 4 : where == "division" ? 7 : where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -1062,17 +1064,31 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page = 31;
         g_wait_release = true;
       }
-    } else if (g_page == 4) {
-      // RESET UNIVERSE: A does it, B leaves it
+    } else if (g_page == 4 || g_page == 5) {
+      // RESET UNIVERSE (EXTRA_UNIVERSE.md 45): page 4 the question, page 5 the last warning - A goes on, B leaves it
       if (pressed & X_INPUT_GAMEPAD_A) {
-        const bool done = ExtraUniverseReset(base);
-        REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE {}", done ? "done - leaving the hub" : "not possible now");
-        g_page = -1;
-        if (done) g_active = false, g_leave_frames = 20;
-        g_wait_release = !done;
+        if (g_page == 4) {
+          g_page = 5;
+          REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE - the last warning");
+        } else {
+          g_reset_note.clear();
+          g_reset_done = ExtraUniverseReset(base, guest_context, &g_reset_note);
+          REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE {} ({})", g_reset_done ? "done" : "not done", g_reset_note);
+          g_page = 6;
+        }
+        g_wait_release = true;
       } else if (pressed & X_INPUT_GAMEPAD_B) {
+        REXLOG_INFO("[svr2011] universe edit: RESET UNIVERSE cancelled");
         g_page = -1;
         g_wait_release = true;
+      }
+    } else if (g_page == 6) {
+      // RESET UNIVERSE's result: A (or B) - done: the hub is left (the game books the first show when entered again)
+      if (pressed & (X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_B)) {
+        g_page = -1;
+        if (g_reset_done) g_active = false, g_leave_frames = 20;
+        g_wait_release = !g_reset_done;
+        g_reset_done = false;
       }
     } else if (g_page == 1) {
       // EDIT SHOWS, the list: up / down a show, A its rows, B back (a show is made in CREATE -> CREATE SHOW)
@@ -1790,9 +1806,25 @@ pad_done:
             : row >= 8 ? (row == 8 ? "WHO GOES AFTER WHICH SINGLES TITLE." : "A TITLE'S ORDER; A SHOW'S OWN ORDER.")
             : "ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};
   } else if (prow == 4) {
-    rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
-    if (g_page == 4) rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});
-    help = {"RANKINGS, ALLIES, ENEMIES, MATCHES START AGAIN.", "CHAMPIONS AND YOUR WEEK PLAN STAY."};
+    if (g_page == 5) {
+      rows.push_back({"LAST WARNING", ""});
+      rows.push_back({"YEAR 1: EVERY RESULT GOES.", ""});
+      rows.push_back({"YOUR SHOWS, WEEK PLAN AND BELTS GO TOO.", ""});
+      rows.push_back({"A: RESET", ""}), rows.push_back({"B: CANCEL", ""});
+      help = {"A BACKUP OF THE SAVE AND ITS UNIVERSE FILES", "IS MADE FIRST: BACKUPS / UNIVERSERESET."};
+    } else if (g_page == 6) {
+      rows.push_back({g_reset_done ? "UNIVERSE RESET TO YEAR 1" : "NOT RESET", ""});
+      if (g_reset_done) rows.push_back({"SAVE THE GAME TO KEEP IT.", ""});
+      rows.push_back({g_reset_note, ""});
+      rows.push_back({"A: OK", ""});
+      // (the game offers its save on leaving Universe only once a show is played or simulated - seen in the runs)
+      help = {g_reset_done ? "THE GAME OFFERS A SAVE AFTER THE NEXT SHOW." : "NOTHING WAS CHANGED.",
+              g_reset_done ? "QUIT UNSAVED: YOUR SET-UP COMES BACK." : ""};
+    } else {
+      rows.push_back({g_page == 4 ? "ARE YOU SURE?" : "RESET UNIVERSE", ""});
+      if (g_page == 4) rows.push_back({"A: GO ON", ""}), rows.push_back({"B: CANCEL", ""});
+      help = {"YEAR 1 AGAIN: RESULTS, CHAMPIONS, RANKINGS,", "YOUR SHOWS AND SET-UP. A BACKUP COMES FIRST."};
+    }
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }

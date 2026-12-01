@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -39,6 +40,11 @@
 #include "keyboard_typing.h"
 #include "no_mods.h"
 #include "universe_edit.h"
+// (RESET UNIVERSE: a title's holders back to the game's own - title_new.cpp's hook, then the game's)
+REX_EXTERN(sub_828BD6C8);
+// (RESET UNIVERSE: the game's own Universe reset - the Universe block only, never the save-wide set-up. Found by
+// BryanCisf for his Universe mod.)
+REX_EXTERN(sub_825A6798);
 
 REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
                     "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
@@ -190,6 +196,7 @@ void PointsLeave(uint8_t* p) {
 bool ShowOwnRankings(const std::string& token);  // (the show's RANKINGS row: defined with the shows' settings)
 void TournamentResults(uint8_t* base, uint32_t day);  // (a tournament's round read back as its show's day is left)
 void ClearTournaments();                               // (RESET UNIVERSE: the brackets go with the calendar)
+void ForgetSetup();                                    // (RESET UNIVERSE: divisions and tournaments read anew - from no file)
 void TournamentsSaved(uint32_t day, uint32_t hash);    // (the game saves: the brackets as of this save)
 void TournamentsLoaded(uint32_t day, uint32_t hash);   // (a save loaded: the brackets that belong to it)
 
@@ -1003,6 +1010,64 @@ void ReadBelts() {
 }
 }  // namespace
 
+// ---- RESET UNIVERSE's backup and set-up (EXTRA_UNIVERSE.md 45). The set-up files go into the backup at the reset;
+// a marker in Saves\.universe names that backup and the save file as it was (its size and an FNV-1a hash). At the
+// next start the marker is read: the save file unchanged (the reset never saved) - the set-up back from the backup;
+// changed (saved) - the marker goes. The game's save (ExtraUniverseForSave, after) removes it too.
+namespace {
+const char* const kSetupFiles[] = {"extra_plan.txt", "extra_titles.txt", "extra_matches.txt", "extra_divisions.txt",
+                                   "extra_tournaments.txt", "extra_tournaments.sav", "extra_tournaments.bak", "extra.bin",
+                                   "extra.bak"};
+fs::path ResetMarker(const fs::path& saves) { return saves / ".universe" / "extra_reset_pending.txt"; }
+std::string SaveStamp(const fs::path& file) {  // ("<size> <hash>", "" no file)
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return {};
+  uint64_t h = 1469598103934665603ull, size = 0;
+  std::vector<char> buf(65536);
+  for (;;) {
+    in.read(buf.data(), std::streamsize(buf.size()));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) break;
+    for (std::streamsize i = 0; i < got; ++i) h = (h ^ uint8_t(buf[size_t(i)])) * 1099511628211ull;
+    size += uint64_t(got);
+  }
+  return fmt::format("{} {:016X}", size, h);
+}
+bool MoveFile(const fs::path& from, const fs::path& to) {  // (a rename; across drives a copy, then the remove)
+  std::error_code ec;
+  fs::rename(from, to, ec);
+  if (!ec) return true;
+  ec.clear();
+  fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+  if (ec) return false;
+  fs::remove(from, ec);
+  return !ec;
+}
+void ResetRecovery(const fs::path& saves) {
+  std::error_code ec;
+  const fs::path marker = ResetMarker(saves);
+  if (!fs::exists(marker, ec)) return;
+  std::string backup, stamp;
+  {
+    std::ifstream in(marker);
+    for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.rfind("backup ", 0) == 0) backup = line.substr(7);
+      if (line.rfind("save ", 0) == 0) stamp = line.substr(5);
+    }
+  }
+  if (!backup.empty() && !stamp.empty() && SaveStamp(saves / "SaveData.dat") == stamp) {
+    int back = 0;
+    for (const char* name : kSetupFiles)
+      if (fs::exists(fs::path(backup) / "setup" / name, ec) && MoveFile(fs::path(backup) / "setup" / name, saves / ".universe" / name)) ++back;
+    REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE was never saved - the set-up back from {} ({} files)", backup, back);
+  } else {
+    REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE saved since - its marker removed");
+  }
+  fs::remove(marker, ec);
+}
+}  // namespace
+
 void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
   g_memory = memory;
   g_plan_file = saves / ".universe" / "extra_plan.txt";
@@ -1032,6 +1097,7 @@ void InstallExtraUniverse(rex::memory::Memory* memory, const fs::path& saves) {
       if (at) ++at;
     }
   }
+  ResetRecovery(saves);  // (a RESET UNIVERSE the game never saved: the set-up back, before it is read)
   std::lock_guard lock(g_mutex);
   ReadPlan();
   ReadBelts();
@@ -1239,6 +1305,11 @@ void ExtraUniverseLoaded(uint8_t* base) {
 }
 
 void ExtraUniverseForSave(uint8_t* base, bool before) {
+  if (!before && !g_plan_file.empty()) {  // (a RESET UNIVERSE saved: its marker goes - EXTRA_UNIVERSE.md 45)
+    std::error_code ec;
+    if (fs::remove(ResetMarker(g_plan_file.parent_path().parent_path()), ec))
+      REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE saved - kept");
+  }
   if (!On()) {  // (no week plan: nothing of the shows' to do, but the brackets go with this save too)
     if (before && REXCVAR_GET(extra_universe)) {
       std::lock_guard lock(g_mutex);
@@ -1812,12 +1883,79 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
   REXLOG_INFO("[svr2011] extra universe: the plan written by the editor ({})", g_plan_file.string());
 }
 
-bool ExtraUniverseReset(uint8_t* base) {
+bool ExtraUniverseReset(uint8_t* base, void* guest_context, std::string* note) {
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
-  if (!p || g_default_block.size() != kBlockSize) return false;
+  if (!p || g_default_block.size() != kBlockSize || !guest_context || g_plan_file.empty()) {
+    if (note) *note = "THE UNIVERSE ISN'T READY";
+    return false;
+  }
+  // 1. the backup (EXTRA_UNIVERSE.md 45): the save file and Saves\.universe as they are on disk, in
+  // <user data>\Backups\UniverseReset\<date-time>. Failed: nothing is reset.
+  const fs::path saves = g_plan_file.parent_path().parent_path(), side = saves / ".universe";
+  const std::time_t now = std::time(nullptr);
+  std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &now);
+#else
+  localtime_r(&now, &tm);
+#endif
+  char when[32];
+  std::strftime(when, sizeof when, "%Y%m%d-%H%M%S", &tm);
+  const fs::path backup = saves.parent_path() / "Backups" / "UniverseReset" / when;
+  std::error_code ec;
+  fs::create_directories(backup / "setup", ec);
+  if (!ec && fs::exists(saves / "SaveData.dat")) fs::copy_file(saves / "SaveData.dat", backup / "SaveData.dat", fs::copy_options::overwrite_existing, ec);
+  if (!ec && fs::exists(side)) fs::copy(side, backup / "universe", fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+  if (ec) {
+    REXLOG_WARN("[svr2011] extra universe: RESET UNIVERSE - the backup failed ({}): nothing reset", ec.message());
+    if (note) *note = "THE BACKUP FAILED - NOTHING RESET";
+    return false;
+  }
+  // 2. the set-up files into the backup (the week plan, the belts, the matches, divisions, tournaments and rivalries,
+  // the side sections); the marker says so. Show mods' own files (Mods\Shows) are not touched: only their day in
+  // the week plan goes.
+  std::vector<std::string> moved;
+  for (const char* name : kSetupFiles) {
+    if (!fs::exists(side / name, ec)) continue;
+    if (!MoveFile(side / name, backup / "setup" / name)) {
+      for (const std::string& m : moved) MoveFile(backup / "setup" / m, side / m);  // (put back: nothing reset)
+      REXLOG_WARN("[svr2011] extra universe: RESET UNIVERSE - {} could not be put aside: nothing reset", name);
+      if (note) *note = "A FILE COULD NOT BE MOVED - NOTHING RESET";
+      return false;
+    }
+    moved.push_back(name);
+  }
+  {
+    std::ofstream out(ResetMarker(saves), std::ios::trunc);
+    out << "# RESET UNIVERSE not saved yet: at the next start, an unchanged SaveData.dat gets the set-up back\n"
+        << "backup " << backup.string() << "\nsave " << SaveStamp(saves / "SaveData.dat") << "\n";
+  }
+  // 3. the Universe as at the start: the game's own reset sub_825A6798 (the Universe block only). Not our day-84 copy
+  // of the block: that one is taken before a save's created superstars load, so their empty places came back into
+  // Universe and were booked (DEFAULT vs EDGE - seen 1 December). Then the Royal Rumble's winner none (the game's
+  // reset keeps it) and the champions the game's own, sub_828BD6C8 per title (the block holds no champions). Both
+  // found by BryanCisf for his Universe mod. Our set-up as with no files.
   const uint32_t was = Rd32(p + kDay);
-  std::memcpy(p, g_default_block.data(), kBlockSize);
+  {
+    PPCContext& c = *static_cast<PPCContext*>(guest_context);
+    const PPCContext keep = c;
+    c.r1.u64 = keep.r1.u64 - 2048;
+    sub_825A6798(c, base);
+    c = keep;
+    p[20750] = 0x02, p[20751] = 0x00;
+    for (uint64_t title = 0; title < 14; ++title) {
+      c = keep;
+      c.r1.u64 = keep.r1.u64 - 2048;
+      c.r3.u64 = title;
+      sub_828BD6C8(c, base);
+    }
+    c = keep;
+  }
+  ForgetSetup();
+  g_matches_read = false;
+  ReadBelts();
+  ReadPlan();
   for (Show& s : g_shows) s.has = {}, s.cards = {};
   g_stash = {};
   g_point_sets.clear(), g_point_stash = {}, g_points_swapped = false;
@@ -1827,7 +1965,9 @@ bool ExtraUniverseReset(uint8_t* base) {
   g_last_day = 84;
   g_plan_reload_at_advance = false;
   g_hold_day = g_plan_ok && PlanType(84) == 0 ? 84 : 0;  // (the first Monday keeps its RAW when the plan has none there)
-  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the calendar, rankings, rivalries and cards as at the start (it was day {})", was);
+  REXLOG_INFO("[svr2011] extra universe: RESET UNIVERSE - the calendar, rankings, rivalries, cards, champions and the set-up as at the start (it was day {}); backup {} ({} set-up files in it)",
+              was, backup.string(), moved.size());
+  if (note) *note = std::string("BACKUP: ") + when;
   return true;
 }
 
@@ -3830,6 +3970,10 @@ std::string ExtraUniverseNewTournament(void* guest_context, uint8_t* base, const
 }
 
 namespace {
+void ForgetSetup() {
+  g_divisions_read = false;
+  g_tournaments_read = false;
+}
 void ClearTournaments() {
   g_tournaments_read = true;
   if (g_tournaments.empty() && g_rivalries.empty()) return;

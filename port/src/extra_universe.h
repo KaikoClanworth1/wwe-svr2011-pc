@@ -46,7 +46,9 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
 // RESET UNIVERSE: the Universe block as the game makes it at start (day 84) - the calendar, the superstars' points,
 // the allies and enemies, the cards, the news; the custom shows' cards cleared. The champions and the week plan
 // stay. False: not possible now. The hub must be left and entered again after it (it books the first show then).
-bool ExtraUniverseReset(uint8_t* base);
+// RESET UNIVERSE (EXTRA_UNIVERSE.md 45): a backup first, then the Universe, its champions and our set-up as at the start.
+// note: the line for the page (the backup's name, or why nothing was reset).
+bool ExtraUniverseReset(uint8_t* base, void* guest_context, std::string* note);
 
 // EDIT SHOWS: the show mods (Mods\Shows), in folder order. base: 1 RAW, 2 SmackDown, 4 Superstars; arena: the game's
 // arena number (0-18), -1 the base show's own; arena_mod: an arena mod's folder, used before the number.
