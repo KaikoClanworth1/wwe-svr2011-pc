@@ -155,18 +155,19 @@ void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32
 // frame is the aim - and how long after it was published the first in-between one was fetched)
 void NoteFetch(bool first_between, bool after_between) {
   static double sum = 0, lo = 1e9, hi = 0, wait_sum = 0;
-  static int n = 0, waits = 0;
+  static int n = 0, waits = 0, together = 0;
   const auto now = std::chrono::steady_clock::now();
   if (first_between)
     wait_sum += std::chrono::duration<double, std::milli>(now - g_between_published).count(), ++waits;
   if (after_between) {
     const double ms = std::chrono::duration<double, std::milli>(now - g_between_taken).count();
     sum += ms, lo = std::min(lo, ms), hi = std::max(hi, ms);
+    together += ms < 1.0;  // (under 1 ms after the one before: the window paints the two as one)
     if (++n == 600) {
       REXLOG_INFO("frame interp: a frame fetched {:.2f} ms after the in-between one before it on average ({:.2f} - "
-                  "{:.2f}); the first in-between one {:.2f} ms after it was published", sum / n, lo, hi,
-                  waits ? wait_sum / waits : 0.0);
-      sum = wait_sum = 0, lo = 1e9, hi = 0, n = waits = 0;
+                  "{:.2f}), {} of {} under 1 ms; the first in-between one {:.2f} ms after it was published", sum / n,
+                  lo, hi, together, n, waits ? wait_sum / waits : 0.0);
+      sum = wait_sum = 0, lo = 1e9, hi = 0, n = waits = together = 0;
     }
   }
   g_between_taken = now;

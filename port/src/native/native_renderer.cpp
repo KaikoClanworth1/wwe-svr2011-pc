@@ -132,11 +132,13 @@ REXCVAR_DEFINE_BOOL(native_record_thread, kRecordThreadDefault, "GPU",
                     "Native renderer: record the GPU commands on a second thread (recording_list.h), "
                     "off the game's render thread");
 
-REXCVAR_DECLARE(bool, vsync);  // (the SDK presenter's: InterpScreenFits)
+REXCVAR_DECLARE(bool, vsync);      // (the SDK presenter's: InterpScreenFits)
+REXCVAR_DECLARE(bool, vsync_vrr);  // (VSync on: one present per refresh - off: the newest frame at each refresh)
 REXCVAR_DEFINE_INT32(native_frame_interp, 0, "GPU",
                      "Native renderer, in testing (Direct3D 12): in-between frames drawn and shown between every two "
                      "of the game's 60 (the world stays at 60 Hz) - 2: one (120 shown), 3: two (180), 4: three (240); "
-                     "0 - off");
+                     "1: as many as stay under the screen's refresh rate (240 Hz: 180, 144 / 165 Hz: 120; under 123 "
+                     "Hz: none) - for variable refresh screens; 0 - off");
 
 REXCVAR_DEFINE_BOOL(native_widescreen, true, "GPU",
                     "Native renderer: matches as wide as a wider-than-16:9 window (the HUD and "
@@ -935,6 +937,9 @@ bool g_fsr2 = false;
 // native_upscale dlss (experimental): FSR 2's path with DLSS's upscaler (g_fsr2 on with it).
 bool g_dlss = false;
 int g_interp_n = 2;  // (in-between frames: frames shown a game frame - native_frame_interp, 2-4)
+bool g_interp_auto = false;  // (native_frame_interp 1: g_interp_n follows the screen - InterpScreenFits)
+// (the in-between frames made a game frame now: the screen may ask for fewer than there is room for)
+inline int InterpSteps(const Renderer* r) { return std::min(r->interp_steps, g_interp_n - 1); }
 // The intermediate's place in the 2D texture table: after the three placeholders, before the texture cache's.
 constexpr uint32_t kFsrSrv = 3;
 
@@ -1780,8 +1785,10 @@ bool Initialize() {
   for (uint32_t i = 0; i < kFrames; ++i) {
     r->lists[i] = r->queue->createCommandList();
     r->fences[i] = r->device->createCommandFence();
-    if (REXCVAR_GET(native_frame_interp) >= 2 && backend::ActiveApi() == backend::Api::kD3D12) {
-      r->interp_steps = std::clamp(int(REXCVAR_GET(native_frame_interp)), 2, 4) - 1;
+    if (REXCVAR_GET(native_frame_interp) >= 1 && backend::ActiveApi() == backend::Api::kD3D12) {
+      // (1 - by the screen: room for all three, InterpScreenFits picks how many)
+      r->interp_steps =
+          REXCVAR_GET(native_frame_interp) == 1 ? 3 : std::clamp(int(REXCVAR_GET(native_frame_interp)), 2, 4) - 1;
       for (int k = 0; k < r->interp_steps; ++k) {
         r->interp_lists[k][i] = r->queue->createCommandList();
         r->interp_fences[k][i] = r->device->createCommandFence();
@@ -1827,14 +1834,16 @@ bool Initialize() {
   if (backend::ActiveApi() == backend::Api::kD3D12 || backend::ActiveApi() == backend::Api::kVulkan)
     svr2011::dlss::Probe(DlssHost(r), nullptr);
 #endif
-  if (REXCVAR_GET(native_frame_interp) >= 2 && backend::ActiveApi() == backend::Api::kD3D12 && g_main &&
+  if (REXCVAR_GET(native_frame_interp) >= 1 && backend::ActiveApi() == backend::Api::kD3D12 && g_main &&
       r->interp_steps > 0 && r->interp_lists[0][0] && r->interp_fences[0][0]) {
     r->recorder = std::make_unique<RecordingList>();
     r->recorder->SetDeferred(true);
     r->interp = true;
+    g_interp_auto = REXCVAR_GET(native_frame_interp) == 1;
     g_interp_n = r->interp_steps + 1;
     REXLOG_INFO("native renderer: in-between frames on (native_frame_interp {}): the game's 60 frames a second shown "
-                "as {}", REXCVAR_GET(native_frame_interp), 60 * g_interp_n);
+                "as {}", REXCVAR_GET(native_frame_interp),
+                g_interp_auto ? std::string("many as stay under the screen's refresh rate") : std::to_string(60 * g_interp_n));
   } else if (REXCVAR_GET(native_record_thread)) {
     r->recorder = std::make_unique<RecordingList>();
     REXLOG_INFO("native renderer: GPU commands recorded on a second thread");
@@ -2537,12 +2546,26 @@ bool InterpScreenFits() {
   static const int test_hz = EnvInt("SVR2011_TEST_INTERP_REFRESH", 0);
   const int hz = test_hz ? test_hz : svr2011::GameDisplayRefreshHz();
   const bool vsync = REXCVAR_GET(vsync);
-  const bool now_fits = !vsync || hz == 0 || hz >= 55 * g_interp_n;
+  // (a present only waits for the refresh with VSync on and one present per refresh - vsync_vrr, the default; "the
+  // newest frame at each refresh" never waits)
+  const bool waits = vsync && REXCVAR_GET(vsync_vrr);
+  bool now_fits;
+  if (g_interp_auto) {
+    // By the screen (for variable refresh: stay under its top rate, where it follows every present - 240 shown on a
+    // 240 Hz screen sits at the ceiling): the most frames a game frame with 60 x n at least 3 Hz under the rate.
+    const int n = hz > 0 ? std::min((hz - 3) / 60, 4) : 2;  // (a rate Windows doesn't tell: 120)
+    now_fits = n >= 2;
+    if (now_fits) g_interp_n = n;
+  } else {
+    now_fits = !waits || hz == 0 || hz >= 55 * g_interp_n;
+  }
   static int told = -1;
-  if (int(now_fits) != told) {
-    told = int(now_fits);
-    REXLOG_INFO("frame interp: the screen is at {} Hz, VSync {} - in-between frames {}", hz, vsync ? "on" : "off",
-                now_fits ? "fit" : "don't fit (they need a screen of about the rate shown, or VSync off): none");
+  if (const int state = now_fits ? g_interp_n : 0; state != told) {
+    told = state;
+    REXLOG_INFO("frame interp: the screen is at {} Hz, VSync {}{} - in-between frames {}", hz, vsync ? "on" : "off",
+                vsync ? (waits ? " (one present per refresh)" : " (the newest frame at each refresh)") : "",
+                now_fits ? fmt::format("fit: {} shown", 60 * g_interp_n)
+                         : std::string("don't fit (they need a screen of about the rate shown, or VSync off): none"));
   }
   return fits = now_fits;
 }
@@ -2742,7 +2765,7 @@ bool InterpFrameWanted(Renderer* r) {
   }
   const bool usable = !r->interp_flushed && s.prev.complete && !r->hidden_frame && !g_fsr2 && !g_dlss &&
                       s.matched > 0 && [&] {
-                        for (int k = 0; k < r->interp_steps; ++k)
+                        for (int k = 0; k < InterpSteps(r); ++k)
                           if (!r->interp_outputs[k][o] || !r->interp_output_framebuffers[k][o]) return false;
                         return true;
                       }();
@@ -5685,7 +5708,7 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
           parts[0] = g_streams[el.stream].buffer, parts[1] = g_streams[el.stream].offset;
       if (const float* rows = InterpRows(parts); rows && constants[0].ref) {
         RenderBufferReference alts[3] = {};
-        for (int k = 0; k < r->interp_steps; ++k) {
+        for (int k = 0; k < InterpSteps(r); ++k) {
           auto [between_cpu, between_gpu] = Allocate(r, kVertexConstantsBytes);
           if (!between_cpu) break;  // (the ring is full: that step as the frame)
           std::memcpy(between_cpu, rows + size_t(k) * 1024, kVertexConstantsBytes);
@@ -6594,7 +6617,7 @@ void OnPresent(uint32_t front_buffer) {
       static const bool step_shots = EnvInt("SVR2011_TEST_INTERP_SHOT", 0) == 2;
       if (step_shots && r->interp && r->recording && requested_file.empty() && !capture) {
         const plume::RenderBuffer* bufs[3] = {};
-        for (int k = 0; k < r->interp_steps; ++k) {
+        for (int k = 0; k < InterpSteps(r); ++k) {
           interp_shots[k] =
               r->device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(shot_row) * g_out_h * 4));
           if (!interp_shots[k]) continue;
@@ -6651,7 +6674,7 @@ void OnPresent(uint32_t front_buffer) {
     if (between) {
       const uint32_t o = r->output_index;
       const auto replay0 = std::chrono::steady_clock::now();
-      for (int k = 0; k < r->interp_steps; ++k) {
+      for (int k = 0; k < InterpSteps(r); ++k) {
         r->recorder->SetAlt(r->output_framebuffers[o].get(), r->interp_output_framebuffers[k][o].get(),
                             r->outputs[o].get(), r->interp_outputs[k][o].get());
         r->recorder->ReplayAll(r->interp_lists[k][r->back_index].get(), k + 1);
@@ -6792,12 +6815,12 @@ void OnPresent(uint32_t front_buffer) {
   if (!r->hidden_frame) {  // (a frame not shown keeps the last one on screen)
     if (r->interp) {  // (the in-between frames, in order, before the frame itself: InterpPublished)
       backend::PublishInBetween(nullptr, 0, 0, nullptr);
-      for (int k = 0; between && k < r->interp_steps; ++k)
+      for (int k = 0; between && k < InterpSteps(r); ++k)
         backend::PublishInBetween(r->interp_outputs[k][r->output_index], g_out_w, g_out_h,
                                   r->interp_fences[k][r->back_index].get());
     }
     backend::PublishFrame(r->outputs[r->output_index], g_out_w, g_out_h, r->fences[r->back_index].get());
-    if (r->interp) InterpPublished(between ? r->interp_steps : 0);
+    if (r->interp) InterpPublished(between ? InterpSteps(r) : 0);
   }
   r->frame_open = false;
   ++r->frames;
