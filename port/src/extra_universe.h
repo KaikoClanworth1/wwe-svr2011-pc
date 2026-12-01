@@ -49,6 +49,8 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
 // RESET UNIVERSE (EXTRA_UNIVERSE.md 45): a backup first, then the Universe, its champions and our set-up as at the start.
 // note: the line for the page (the backup's name, or why nothing was reset).
 bool ExtraUniverseReset(uint8_t* base, void* guest_context, std::string* note);
+uint32_t ExtraUniverseStartSave(void* guest_context, uint8_t* base);  // (the hub's own save, at once: 0 not started)
+bool ExtraUniverseSaveBuilt();                                        // (since then, the save's image built)
 
 // EDIT SHOWS: the show mods (Mods\Shows), in folder order. base: 1 RAW, 2 SmackDown, 4 Superstars; arena: the game's
 // arena number (0-18), -1 the base show's own; arena_mod: an arena mod's folder, used before the number.
