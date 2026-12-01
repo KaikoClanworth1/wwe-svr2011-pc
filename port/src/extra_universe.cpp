@@ -1250,6 +1250,18 @@ int ExtraUniverseShowType(uint32_t day, int stock) {
 
 void ExtraUniverseLoaded(uint8_t* base) {
   g_save_loaded = true;
+  // Test aid SVR2011_TEST_UNIVERSE_DAY=<day> (EXTRA_UNIVERSE.md 47): the first loaded save's day set to it, once - to
+  // reach a night far in the year without playing there. The game books a pay-per-view as the calendar reaches its
+  // day, so set the day before (Survivor Series, 307: 305, SmackDown, then the night simulated). A month is 28 days,
+  // its pay-per-view on day 27 of it.
+  if (static const char* d = std::getenv("SVR2011_TEST_UNIVERSE_DAY"); d) {
+    static bool done = false;
+    if (uint8_t* p = Block(base); p && !done && Rd32(p + kDay) > 84) {
+      done = true;
+      REXLOG_INFO("[svr2011] extra universe: test - the save's day {} set to {}", Rd32(p + kDay), std::atoi(d));
+      Wr32(p + kDay, uint32_t(std::atoi(d)));
+    }
+  }
   if (REXCVAR_GET(extra_universe)) {  // (the brackets of this save: before anything of ours changes the block)
     std::lock_guard lock(g_mutex);
     if (const uint8_t* p = Block(base)) TournamentsLoaded(Rd32(p + kDay), BlockHash(p));
@@ -4305,11 +4317,15 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   // after-match pass - sub_825B1C90 - reads it without a check: the pay-per-view's crash, 6 + 4. So 2 there.
   // The same goes for an added card whose "after" is not below the rows made so far: counted, not listed.)
   const int rival_slots = std::min(int(rivals.size()), std::min(4, 8 - regular));
+  // (Survivor Series - the pay-per-view of month 10: one 3-ON-3 ELIMINATION of ours, before the main event, the first
+  // added slot after the rivalries' - EXTRA_UNIVERSE.md 47. The stock game books none there.)
+  const bool survivor = type == 5 && Month(day) == 10;
+  const int survivor_slots = survivor && rival_slots < std::min(4, 8 - regular) ? 1 : 0;
   // (more than 8 - EXTRA_UNIVERSE.md 32: the save's added slots first, as far as the game's 8 rows go, then our
   // table's cards - kept before the show's last regular card, its main event, by ShowRows)
-  const int save_room = std::max(0, std::min(4, 8 - regular) - rival_slots);
-  const int extra = std::max(0, std::min(want - regular - rival_slots, save_room + int(kExtraCards)));
-  if (extra <= 0 && rival_slots <= 0) return;
+  const int save_room = std::max(0, std::min(4, 8 - regular) - rival_slots - survivor_slots);
+  const int extra = std::max(0, std::min(want - regular - rival_slots - survivor_slots, save_room + int(kExtraCards)));
+  if (extra <= 0 && rival_slots <= 0 && survivor_slots <= 0) return;
   static uint32_t done_day = ~0u;  // (once a day: the lists are asked from the game, not every frame)
   if (done_day == day) return;
   const int table = type == 5 ? 3 : type;
@@ -4498,6 +4514,46 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     }
     REXLOG_INFO("[svr2011] extra universe: rivalry \"{}\" - {} day {}: {} (rule {:02X}{}) - {}", r.name, key, day,
                 r.final ? "the final" : card.people.size() == 4 ? "a tag team match" : "one on one", card.rule, card.flags & 1 ? fmt::format(", for title {}", card.title) : std::string(), who);
+  }
+  // Survivor Series' 3-ON-3 ELIMINATION (EXTRA_UNIVERSE.md 47): the game's rule 0x0B - the six-person elimination tag,
+  // whose record already makes it an elimination - with six people, sides 0 0 0 / 1 1 1 (each person's +19). Both
+  // found by BryanCisf for his Universe mod (MIT). A shared night: RAW's three against SmackDown's; a brand's own: its
+  // 1-3 against 4-6. The pool's people (not on the card, with a brand, booked by the game), no champion. Not six free:
+  // none tonight.
+  if (survivor_slots) {
+    const uint32_t save = Rd32(base + kSavePtr);
+    auto champion = [&](int id) {
+      for (int t = 0; save && t < 14; ++t)
+        for (int n = 0; n < 2; ++n) {
+          const uint8_t* h = base + save + 0x7CD70 + uint32_t(t) * 4 + uint32_t(n) * 2;
+          if ((h[0] << 8 | h[1]) == id) return true;
+        }
+      return false;
+    };
+    std::vector<int> side_a, side_b;
+    for (const int id : pool) {
+      if (!is_free(id) || champion(id)) continue;
+      const int brand = BrandOf(base, id);
+      if (event ? side_a.size() < 3 : brand == 1 && side_a.size() < 3) side_a.push_back(id);
+      else if (event ? side_b.size() < 3 : brand == 2 && side_b.size() < 3) side_b.push_back(id);
+    }
+    if (side_a.size() == 3 && side_b.size() == 3) {
+      UniverseCard card;
+      card.rule = 0x0B, card.title = 255, card.flags = 0, card.kind = 2;
+      card.after = regular - 2;
+      for (const int id : side_a) card.people.push_back({id, 0, 0});
+      for (const int id : side_b) card.people.push_back({id, 1, 0});
+      uint8_t* slot = ExtraUniverseCardAt(base, added_table, 0, uint32_t(used_slots));
+      if (slot && ExtraUniverseWriteCard(slot, card)) {
+        ++used_slots;
+        for (const int id : side_a) taken.push_back(id), on_card.push_back(id);
+        for (const int id : side_b) taken.push_back(id), on_card.push_back(id);
+        REXLOG_INFO("[svr2011] extra universe: Survivor Series day {} - a 3-on-3 elimination (rule 0B): {} {} {} ({}) against {} {} {} ({})", day,
+                    side_a[0], side_a[1], side_a[2], event ? "the brand's 1-3" : "RAW", side_b[0], side_b[1], side_b[2], event ? "its 4-6" : "SmackDown");
+      }
+    } else {
+      REXLOG_INFO("[svr2011] extra universe: Survivor Series day {} - no 3-on-3 elimination tonight: {} and {} free, not three and three", day, side_a.size(), side_b.size());
+    }
   }
   int made = 0;
   const int show_k = ExtraShowOfType(type);
