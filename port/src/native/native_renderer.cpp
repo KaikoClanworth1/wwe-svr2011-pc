@@ -938,6 +938,7 @@ bool g_fsr2 = false;
 bool g_dlss = false;
 int g_interp_n = 2;  // (in-between frames: frames shown a game frame - native_frame_interp, 2-4)
 bool g_interp_auto = false;  // (native_frame_interp 1: g_interp_n follows the screen - InterpScreenFits)
+int g_interp_shots_taken = 0;  // (the frame shots taken so far: PresentFrontBuffer's count)
 // (the in-between frames made a game frame now: the screen may ask for fewer than there is room for)
 inline int InterpSteps(const Renderer* r) { return std::min(r->interp_steps, g_interp_n - 1); }
 // The intermediate's place in the 2D texture table: after the three placeholders, before the texture cache's.
@@ -2504,6 +2505,7 @@ struct InterpState {
   // Frames recorded that made no in-between frame (their replay's time), and frames not recorded at all (straight
   // onto the frame's list: nothing of this feature runs in them).
   uint32_t lone = 0, direct = 0;
+  uint32_t camera_refused = 0, effects = 0;  // (partners refused for another camera; effect draws - in the 5 s)
   double lone_ms = 0;
   // Too slow for them: the game's own frames come later than its rate with the in-between frames drawn - none then,
   // and no work for them, until `retry`; the wait doubles (2 s to 16 s) while each try ends the same way.
@@ -2531,6 +2533,7 @@ constexpr float kInterpJump = 100.0f;
 // view only). (Pairing them by order of use drew arena pieces half-way to another copy's place whenever the copies in
 // view changed: 30 Nov, a truss piece in front of the ring for one in-between frame.)
 constexpr float kInterpPair = 30.0f;
+constexpr float kInterpTurn = 0.25f;  // (a copy and its partner: their rows' first three values at most this apart)
 constexpr float kInterpViewPair = 0.03f;  // (a view block other than the scene's camera and its partner: at most this apart)
 
 // With VSync on a present waits for the screen's refresh: 120 of them a second only fit a screen of about that rate
@@ -2600,14 +2603,32 @@ void InterpBeginFrame(Renderer* r) {
 
 // The draw's vertex rows for the in-between frames (256 x 4 floats for each step, one after another), or null: as
 // they are.
-const float* InterpRowsTimed(const uint64_t key_parts[8]);
-const float* InterpRows(const uint64_t key_parts[8]) {
+const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect);
+// `effect`: a draw blended over the picture without writing depth (a camera flash, a light beam, sparks) - such a
+// draw comes and goes from frame to frame, so it never takes the frame before's draw as its partner (a flash matched
+// to the flash before it was drawn between the two seats): its pass's view only.
+const float* InterpRows(const uint64_t key_parts[8], bool effect) {
   const auto t0 = std::chrono::steady_clock::now();
-  const float* rows = InterpRowsTimed(key_parts);
+  const float* rows = InterpRowsTimed(key_parts, effect);
   g_interp.rows_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   return rows;
 }
-const float* InterpRowsTimed(const uint64_t key_parts[8]) {
+// How much of itself a c50-c57 block differs from another (each half on its own, the worse one counts).
+float InterpViewShare(const float* before, const float* now) {
+  float share = 0;
+  for (int half = 0; half < 2; ++half) {
+    float change = 0, size = 0;
+    for (int i = 16 * half; i < 16 * half + 16; ++i) {
+      const float a = before[i], b = now[i];
+      if (std::isfinite(a) && std::isfinite(b)) change += std::fabs(b - a), size += std::fabs(b);
+      else change += 1e9f;
+    }
+    share = std::max(share, size > 0 ? change / size : (change > 0 ? 1e9f : 0.0f));
+  }
+  return share;
+}
+
+const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect) {
   InterpState& s = g_interp;
   const uint32_t place = uint32_t(s.now.rows.size() / 1024);
   s.now.rows.resize(s.now.rows.size() + 1024);
@@ -2661,26 +2682,51 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
   // The draw's partner in the frame before: the only one with its key, or the nearest of several (kInterpPair).
   int64_t partner = -1;
   bool repeated = false;
-  if (const auto it = s.prev.groups.find(base_key); it != s.prev.groups.end()) {
+  s.effects += effect;
+  if (const auto it = effect ? s.prev.groups.end() : s.prev.groups.find(base_key); it != s.prev.groups.end()) {
     const std::vector<uint32_t>& places = it->second;
     repeated = places.size() > 1;
     if (places.size() == 1 && !s.prev.claimed[places[0]] && s.now.groups[base_key].size() == 1) {
       partner = places[0];
     } else {
-      float best = kInterpPair;
+      // (near in place - the rows' 4th values, kInterpPair - AND in turn - their first three, kInterpTurn: copies of
+      // one mesh that differ only in how they are turned, the ring's four apron sides, are all "near" in place; a
+      // side whose own partner wasn't drawn the frame before took its neighbour's, and so on round the ring - each
+      // drawn half-way turned for a frame: 1 Dec, an apron side and the steps gone from their place)
+      float best = 1e9f;
       for (const uint32_t q : places) {
         if (s.prev.claimed[q]) continue;
         const float* before = s.prev.rows.data() + size_t(q) * 1024;
-        float d = 0;
+        float place = 0, turn = 0;
         for (int i = 4 * 74; i < 4 * 77; ++i) {
           const float a = before[i], b = cur[i];
-          d = std::max(d, std::isfinite(a) && std::isfinite(b) ? std::fabs(b - a) : 1e9f);
+          const float d = std::isfinite(a) && std::isfinite(b) ? std::fabs(b - a) : 1e9f;
+          if ((i & 3) == 3) place = std::max(place, d);
+          else turn = std::max(turn, d);
         }
-        if (d <= best) best = d, partner = q;
+        if (place > kInterpPair || turn > kInterpTurn) continue;
+        // (and seen by nearly the same camera: the same model is drawn into several small targets a frame, each
+        // from its own side - the crowd's pictures; a copy paired with another one's camera drew an empty picture
+        // and the crowd was gone for that frame)
+        if (InterpViewShare(before + 4 * 50, cur + 4 * 50) > kInterpCut) {
+          ++s.camera_refused;
+          continue;
+        }
+        const float d = place + 100.0f * turn;
+        if (d < best) best = d, partner = q;
         if (d == 0) break;
       }
     }
+    // (the only one of its kind: still not a partner when its camera is another one - a pass that changed its view)
+    if (partner >= 0 && !repeated &&
+        InterpViewShare(s.prev.rows.data() + size_t(partner) * 1024 + 4 * 50, cur + 4 * 50) > kInterpCut)
+      partner = -1, ++s.camera_refused;
     if (partner >= 0) s.prev.claimed[size_t(partner)] = 1;
+    else if (static const bool log = EnvInt("SVR2011_TEST_INTERP_LOG", 0) != 0; log && g_interp_shots_taken > 0)
+      REXLOG_INFO("[interp log] shot {} NO partner though the key was there ({} before, {} now) | buffer {:08X}+{} "
+                  "start {} | vs {:08X} count {} target {}x{}", g_interp_shots_taken, places.size(),
+                  s.now.groups[base_key].size(), uint32_t(key_parts[0]), key_parts[1], key_parts[2],
+                  uint32_t(key_parts[5]), key_parts[3], key_parts[7] >> 32, key_parts[7] & 0xFFFFFFFF);
   }
   if (partner >= 0) {
     const float* before = s.prev.rows.data() + size_t(partner) * 1024;
@@ -2697,8 +2743,11 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
       const float* b = cur + 4 * row;
       // (a row that didn't change - or that changed by more than half its own size: a value that stepped, a light
       // switched or turned somewhere else, not a movement - is taken as it is now)
+      // (not the camera rows c50-c57 nor the world / bone rows c74-c137: those are matrices - a row of one taken as
+      // now beside rows that are blended tears what is drawn with it; the referee came apart for 17 frames, 1 Dec)
       bool as_now = !std::memcmp(a, b, 16);
-      if (!as_now) {
+      const bool matrix_row = (row >= 50 && row <= 57) || (row >= 74 && row <= 137);
+      if (!as_now && !matrix_row) {
         float change = 0, size = 0;
         for (int k = 0; k < 4; ++k) {
           if (!std::isfinite(a[k]) || !std::isfinite(b[k])) continue;
@@ -2722,6 +2771,24 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
         jump = std::max(jump, std::fabs(b[3] - a[3]));
     }
     s.bone_jump = std::max(s.bone_jump, jump);
+    // (research aid SVR2011_TEST_INTERP_LOG=1: in the frames a frame shot is taken of, every draw whose partner's
+    // first world rows are turned or placed far from its own, or whose camera differs - with its kind and key)
+    if (static const bool log = EnvInt("SVR2011_TEST_INTERP_LOG", 0) != 0; log && g_interp_shots_taken > 0) {
+      float turn = 0, place = 0;
+      for (int i = 4 * 74; i < 4 * 77; ++i) {
+        const float d = std::fabs(cur[i] - before[i]);
+        if ((i & 3) == 3) place = std::max(place, d);
+        else turn = std::max(turn, d);
+      }
+      const float share = InterpViewShare(before + 4 * 50, cur + 4 * 50);
+      if (turn > 0.15f || place > 40.0f || share > 0.03f)
+        REXLOG_INFO("[interp log] shot {} {} draw: turn {:.2f} place {:.1f} camera {:.1f}% jump {:.1f} | buffer {:08X}+{} start {} | vs {:08X} count "
+                    "{} target {}x{} copies {}/{}", g_interp_shots_taken, repeated ? "copy" : "single", turn, place,
+                    share * 100.0f, jump, uint32_t(key_parts[0]), key_parts[1], key_parts[2], uint32_t(key_parts[5]),
+                    key_parts[3], key_parts[7] >> 32,
+                    key_parts[7] & 0xFFFFFFFF, s.now.groups[base_key].size(),
+                    s.prev.groups.count(base_key) ? s.prev.groups[base_key].size() : 0);
+    }
     // (test aid SVR2011_TEST_INTERP_OFF=<letters>: u - draws that are the only one of their kind, r - repeated
     // meshes, v - draws that only follow their view: bound as they are, to find which kind a wrong picture comes from)
     static const std::string off = [] { const char* v = std::getenv("SVR2011_TEST_INTERP_OFF"); return std::string(v ? v : ""); }();
@@ -2741,6 +2808,14 @@ const float* InterpRowsTimed(const uint64_t key_parts[8]) {
         const float a = s.prev.views[size_t(partner_view)][i], b = cur[4 * 50 + i];
         if (std::isfinite(a) && std::isfinite(b)) o[4 * 50 + i] = a + (b - a) * t;
       }
+    }
+    if (static const bool log = EnvInt("SVR2011_TEST_INTERP_LOG", 0) != 0; log && g_interp_shots_taken > 0) {
+      const float share = InterpViewShare(s.prev.views[size_t(partner_view)].data(), cur + 4 * 50);
+      if (share > 0.03f)
+        REXLOG_INFO("[interp log] shot {} view-only draw: camera {:.1f}% (block {} with the frame before's {}) | buffer {:08X}+{} start {} | vs "
+                    "{:08X} count {} target {}x{}", g_interp_shots_taken, share * 100.0f, view, partner_view,
+                    uint32_t(key_parts[0]), key_parts[1], key_parts[2], uint32_t(key_parts[5]), key_parts[3],
+                    key_parts[7] >> 32, key_parts[7] & 0xFFFFFFFF);
     }
     ++s.view_only;
     return s.out.data();
@@ -2942,6 +3017,9 @@ void InterpPublished(int between) {  // (the in-between frames published with th
     s.overloads = s.off_frames = 0;
     REXLOG_INFO("frame interp: {} frames not recorded at all (0 ms of record / replay); {} recorded without an "
                 "in-between frame, their replay {:.2f} ms in all", s.direct, s.lone, s.lone_ms);
+    REXLOG_INFO("frame interp: {} partners refused for another camera, {} effect draws without a partner", s.camera_refused,
+                s.effects);
+    s.camera_refused = s.effects = 0;
     s.lone = s.direct = 0, s.lone_ms = 0;
     s.frames = s.drawn = s.cuts = s.skipped = s.menus = s.still = 0;
     s.calm_view = s.jump_max = 0, s.rows_ms = s.replay_ms = 0;
@@ -5082,7 +5160,6 @@ struct InterpBlendState {
   bool blending = false;
 };
 InterpBlendState g_interp_blend;
-int g_interp_shots_taken = 0;  // (the frame shots taken so far: PresentFrontBuffer's count)
 
 float InterpBlendT() {
   static const float t = [] {
@@ -5706,7 +5783,11 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       for (const Element& el : decl)
         if (el.usage == 0 && el.index == 0 && el.stream < 15 && !up)
           parts[0] = g_streams[el.stream].buffer, parts[1] = g_streams[el.stream].offset;
-      if (const float* rows = InterpRows(parts); rows && constants[0].ref) {
+      // (blended over the picture without writing depth: an effect - see InterpRows)
+      const uint32_t interp_blend = Reg(RB_BLENDCONTROL0);
+      const bool interp_effect = ((interp_blend & 0x1F) != 1 || ((interp_blend >> 8) & 0x1F) != 0) &&
+                                 !((Reg(RB_DEPTHCONTROL) >> 2) & 1);
+      if (const float* rows = InterpRows(parts, interp_effect); rows && constants[0].ref) {
         RenderBufferReference alts[3] = {};
         for (int k = 0; k < InterpSteps(r); ++k) {
           auto [between_cpu, between_gpu] = Allocate(r, kVertexConstantsBytes);
@@ -6674,7 +6755,11 @@ void OnPresent(uint32_t front_buffer) {
     if (between) {
       const uint32_t o = r->output_index;
       const auto replay0 = std::chrono::steady_clock::now();
-      for (int k = 0; k < InterpSteps(r); ++k) {
+      // (research aid SVR2011_TEST_INTERP_ORDER=1: the in-between replays in the opposite order - does a fault
+      // belong to a step's rows or to its place among the replays?)
+      static const bool reversed = EnvInt("SVR2011_TEST_INTERP_ORDER", 0) != 0;
+      for (int n = 0; n < InterpSteps(r); ++n) {
+        const int k = reversed ? InterpSteps(r) - 1 - n : n;
         r->recorder->SetAlt(r->output_framebuffers[o].get(), r->interp_output_framebuffers[k][o].get(),
                             r->outputs[o].get(), r->interp_outputs[k][o].get());
         r->recorder->ReplayAll(r->interp_lists[k][r->back_index].get(), k + 1);
