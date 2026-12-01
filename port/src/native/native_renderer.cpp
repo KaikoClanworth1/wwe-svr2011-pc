@@ -2505,6 +2505,7 @@ struct InterpState {
   // Frames recorded that made no in-between frame (their replay's time), and frames not recorded at all (straight
   // onto the frame's list: nothing of this feature runs in them).
   uint32_t lone = 0, direct = 0;
+  uint32_t bones_as_now = 0;  // (bones not blended because they turned too far - in the 5 s)
   uint32_t camera_refused = 0, effects = 0;  // (partners refused for another camera; effect draws - in the 5 s)
   double lone_ms = 0;
   // Too slow for them: the game's own frames come later than its rate with the in-between frames drawn - none then,
@@ -2522,6 +2523,9 @@ struct InterpState {
   double frame_ms = 16.667;     // (the last one)
 };
 InterpState g_interp;
+// The vertex rows of the latest upload (GpuConstants, while in-between frames are recorded): what the draw being
+// made really has - an upload is reused while nothing was written, whatever the device's mirror holds by then.
+alignas(16) float g_interp_vs_rows[1024];
 // A view block changing by more than this share of itself: a cut. (Measured 30 Nov, matches and entrances: 0.2-2.5%
 // at most between two frames of a moving camera, 57% and far more at the cuts.)
 constexpr float kInterpCut = 0.15f;
@@ -2533,6 +2537,9 @@ constexpr float kInterpJump = 100.0f;
 // view only). (Pairing them by order of use drew arena pieces half-way to another copy's place whenever the copies in
 // view changed: 30 Nov, a truss piece in front of the ring for one in-between frame.)
 constexpr float kInterpPair = 30.0f;
+// (a bone's turn - the first three values of its three rows - changing by more than this between two frames: about
+// 30 degrees in a 60th of a second)
+constexpr float kInterpBoneTurn = 0.5f;
 constexpr float kInterpTurn = 0.25f;  // (a copy and its partner: their rows' first three values at most this apart)
 constexpr float kInterpViewPair = 0.03f;  // (a view block other than the scene's camera and its partner: at most this apart)
 
@@ -2603,13 +2610,58 @@ void InterpBeginFrame(Renderer* r) {
 
 // The draw's vertex rows for the in-between frames (256 x 4 floats for each step, one after another), or null: as
 // they are.
-const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect);
+const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const float* uploaded);
 // `effect`: a draw blended over the picture without writing depth (a camera flash, a light beam, sparks) - such a
 // draw comes and goes from frame to frame, so it never takes the frame before's draw as its partner (a flash matched
 // to the flash before it was drawn between the two seats): its pass's view only.
-const float* InterpRows(const uint64_t key_parts[8], bool effect) {
+// `uploaded`: the draw's 256 vertex rows as they were uploaded for it (GpuConstants) - NOT read from the device's
+// mirror again: an upload is reused while the mirror's written blocks say nothing changed, so the mirror can hold
+// values the draw doesn't have (a flash that the frame itself doesn't show appeared in its in-between frames).
+// Research aid SVR2011_TEST_INTERP_DUMP=<file>: in the frames a frame shot is taken of, one line per draw - its
+// number in the frame, kind (rows blended or not), shader, size, target - and for each in-between step how far its
+// rows are from the draw's own (the most any bone turns / moves, the camera rows, any other row). The frame the
+// picture check names is then read draw by draw, step by step.
+void InterpDump(const uint64_t key_parts[8], bool effect, const float* uploaded, const float* rows) {
+  static FILE* const file = [] {
+    const char* v = std::getenv("SVR2011_TEST_INTERP_DUMP");
+    return v && *v ? std::fopen(v, "w") : nullptr;
+  }();
+  if (!file || g_interp_shots_taken <= 0) return;
+  const auto det = [](const float* m) {  // (three rows of four: the 3 x 3 part)
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+  };
+  // (one frame per shot: the frames after the last shot keep its number - 1.1 million lines, 225 MB, on 1 Dec)
+  static int shot = -1, draw = 0;
+  static uint64_t shot_frame = ~0ull;
+  if (shot != g_interp_shots_taken) shot = g_interp_shots_taken, draw = 0, shot_frame = g_interp.frame;
+  if (g_interp.frame != shot_frame) return;
+  std::fprintf(file, "%d %d %s%s vs %08X ps %08X n %llu t %llux%llu", shot, draw++, rows ? "B" : "-", effect ? "e" : "",
+               uint32_t(key_parts[5]), uint32_t(key_parts[6]), (unsigned long long)key_parts[3],
+               (unsigned long long)(key_parts[7] >> 32), (unsigned long long)(key_parts[7] & 0xFFFFFFFF));
+  for (int st = 0; rows && st < g_interp_n - 1; ++st) {
+    const float* o = rows + size_t(st) * 1024;
+    float turn = 0, move = 0, view = 0, other = 0;
+    for (int i = 0; i < 1024; ++i) {
+      const float d = std::fabs(o[i] - uploaded[i]);
+      if (!(d > 0)) continue;
+      const int row = i >> 2;
+      if (row >= 50 && row <= 57) view = std::max(view, d);
+      else if (row >= 74 && row <= 137) ((i & 3) == 3 ? move : turn) = std::max((i & 3) == 3 ? move : turn, d);
+      else other = std::max(other, d);
+    }
+    std::fprintf(file, " | s%d turn %.3f move %.2f view %.3f other %.3f det %.3f", st + 1, turn, move, view, other,
+                 det(o + 4 * 74));
+  }
+  // (the draw's own first world matrix: its determinant - a mirrored one is negative - and the camera's)
+  std::fprintf(file, " | own det %.3f view det %.3g", det(uploaded + 4 * 74), det(uploaded + 4 * 50));
+  std::fputc('\n', file);
+  if (draw == 1) std::fflush(file);
+}
+
+const float* InterpRows(const uint64_t key_parts[8], bool effect, const float* uploaded) {
   const auto t0 = std::chrono::steady_clock::now();
-  const float* rows = InterpRowsTimed(key_parts, effect);
+  const float* rows = InterpRowsTimed(key_parts, effect, uploaded);
+  InterpDump(key_parts, effect, uploaded, rows);
   g_interp.rows_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   return rows;
 }
@@ -2628,14 +2680,12 @@ float InterpViewShare(const float* before, const float* now) {
   return share;
 }
 
-const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect) {
+const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect, const float* uploaded) {
   InterpState& s = g_interp;
   const uint32_t place = uint32_t(s.now.rows.size() / 1024);
   s.now.rows.resize(s.now.rows.size() + 1024);
   float* cur = s.now.rows.data() + size_t(place) * 1024;
-  Swap32(reinterpret_cast<uint8_t*>(cur), Device() + 0x780, 256 * 16);
-  for (uint32_t k = 0; k < g_loaded_draw_count; ++k)
-    if (g_loaded_draw[k] < 256) std::memcpy(cur + 4 * g_loaded_draw[k], g_gpu_constants[g_loaded_draw[k]], 16);
+  std::memcpy(cur, uploaded, 1024 * sizeof(float));
   const uint64_t base_key = XXH3_64bits(key_parts, 8 * sizeof(uint64_t));
   s.now.groups[base_key].push_back(place);
   size_t view = 0;
@@ -2770,6 +2820,22 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect) {
       if (row >= 74 && row <= 137 && std::isfinite(a[3]) && std::isfinite(b[3]))
         jump = std::max(jump, std::fabs(b[3] - a[3]));
     }
+    // A bone that turned far between the two frames is taken as it is now, all three of its rows together (c74 on:
+    // 21 matrices of three rows). Part of the way between two very different turns is not a turn at all - the
+    // matrix shrinks, and past half-way it comes out mirrored, which the back-face test then throws away: the
+    // crowd's cut-outs are placed by such bones, and when their cheer starts over (every few seconds) every bone
+    // jumps at once - the whole crowd was gone in the 2/3 in-between frame and smaller in the 1/3 one (1 Dec).
+    for (int bone = 0; bone < 21; ++bone) {
+      const size_t base = 74 + size_t(bone) * 3;
+      float turn = 0;
+      for (size_t i = 4 * base; i < 4 * (base + 3); ++i)
+        if ((i & 3) != 3 && std::isfinite(before[i]) && std::isfinite(cur[i]))
+          turn = std::max(turn, std::fabs(cur[i] - before[i]));
+      if (turn <= kInterpBoneTurn) continue;
+      ++s.bones_as_now;
+      for (int st = 0; st < steps; ++st)
+        std::memcpy(s.out.data() + size_t(st) * 1024 + 4 * base, cur + 4 * base, 3 * 16);
+    }
     s.bone_jump = std::max(s.bone_jump, jump);
     // (research aid SVR2011_TEST_INTERP_LOG=1: in the frames a frame shot is taken of, every draw whose partner's
     // first world rows are turned or placed far from its own, or whose camera differs - with its kind and key)
@@ -2781,6 +2847,26 @@ const float* InterpRowsTimed(const uint64_t key_parts[8], bool effect) {
         else turn = std::max(turn, d);
       }
       const float share = InterpViewShare(before + 4 * 50, cur + 4 * 50);
+      // (every world / bone row, not only the first three: the most any is turned or moved, and which row)
+      float turn_all = 0, place_all = 0;
+      int turn_row = 0, rows_differ = 0, other_rows = 0;
+      for (int row = 0; row < 256; ++row) {
+        if (!std::memcmp(before + 4 * row, cur + 4 * row, 16)) continue;
+        if (row < 74 || row > 137) {
+          other_rows += !(row >= 50 && row <= 57);
+          continue;
+        }
+        ++rows_differ;
+        for (int k = 0; k < 3; ++k)
+          if (const float d = std::fabs(cur[4 * row + k] - before[4 * row + k]); d > turn_all) turn_all = d, turn_row = row;
+        place_all = std::max(place_all, std::fabs(cur[4 * row + 3] - before[4 * row + 3]));
+      }
+      if (turn_all > 0.5f || place_all > 40.0f)
+        REXLOG_INFO("[interp log] shot {} {} draw BONES: most turned {:.2f} (c{}), most moved {:.1f}, {} bone rows differ, "
+                    "{} other rows | buffer {:08X}+{} start {} | vs {:08X} count {} target {}x{}", g_interp_shots_taken,
+                    repeated ? "copy" : "single", turn_all, turn_row, place_all, rows_differ, other_rows,
+                    uint32_t(key_parts[0]), key_parts[1], key_parts[2], uint32_t(key_parts[5]), key_parts[3],
+                    key_parts[7] >> 32, key_parts[7] & 0xFFFFFFFF);
       if (turn > 0.15f || place > 40.0f || share > 0.03f)
         REXLOG_INFO("[interp log] shot {} {} draw: turn {:.2f} place {:.1f} camera {:.1f}% jump {:.1f} | buffer {:08X}+{} start {} | vs {:08X} count "
                     "{} target {}x{} copies {}/{}", g_interp_shots_taken, repeated ? "copy" : "single", turn, place,
@@ -3017,9 +3103,9 @@ void InterpPublished(int between) {  // (the in-between frames published with th
     s.overloads = s.off_frames = 0;
     REXLOG_INFO("frame interp: {} frames not recorded at all (0 ms of record / replay); {} recorded without an "
                 "in-between frame, their replay {:.2f} ms in all", s.direct, s.lone, s.lone_ms);
-    REXLOG_INFO("frame interp: {} partners refused for another camera, {} effect draws without a partner", s.camera_refused,
-                s.effects);
-    s.camera_refused = s.effects = 0;
+    REXLOG_INFO("frame interp: {} partners refused for another camera, {} effect draws without a partner, {} bones "
+                "taken as now (turned too far)", s.camera_refused, s.effects, s.bones_as_now);
+    s.camera_refused = s.effects = 0, s.bones_as_now = 0;
     s.lone = s.direct = 0, s.lone_ms = 0;
     s.frames = s.drawn = s.cuts = s.skipped = s.menus = s.still = 0;
     s.calm_view = s.jump_max = 0, s.rows_ms = s.replay_ms = 0;
@@ -4317,6 +4403,11 @@ RenderBufferReference GpuConstants(Renderer* r, uint32_t first, uint32_t bytes) 
   if (!cpu) return {};
   ++r->perf_const_uploads;
   last = {0, gpu};
+  // (in-between frames: the vertex rows are put together in g_interp_vs_rows and copied up - the upload's memory is
+  // not for reading back)
+  uint8_t* const upload = cpu;
+  if (first == 0 && bytes == kVertexConstantsBytes && r->interp && r->recording)
+    cpu = reinterpret_cast<uint8_t*>(g_interp_vs_rows);
   Swap32(cpu, mirror, bytes);
   for (uint32_t k = 0; k < g_loaded_draw_count; ++k) {
     const uint32_t index = g_loaded_draw[k];
@@ -4344,6 +4435,7 @@ RenderBufferReference GpuConstants(Renderer* r, uint32_t first, uint32_t bytes) 
   }();
   for (const auto& [index, value] : overrides)
     if (index >= first && index < first + count) std::memcpy(cpu + 16 * (index - first), &value, 4);
+  if (cpu != upload) std::memcpy(upload, cpu, bytes);
   return gpu;
 }
 
@@ -5787,7 +5879,10 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
       const uint32_t interp_blend = Reg(RB_BLENDCONTROL0);
       const bool interp_effect = ((interp_blend & 0x1F) != 1 || ((interp_blend >> 8) & 0x1F) != 0) &&
                                  !((Reg(RB_DEPTHCONTROL) >> 2) & 1);
-      if (const float* rows = InterpRows(parts, interp_effect); rows && constants[0].ref) {
+      // (the rows this draw really has: the latest upload's - GpuConstants keeps them)
+      const float* interp_uploaded = constants[0].ref ? g_interp_vs_rows : nullptr;
+      if (const float* rows = interp_uploaded ? InterpRows(parts, interp_effect, interp_uploaded) : nullptr;
+          rows && constants[0].ref) {
         RenderBufferReference alts[3] = {};
         for (int k = 0; k < InterpSteps(r); ++k) {
           auto [between_cpu, between_gpu] = Allocate(r, kVertexConstantsBytes);
