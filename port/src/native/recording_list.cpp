@@ -151,6 +151,7 @@ void RecordingList::ReplayAll(plume::RenderCommandList* target, int alt) {
 
 void RecordingList::Reset() {
   fb_from_ = fb_to_ = nullptr, tex_from_ = nullptr, tex_to_ = nullptr;
+  step_shot_[0] = step_shot_[1] = step_shot_[2] = nullptr;
   write_chunk_ = write_offset_ = 0;
   ops_since_publish_ = 0;
 }
@@ -376,6 +377,15 @@ size_t RecordingList::Replay(const uint8_t* p) {
       const auto x = in.get<uint32_t>(), y = in.get<uint32_t>(), z = in.get<uint32_t>(),
                  has_box = in.get<uint32_t>();
       const auto box = in.get<plume::RenderBox>();
+      // (test aid SetStepShots: this copy belongs to one in-between step - made there only, of its image)
+      if (dst.buffer && (dst.buffer == step_shot_[0] || dst.buffer == step_shot_[1] || dst.buffer == step_shot_[2])) {
+        const int step = dst.buffer == step_shot_[0] ? 1 : dst.buffer == step_shot_[1] ? 2 : 3;
+        if (alt_ != step) break;
+        auto s = src;
+        if (s.texture == tex_from_) s.texture = tex_to_;
+        t->copyTextureRegion(dst, s, x, y, z, has_box ? &box : nullptr);
+        break;
+      }
       // (a shot of the frame image: taken in the replay as recorded - or, with the test aid, of the in-between one)
       if (tex_from_ && (dst.texture == tex_from_ || src.texture == tex_from_)) {
         if ((alt_ != 0) != shot_alt_) break;
