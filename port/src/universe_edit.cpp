@@ -28,6 +28,7 @@
 #include "universe_edit.h"
 
 #include "extra_universe.h"
+#include "universe_watch.h"
 #include "superstar_mods.h"
 #include "menu_hooks.h"
 
@@ -272,6 +273,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   using namespace rex::input;
   if (!ExtraUniverseOption() || !g_memory) return;
   ExtraUniversePageTick(guest_context, base);  // (more than 8 matches: LT / RT's page change, at once)
+  if (pad_state) UniverseWatchPad(uint16_t(pad_state[4] << 8 | pad_state[5]));  // (player 1's buttons as the game reads them: WATCH's Y)
   auto rd = [&](uint32_t a) { return Rd32(base + a); };
   const uint32_t root = rd(kRoot), layout = root ? rd(root + 128) : 0, groups = layout ? rd(layout + 12) : 0;
   auto group = [&](uint32_t g, uint32_t* count) {
@@ -386,6 +388,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const bool on_list = g6 && n6 == 20 && std::memcmp(base + g6 + 16 * kRec + 96, "font000_01", 11) == 0 &&
                          RdF(base + g6 + 16 * kRec + 200) > 0.9f && RdF(base + g6 + 17 * kRec + 200) < 0.9f;
     if (on_list) g_list_seen_at = std::chrono::steady_clock::now();  // (the pad's A on the list: more than 8 matches)
+    UniverseWatchListSeen(on_list);  // (the match list on screen again: no Universe match on its way - universe_watch.h)
     if (bar_log && g6 && n6 == 20) {  // (test aid: MATCHES' rows, bars and texts when they change - list or not)
       static std::string was;
       static int lines = 0;
@@ -593,7 +596,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       // (A on the match list - SELECT MATCH's list on screen a moment ago: the game plays the cursor's row of the
       // page; the set-up is told which page it was)
       if ((pressed & X_INPUT_GAMEPAD_A) && std::chrono::steady_clock::now() - g_list_seen_at < std::chrono::milliseconds(300))
+      {
         ExtraUniversePagePlay(base);
+        UniverseWatchMatchPicked();  // (a Universe match picked: its VS screen offers WATCH - universe_watch.h)
+      }
     }
     if (open == 0 && !g_active && (pad & X_INPUT_GAMEPAD_X) && (pad & kShoulders)) {
       if (pressed & X_INPUT_GAMEPAD_X) ExtraUniverseSimPick((pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? 0 : 1);

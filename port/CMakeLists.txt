@@ -110,6 +110,7 @@ set(SVR2011_SOURCES
     src/universe_log.cpp
     src/extra_universe.cpp
     src/universe_edit.cpp
+    src/universe_watch.cpp
     src/crowd_signs.cpp
     src/media_mods.cpp
     src/vs_styles.cpp
