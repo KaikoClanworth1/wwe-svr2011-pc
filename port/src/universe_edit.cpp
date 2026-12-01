@@ -56,9 +56,9 @@ namespace {
 
 constexpr uint32_t kRoot = 0x82EDE628;
 constexpr uint32_t kRec = 256;
-constexpr int kRows = 5;
+constexpr int kRows = 6;
 const char* const kTitle = "EDIT UNIVERSE";
-const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "RESET UNIVERSE"};
+const char* const kRowText[kRows] = {"EDIT SCHEDULE", "EDIT SHOWS", "EDIT CHAMPIONSHIPS", "EDIT CUTSCENES", "EDIT BRANDS", "RESET UNIVERSE"};
 // CREATE: a second heading of ours, above EDIT UNIVERSE (EXTRA_UNIVERSE.md 31). One row for now.
 constexpr int kCreateRows = 8;
 constexpr int kMenuShown = 7;  // (rows in sight in the left menu's open heading: more scroll - an eighth would reach the ticker)
@@ -174,6 +174,49 @@ bool g_reset_done = false;
 bool g_saving = false;  // (RESET UNIVERSE's save started: the hub is left when it is done)
 std::chrono::steady_clock::time_point g_save_started_at{};
 int g_leave_frames = 0;  // (after a reset: B for the game, so the hub is left - it books the first show when entered again)
+// EDIT BRANDS (EXTRA_UNIVERSE.md 46): page 70 a brand's members (row 0 the brand), 71 ADD SUPERSTAR (everyone else,
+// marked ones moved by START), 72 "move the partner too?"
+std::vector<ExtraBrandPerson> g_brand_people;
+int g_brand_tab = 0, g_brand_row = 0, g_pick_row = 0;
+std::vector<int> g_pick_marked;
+std::string g_brand_msg;
+int g_ask_id = -1, g_ask_brand = 0;
+std::vector<int> g_ask_partners;
+constexpr int kBrandValue[3] = {0, 1, 6};  // (RAW, SMACKDOWN, FREE AGENTS: the byte +17)
+std::string BrandUpper(std::string t) {
+  for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+  return t;
+}
+const char* BrandName(int b) { return b == 0 ? "RAW" : b == 1 ? "SMACKDOWN" : b == 6 ? "FREE AGENT" : "OTHER"; }
+std::vector<int> BrandMembers(int tab) {  // (indexes into g_brand_people)
+  std::vector<int> out;
+  for (size_t i = 0; i < g_brand_people.size(); ++i)
+    if (g_brand_people[i].brand == kBrandValue[tab]) out.push_back(int(i));
+  return out;
+}
+std::vector<int> BrandOthers(int tab) {
+  std::vector<int> out;
+  for (size_t i = 0; i < g_brand_people.size(); ++i)
+    if (g_brand_people[i].brand != kBrandValue[tab]) out.push_back(int(i));
+  return out;
+}
+ExtraBrandPerson* BrandPerson(int id) {
+  for (ExtraBrandPerson& p : g_brand_people)
+    if (p.id == id) return &p;
+  return nullptr;
+}
+// One move: refused for a champion going to the free agents (his rule); written at once otherwise. -> moved
+bool BrandMove(uint8_t* base, ExtraBrandPerson& who, int brand) {
+  if (brand == 6 && who.title >= 0) {
+    g_brand_msg = BrandUpper(who.name) + " HOLDS THE " + ExtraUniverseTitleName(who.title) + ": VACATE OR MOVE IT FIRST.";
+    REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS - {} ({}) holds title {}: not to the free agents", who.name, who.id, who.title);
+    return false;
+  }
+  ExtraUniverseSetBrand(base, who.id, brand);
+  who.brand = brand;
+  g_brand_msg = BrandUpper(who.name) + " NOW " + BrandName(brand) + ".";
+  return true;
+}
 uint32_t g_layout = 0;
 uint16_t g_pad_was = 0;
 std::chrono::steady_clock::time_point g_repeat_at{}, g_step_at{};
@@ -640,7 +683,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       const std::string where = go_to;
       g_active = true, g_page = -1;
       g_menu = where == "create" || where == "tournament" || where == "tournaments" || where == "ppv" || where == "belt" || where == "rivalry" || where == "rivalries" || where == "division" ? 0 : 1;
-      g_row = where == "reset" ? 4 : where == "division" ? 7 : where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
+      g_row = where == "reset" ? 5 : where == "brands" ? 4 : where == "division" ? 7 : where == "rivalries" ? 6 : where == "rivalry" ? 5 : where == "belt" ? 4 : where == "ppv" ? 3 : where == "shows" || where == "tournament" ? 1 : where == "championships" || where == "rankings" || where == "tournaments" ? 2 : 0;
       if (where == "rankings") {
         g_belts = ExtraUniverseTitles();
         g_page_changed = false, g_page_row = 9;
@@ -739,7 +782,26 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
       } else if (g_active && (pressed & X_INPUT_GAMEPAD_A)) {
         REXLOG_INFO("[svr2011] universe edit: {} chosen", kRowText[g_row]);
-        if (g_row == 4) g_page = 4;  // RESET UNIVERSE: asks first
+        if (g_row == 5) g_page = 4;  // RESET UNIVERSE: asks first
+        if (g_row == 4) {  // EDIT BRANDS (EXTRA_UNIVERSE.md 46): RAW's members first
+          g_brand_people = ExtraUniverseBrandPeople(guest_context, base);
+          g_brand_tab = 0, g_brand_row = 0, g_brand_msg.clear();
+          g_page = 70;
+          {
+            std::string line;
+            for (int t = 0; t < 3; ++t) line += fmt::format(" {} {}", BrandName(kBrandValue[t]), BrandMembers(t).size());
+            for (const int id : {104, 218, 131, 261, 175, 272})
+              if (const ExtraBrandPerson* q = BrandPerson(id)) line += fmt::format(", {} {}", id, q->brand);
+            REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS opened -{}", line);
+          }
+          // (test aid SVR2011_TEST_BRAND_AT=<id>: the cursor on that superstar, on his brand)
+          if (const char* at = std::getenv("SVR2011_TEST_BRAND_AT"))
+            for (int t = 0; t < 3; ++t) {
+              const std::vector<int> m = BrandMembers(t);
+              for (size_t i = 0; i < m.size(); ++i)
+                if (g_brand_people[size_t(m[i])].id == std::atoi(at)) g_brand_tab = t, g_brand_row = int(i) + 1;
+            }
+        }
         if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
         if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles();
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
@@ -1307,6 +1369,72 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page = 2, g_page_row = 9;
         g_wait_release = true;
       }
+    } else if (g_page == 70) {
+      // EDIT BRANDS: row 0 the brand (left / right), then its members - A moves one on (RAW, SMACKDOWN, FREE AGENT),
+      // a tag team's partner asked about; X: ADD SUPERSTAR; B back
+      const std::vector<int> members = BrandMembers(g_brand_tab);
+      const int count = int(members.size()) + 1;
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_brand_row = std::min(g_brand_row + 1, count - 1);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_brand_row = std::max(g_brand_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (g_brand_row == 0 && step) g_brand_tab = (g_brand_tab + step + 3) % 3, g_brand_msg.clear();
+      if (g_brand_row > 0 && (pressed & X_INPUT_GAMEPAD_A)) {
+        ExtraBrandPerson& who = g_brand_people[size_t(members[size_t(g_brand_row - 1)])];
+        const int to = kBrandValue[(g_brand_tab + 1) % 3];
+        if (BrandMove(base, who, to)) {
+          std::vector<int> partners;
+          for (const int p : ExtraUniverseTeamPartners(base, who.id))
+            if (const ExtraBrandPerson* q = BrandPerson(p); q && q->brand != to) partners.push_back(p);
+          if (!partners.empty()) g_ask_id = who.id, g_ask_brand = to, g_ask_partners = partners, g_page = 72;
+          g_brand_row = std::min(g_brand_row, int(BrandMembers(g_brand_tab).size()));
+        }
+        g_wait_release = true;
+      }
+      if (pressed & X_INPUT_GAMEPAD_X) {
+        g_pick_row = 0, g_pick_marked.clear(), g_brand_msg.clear();
+        g_page = 71;
+        g_wait_release = true;
+      }
+      if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = -1;
+        g_wait_release = true;
+      }
+    } else if (g_page == 71) {
+      // ADD SUPERSTAR: everyone not on the brand - A marks / unmarks, START moves the marked ones here, B back
+      const std::vector<int> others = BrandOthers(g_brand_tab);
+      const int count = int(others.size());
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_pick_row = std::min(g_pick_row + 1, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_pick_row = std::max(g_pick_row - 1, 0);
+      if (count && (pressed & X_INPUT_GAMEPAD_A)) {
+        const int id = g_brand_people[size_t(others[size_t(g_pick_row)])].id;
+        const auto at = std::find(g_pick_marked.begin(), g_pick_marked.end(), id);
+        if (at == g_pick_marked.end()) g_pick_marked.push_back(id); else g_pick_marked.erase(at);
+      }
+      if (pressed & X_INPUT_GAMEPAD_START) {
+        int moved = 0, refused = 0;
+        for (const int id : g_pick_marked)
+          if (ExtraBrandPerson* who = BrandPerson(id)) (BrandMove(base, *who, kBrandValue[g_brand_tab]) ? moved : refused)++;
+        REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS - ADD SUPERSTAR to {}: {} moved, {} refused", BrandName(kBrandValue[g_brand_tab]), moved, refused);
+        if (!refused) g_brand_msg = std::to_string(moved) + " MOVED TO " + BrandName(kBrandValue[g_brand_tab]) + ".";
+        g_pick_marked.clear();
+        g_page = 70, g_brand_row = 0;
+        g_wait_release = true;
+      } else if (pressed & X_INPUT_GAMEPAD_B) {
+        g_page = 70;
+        g_wait_release = true;
+      }
+    } else if (g_page == 72) {
+      // a tag team's member moved: the partner(s) too (A), or only them (B) - the game's own brand page leaves a team
+      // as it is either way
+      if (pressed & (X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_B)) {
+        if (pressed & X_INPUT_GAMEPAD_A)
+          for (const int p : g_ask_partners)
+            if (ExtraBrandPerson* q = BrandPerson(p)) BrandMove(base, *q, g_ask_brand);
+        REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS - {}'s team partners {}", g_ask_id, (pressed & X_INPUT_GAMEPAD_A) ? "moved too" : "left");
+        g_brand_row = std::min(g_brand_row, int(BrandMembers(g_brand_tab).size()));
+        g_page = 70;
+        g_wait_release = true;
+      }
     } else if (g_page == 20) {
       // DIVISIONS: up / down a superstar, left / right the division (written at once), B back to the belts
       const int count = int(g_people.size());
@@ -1827,6 +1955,45 @@ pad_done:
             : row >= 8 ? (row == 8 ? "WHO GOES AFTER WHICH SINGLES TITLE." : "A TITLE'S ORDER; A SHOW'S OWN ORDER.")
             : "ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};
   } else if (prow == 4) {
+    // EDIT BRANDS (EXTRA_UNIVERSE.md 46)
+    if (g_page == 72) {
+      const ExtraBrandPerson* who = BrandPerson(g_ask_id);
+      std::string names;
+      for (const int p : g_ask_partners)
+        if (const ExtraBrandPerson* q = BrandPerson(p)) names += (names.empty() ? "" : " AND ") + upper(q->name);
+      rows.push_back({"MOVE " + names + " TOO?", ""});
+      rows.push_back({"A: YES", ""});
+      rows.push_back({"B: ONLY " + (who ? upper(who->name) : std::string()), ""});
+      help = {"THEY ARE A TAG TEAM. THE TEAM STAYS A TEAM", "EITHER WAY."};
+    } else if (g_page == 71) {
+      const std::vector<int> others = BrandOthers(g_brand_tab);
+      const int count = int(others.size());
+      const int first = std::clamp(g_pick_row - (kListRows - 1), 0, std::max(0, count - kListRows));
+      for (int i = first; i < count && i < first + kListRows; ++i) {
+        const ExtraBrandPerson& p = g_brand_people[size_t(others[size_t(i)])];
+        const bool marked = std::find(g_pick_marked.begin(), g_pick_marked.end(), p.id) != g_pick_marked.end();
+        rows.push_back({(marked ? "* " : "") + upper(p.name), BrandName(p.brand)});
+      }
+      if (!count) rows.push_back({"NO ONE ELSE", ""});
+      bar_row = g_pick_row - first;
+      help = {"ADD TO " + std::string(BrandName(kBrandValue[g_brand_tab])) + ": A MARKS, START MOVES THEM.", std::to_string(g_pick_marked.size()) + " MARKED. B: BACK."};
+    } else {
+      const std::vector<int> members = g_page == 70 ? BrandMembers(g_brand_tab) : std::vector<int>{};
+      rows.push_back({"BRAND", g_page == 70 ? std::string(g_brand_tab == 2 ? "FREE AGENTS" : BrandName(kBrandValue[g_brand_tab])) : std::string()});
+      const int count = int(members.size());
+      const int sel = std::max(0, g_brand_row - 1);
+      const int first = std::clamp(sel - (kListRows - 2), 0, std::max(0, count - (kListRows - 1)));
+      for (int i = first; i < count && i < first + kListRows - 1; ++i) {
+        const ExtraBrandPerson& p = g_brand_people[size_t(members[size_t(i)])];
+        rows.push_back({upper(p.name), p.title >= 0 ? std::string("CHAMPION") : std::string()});
+      }
+      if (g_page == 70) bar_row = g_brand_row == 0 ? 0 : 1 + (g_brand_row - 1 - first);
+      help = {!g_brand_msg.empty() ? g_brand_msg
+              : g_brand_row == 0 ? "LEFT / RIGHT: THE BRAND. X: ADD SUPERSTAR."
+                                 : std::string("A: TO ") + BrandName(kBrandValue[(g_brand_tab + 1) % 3]) + ". X: ADD SUPERSTAR.",
+              "IN THE SAVE WITH THE GAME'S SAVE."};
+    }
+  } else if (prow == 5) {
     if (g_page == 5) {
       rows.push_back({"LAST WARNING", ""});
       rows.push_back({"YEAR 1: EVERY RESULT GOES.", ""});
@@ -1849,7 +2016,7 @@ pad_done:
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
-  const bool picking = g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
+  const bool picking = (g_page == 70 && g_brand_row == 0) || g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
                        (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 60 && g_page_row >= 1 && g_page_row <= 4) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
     Copy& c = g_copies[kFrame];
