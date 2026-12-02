@@ -1,4 +1,4 @@
-﻿// Extra Universe Mode, steps 1 and 2 (extra_universe.h; the design is docs/EXTRA_UNIVERSE.md, the map
+// Extra Universe Mode, steps 1 and 2 (extra_universe.h; the design is docs/EXTRA_UNIVERSE.md, the map
 // docs/UNIVERSE.md).
 //
 // The game's calendar is one day counter; sub_825B7788 (day -> show type) alone decides where it stops, and a
@@ -2766,6 +2766,21 @@ REX_HOOK_RAW(sub_825C7150) {
 }
 
 namespace svr2011 {
+// Whether texture bank 'bank' holds a picture named 'name' (its handle looked up as ExtraUniversePicture does, no object made).
+bool ExtraUniverseBankHas(void* guest_context, uint8_t* base, uint32_t bank, const char* name) {
+  if (!guest_context || !bank || std::strlen(name) > 30) return false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  const PPCContext was = ctx;
+  const uint32_t r1 = ctx.r1.u32, out = r1 - 512, text = r1 - 480;
+  std::memset(base + out, 0, 32);
+  std::strcpy(reinterpret_cast<char*>(base + text), name);
+  ctx.r1.u64 = r1 - 1024;
+  ctx.r3.u64 = out, ctx.r4.u64 = bank, ctx.r5.u64 = text;
+  __imp__sub_823CBCB8(ctx, base);
+  const bool has = Rd32(base + out) || Rd32(base + out + 4);
+  ctx = was;
+  return has;
+}
 uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name) {
   if (!guest_context || !model || !bank || !g_memory || std::strlen(name) > 30) return 0;
   const uint32_t obj = g_memory->SystemHeapAlloc(320);
@@ -3622,6 +3637,17 @@ std::string RosterNameOf(uint8_t* base, uint32_t id) {
 }
 }  // namespace
 std::string ExtraUniversePersonName(uint8_t* base, int id) { return id < 0 ? std::string() : RosterNameOf(base, uint32_t(id)); }
+std::string ExtraUniverseChampionNames(uint8_t* base, int title) {
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save || title < 0 || title > 13) return std::string();
+  std::string names;
+  for (uint32_t n = 0; n < 2; ++n) {
+    const uint8_t* h = base + save + 0x7CD70 + uint32_t(title) * 4 + n * 2;  // (14 titles x 2 u16 ids, 0x200 none)
+    const uint32_t id = uint32_t(h[0]) << 8 | h[1];
+    if (id != 0x200) names += (names.empty() ? "" : " & ") + RosterNameOf(base, id);
+  }
+  return names;
+}
 namespace {
 int PlaceOf(PPCContext& ctx, uint8_t* base, int id) {
   const PPCContext was = ctx;
