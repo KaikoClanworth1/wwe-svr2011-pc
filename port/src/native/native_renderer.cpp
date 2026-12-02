@@ -1243,8 +1243,38 @@ std::vector<uint8_t> g_debug_ps;
 std::shared_ptr<plume::RenderBuffer> CreateBuffer(Renderer* r, uint64_t size) {
   std::shared_ptr<plume::RenderBuffer> b = r->device->createBuffer(plume::RenderBufferDesc::UploadBuffer(
       size, plume::RenderBufferFlag::VERTEX | plume::RenderBufferFlag::INDEX | plume::RenderBufferFlag::CONSTANT));
+  if (!backend::BufferCreated(b.get())) {  // (out of memory: the draw is skipped, not a crash at map())
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1) < 8) REXLOG_WARN("native renderer: could not create a {} byte buffer (out of memory?)", size);
+    return nullptr;
+  }
   backend::LogBuffer(b.get(), size);
   return b;
+}
+
+// An upload buffer for start-up: GPU / memory pressure (another game
+// starting, a big build linking) can fail one allocation - a 1-in-40 crash at
+// map() before. Tried again a few times, then nullptr (the caller fails
+// cleanly with a log line).
+std::unique_ptr<plume::RenderBuffer> CreateStartupBuffer(Renderer* r, const plume::RenderBufferDesc& desc,
+                                                         const char* what) {
+  // Test aid: SVR2011_TEST_FAIL_BUFFERS=N - the first N tries count as failed (5 or more: start-up fails cleanly).
+  static std::atomic<int> test_fails{[] {
+    const char* v = std::getenv("SVR2011_TEST_FAIL_BUFFERS");
+    return v ? std::atoi(v) : 0;
+  }()};
+  for (uint32_t attempt = 1;; ++attempt) {
+    std::unique_ptr<plume::RenderBuffer> b = r->device->createBuffer(desc);
+    if (test_fails.load() > 0 && test_fails.fetch_sub(1) > 0) b.reset();
+    if (backend::BufferCreated(b.get())) {
+      if (attempt > 1) REXLOG_WARN("native renderer: the {} was created on try {}", what, attempt);
+      return b;
+    }
+    REXLOG_WARN("native renderer: could not create the {} ({} MB) on try {} - out of GPU or system memory?", what,
+                (desc.size + (1 << 20) - 1) >> 20, attempt);
+    if (attempt == 5) return nullptr;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200 * attempt));
+  }
 }
 
 // A 1x1 transparent black texture in texture table `dimension` (0 2D, 1 3D,
@@ -1261,7 +1291,8 @@ std::shared_ptr<plume::RenderTexture> CreatePlaceholder(Renderer* r, uint32_t di
   std::shared_ptr<plume::RenderTexture> tex = r->device->createTexture(desc);
   // Upload the texels through a temporary buffer.
   std::shared_ptr<plume::RenderBuffer> upload =
-      r->device->createBuffer(plume::RenderBufferDesc::UploadBuffer(512ull * array));
+      CreateStartupBuffer(r, plume::RenderBufferDesc::UploadBuffer(512ull * array), "placeholder upload");
+  if (!tex || !upload) return nullptr;
   std::memset(upload->map(), 0x00, 512 * array);
   upload->unmap();
   r->list->barriers(RenderBarrierStage::COPY, plume::RenderTextureBarrier(tex.get(), RenderTextureLayout::COPY_DEST));
@@ -1748,10 +1779,13 @@ bool Initialize() {
   for (uint32_t i = 0; i < kFrames; ++i) {
     r->lists[i] = r->queue->createCommandList();
     r->fences[i] = r->device->createCommandFence();
-    r->rings[i].buffer = r->device->createBuffer(plume::RenderBufferDesc::UploadBuffer(
-        kRingSize + kRingSlack,
-        plume::RenderBufferFlag::VERTEX | plume::RenderBufferFlag::INDEX | plume::RenderBufferFlag::CONSTANT |
-            plume::RenderBufferFlag::STORAGE));
+    r->rings[i].buffer = CreateStartupBuffer(
+        r,
+        plume::RenderBufferDesc::UploadBuffer(kRingSize + kRingSlack, plume::RenderBufferFlag::VERTEX |
+                                                                          plume::RenderBufferFlag::INDEX |
+                                                                          plume::RenderBufferFlag::CONSTANT |
+                                                                          plume::RenderBufferFlag::STORAGE),
+        "upload ring");
     if (!r->lists[i] || !r->fences[i] || !r->rings[i].buffer) {
       REXLOG_ERROR("native renderer: could not create the frame resources");
       return false;
@@ -1773,10 +1807,16 @@ bool Initialize() {
   r->null_3d = CreatePlaceholder(r, 1);
   r->null_cube = CreatePlaceholder(r, 2);
   r->list->end();
+  if (!r->null_2d || !r->null_3d || !r->null_cube) {
+    REXLOG_ERROR("native renderer: could not create the placeholder textures");
+    return false;
+  }
   r->queue->executeCommandLists(r->list, r->fences[0].get());
   r->queue->waitForCommandFence(r->fences[0].get());
   r->garbage.clear();
-  r->zero_buffer = r->device->createBuffer(plume::RenderBufferDesc::UploadBuffer(256, plume::RenderBufferFlag::VERTEX));
+  r->zero_buffer =
+      CreateStartupBuffer(r, plume::RenderBufferDesc::UploadBuffer(256, plume::RenderBufferFlag::VERTEX), "zero buffer");
+  if (!r->zero_buffer) return false;
   std::memset(r->zero_buffer->map(), 0, 256);
   r->zero_buffer->unmap();
 
