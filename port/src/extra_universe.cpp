@@ -1460,6 +1460,8 @@ struct MatchSet {
 };
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
+std::string g_third_show = "superstars";
+std::atomic<uint32_t> g_third_recast_day{~0u};  // (the day the third brand's card was re-cast: its cutscenes off)  // (the line "third-brand=": off | superstars | show:<folder> - EXTRA_UNIVERSE.md 49)
 std::atomic<bool> g_teams_last{false};  // (the file's line "tag-teams=last": the game breaks no team up - item 8)
 // Brand-exclusive pay-per-views (EXTRA_UNIVERSE.md 37): the file's line "ppv-brands=" - twelve words, a month each
 // (the month of the day counter, 28 days a month): both, raw, smackdown or show:<folder> (the show's base brand).
@@ -1527,6 +1529,7 @@ void ReadMatches() {
   g_matches_read = true;
   g_matches.clear();
   g_teams_last = false;
+  g_third_show = "superstars";
   g_ppv_brand = {};
   g_ppv_name = {};
   struct Texts {  // (the names' game strings: made once the file is read)
@@ -1538,6 +1541,11 @@ void ReadMatches() {
     line = Trim(line);
     if (Lower(line) == "tag-teams=last") {
       g_teams_last = true;
+      continue;
+    }
+    if (Lower(line).rfind("third-brand=", 0) == 0) {
+      const std::string w = Trim(line.substr(12)), low = Lower(w);
+      g_third_show = low == "off" || low == "superstars" ? low : low.rfind("show:", 0) == 0 && w.size() > 5 ? "show:" + w.substr(5) : std::string("superstars");
       continue;
     }
     if (Lower(line).rfind("ppv-name-", 0) == 0) {
@@ -1598,6 +1606,19 @@ void ExtraUniverseSetTeamsLast(bool last) {
   g_teams_last = last;
   WriteMatches();
   REXLOG_INFO("[svr2011] extra universe: tag teams - {} (written by the editor)", last ? "last" : "as the game decides");
+}
+
+std::string ExtraUniverseThirdBrandShow() {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  return g_third_show;
+}
+void ExtraUniverseSetThirdBrandShow(const std::string& show) {
+  std::lock_guard lock(g_mutex);
+  if (!g_matches_read) ReadMatches();
+  g_third_show = show;
+  WriteMatches();
+  REXLOG_INFO("[svr2011] extra universe: the third brand's show - {} (written by the editor)", show);
 }
 
 std::array<std::string, 12> ExtraUniversePpvBrands() {
@@ -1679,6 +1700,7 @@ void WriteMatches() {
   out << "# Extra Universe Mode - title matches and #1 contender matches of each show (EDIT UNIVERSE -> EDIT SHOWS in the game):\n"
          "# <show>=<pay-per-view | monthly | biweekly | weekly>,<game | shown | none>[,<matches a show>]. A show left out is as the game makes it.\n";
   if (g_teams_last) out << "tag-teams=last\n";
+  if (g_third_show != "superstars") out << "third-brand=" << g_third_show << "\n";  // (the third brand's show - EDIT BRANDS)
   if (std::any_of(g_ppv_brand.begin(), g_ppv_brand.end(), [](const std::string& w) { return !w.empty(); })) {
     out << "ppv-brands=";  // (a month each: both | raw | smackdown | show:<folder>)
     for (int m = 0; m < 12; ++m) out << (m ? "," : "") << (g_ppv_brand[size_t(m)].empty() ? "both" : g_ppv_brand[size_t(m)]);
@@ -4288,6 +4310,110 @@ void ExclusiveNight(void* guest_context, uint8_t* base, uint32_t day, int brand,
 }
 }  // namespace
 bool InUniverse(void* guest_context, uint8_t* base, int id);  // (the game's own check, sub_825B75A8(id, 0): below)
+namespace {
+// A woman (EXTRA_UNIVERSE.md 49): the roster has no mark of it; her place in Universe has the women's class's points
+// and none of the world's or mid-card's (seen in the test save: every diva w0 m0 f>0, every man f0). A place never
+// used holds 500 / 600 / 600 / 0: a man.
+bool IsWoman(PPCContext& ctx, uint8_t* base, int id) {
+  uint8_t* p = Block(base);
+  const int place = p ? PlaceOf(ctx, base, id) : -1;
+  if (place < 0 || place >= 150) return false;
+  const uint8_t* e = p + 16 + uint32_t(place) * 24;
+  auto points = [&](uint32_t at) { return int(e[at] << 8 | e[at + 1]); };
+  return points(6) > 0 || (points(0) == 0 && points(2) == 0);
+}
+// The third brand's night (EXTRA_UNIVERSE.md 49): the game books the show from RAW and SmackDown (it books nobody
+// with +17 = 2 - seen); once it has, every person on its cards is replaced by a member of the brand - a woman by a
+// woman - a tag team's two by a team of the brand when one is free; a title or #1 contender's match becomes a plain
+// match (the brand has no belts of its own yet). Fewer than 8 members: the game's card stays. -> true: re-cast (the
+// night gets no added matches of ours).
+bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key, int table, uint32_t week, int regular, uint32_t day) {
+  for (int i = 0; i < regular; ++i) {
+    const uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+    if (!c || c[3] != 1) return false;  // (not booked yet, or under way)
+  }
+  static uint32_t done_day = ~0u;
+  static bool done_recast = false;
+  if (done_day == day) return done_recast;
+  done_day = day, done_recast = false;
+  PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
+  std::vector<int> men, women;
+  for (const ExtraBrandPerson& p : ExtraUniverseBrandPeople(guest_context, base))
+    if (p.brand == 2) (IsWoman(ctx, base, p.id) ? women : men).push_back(p.id);
+  if (men.size() + women.size() < 8) {
+    REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) - {} members, 8 needed: the game's card stays", key, day, men.size() + women.size());
+    return false;
+  }
+  // (a week's turn: the lists start further on each week)
+  if (!men.empty()) std::rotate(men.begin(), men.begin() + (week * 3) % men.size(), men.end());
+  if (!women.empty()) std::rotate(women.begin(), women.begin() + (week * 2) % women.size(), women.end());
+  std::vector<int> used;
+  auto take = [&](bool woman, int not_mate_of) {
+    for (const int id : woman ? women : men)
+      if (!HasId(used, id) && (not_mate_of < 0 || !TeamMates(base, not_mate_of, id))) {
+        used.push_back(id);
+        return id;
+      }
+    return -1;
+  };
+  auto team_of_brand = [&](bool woman, int* a, int* b) {  // (two free members of one tag team, both the brand's)
+    const uint32_t save = Rd32(base + kSavePtr);
+    const std::vector<int>& pool = woman ? women : men;
+    for (uint32_t t = 0; save && t < 70; ++t) {
+      const uint8_t* r = base + save + 0xF5C8 + t * 270;
+      std::vector<int> free_members;
+      for (int m = 0; m < 5; ++m) {
+        const int id = int(r[2 + m * 2] << 8 | r[3 + m * 2]);
+        if (id != 512 && HasId(pool, id) && !HasId(used, id)) free_members.push_back(id);
+      }
+      if (free_members.size() >= 2) {
+        *a = free_members[0], *b = free_members[1];
+        used.push_back(*a), used.push_back(*b);
+        return true;
+      }
+    }
+    return false;
+  };
+  int recast = 0;
+  for (int i = 0; i < regular; ++i) {
+    uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
+    UniverseCard card;
+    if (!c || !ExtraUniverseReadCard(c, &card) || card.people.empty()) continue;
+    std::string was, now;
+    for (const auto& person : card.people) was += fmt::format("{}{}", was.empty() ? "" : " ", person.id);
+    // (a tag match - two a side: a team of the brand a side first)
+    std::vector<int> ids(card.people.size(), -1);
+    const bool two_a_side = card.people.size() == 4 && std::count_if(card.people.begin(), card.people.end(), [](const auto& q) { return q.side == 0; }) == 2;
+    if (two_a_side)
+      for (const int side : {0, 1}) {
+        int k0 = -1, k1 = -1;
+        for (int k = 0; k < 4; ++k)
+          if (card.people[size_t(k)].side == side) (k0 < 0 ? k0 : k1) = k;
+        int a = -1, b = -1;
+        if (k0 >= 0 && k1 >= 0 && team_of_brand(IsWoman(ctx, base, card.people[size_t(k0)].id), &a, &b)) ids[size_t(k0)] = a, ids[size_t(k1)] = b;
+      }
+    bool whole = true;
+    for (size_t k = 0; k < card.people.size(); ++k)
+      if (ids[k] < 0) ids[k] = take(IsWoman(ctx, base, card.people[k].id), k ? ids[k - 1] : -1), whole &= ids[k] >= 0;
+    if (!whole) {
+      for (const int id : ids)
+        if (id >= 0) used.erase(std::remove(used.begin(), used.end(), id), used.end());
+      REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {} - not enough members left: the game's card ({}) stays", key, day, i + 1, was);
+      continue;
+    }
+    for (size_t k = 0; k < card.people.size(); ++k) card.people[k].id = ids[k], now += fmt::format("{}{}", now.empty() ? "" : " ", ids[k]);
+    const bool stakes = (card.flags & 3) != 0 || card.kind == 10;
+    if (stakes) card.title = 255, card.flags = 0, card.kind = card.people.size() == 4 ? 2 : 1;  // (no belt of the brand's: a plain match)
+    if (!ExtraUniverseWriteCard(c, card)) continue;
+    ++recast;
+    REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {}: {} -> {}{}", key, day, i + 1, was, now, stakes ? " (its title / contender's stake taken off)" : "");
+  }
+  done_recast = recast > 0;
+  if (done_recast) g_third_recast_day = day;
+  REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) - {} of {} matches re-cast with its {} members", key, day, recast, regular, men.size() + women.size());
+  return done_recast;
+}
+}  // namespace
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (!guest_context || !REXCVAR_GET(extra_universe)) return;
   // (one at a time: asked from the pad hook's tick and from the game's own "how many matches" - below - which the
@@ -4334,6 +4460,8 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (type != 1 && event != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
   }
   if (event) ExclusiveNight(guest_context, base, day, event, belts, my);
+  // (the third brand's night - EXTRA_UNIVERSE.md 49: its card re-cast; no added matches of ours that night)
+  if (type != 5 && key == ExtraUniverseThirdBrandShow() && ThirdBrandNight(guest_context, base, key, type, week, regular, day)) return;
   // (a tournament's night on this show: its matches take the added slots, the extras give way)
   if (type != 5 && TournamentNight(base, key, type, week, regular, added_table, day)) return;
   // (the rivalries' matches of the night: the first added slots - a show's weekly match, a pay-per-view's final)
@@ -5128,7 +5256,9 @@ bool ExtraUniverseScenesOff(uint8_t* base) {
   const Entry* custom = g_plan_ok ? CustomAt(day) : nullptr;
   const char* stock = type == 1 ? "raw" : type == 2 ? "smackdown" : type == 4 ? "superstars" : type == 5 ? "ppv" : nullptr;
   if (!custom && !stock) return false;
-  const bool off = MatchesOf(custom ? "show:" + custom->token : std::string(stock)).no_scenes != 0;
+  const std::string show_key = custom ? "show:" + custom->token : std::string(stock);
+  // (the third brand's nights: off too - its card re-cast, the game's scenes would name the people it had booked)
+  const bool off = MatchesOf(show_key).no_scenes != 0 || (type != 5 && show_key == g_third_show && g_third_recast_day == day);
   static uint32_t told = ~0u;
   if (off && told != day) {
     told = day;
