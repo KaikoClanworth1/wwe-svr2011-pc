@@ -1272,7 +1272,13 @@ std::unique_ptr<plume::RenderBuffer> CreateStartupBuffer(Renderer* r, const plum
     }
     REXLOG_WARN("native renderer: could not create the {} ({} MB) on try {} - out of GPU or system memory?", what,
                 (desc.size + (1 << 20) - 1) >> 20, attempt);
-    if (attempt == 5) return nullptr;
+    if (attempt == 5) {  // (the reason players see - Get()'s generic one would blame the GPU's features)
+      Fail(fmt::format("out of video or system memory at start (the {}) - close other games and GPU programs, "
+                       "then start the game again",
+                       what)
+               .c_str());
+      return nullptr;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(200 * attempt));
   }
 }
