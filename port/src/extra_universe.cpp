@@ -1566,7 +1566,7 @@ void ReadMatches() {
         const size_t c = line.find(',', at);
         const std::string w = Trim(line.substr(at, c == std::string::npos ? c : c - at));
         const std::string low = Lower(w);
-        g_ppv_brand[size_t(m)] = low == "raw" || low == "smackdown" ? low : low.rfind("show:", 0) == 0 ? "show:" + w.substr(5) : std::string();
+        g_ppv_brand[size_t(m)] = low == "raw" || low == "smackdown" || low == "ecw" ? low : low.rfind("show:", 0) == 0 ? "show:" + w.substr(5) : std::string();
         if (c == std::string::npos) break;
         at = c + 1;
       }
@@ -4530,6 +4530,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   int type = 0, regular = 0, added_table = 0, want = 0, event = 0;
   std::array<int, 8> belts{};
   std::array<int, 4> my{};  // (an exclusive night's four belts: the brand's, a show's own in the places it has one)
+  std::string ppv_word;
   uint32_t week = 0, day = 0;
   std::string key;
   {
@@ -4552,6 +4553,7 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     want = MatchesOf(key).matches;
     for (size_t i = 0; i < 8; ++i) belts[i] = g_belts[i];
     if (type == 5) event = EventBrand(Month(day));  // (a brand's own pay-per-view: its people only)
+    if (type == 5) ppv_word = g_ppv_brand[Month(day) % 12];  // (49, 6d: "ecw" or a brand show's - re-cast below)
     if (event) {
       for (size_t c = 0; c < 4; ++c) my[c] = belts[size_t(event - 1) * 4 + c];
       const std::string& word = g_ppv_brand[Month(day)];
@@ -4561,6 +4563,15 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     }
     if (type != 2 && event != 2) titles.push_back(g_belts[0]), titles.push_back(g_belts[2]);  // (RAW's world, mid-card)
     if (type != 1 && event != 1) titles.push_back(g_belts[4]), titles.push_back(g_belts[6]);  // (SmackDown's)
+  }
+  // (49, 6d: a pay-per-view of ECW - "ecw" - or of a custom show that is its own brand: the night re-cast with its
+  // members, as their weekly nights; too few - the event as before: a brand show's base brand's, or both brands')
+  if (type == 5 && (ppv_word == "ecw" || ppv_word.rfind("show:", 0) == 0)) {
+    const std::string folder = ppv_word == "ecw" ? std::string() : ppv_word.substr(5);
+    const std::vector<std::string> own = ExtraUniverseBrandShows();
+    if ((folder.empty() || std::find(own.begin(), own.end(), folder) != own.end()) &&
+        ThirdBrandNight(guest_context, base, "ppv " + (folder.empty() ? std::string("ecw") : folder), 3, 0, regular, day, folder))
+      return;
   }
   if (event) ExclusiveNight(guest_context, base, day, event, belts, my);
   // (the third brand's night - EXTRA_UNIVERSE.md 49: its card re-cast; no added matches of ours that night)
@@ -5366,7 +5377,7 @@ bool ExtraUniverseScenesOff(uint8_t* base) {
   if (!custom && !stock) return false;
   const std::string show_key = custom ? "show:" + custom->token : std::string(stock);
   // (the third brand's nights: off too - its card re-cast, the game's scenes would name the people it had booked)
-  const bool off = MatchesOf(show_key).no_scenes != 0 || (type != 5 && g_third_recast_day == day)  /* (a brand's night re-cast today - ECW's or a custom brand's) */;
+  const bool off = MatchesOf(show_key).no_scenes != 0 || (g_third_recast_day == day)  /* (a brand's night re-cast today - ECW's or a custom brand's) */;
   static uint32_t told = ~0u;
   if (off && told != day) {
     told = day;
