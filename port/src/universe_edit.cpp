@@ -287,8 +287,8 @@ struct Copy {
   uint32_t used = 0;                    // (sprites in the copy now)
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
-enum { kMenu, kFrame, kHead, kList, kBar, kBanner, kCopies };
-Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 64}, {15 + 2}, {2 + 2}};  // (the list's: 11 labels, 11 values, 2 help, the heading,
+enum { kMenu, kFrame, kHead, kList, kBar, kBanner, kPicker, kSSHead, kCopies };
+Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 64}, {15 + 2}, {2 + 2}, {31 + 16}, {20 + 2}};  // (the list's: 11 labels, 11 values, 2 help, the heading,
                                                                                          // 11 numbers - or a form's parts, 48 D)
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
@@ -397,6 +397,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
         REXLOG_INFO("[svr2011] universe edit: test - roster records written to {}", file);
       }
+    // Test aid SVR2011_TEST_SET_HOLDER=<title>:<id> (49, 6c): once, when the hub is found, that superstar the title's
+    // holder in the save's table (save + 0x7CD70, u16 a title) - a champion on a page the route reaches.
+    if (static bool holder_done = false; hub && !holder_done)
+      if (const char* h = std::getenv("SVR2011_TEST_SET_HOLDER"); h && std::strchr(h, ':')) {
+        holder_done = true;
+        const int title = std::atoi(h), id = std::atoi(std::strchr(h, ':') + 1);
+        if (const uint32_t save = Rd32(base + 0x82E407B4u); save && title >= 0 && title < 14 && id > 0 && id < 0x200) {
+          uint8_t* q = base + save + 0x7CD70 + uint32_t(title) * 4;
+          q[0] = uint8_t(id >> 8), q[1] = uint8_t(id);
+          REXLOG_INFO("[svr2011] universe edit: test - title {} held by {}", title, id);
+        }
+      }
     if (static bool set_done = false; hub && !set_done)
       if (const char* list = std::getenv("SVR2011_TEST_SET_BRAND")) {
         set_done = true;
@@ -460,6 +472,154 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   for (int i = 0; i < 5; ++i)
     if (rd(flags + uint32_t(i) * kRec + 196) == 0) open = open < 0 ? i : 5;
   if (open < 0 || open > 4) return;  // (none, or two: between screens)
+  // ---- MY WWE's BRAND page (EXTRA_UNIVERSE.md 49, 6c): the game's six logos (RAW 0, SMACKDOWN 1, ECW 2, LEGENDS 4,
+  // WCW 5, WWE 6 in the roster's +17) and, under them, a tile a custom brand - Y moves our mark along them, X joins
+  // the marked one (+17 = 2 and extra_brands.txt). The game's cursor and A stay the game's. A champion the game's ECW
+  // logo took is put back (the rule of EDIT BRANDS); a superstar the game's logos moved leaves his custom brand.
+  // The page: MY WWE's layout (root + 132), its group 2's "SS_brand" shown; its logos are group 24, drawn by that
+  // sprite's set; the superstar's name: group 3's "font001_name".
+  bool picker_up = false;
+  {
+    static std::vector<std::pair<std::string, std::string>> customs;  // (folder, name - read as the page opens)
+    static int mark = -1, watched_id = -1, watched_brand = -1;
+    static std::string message;
+    static uint16_t pad_was = 0;
+    const uint32_t my = rd(root + 132), mgroups = my && rd(my) == rd(layout) ? rd(my + 12) : 0;
+    const uint32_t g2 = mgroups && rd(mgroups + 2 * 12) == 17 ? rd(mgroups + 2 * 12 + 4) : 0;
+    uint32_t ss_brand = 0;
+    for (uint32_t i = 0; g2 && i < 17 && !ss_brand; ++i)
+      if (std::memcmp(base + g2 + i * kRec + 96, "SS_brand", 9) == 0) ss_brand = g2 + i * kRec;
+    picker_up = open == 4 && ss_brand && rd(ss_brand + 196) == 0 && rd(mgroups + 24 * 12) == 31;
+    // (watched while a superstar's page of MY WWE is up - the game's A may close the logos as it writes)
+    const bool superstar_page = open == 4 && mgroups && rd(mgroups + 3 * 12) == 20;
+    if (!picker_up) mark = -1;
+    if (!superstar_page) {
+      customs.clear();
+      watched_id = -1, watched_brand = -1, message.clear();
+    } else {
+      if (customs.empty()) {
+        const std::vector<std::string> own = ExtraUniverseBrandShows();
+        for (const ExtraShow& sh : ExtraUniverseShows())
+          if (sh.stock.empty() && std::find(own.begin(), own.end(), sh.folder) != own.end()) customs.push_back({sh.folder, sh.name});
+      }
+      // the superstar: his name on the page, his record by it
+      std::string name;
+      if (rd(mgroups + 3 * 12) == 20) {
+        const uint32_t g3 = rd(mgroups + 3 * 12 + 4);
+        for (uint32_t i = 0; i < 20; ++i)
+          if (std::memcmp(base + g3 + i * kRec + 96, "font001_name", 13) == 0 && rd(g3 + i * kRec + 216)) {
+            const uint8_t* t = base + rd(g3 + i * kRec + 216);
+            const bool wide = t[0] == 0 && t[1] != 0;
+            for (int k = 0; k < 40; ++k) {
+              const char ch = char(wide ? t[k * 2 + 1] : t[k]);
+              if (!ch || (wide && t[k * 2])) break;
+              name += char(std::toupper(static_cast<unsigned char>(ch)));
+            }
+          }
+      }
+      static std::vector<ExtraBrandPerson> people;
+      static std::string people_for;
+      if (people_for != name) people = ExtraUniverseBrandPeople(guest_context, base), people_for = name;
+      ExtraBrandPerson* who = nullptr;
+      for (ExtraBrandPerson& q : people) {
+        std::string u = q.name;
+        for (char& ch : u) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        if (u == name) who = &q;
+      }
+      if (who) {
+        const int now = ExtraUniverseBrandByte(base, who->id);
+        if (watched_id != who->id) watched_id = who->id, watched_brand = now, message.clear();
+        else if (now != watched_brand) {
+          if (now == 2 && who->title >= 0) {  // (the game's ECW logo for a champion: put back)
+            ExtraUniverseSetBrand(base, who->id, watched_brand);
+            message = BrandUpper(who->name) + " HOLDS THE " + ExtraUniverseTitleName(who->title) + ": VACATE OR MOVE IT FIRST";
+            REXLOG_INFO("[svr2011] universe edit: MY WWE's BRAND page - {} ({}) holds title {}: the ECW logo refused, back to {}", who->name, who->id, who->title, watched_brand);
+          } else {
+            if (!who->folder.empty()) ExtraUniverseSetBrandFolder(who->id, std::string()), who->folder.clear();
+            REXLOG_INFO("[svr2011] universe edit: MY WWE's BRAND page - {} ({}) {} -> {} by the game's logos", who->name, who->id, watched_brand, now);
+            watched_brand = now, message.clear();
+          }
+        }
+        // Y / X (player 1's pad, as the game reads it)
+        const uint16_t pad = pad_state ? uint16_t(pad_state[4] << 8 | pad_state[5]) : 0;
+        const uint16_t hit = picker_up ? uint16_t(pad & ~pad_was) : 0;
+        pad_was = pad;
+        if (!customs.empty() && (hit & X_INPUT_GAMEPAD_Y)) mark = (mark + 1) % int(customs.size()), message.clear();
+        if (!customs.empty() && (hit & X_INPUT_GAMEPAD_X)) {
+          const int at = mark < 0 ? 0 : mark;
+          if (who->title >= 0) {  // (as the game's own rule for its other logos: a champion stays on RAW / SmackDown)
+            message = BrandUpper(who->name) + " HOLDS THE " + ExtraUniverseTitleName(who->title) + ": VACATE OR MOVE IT FIRST";
+            REXLOG_INFO("[svr2011] universe edit: MY WWE's BRAND page - {} ({}) holds title {}: the custom brand refused", who->name, who->id, who->title);
+          } else {
+            ExtraUniverseSetBrand(base, who->id, 2);
+            ExtraUniverseSetBrandFolder(who->id, customs[size_t(at)].first);
+            who->brand = 2, who->folder = customs[size_t(at)].first, watched_brand = 2;
+            message = BrandUpper(who->name) + " NOW " + BrandUpper(customs[size_t(at)].second);
+            REXLOG_INFO("[svr2011] universe edit: MY WWE's BRAND page - {} ({}) to the custom brand {}", who->name, who->id, customs[size_t(at)].first);
+          }
+          mark = at;
+        }
+        // the bar: what Y / X do, or what was done
+        if (picker_up) g_bar_hint.clear();
+        if (!picker_up) {
+        } else if (!message.empty()) g_bar_hint.push_back(message);
+        else if (!customs.empty()) g_bar_hint = {"Y: CUSTOM BRANDS", mark >= 0 ? "X: JOIN " + BrandUpper(customs[size_t(mark)].second) : std::string("X: JOIN ") + BrandUpper(customs[0].second)};
+        if (picker_up && who->brand == 2 && !who->folder.empty() && message.empty())
+          for (const auto& c : customs)
+            if (c.first == who->folder) g_bar_hint.insert(g_bar_hint.begin(), "MY WWE'S BRAND: " + BrandUpper(c.second));
+      }
+      // (the superstar's banner - group 3, drawn by one of group 2's sets: a custom brand's member has the ECW logo
+      // there, the brand's +17; its name in the logo's place instead)
+      if (who && who->brand == 2 && !who->folder.empty() && rd(mgroups + 3 * 12) == 20) {
+        const uint32_t g3 = rd(mgroups + 3 * 12 + 4);
+        uint32_t head_set = 0, ecw = 0, name_sprite = 0;
+        for (uint32_t i = 0; g2 && i < 17 && !head_set; ++i)
+          if (const uint32_t set = rd(g2 + i * kRec + 192); set && !(set & 3) && (set >> 24) == (g3 >> 24) && rd(set + 112) == g3) head_set = set;
+        for (uint32_t i = 0; i < 20; ++i) {
+          if (std::memcmp(base + g3 + i * kRec + 96, "brandlogo_ECW", 14) == 0) ecw = i;
+          if (std::memcmp(base + g3 + i * kRec + 96, "font001_name", 13) == 0) name_sprite = i;
+        }
+        std::string show;
+        for (const auto& cb : customs)
+          if (cb.first == who->folder) show = cb.second;
+        Copy& h = g_copies[kSSHead];
+        if (head_set && ecw && name_sprite && !show.empty() && rd(g3 + ecw * kRec + 196) == 0 && Begin(base, h, head_set, 20)) {
+          Wr32(base + h.buffer + ecw * kRec + 196, 1);
+          for (char& ch : show) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+          const uint32_t t = AddText(base, h, h.at + name_sprite * kRec, RdF(base + g3 + ecw * kRec + 8), PoolText(base, 31, show), 1.0f);
+          WrF(base + t + 4, RdF(base + g3 + ecw * kRec + 4) - 37.0f), WrF(base + t + 20, 110.0f);
+          End(base, h);
+        }
+      }
+      // the page: the game's logos moved up a little, the tiles of the custom brands under them
+      Copy& c = g_copies[kPicker];
+      if (picker_up && !customs.empty() && Begin(base, c, rd(ss_brand + 192), 31)) {
+        auto mv = [&](uint32_t i, float y, float h) {
+          WrF(base + c.buffer + i * kRec + 8, y);
+          if (h > 0) WrF(base + c.buffer + i * kRec + 24, h);
+        };
+        for (uint32_t i : {3u, 4u, 5u, 10u, 11u, 12u, 17u, 18u, 19u, 24u, 25u, 26u}) mv(i, 148.0f, i < 17 ? 42.0f : 0.0f);
+        for (uint32_t i : {6u, 7u, 8u, 13u, 14u, 15u, 20u, 21u, 22u, 27u, 28u, 29u}) mv(i, 194.0f, i < 17 ? 42.0f : 0.0f);
+        for (uint32_t i : {9u, 16u, 23u, 30u}) mv(i, 228.0f, 0.0f);
+        const int count = int(customs.size()), first = std::clamp(mark - 2, 0, std::max(0, count - 3));
+        for (int k = first; k < count && k < first + 3; ++k) {
+          const float x = 63.0f + 102.0f * float(k - first), y = 253.0f;
+          const uint32_t tile = Add(base, c, c.at + 3 * kRec, y);
+          WrF(base + tile + 4, x), WrF(base + tile + 24, 20.0f);
+          if (k == mark) {
+            const uint32_t hl = Add(base, c, c.at + 10 * kRec, y);
+            WrF(base + hl + 4, x), WrF(base + hl + 24, 22.0f);
+          }
+          std::string n = customs[size_t(k)].second;
+          for (char& ch : n) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+          const uint32_t t = AddText(base, c, c.at + 23 * kRec, y, PoolText(base, 28 + (k - first), n), 1.0f);
+          WrF(base + t + 4, x), WrF(base + t + 20, 92.0f);
+          WrF(base + t + 12, RdF(base + t + 12) * 0.7f), WrF(base + t + 16, RdF(base + t + 16) * 0.7f);
+        }
+        End(base, c);
+      }
+    }
+  }
   // Pick the winner's hint in the button bar, while MATCHES is open: a text of our own after the game's prompts.
   // The bar is group 84 of the layout at the root's +52; its prompts are drawn by the game through the group's
   // "font000_button" sprite (no string of its own) - ours is a copy of that sprite with a string, further right.
@@ -523,7 +683,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         REXLOG_INFO("[svr2011] universe edit: test - MATCHES rows{}", now);
       }
     }
-    if (g_active && !g_bar_hint.empty() && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+    if ((g_active || picker_up) && !g_bar_hint.empty() && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
       // (a page of ours: its action hint after the game's prompts, as the pick's hint; more than fit take turns, 3 s
       // each - each text made once, kept by its words)
       static std::map<std::string, uint32_t> hints;
