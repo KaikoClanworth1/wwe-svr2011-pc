@@ -166,7 +166,10 @@ int g_rank_set = 0;
 constexpr int kListRows = 9;          // (shows on the screen at a time; then NEW SHOW)
 int g_page = -1;
 int g_page_row = 0;
-int g_champ_place = 0;  // (48, the drafts: EDIT SHOW's CHAMPIONSHIPS row - the place shown: 0 WORLD, 1 SINGLES, 2 TAG TEAM, 3 WOMEN)
+int g_champ_place = 0;
+// (48 B: EDIT CHAMPIONSHIPS opened from EDIT SHOW's CHAMPIONSHIPS row - back to the show's page after, its row and
+// "changed" as they were: the two pages share g_page_row and g_page_changed)
+bool g_champ_from_show = false, g_show_changed_kept = false;  // (48, the drafts: EDIT SHOW's CHAMPIONSHIPS row - the place shown: 0 WORLD, 1 SINGLES, 2 TAG TEAM, 3 WOMEN)
 std::array<std::string, 7> g_tokens;  // (EDIT SCHEDULE: the seven days' choices being edited)
 std::vector<std::string> g_choices;
 bool g_page_changed = false;
@@ -825,7 +828,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
             }
         }
         if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
-        if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles();
+        if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles(), g_champ_from_show = false;
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
           g_page = 0, g_page_row = 0, g_page_changed = false;
           g_tokens = ExtraUniversePlanTokens();
@@ -1285,6 +1288,17 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
       if (ppv && field >= 5 && field <= 16 && (pressed & X_INPUT_GAMEPAD_X)) g_ppv_own[size_t(PpvMonth(field - 5))].clear();
       if (field == 100) {  // (CHAMPIONSHIPS: the place shown; SAVE CHANGES / CANCEL: nothing to change)
         if (step && g_page_row < 0) g_champ_place = (g_champ_place + step + 4) % 4;
+        // (A on it: EDIT CHAMPIONSHIPS on the show's brand's place - a RAW or SmackDown show's; back here after)
+        if ((pressed & X_INPUT_GAMEPAD_A) && g_page_row < 0 && (g_show.base == 1 || g_show.base == 2)) {
+          static const int kPlaceOf[4] = {0, 2, 1, 3};
+          g_show_changed_kept = g_page_changed;
+          g_belts = ExtraUniverseTitles();
+          g_page = 2, g_page_row = (g_show.base == 2 ? 4 : 0) + kPlaceOf[g_champ_place & 3], g_page_changed = false;
+          g_champ_from_show = true;
+          g_wait_release = true;
+          REXLOG_INFO("[svr2011] universe edit: EDIT CHAMPIONSHIPS from the show's page (slot {})", g_page_row);
+          goto pad_done;
+        }
       } else if (step && field == 30) {
         g_show.no_scenes = !g_show.no_scenes;
         g_page_changed = true;
@@ -1513,14 +1527,33 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page = 2, g_page_row = 8;
         g_wait_release = true;
       }
-    } else if (g_page == 2) {
+    } else if (g_page == 2 || g_page == 13) {
       // EDIT CHAMPIONSHIPS: up / down a belt's row, left / right its title, B or A back (written when it changed).
       // Its last row, DIVISIONS: A opens the second page.
       // (and its eleventh row, TAG TEAMS: left / right - as the game decides, or teams that last; written at once)
-      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 10);
+      // (48 B, the drafts: rows 11 SAVE CHANGES - written, left - and 12 CANCEL - left unwritten; B with a change asks
+      // first, page 13 - A yes, B no; without, B leaves. Left: back to EDIT SHOW when it was opened from there.)
+      auto leave = [&](bool write) {
+        if (write && g_page_changed) ExtraUniverseSetTitles(g_belts);
+        REXLOG_INFO("[svr2011] universe edit: EDIT CHAMPIONSHIPS left ({})", !g_page_changed ? "no change" : write ? "the belts written" : "NOT written - cancelled");
+        if (g_champ_from_show) g_page = 10, g_page_row = -1, g_page_changed = g_show_changed_kept, g_champ_from_show = false;
+        else g_page = -1;
+        g_wait_release = true;
+      };
+      if (g_page == 13) {
+        if (pressed & X_INPUT_GAMEPAD_A) leave(true);
+        else if (pressed & X_INPUT_GAMEPAD_B) leave(false);
+        goto pad_done;
+      }
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_page_row = std::min(g_page_row + 1, 12);
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_page_row = std::max(g_page_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-      if (g_page_row == 10) {
+      if (g_page_row >= 11) {  // (SAVE CHANGES / CANCEL)
+        if (pressed & X_INPUT_GAMEPAD_A) {
+          leave(g_page_row == 11);
+          goto pad_done;
+        }
+      } else if (g_page_row == 10) {
         if (step) ExtraUniverseSetTeamsLast(!ExtraUniverseTeamsLast());
       } else if (g_page_row == 9) {  // RANKINGS: the third page, on the first singles title of the table
         if (pressed & X_INPUT_GAMEPAD_A) {
@@ -1559,11 +1592,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_belts[size_t(g_page_row)] = at;
         g_page_changed = true;
       }
-      if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
-        if (g_page_changed) ExtraUniverseSetTitles(g_belts);
-        REXLOG_INFO("[svr2011] universe edit: EDIT CHAMPIONSHIPS left ({})", g_page_changed ? "the belts written" : "no change");
-        g_page = -1;
-        g_wait_release = true;
+      if (pressed & X_INPUT_GAMEPAD_B) {
+        if (g_page_changed) {
+          g_page = 13;
+          g_wait_release = true;
+          REXLOG_INFO("[svr2011] universe edit: EDIT CHAMPIONSHIPS - B with changes: asked to save");
+        } else {
+          leave(false);
+        }
       }
     } else {
       // EDIT SCHEDULE: up / down a day, left / right its show, B or A back (the plan written when it changed)
@@ -1701,7 +1737,7 @@ pad_done:
   }
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
-  const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11 || g_page == 12) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 60 || g_page == 61) ? 60 : (g_page == 62 || g_page == 63) ? 62 : (g_page == 31 || g_page == 32) ? 31 : 9;
+  const int prow = g_page == 2 || g_page == 13 ? 2 : g_menu == 1 ? g_row : (g_page == 10 || g_page == 11 || g_page == 12) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 60 || g_page == 61) ? 60 : (g_page == 62 || g_page == 63) ? 62 : (g_page == 31 || g_page == 32) ? 31 : 9;
   const char* const page_title = g_menu == 0 && g_page == 10 && g_show.stock == "ppv" ? kCreateText[3] : prow == 40 ? kCreateText[4] : prow == 50 ? kCreateText[5] : prow == 52 ? kCreateText[6] : prow >= 60 && prow <= 62 ? kCreateText[7] : prow == 31 ? kCreateText[2] : prow == 30 ? kCreateText[1] : prow >= 9 ? kCreateText[std::clamp(g_row, 0, kCreateRows - 1)] : kRowText[prow];
   // The page: rows of a label and a value in two columns (the value in < > on the cursor's row), and up to two
   // lines of help at the bottom of the panel, under the rows. Stripes only behind rows in use.
@@ -2072,6 +2108,11 @@ pad_done:
     numbered(first, count, kListRows);
     bar_row = g_person_row - first;
     help = {"THE SINGLES TITLE A SUPERSTAR GOES AFTER.", "BOTH: AS THE GAME DECIDES."};
+  } else if (prow == 2 && g_page == 13) {
+    rows.push_back({"WOULD YOU LIKE TO SAVE THESE SETTINGS?", ""});
+    rows.push_back({"A: YES", ""});
+    rows.push_back({"B: NO", ""});
+    help = {"THE BELTS' CHANGES ARE NOT WRITTEN YET."};
   } else if (prow == 2) {
     static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
     const std::array<int, 8> belts = g_page == 2 ? g_belts : ExtraUniverseTitles();
@@ -2087,6 +2128,8 @@ pad_done:
     help = {row == 10 ? "LAST: THE GAME BREAKS NO TEAM UP. YOU CAN, ON TEAMS."
             : row >= 8 ? (row == 8 ? "WHO GOES AFTER WHICH SINGLES TITLE." : "A TITLE'S ORDER; A SHOW'S OWN ORDER.")
             : "ONLY TITLES THAT HAVE A CHAMPION CAN BE PICKED."};
+    if (row == 11) help = {"A: WRITE THE BELTS AND LEAVE."};
+    if (row == 12) help = {"A: LEAVE WITHOUT WRITING."};
   } else if (prow == 4) {
     // EDIT BRANDS (EXTRA_UNIVERSE.md 46)
     if (g_page == 72) {
@@ -2190,6 +2233,8 @@ pad_done:
   const uint32_t g12 = group(12, &n12);
   const uint32_t picture_sprite = g12 && n12 > 1 && std::memcmp(base + g12 + kRec + 96, "dummy_BG", 9) == 0 && rd(g12 + kRec + 220) ? g12 + kRec : 0;
   const bool draft_show = g_page == 10 && g_show.stock != "ppv" && forms_found && picture_sprite && guest_context;
+  const bool draft_belts = g_page == 2 && forms_found && picture_sprite && guest_context;  // (48 B: EDIT CHAMPIONSHIPS as the draft)
+  const bool draft_page = draft_show || draft_belts;
   {
     static int told = -1;
     if (g_page == 10 && g_show.stock != "ppv" && told != int(draft_show)) {
@@ -2232,7 +2277,7 @@ pad_done:
         told = true;
         REXLOG_INFO("[svr2011] universe edit: test - top picture {} (hub group 12: {} sprites, object {:08X})", fits ? "ours" : "left", nb, banner ? rd(banner + 220) : 0);
       }
-      if (draft_show) Wr32(base + c.buffer + 2 * kRec + 196, 1);  // (the draft: no top picture - the page has the panel)
+      if (draft_page) Wr32(base + c.buffer + 2 * kRec + 196, 1);  // (the draft: no top picture - the page has the panel)
       End(base, c);
     }
   }
@@ -2241,7 +2286,7 @@ pad_done:
     if (Begin(base, c, rd(frame + 8 * kRec + 192), 3)) {
       Wr32(base + c.buffer + 1 * kRec + 196, 1);
       Wr32(base + c.buffer + 2 * kRec + 196, 1);
-      if (!draft_show) AddText(base, c, c.at + 2 * kRec, RdF(base + c.at + 2 * kRec + 8), PoolText(base, 0, g_page == 20 ? "DIVISIONS" : g_page == 21 ? "RANKINGS" : page_title), 1.0f);
+      if (!draft_page) AddText(base, c, c.at + 2 * kRec, RdF(base + c.at + 2 * kRec + 8), PoolText(base, 0, g_page == 20 ? "DIVISIONS" : g_page == 21 ? "RANKINGS" : page_title), 1.0f);
       End(base, c);
     }
   }
@@ -2252,7 +2297,7 @@ pad_done:
     if (Begin(base, c, rd(frame + 9 * kRec + 192), 2)) {
       Wr32(base + c.buffer + 1 * kRec + 196, 1);
       const uint32_t from = c.at + 1 * kRec;
-      if (draft_show) Wr32(base + c.buffer + 0 * kRec + 196, 1);  // (the draft: no banner bar, no name on it)
+      if (draft_page) Wr32(base + c.buffer + 0 * kRec + 196, 1);  // (the draft: no banner bar, no name on it)
       else AddText(base, c, from, RdF(base + from + 8), PoolText(base, 25, banner_title), 1.0f);
       End(base, c);
     }
@@ -2262,7 +2307,7 @@ pad_done:
   const bool form_page = (g_page == 10 && !draft_show) || g_page == 30 || g_page == 50 || g_page == 60 || (g_page == 40 && !g_belt_shows.empty());
   // (48 D, 2: a question - remove / end / cancel / delete?, the reset's warnings and result, the tag partners - drawn in
   // the team menu's style: centred lines, the A answer the blue bar)
-  const bool question_page = g_page == 4 || g_page == 5 || g_page == 6 || g_page == 11 || g_page == 12 || g_page == 32 || g_page == 52 || g_page == 63 || g_page == 72;
+  const bool question_page = g_page == 4 || g_page == 5 || g_page == 6 || g_page == 11 || g_page == 12 || g_page == 13 || g_page == 32 || g_page == 52 || g_page == 63 || g_page == 72;
   {
     static int told = -1, told_q = -1;
     if (form_page && told != int(forms_found)) {
@@ -2278,7 +2323,7 @@ pad_done:
   }
   {  // the list: the game's heading, scroll bar, numbers and names off; our rows; no stripes under them
     Copy& c = g_copies[kList];
-    if (draft_show && Begin(base, c, rd(list_set + 192), 51)) {
+    if (draft_page && Begin(base, c, rd(list_set + 192), 51)) {
       // ---- EDIT SHOW as the user's draft (48): every list sprite off; a red title bar, EVENT NAME, the SHOW LOGO and
       // ARENA tiles, the CHAMPIONSHIPS tiles and the place's champion, then a window of the value rows with SAVE CHANGES
       // and CANCEL. Bars and texts are the TEAMS forms' (as D); the pictures are the game's own, by bank and name -
@@ -2320,9 +2365,66 @@ pad_done:
         Wr32(base + to + 196, 0);
         Wr32(base + to + 220, obj);
       };
+      static const char* const kBeltPicture[14] = {"belt_WWE", "belt_WorldHeavy", "belt_WWETag", "belt_WorldTag", "belt_Interconti", "belt_US", "belt_Cruiser",
+                                                   "belt_Womens", "belt_Hardcore", "belt_ECW", "belt_WCW", "belt_Divas", "belt_UF", "belt_million"};
+      const uint32_t hub_bank = rd(root + 228), belt_bank = rd(root + 152);
+      if (draft_belts) {
+        // ---- EDIT CHAMPIONSHIPS as the draft ("SELECT CHAMPIONSHIP", 48 B): the slot's brand, its belt and champion,
+        // "<PLACE> / n OF m", a grid of six of the belts the slot can take (LEFT / RIGHT walks them, as before), the
+        // slot's on the red bar; under it a window of three of the page's rows (the slots, DIVISIONS, RANKINGS, TAG
+        // TEAMS, SAVE CHANGES, CANCEL). The cursor off the slots: the last slot it was on stays shown.
+        static const char* const kSlot[8] = {"RAW WORLD", "RAW TAG TEAM", "RAW MID-CARD", "RAW WOMEN'S", "SD WORLD", "SD TAG TEAM", "SD MID-CARD", "SD WOMEN'S"};
+        static const char* const kPlace[4] = {"WORLD", "TAG TEAM", "MID-CARD", "WOMEN'S"};
+        static int last_slot = 0;
+        if (g_page_row >= 0 && g_page_row < 8) last_slot = g_page_row;
+        const int slot = last_slot, title = std::clamp(g_belts[size_t(slot)], 0, 13);
+        box(mem(6), 160.0f, 22.0f, 296.0f, 16.0f);
+        text(ent(19), 25.0f, 15.0f, "SELECT CHAMPIONSHIP", 220.0f, 1.0f);
+        text(ent(19), 25.0f, 33.0f, slot < 4 ? "RAW CHAMPIONSHIPS" : "SMACKDOWN CHAMPIONSHIPS", 220.0f, 0.8f);
+        text(ent(19), 25.0f, 50.0f, ExtraUniverseTitleName(title), 260.0f, 0.95f);
+        const std::string champion = ExtraUniverseChampionNames(base, title);
+        text(ent(19), 25.0f, 66.0f, "CHAMPION: " + (champion.empty() ? std::string("VACANT") : upper(champion)), 280.0f, 0.7f);
+        // (the choices: the titles the slot can take - as LEFT / RIGHT's round: fitting, held, no other slot's but the
+        // shared tag team title - and its own)
+        std::vector<int> choices;
+        for (int t = 0; t < 14; ++t) {
+          bool ok = t == title || (ExtraUniverseTitleFits(t, slot) && ExtraUniverseTitleHeld(base, t));
+          for (int k = 0; k < 8 && t != title; ++k)
+            if (k != slot && g_belts[size_t(k)] == t && !(k % 4 == 1 && slot % 4 == 1)) ok = false;
+          if (ok) choices.push_back(t);
+        }
+        const int at = int(std::find(choices.begin(), choices.end(), title) - choices.begin());
+        const int pages = std::max(1, (int(choices.size()) + 5) / 6), page = std::min(at / 6, pages - 1);
+        text(ent(19), 25.0f, 82.0f, fmt::format("{} / {} OF {}", kPlace[slot % 4], page + 1, pages), 200.0f, 0.7f);
+        for (int j = 0; j < 6 && page * 6 + j < int(choices.size()); ++j) {
+          const int t = choices[size_t(page * 6 + j)];
+          const float x = 58.0f + 102.0f * float(j % 3), y = 116.0f + 50.0f * float(j / 3);
+          box(mem(0), x, y, 96.0f, 38.0f);
+          if (const uint32_t o = picture(belt_bank, kBeltPicture[t])) draw_picture(o, x, y, 90.0f, 34.0f);
+          else text(mem(19), x, y, ExtraUniverseTitleName(t), 92.0f, 0.5f);
+          if (t == title) box(mem(6), x, y + 25.0f, 96.0f, 10.0f);  // (the slot's belt: its name on the red bar)
+          text(mem(19), x, y + 25.0f, ExtraUniverseTitleName(t), 96.0f, 0.45f);
+        }
+        std::vector<Row> lines;
+        for (int k = 0; k < 8; ++k) lines.push_back({kSlot[k], ExtraUniverseTitleName(g_belts[size_t(k)])});
+        lines.push_back({"DIVISIONS", ""});
+        lines.push_back({"RANKINGS", ""});
+        lines.push_back({"TAG TEAMS", ExtraUniverseTeamsLast() ? "LAST" : "AS THE GAME DECIDES"});
+        lines.push_back({"SAVE CHANGES", ""});
+        lines.push_back({"CANCEL", ""});
+        const int total = int(lines.size()), shown = 3, sel = g_page_row;
+        const int first = std::clamp(sel - 1, 0, std::max(0, total - shown));
+        for (int i = first; i < total && i < first + shown; ++i) {
+          const float y = 216.0f + 15.0f * float(i - first);
+          box(mem(0), 160.0f, y, 296.0f, 13.0f);
+          if (i == sel) box(mem(6), 160.0f, y, 296.0f, 13.0f);
+          const Row& r = lines[size_t(i)];
+          text(ent(19), 25.0f, y - 6.0f, r.label, 150.0f, 0.75f);
+          if (!r.value.empty()) text(mem(14), 304.0f, y - 6.5f, i == sel && (i < 8 || i == 10) ? "< " + r.value + " >" : r.value, 150.0f, 0.75f);
+        }
+      } else {
       const bool custom = g_show.stock.empty();
       const int show_base = g_show.base == 2 ? 2 : g_show.base == 4 ? 4 : 1;
-      const uint32_t hub_bank = rd(root + 228), belt_bank = rd(root + 152);
       // the title bar and EVENT NAME
       box(mem(6), 160.0f, 22.0f, 296.0f, 16.0f);
       text(ent(19), 25.0f, 15.0f, "EDIT SHOW", 200.0f, 1.0f);
@@ -2347,8 +2449,6 @@ pad_done:
       text(ent(19), 25.0f, 120.0f, "CHAMPIONSHIPS", 130.0f, 0.75f);
       static const int kPlaceOf[4] = {0, 2, 1, 3};  // (shown WORLD, SINGLES, TAG TEAM, WOMEN: the table's places 0, 2, 1, 3)
       static const char* const kPlaceName[4] = {"WORLD", "SINGLES", "TAG TEAM", "WOMEN"};
-      static const char* const kBeltPicture[14] = {"belt_WWE", "belt_WorldHeavy", "belt_WWETag", "belt_WorldTag", "belt_Interconti", "belt_US", "belt_Cruiser",
-                                                   "belt_Womens", "belt_Hardcore", "belt_ECW", "belt_WCW", "belt_Divas", "belt_UF", "belt_million"};
       const std::array<int, 8> brand_belts = ExtraUniverseTitles();
       const auto own = custom ? ExtraUniverseShowBelts(g_show.folder) : decltype(ExtraUniverseShowBelts(g_show.folder)){};
       int shown_title = -1;
@@ -2384,6 +2484,7 @@ pad_done:
         text(ent(19), 25.0f, y - 6.0f, r.label, 150.0f, 0.75f);
         if (!r.value.empty()) text(mem(14), 304.0f, y - 6.5f, i == sel ? "< " + r.value + " >" : r.value, 150.0f, 0.75f);
       }
+      }  // (EDIT SHOW)
       // the help: one dim line at the panel's foot
       if (!help.empty()) {
         const uint32_t from = c.at + (39 + 10) * kRec;
