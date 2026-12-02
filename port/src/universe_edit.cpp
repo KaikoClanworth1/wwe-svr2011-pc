@@ -248,7 +248,8 @@ struct Copy {
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
 enum { kMenu, kFrame, kHead, kList, kBar, kBanner, kCopies };
-Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 40}, {15 + 2}, {2 + 2}};  // (the list's: 11 labels, 11 values, 2 help, the heading, 11 numbers)
+Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 64}, {15 + 2}, {2 + 2}};  // (the list's: 11 labels, 11 values, 2 help, the heading,
+                                                                                         // 11 numbers - or a form's parts, 48 D)
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
 void Release(uint8_t* base, Copy& c) {
@@ -304,7 +305,7 @@ std::array<uint32_t, kRows> g_row_text{};
 uint32_t g_create_title_text = 0;
 std::array<uint32_t, kCreateRows> g_create_text{};
 constexpr uint32_t kPoolText = 96;
-std::array<uint32_t, 38> g_pool{};  // (the page's title; eleven labels, eleven values, two help lines; the banner's name;
+std::array<uint32_t, 39> g_pool{};  // (+ 38: a form's title strip, 48 D)  // (the page's title; eleven labels, eleven values, two help lines; the banner's name;
                                    // the list's heading; eleven numbers)
 uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
   if (!g_pool[size_t(i)]) g_pool[size_t(i)] = g_memory->SystemHeapAlloc(kPoolText);
@@ -1633,6 +1634,14 @@ pad_done:
   const uint32_t frame = rd(pgroups + 2 * 12 + 4);      // group 2: its 8 "name_set01" -> group 3
   const uint32_t list_set = rd(pgroups + 10 * 12 + 4);  // group 10: "teamlist_set" -> group 11
   if (!base_set || !frame || !list_set || rd(pgroups + 2 * 12) != 13 || rd(pgroups + 11 * 12) != 51) return;
+  // (48 D: the game's own forms on the same layout - group 15 the team's MEMBERS form, 17 its ENTRANCE form - whose
+  // parts our forms are drawn from, copied into the list's group: the same panel, both sets at 240, 17)
+  const uint32_t members_form = rd(pgroups + 15 * 12) == 22 ? rd(pgroups + 15 * 12 + 4) : 0;
+  const uint32_t entrance_form = rd(pgroups + 17 * 12) == 28 ? rd(pgroups + 17 * 12 + 4) : 0;
+  const bool forms_found = members_form && entrance_form && std::memcmp(base + members_form + 96, "wideuse02_01", 13) == 0 &&
+                           std::memcmp(base + members_form + 5 * kRec + 96, "wideuse14_06", 13) == 0 &&
+                           std::memcmp(base + entrance_form + 6 * kRec + 96, "wideuse02_03A", 14) == 0 &&
+                           std::memcmp(base + entrance_form + 11 * kRec + 96, "corsor01R_a_type", 17) == 0;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
   const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 60 || g_page == 61) ? 60 : (g_page == 62 || g_page == 63) ? 62 : (g_page == 31 || g_page == 32) ? 31 : 9;
@@ -1935,7 +1944,7 @@ pad_done:
       case -1: help = {"THE DAY THE SHOW IS ON, IN PLACE OF THAT DAY'S."}; break;
       case 5: help = {"ITS PICTURES: ANOTHER SHOW'S OR A PAINT TOOL IMAGE."}; break;
       case 6: help = {"ITS OWN: ITS MATCHES MOVE ONLY ITS OWN ORDER."}; break;
-      case 7: case 8: help = {"STAFF MODS (MODS\\STAFF), ON THE SHOW'S NIGHTS.", "THE COMMENTATORS STAY THE GAME'S: THE DESK MODELS."}; break;
+      case 7: case 8: help = {"STAFF MODS (MODS/STAFF), ON THE SHOW'S NIGHTS.", "THE COMMENTATORS STAY THE GAME'S: THE DESK MODELS."}; break;
       case 0: help = {"THE BASE SHOW GIVES MATCHES, ROSTER, TITLES."}; break;
       case 1: help = {"WHERE THE SHOW'S MATCHES ARE HELD."}; break;
       case 2: help = {"HOW OFTEN THE SHOW HAS A TITLE MATCH.", "THE CHAMPION FACES THE #1 CONTENDER."}; break;
@@ -2088,7 +2097,9 @@ pad_done:
         if (part.empty()) continue;
         const bool action = part.rfind("A:", 0) == 0 || part.rfind("B:", 0) == 0 || part.rfind("X:", 0) == 0 || part.rfind("Y:", 0) == 0 ||
                             part.rfind("START", 0) == 0 || part.rfind("LEFT / RIGHT", 0) == 0 || part.rfind("RIGHT:", 0) == 0 || part.rfind("LEFT:", 0) == 0;
-        (action ? actions : prose).push_back(part);
+        // (an action longer than the bar's room after the game's prompts - about 26 characters - goes to the foot line:
+        // on the bar it ran over BACK, seen 2 December)
+        (action && part.size() <= 26 ? actions : prose).push_back(part);
       }
     // (actions that fit together - about 26 characters after the game's prompts - go as one; else each in turn)
     std::string all;
@@ -2162,9 +2173,88 @@ pad_done:
       End(base, c);
     }
   }
+  // (48 D: a form - a show, CREATE TOURNAMENT / BELT / RIVALRY, a division - drawn as the game's MEMBERS / ENTRANCE
+  // form when its parts are there; else as a list, and said once)
+  const bool form_page = g_page == 10 || g_page == 30 || g_page == 50 || g_page == 60 || (g_page == 40 && !g_belt_shows.empty());
+  {
+    static int told = -1;
+    if (form_page && told != int(forms_found)) {
+      told = int(forms_found);
+      REXLOG_INFO("[svr2011] universe edit: forms {} (page {})", forms_found ? "drawn as the game's MEMBERS / ENTRANCE form"
+                                                                             : "NOT found - the page drawn as a list", g_page);
+    }
+  }
   {  // the list: the game's heading, scroll bar, numbers and names off; our rows; no stripes under them
     Copy& c = g_copies[kList];
-    if (Begin(base, c, rd(list_set + 192), 51)) {
+    if (form_page && forms_found && Begin(base, c, rd(list_set + 192), 51)) {
+      // ---- the form (48 D): every list sprite off; the form's parts copied in from the game's MEMBERS form (group
+      // 15: the title strip, the rows' dark and red bars, the blue button, labels and values) and ENTRANCE form (group
+      // 17: the value box and its arrows on the row LEFT / RIGHT changes)
+      for (uint32_t i = 0; i < 51; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      auto mem = [&](uint32_t i) { return members_form + i * kRec; };
+      auto ent = [&](uint32_t i) { return entrance_form + i * kRec; };
+      auto text = [&](uint32_t from, float y, int pool, const std::string& words, float width, float scale) {
+        const uint32_t t = AddText(base, c, from, y, PoolText(base, pool, words), 1.0f);
+        WrF(base + t + 20, width);
+        if (scale < 1.0f) WrF(base + t + 12, RdF(base + t + 12) * scale), WrF(base + t + 16, RdF(base + t + 16) * scale);
+        return t;
+      };
+      std::vector<Row> lines = rows;
+      int sel = bar_row;
+      // (the title strip: a show's page its name - its first row - else the page's name)
+      std::string strip = page_title;
+      if (g_page == 10) {
+        std::string name = g_show.name;
+        for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        strip = name;
+        if (!lines.empty() && lines[0].label == "SHOW") lines.erase(lines.begin()), --sel;
+      }
+      Add(base, c, mem(20), RdF(base + mem(20) + 8));
+      text(mem(21), RdF(base + mem(21) + 8), 38, strip, 300.0f, 1.0f);
+      // (the action row - START, SAVE, the belt's - the last row without a value: the blue button under the rows)
+      const bool button = g_page != 10 && !lines.empty() && lines.back().value.empty();
+      // (the rows: the game's 18 apart from under the strip; closer when more must fit above the help line)
+      const int n = int(lines.size());
+      const float top = 126.0f, bottom = help.empty() ? 258.0f : 244.0f;
+      const float step = n > 1 ? std::min(18.0f, (bottom - top) / float(n - 1)) : 18.0f;
+      const float height = std::min(16.0f, step - 2.0f), scale = std::min(1.0f, step / 18.0f);
+      for (int i = 0; i < n && i < 11; ++i) {
+        const float y = top + step * float(i);
+        const bool here = i == sel;
+        if (button && i == n - 1) {  // (the button: blue, red with the cursor on it; its words centred)
+          WrF(base + Add(base, c, mem(here ? 11 : 5), y) + 24, height);
+          text(mem(19), y, 1 + i, lines[size_t(i)].label, 160.0f, scale);
+          continue;
+        }
+        WrF(base + Add(base, c, mem(0), y) + 24, height);  // (the row's dark bar)
+        if (here) WrF(base + Add(base, c, mem(6), y) + 24, height);  // (the cursor's red bar)
+        const Row& r = lines[size_t(i)];
+        if (r.value.empty()) {  // (a line without a value: its words centred, as the button's)
+          text(mem(19), y, 1 + i, r.label, 280.0f, scale);
+          continue;
+        }
+        // (the label at the left - as the ENTRANCE form's "MOTION": 7 above the bar's middle - and the value at the
+        // right as the MEMBERS form's names, 8 above; on the row LEFT / RIGHT changes, in the black box between the arrows)
+        text(ent(19), y - 7.0f * scale, 1 + i, r.label, 130.0f, scale);
+        if (here && picking) {
+          WrF(base + Add(base, c, ent(6), y) + 24, height);
+          // (the arrows: the ENTRANCE form's corsor01L / R are animated by that form as it runs - copied, they draw nothing,
+          // seen 2 December; "<" and ">" in the value's font at their places)
+          WrF(base + text(ent(10), y, 24, "<", 10.0f, scale) + 4, RdF(base + ent(14) + 4));
+          WrF(base + text(ent(10), y, 37, ">", 10.0f, scale) + 4, RdF(base + ent(11) + 4));
+          text(ent(10), y, 12 + i, r.value, 114.0f, scale);
+        } else {
+          text(mem(14), y - 8.0f * scale, 12 + i, r.value, 160.0f, scale);
+        }
+      }
+      // the help: one dim line at the panel's foot, as on the lists
+      if (!help.empty()) {
+        const uint32_t from = c.at + (39 + 10) * kRec;
+        const uint32_t t = AddText(base, c, from, RdF(base + from + 8), PoolText(base, 23, help[0]), 0.6f);
+        WrF(base + t + 12, 0.6f), WrF(base + t + 16, 0.6f), WrF(base + t + 20, 265.0f);
+      }
+      End(base, c);
+    } else if (Begin(base, c, rd(list_set + 192), 51)) {
       static const float value_x = [] {  // (test aid: the value column's distance from the label's)
         const char* e = std::getenv("SVR2011_TEST_EDIT_VALUE_X");
         return e ? float(std::atof(e)) : 115.0f;
