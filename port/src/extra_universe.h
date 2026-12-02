@@ -107,6 +107,8 @@ bool ExtraUniverseTitleFits(int title, int slot);
 // The title has a champion in the save now. A vacant title as a brand's belt never gets one: the game books only
 // "#1 contender's" matches for it, at the pay-per-view too [seen over a month] - so the page offers held titles only.
 bool ExtraUniverseTitleHeld(uint8_t* base, int title);
+// The title's holder(s) by name - "A & B" for a tag team title, "" vacant (the save's title table).
+std::string ExtraUniverseChampionNames(uint8_t* base, int title);
 
 // For title_new.cpp's hooks: the class (0-3) EDIT CHAMPIONSHIPS' table has the title in, 4 in no brand; -1 while the
 // belts are the game's own.
@@ -301,6 +303,8 @@ void ExtraUniversePagePlay(uint8_t* base);  // (A on the match list: the set-up 
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
 // PPCContext, left as it was. 0: none.
 uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name);
+// Whether texture bank 'bank' holds a picture named 'name' (no object made).
+bool ExtraUniverseBankHas(void* guest_context, uint8_t* base, uint32_t bank, const char* name);
 
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);
