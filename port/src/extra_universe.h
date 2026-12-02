@@ -183,6 +183,7 @@ struct ExtraBrandPerson {
   int id = 0;
   std::string name;
   int brand = 0;   // (+17)
+  std::string folder;  // (+17 = 2: the custom show whose brand they are - extra_brands.txt; "" ECW's - EXTRA_UNIVERSE.md 49)
   int title = -1;  // (a title they hold, 0-13; -1 none)
 };
 // Everyone the game has in Universe (its own check), the legends left out, in the roster's order.
@@ -286,6 +287,14 @@ void ExtraUniverseSetTeamsLast(bool last);
 // "third-brand=". On that show's nights the game's card is re-cast with the brand's members (8 at least).
 std::string ExtraUniverseThirdBrandShow();
 void ExtraUniverseSetThirdBrandShow(const std::string& show);
+// Custom shows as brands (49, 6b): Saves\.universe\extra_brands.txt - "show=<folder>" a show that is its own brand,
+// "member=<id>,<folder>" its members (+17 = 2 as ECW's, so the game books them nowhere; the file tells the brands apart).
+std::vector<std::string> ExtraUniverseBrandShows();
+void ExtraUniverseSetBrandShow(const std::string& folder, bool own);
+void ExtraUniverseSetBrandFolder(int id, const std::string& folder);  // ("" - not a custom brand's)
+// The way back: every member of a custom brand (folder) - or ECW's ("") - to RAW / SmackDown: a custom show's to its
+// base show's brand (Superstars: by turns), ECW's by turns. -> how many.
+int ExtraUniverseReleaseBrand(uint8_t* base, const std::string& folder);
 void ExtraUniverseTestPairs(void* guest_context, uint8_t* base);  // (test aid SVR2011_TEST_PAIR)
 std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 
