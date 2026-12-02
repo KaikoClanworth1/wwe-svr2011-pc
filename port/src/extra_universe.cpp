@@ -6011,6 +6011,13 @@ std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint
   }
   return out;
 }
+int ExtraUniverseBrandByte(uint8_t* base, int id) {
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
+  const uint32_t index = id < 0 || id >= 0x200 ? 512 : RosterIndex(base, uint32_t(id));
+  if (index >= 512) return -1;
+  const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+  return uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) == uint32_t(id) ? int(r[17]) : -1;
+}
 void ExtraUniverseSetBrand(uint8_t* base, int id, int brand) {
   constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
   const uint32_t index = RosterIndex(base, uint32_t(id));

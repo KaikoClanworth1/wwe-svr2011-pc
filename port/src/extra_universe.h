@@ -189,6 +189,7 @@ struct ExtraBrandPerson {
 // Everyone the game has in Universe (its own check), the legends left out, in the roster's order.
 std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint8_t* base);
 void ExtraUniverseSetBrand(uint8_t* base, int id, int brand);
+int ExtraUniverseBrandByte(uint8_t* base, int id);  // (the roster's +17 as it is; -1 no record)
 // A Universe tag team's other members (the save's team table), empty: in no team.
 std::vector<int> ExtraUniverseTeamPartners(uint8_t* base, int id);
 
