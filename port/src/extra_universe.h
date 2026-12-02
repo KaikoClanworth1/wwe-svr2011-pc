@@ -296,6 +296,9 @@ void ExtraUniverseSetBrandFolder(int id, const std::string& folder);  // ("" - n
 // The way back: every member of a custom brand (folder) - or ECW's ("") - to RAW / SmackDown: a custom show's to its
 // base show's brand (Superstars: by turns), ECW's by turns. -> how many.
 int ExtraUniverseReleaseBrand(uint8_t* base, const std::string& folder);
+// A custom show's picture as a texture name the hub's bank has: its calendar tile's stand-in (cale_*, its picture all
+// run long) - "" when it has none (not in the week plan, or no picture). For a tile of the show elsewhere (49).
+std::string ExtraUniverseShowPictureName(const std::string& folder);
 void ExtraUniverseTestPairs(void* guest_context, uint8_t* base);  // (test aid SVR2011_TEST_PAIR)
 std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 

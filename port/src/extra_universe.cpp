@@ -1692,6 +1692,13 @@ int ExtraUniverseReleaseBrand(uint8_t* base, const std::string& folder) {
   return int(ids.size());
 }
 
+std::string ExtraUniverseShowPictureName(const std::string& folder) {
+  std::lock_guard lock(g_mutex);
+  for (const Entry& e : g_plan)
+    if (e.carrier >= 0 && e.token == folder) return kCarriers[e.carrier].name;
+  return std::string();
+}
+
 std::string ExtraUniverseThirdBrandShow() {
   std::lock_guard lock(g_mutex);
   if (!g_matches_read) ReadMatches();
@@ -4501,7 +4508,7 @@ bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key,
       }
       if (a >= 0) used.erase(std::remove(used.begin(), used.end(), a), used.end());
       if (b >= 0) used.erase(std::remove(used.begin(), used.end(), b), used.end());
-      REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {} - not enough members left: the game's card ({}) stays", key, day, i + 1, was);
+      REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {} - not enough members left: the game's card ({}) stays - other brands' people on it", key, day, i + 1, was);
       continue;
     }
     for (size_t k = 0; k < card.people.size(); ++k) card.people[k].id = ids[k], now += fmt::format("{}{}", now.empty() ? "" : " ", ids[k]);
