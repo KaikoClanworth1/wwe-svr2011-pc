@@ -545,8 +545,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         const uint16_t hit = picker_up ? uint16_t(pad & ~pad_was) : 0;
         pad_was = pad;
         if (!customs.empty() && (hit & X_INPUT_GAMEPAD_Y)) mark = (mark + 1) % int(customs.size()), message.clear();
-        if (!customs.empty() && (hit & X_INPUT_GAMEPAD_X)) {
-          const int at = mark < 0 ? 0 : mark;
+        if (!customs.empty() && mark >= 0 && (hit & X_INPUT_GAMEPAD_X)) {  // (49, polish: X after Y has marked a tile)
+          const int at = mark;
           if (who->title >= 0) {  // (as the game's own rule for its other logos: a champion stays on RAW / SmackDown)
             message = BrandUpper(who->name) + " HOLDS THE " + ExtraUniverseTitleName(who->title) + ": VACATE OR MOVE IT FIRST";
             REXLOG_INFO("[svr2011] universe edit: MY WWE's BRAND page - {} ({}) holds title {}: the custom brand refused", who->name, who->id, who->title);
@@ -563,7 +563,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         if (picker_up) g_bar_hint.clear();
         if (!picker_up) {
         } else if (!message.empty()) g_bar_hint.push_back(message);
-        else if (!customs.empty()) g_bar_hint = {"Y: CUSTOM BRANDS", mark >= 0 ? "X: JOIN " + BrandUpper(customs[size_t(mark)].second) : std::string("X: JOIN ") + BrandUpper(customs[0].second)};
+        else if (!customs.empty()) g_bar_hint = mark >= 0 ? std::vector<std::string>{"X: JOIN " + BrandUpper(customs[size_t(mark)].second), "Y: NEXT CUSTOM BRAND"}
+                                                          : std::vector<std::string>{"Y: CUSTOM BRANDS"};
         if (picker_up && who->brand == 2 && !who->folder.empty() && message.empty())
           for (const auto& c : customs)
             if (c.first == who->folder) g_bar_hint.insert(g_bar_hint.begin(), "MY WWE'S BRAND: " + BrandUpper(c.second));
@@ -604,16 +605,46 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         const int count = int(customs.size()), first = std::clamp(mark - 2, 0, std::max(0, count - 3));
         for (int k = first; k < count && k < first + 3; ++k) {
           const float x = 63.0f + 102.0f * float(k - first), y = 253.0f;
+          // (49, polish: our mark is the TEAMS forms' blue bar - wideuse14_06 of the TEAMS layout's group 15, as the drafts'
+          // buttons - behind the tile, only once Y has been pressed: the game's cursor is its red frame)
+          if (k == mark) {
+            const uint32_t teams = rd(root + 136), tgroups = teams && rd(teams) == rd(layout) ? rd(teams + 12) : 0;
+            const uint32_t g15 = tgroups && rd(tgroups + 15 * 12) == 22 ? rd(tgroups + 15 * 12 + 4) : 0;
+            if (g15 && std::memcmp(base + g15 + 5 * kRec + 96, "wideuse14_06", 13) == 0) {
+              const uint32_t to = c.buffer + (c.used < c.room ? c.used++ : c.room - 1) * kRec;
+              std::memcpy(base + to, base + g15 + 5 * kRec, kRec);
+              WrF(base + to + 4, x), WrF(base + to + 8, y), WrF(base + to + 20, 100.0f), WrF(base + to + 24, 22.0f);
+              Wr32(base + to + 196, 0);
+            }
+          }
           const uint32_t tile = Add(base, c, c.at + 3 * kRec, y);
           WrF(base + tile + 4, x), WrF(base + tile + 24, 20.0f);
-          if (k == mark) {
-            const uint32_t hl = Add(base, c, c.at + 10 * kRec, y);
-            WrF(base + hl + 4, x), WrF(base + hl + 24, 22.0f);
+          // (the show's picture, left in the tile: its calendar tile's stand-in texture from the hub's bank, drawn by a
+          // copy of the hub's picture sprite - as the drafts' pages; none - the name alone)
+          const std::string pic = ExtraUniverseShowPictureName(customs[size_t(k)].first);
+          uint32_t pic_obj = 0;
+          uint32_t n12 = 0;
+          const uint32_t g12 = group(12, &n12);
+          const uint32_t model = g12 && n12 > 1 && std::memcmp(base + g12 + kRec + 96, "dummy_BG", 9) == 0 ? g12 + kRec : 0;
+          if (!pic.empty() && model && rd(model + 220) && guest_context) {
+            static std::map<std::string, uint32_t> objs;
+            static uint32_t objs_of = 0;
+            if (objs_of != layout) objs_of = layout, objs.clear();
+            if (const auto it = objs.find(pic); it != objs.end()) pic_obj = it->second;
+            else pic_obj = objs[pic] = ExtraUniverseBankHas(guest_context, base, rd(root + 228), pic.c_str())
+                                           ? ExtraUniversePicture(guest_context, base, rd(model + 220), rd(root + 228), pic.c_str()) : 0;
+          }
+          if (pic_obj) {
+            const uint32_t to = c.buffer + (c.used < c.room ? c.used++ : c.room - 1) * kRec;
+            std::memcpy(base + to, base + model, kRec);
+            WrF(base + to + 4, x - 30.0f), WrF(base + to + 8, y), WrF(base + to + 20, 34.0f), WrF(base + to + 24, 17.0f);
+            for (uint32_t q = 0; q < 4; ++q) WrF(base + to + 40 + 4 * q, 1.0f);
+            Wr32(base + to + 196, 0), Wr32(base + to + 220, pic_obj);
           }
           std::string n = customs[size_t(k)].second;
           for (char& ch : n) ch = char(std::toupper(static_cast<unsigned char>(ch)));
           const uint32_t t = AddText(base, c, c.at + 23 * kRec, y, PoolText(base, 28 + (k - first), n), 1.0f);
-          WrF(base + t + 4, x), WrF(base + t + 20, 92.0f);
+          WrF(base + t + 4, pic_obj ? x + 16.0f : x), WrF(base + t + 20, pic_obj ? 58.0f : 92.0f);
           WrF(base + t + 12, RdF(base + t + 12) * 0.7f), WrF(base + t + 16, RdF(base + t + 16) * 0.7f);
         }
         End(base, c);
@@ -2358,6 +2389,18 @@ pad_done:
         const int m = PpvMonth(f - 1);
         const std::string& w = g_ppv[size_t(m)];
         std::string value = w.empty() ? "BOTH BRANDS" : w == "raw" ? "RAW" : w == "smackdown" ? "SMACKDOWN" : w == "ecw" ? "ECW" : upper(w.substr(5));
+        // (49, 6d: ECW's or a custom brand's night - under 14 members its last cards keep other brands' people)
+        if (w == "ecw" || (w.rfind("show:", 0) == 0 && ShowIsBrand(w.substr(5)))) {
+          static std::map<std::string, int> counts;  // (members a brand: counted once a second - the page draws every frame)
+          static std::chrono::steady_clock::time_point counted{};
+          if (std::chrono::steady_clock::now() - counted > std::chrono::seconds(1) && guest_context) {
+            counted = std::chrono::steady_clock::now(), counts.clear();
+            for (const ExtraBrandPerson& q : ExtraUniverseBrandPeople(guest_context, base))
+              if (q.brand == 2) ++counts[q.folder];
+          }
+          const int n = counts[w == "ecw" ? std::string() : w.substr(5)];
+          if (n < 14) value += " - 14 FOR A FULL PAY-PER-VIEW";
+        }
         for (const ExtraShow& sh : g_shows)
           if (sh.stock.empty() && "show:" + sh.folder == w) value = upper(sh.name);
         rows.push_back({upper(g_ppv_own[size_t(m)].empty() ? g_ppv_name[size_t(m)] : g_ppv_own[size_t(m)]), value});
@@ -2792,7 +2835,9 @@ pad_done:
           }
           if (b == 2 && ecw_token.empty()) day = "-";
           const size_t members = BrandMembers(b).size();
-          text(ent(19), 115.0f, y + 2.0f, fmt::format("{}   {} MEMBERS{}", day, members, ((b == 2 && !ecw_token.empty()) || custom_brand) && members < 8 ? " (8 NEEDED)" : ""), 190.0f, 0.5f);
+          // (49, 6d: under 8 the show stays the game's; under 14 a pay-per-view of the brand's is not all its own - Main)
+          const bool brand_card = (b == 2 && !ecw_token.empty()) || custom_brand || b == 2;
+          text(ent(19), 115.0f, y + 2.0f, fmt::format("{}   {} MEMBERS{}", day, members, brand_card && members < 8 ? " (8 NEEDED)" : brand_card && members < 14 ? " - 14 FOR A FULL PAY-PER-VIEW" : ""), 190.0f, 0.5f);
         }
         static const char* const kRow[2] = {"SAVE CHANGES", "BACK"};
         for (int i = 0; i < 2; ++i) {
