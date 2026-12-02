@@ -280,6 +280,12 @@ std::vector<std::vector<int>> ExtraUniverseMatchGroups(const std::string& show);
 // Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
 bool ExtraUniverseTeamsLast();
 void ExtraUniverseSetTeamsLast(bool last);
+// The third brand (EXTRA_UNIVERSE.md 49): its members are the roster's +17 = 2 - MY WWE's ECW logo, a value the game's
+// own booking leaves out - and its show: "off" (none - its members parked, as the game leaves them), "superstars"
+// (the default: the game's spare weekly show) or "show:<folder>" (a show of the player's). extra_matches.txt's line
+// "third-brand=". On that show's nights the game's card is re-cast with the brand's members (8 at least).
+std::string ExtraUniverseThirdBrandShow();
+void ExtraUniverseSetThirdBrandShow(const std::string& show);
 void ExtraUniverseTestPairs(void* guest_context, uint8_t* base);  // (test aid SVR2011_TEST_PAIR)
 std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 
