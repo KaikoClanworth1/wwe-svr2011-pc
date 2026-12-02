@@ -50,7 +50,9 @@ REX_EXTERN(sub_825A66F8);  // (the game's relationship loader: hooked below, to 
 
 REXCVAR_DEFINE_BOOL(extra_universe, false, "Gameplay",
                     "Extra Universe Mode: the week plan in Saves/.universe/extra_plan.txt - stock shows on other days "
-                    "and custom shows (off: the stock WWE Universe)");
+                    "and custom shows (off: the stock WWE Universe). Superstars moved to ECW or to a custom show's own brand "
+                    "are booked by Extra Universe only: before switching it off, EDIT BRANDS - X on their brand's card "
+                    "releases them to RAW / SmackDown");
 
 REX_EXTERN(__imp__sub_825AFAC8);
 
@@ -1024,7 +1026,7 @@ void ReadBelts() {
 // next start the marker is read: the save file unchanged (the reset never saved) - the set-up back from the backup;
 // changed (saved) - the marker goes. The game's save (ExtraUniverseForSave, after) removes it too.
 namespace {
-const char* const kSetupFiles[] = {"extra_plan.txt", "extra_titles.txt", "extra_matches.txt", "extra_divisions.txt",
+const char* const kSetupFiles[] = {"extra_plan.txt", "extra_titles.txt", "extra_matches.txt", "extra_divisions.txt", "extra_brands.txt",
                                    "extra_tournaments.txt", "extra_tournaments.sav", "extra_tournaments.bak", "extra.bin",
                                    "extra.bak"};
 fs::path ResetMarker(const fs::path& saves) { return saves / ".universe" / "extra_reset_pending.txt"; }
@@ -1461,6 +1463,10 @@ struct MatchSet {
 std::map<std::string, MatchSet> g_matches;
 bool g_matches_read = false;
 std::string g_third_show = "superstars";
+// (49, 6b: extra_brands.txt - the shows that are brands of their own, and their members)
+std::vector<std::string> g_brand_shows;
+std::map<int, std::string> g_brand_member;
+bool g_brands_read = false;
 std::atomic<uint32_t> g_third_recast_day{~0u};  // (the day the third brand's card was re-cast: its cutscenes off)  // (the line "third-brand=": off | superstars | show:<folder> - EXTRA_UNIVERSE.md 49)
 std::atomic<bool> g_teams_last{false};  // (the file's line "tag-teams=last": the game breaks no team up - item 8)
 // Brand-exclusive pay-per-views (EXTRA_UNIVERSE.md 37): the file's line "ppv-brands=" - twelve words, a month each
@@ -1606,6 +1612,84 @@ void ExtraUniverseSetTeamsLast(bool last) {
   g_teams_last = last;
   WriteMatches();
   REXLOG_INFO("[svr2011] extra universe: tag teams - {} (written by the editor)", last ? "last" : "as the game decides");
+}
+
+namespace {
+fs::path BrandsFile() { return MatchesFile().parent_path() / "extra_brands.txt"; }
+void ReadBrands() {
+  g_brands_read = true;
+  g_brand_shows.clear(), g_brand_member.clear();
+  std::ifstream in(BrandsFile());
+  std::string line;
+  while (std::getline(in, line)) {
+    line = Trim(line);
+    if (line.rfind("show=", 0) == 0 && line.size() > 5) g_brand_shows.push_back(line.substr(5));
+    else if (line.rfind("member=", 0) == 0) {
+      const size_t c = line.find(',');
+      const int id = std::atoi(line.c_str() + 7);
+      if (c != std::string::npos && id > 0 && id < 0x200 && c + 1 < line.size()) g_brand_member[id] = line.substr(c + 1);
+    }
+  }
+}
+void WriteBrands() {
+  std::error_code ec;
+  fs::create_directories(BrandsFile().parent_path(), ec);
+  std::ofstream out(BrandsFile(), std::ios::binary | std::ios::trunc);
+  out << "# Extra Universe Mode - custom shows as brands (EDIT SHOW's BRAND row, EDIT BRANDS). show=<folder>: its own brand;\n"
+         "# member=<id>,<folder>: a member (the roster's +17 is 2, as ECW's). Without Extra Universe nobody books them:\n"
+         "# EDIT BRANDS' X on the brand's card (RELEASE) sends them back to RAW / SmackDown.\n";
+  for (const std::string& f : g_brand_shows) out << "show=" << f << "\n";
+  for (const auto& [id, f] : g_brand_member) out << "member=" << id << "," << f << "\n";
+}
+}  // namespace
+std::vector<std::string> ExtraUniverseBrandShows() {
+  std::lock_guard lock(g_mutex);
+  if (!g_brands_read) ReadBrands();
+  return g_brand_shows;
+}
+void ExtraUniverseSetBrandShow(const std::string& folder, bool own) {
+  std::lock_guard lock(g_mutex);
+  if (!g_brands_read) ReadBrands();
+  const auto it = std::find(g_brand_shows.begin(), g_brand_shows.end(), folder);
+  if (own == (it != g_brand_shows.end())) return;
+  if (own) g_brand_shows.push_back(folder);
+  else g_brand_shows.erase(it);
+  WriteBrands();
+  REXLOG_INFO("[svr2011] extra universe: show {} - {} (written by the editor)", folder, own ? "its own brand" : "the base show's brand");
+}
+void ExtraUniverseSetBrandFolder(int id, const std::string& folder) {
+  std::lock_guard lock(g_mutex);
+  if (!g_brands_read) ReadBrands();
+  if (folder.empty()) g_brand_member.erase(id);
+  else g_brand_member[id] = folder;
+  WriteBrands();
+}
+int ExtraUniverseReleaseBrand(uint8_t* base, const std::string& folder) {
+  int base_brand = -1;  // (a custom show's base: RAW 0 / SmackDown 1; -1 by turns)
+  if (!folder.empty())
+    for (const ExtraShow& sh : ExtraUniverseShows())
+      if (sh.folder == folder) base_brand = sh.base == 1 ? 0 : sh.base == 2 ? 1 : -1;
+  std::vector<int> ids;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_brands_read) ReadBrands();
+    constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260, kOwnId = 32;
+    for (uint32_t id = 1; id < 0x200; ++id) {
+      const uint32_t index = RosterIndex(base, id);
+      if (index >= 512) continue;
+      const uint8_t* r = base + RosterEntry(kRecords, kRecordSize, index);
+      if (uint32_t(r[kOwnId] << 8 | r[kOwnId + 1]) != id || r[17] != 2) continue;
+      const auto it = g_brand_member.find(int(id));
+      if (folder.empty() ? it == g_brand_member.end() : (it != g_brand_member.end() && it->second == folder)) ids.push_back(int(id));
+    }
+    for (const int id : ids) g_brand_member.erase(id);
+    if (!folder.empty()) WriteBrands();
+  }
+  int turn = 0;
+  for (const int id : ids) ExtraUniverseSetBrand(base, id, base_brand >= 0 ? base_brand : (turn++ % 2));
+  REXLOG_INFO("[svr2011] extra universe: brand {} released - {} members back to {}", folder.empty() ? std::string("ECW") : folder, ids.size(),
+              base_brand == 0 ? "RAW" : base_brand == 1 ? "SmackDown" : "RAW and SmackDown by turns");
+  return int(ids.size());
 }
 
 std::string ExtraUniverseThirdBrandShow() {
@@ -1891,6 +1975,8 @@ void ExtraUniverseSetShowDay(uint8_t* base, const std::string& folder, int day) 
 
 bool ExtraUniverseRemoveShow(uint8_t* base, const std::string& folder) {
   if (folder.empty() || folder[0] == '.' || folder.find_first_of("/\\:") != std::string::npos) return false;
+  ExtraUniverseReleaseBrand(base, folder);  // (49: a brand show's members back to its base brand)
+  ExtraUniverseSetBrandShow(folder, false);
   ExtraUniverseSetShowDay(base, folder, -1);  // (its day back to the game's own show)
   std::lock_guard lock(g_mutex);
   std::error_code ec;
@@ -4327,7 +4413,7 @@ bool IsWoman(PPCContext& ctx, uint8_t* base, int id) {
 // woman - a tag team's two by a team of the brand when one is free; a title or #1 contender's match becomes a plain
 // match (the brand has no belts of its own yet). Fewer than 8 members: the game's card stays. -> true: re-cast (the
 // night gets no added matches of ours).
-bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key, int table, uint32_t week, int regular, uint32_t day) {
+bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key, int table, uint32_t week, int regular, uint32_t day, const std::string& folder) {
   for (int i = 0; i < regular; ++i) {
     const uint8_t* c = ExtraUniverseCardAt(base, table, week, uint32_t(i));
     if (!c || c[3] != 1) return false;  // (not booked yet, or under way)
@@ -4339,7 +4425,7 @@ bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key,
   PPCContext& ctx = *static_cast<PPCContext*>(guest_context);
   std::vector<int> men, women;
   for (const ExtraBrandPerson& p : ExtraUniverseBrandPeople(guest_context, base))
-    if (p.brand == 2) (IsWoman(ctx, base, p.id) ? women : men).push_back(p.id);
+    if (p.brand == 2 && p.folder == folder) (IsWoman(ctx, base, p.id) ? women : men).push_back(p.id);  // (ECW: folder "")
   if (men.size() + women.size() < 8) {
     REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) - {} members, 8 needed: the game's card stays", key, day, men.size() + women.size());
     return false;
@@ -4398,6 +4484,23 @@ bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key,
     if (!whole) {
       for (const int id : ids)
         if (id >= 0) used.erase(std::remove(used.begin(), used.end(), id), used.end());
+      // (more of one kind than the brand has free - a divas' triple threat, two divas: a one on one of two of them
+      // rather than the other brands' people on its night - seen 2 December)
+      const bool woman = IsWoman(ctx, base, card.people[0].id);
+      const int a = card.people.size() > 2 ? take(woman, -1) : -1, b = a >= 0 ? take(woman, a) : -1;
+      if (a >= 0 && b >= 0) {
+        UniverseCard single;
+        single.rule = 0, single.title = 255, single.flags = 0, single.kind = 1, single.after = card.after;
+        single.people = {{a, 0, 0}, {b, 1, 0}};
+        if (ExtraUniverseWriteCard(c, single)) {
+          ++recast;
+          REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {}: {} -> {} {} (a one on one: not {} of its {} free)", key, day, i + 1, was, a, b,
+                      card.people.size(), woman ? "women" : "men");
+          continue;
+        }
+      }
+      if (a >= 0) used.erase(std::remove(used.begin(), used.end(), a), used.end());
+      if (b >= 0) used.erase(std::remove(used.begin(), used.end(), b), used.end());
       REXLOG_INFO("[svr2011] extra universe: the third brand's night ({} day {}) match {} - not enough members left: the game's card ({}) stays", key, day, i + 1, was);
       continue;
     }
@@ -4461,7 +4564,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   }
   if (event) ExclusiveNight(guest_context, base, day, event, belts, my);
   // (the third brand's night - EXTRA_UNIVERSE.md 49: its card re-cast; no added matches of ours that night)
-  if (type != 5 && key == ExtraUniverseThirdBrandShow() && ThirdBrandNight(guest_context, base, key, type, week, regular, day)) return;
+  if (type != 5 && key == ExtraUniverseThirdBrandShow() && ThirdBrandNight(guest_context, base, key, type, week, regular, day, std::string())) return;
+  // (a custom show that is its own brand - 49, 6b: the same with its members)
+  if (type != 5 && key.rfind("show:", 0) == 0) {
+    const std::vector<std::string> own = ExtraUniverseBrandShows();
+    if (std::find(own.begin(), own.end(), key.substr(5)) != own.end() && ThirdBrandNight(guest_context, base, key, type, week, regular, day, key.substr(5))) return;
+  }
   // (a tournament's night on this show: its matches take the added slots, the extras give way)
   if (type != 5 && TournamentNight(base, key, type, week, regular, added_table, day)) return;
   // (the rivalries' matches of the night: the first added slots - a show's weekly match, a pay-per-view's final)
@@ -5258,7 +5366,7 @@ bool ExtraUniverseScenesOff(uint8_t* base) {
   if (!custom && !stock) return false;
   const std::string show_key = custom ? "show:" + custom->token : std::string(stock);
   // (the third brand's nights: off too - its card re-cast, the game's scenes would name the people it had booked)
-  const bool off = MatchesOf(show_key).no_scenes != 0 || (type != 5 && show_key == g_third_show && g_third_recast_day == day);
+  const bool off = MatchesOf(show_key).no_scenes != 0 || (type != 5 && g_third_recast_day == day)  /* (a brand's night re-cast today - ECW's or a custom brand's) */;
   static uint32_t told = ~0u;
   if (off && told != day) {
     told = day;
@@ -5889,6 +5997,11 @@ std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint
     p.id = int(id);
     p.name.assign(reinterpret_cast<const char*>(r + kName), strnlen(reinterpret_cast<const char*>(r + kName), 31));
     p.brand = r[17];
+    {
+      std::lock_guard lock(g_mutex);
+      if (!g_brands_read) ReadBrands();
+      if (const auto it = g_brand_member.find(int(id)); p.brand == 2 && it != g_brand_member.end()) p.folder = it->second;
+    }
     for (int t = 0; t < 14 && p.title < 0; ++t)
       for (int n = 0; n < 2; ++n) {
         const uint8_t* h = base + save + 0x7CD70 + uint32_t(t) * 4 + uint32_t(n) * 2;
