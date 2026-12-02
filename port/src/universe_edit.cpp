@@ -1564,9 +1564,10 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page_changed = true;
       } else if (step && ppv && field >= 5) {
         // (whose night: both brands - the game's own - RAW, SmackDown, or a show of the player's on RAW or SmackDown)
-        std::vector<std::string> choices = {"", "raw", "smackdown"};
+        // (49, 6d: ECW's own night too, and a custom show that is its own brand - whatever its base)
+        std::vector<std::string> choices = {"", "raw", "smackdown", "ecw"};
         for (const ExtraShow& sh : g_shows)
-          if (sh.stock.empty() && (sh.base == 1 || sh.base == 2)) choices.push_back("show:" + sh.folder);
+          if (sh.stock.empty() && (sh.base == 1 || sh.base == 2 || ShowIsBrand(sh.folder))) choices.push_back("show:" + sh.folder);
         std::string& now = g_ppv[size_t(PpvMonth(field - 5))];
         int at = 0;
         for (int i = 0; i < int(choices.size()); ++i)
@@ -2356,7 +2357,7 @@ pad_done:
       for (int f = std::max(1, ppv_first); f < ppv_first + 8 && f < 13; ++f) {  // (the events; CUTSCENES below)
         const int m = PpvMonth(f - 1);
         const std::string& w = g_ppv[size_t(m)];
-        std::string value = w.empty() ? "BOTH BRANDS" : w == "raw" ? "RAW" : w == "smackdown" ? "SMACKDOWN" : upper(w.substr(5));
+        std::string value = w.empty() ? "BOTH BRANDS" : w == "raw" ? "RAW" : w == "smackdown" ? "SMACKDOWN" : w == "ecw" ? "ECW" : upper(w.substr(5));
         for (const ExtraShow& sh : g_shows)
           if (sh.stock.empty() && "show:" + sh.folder == w) value = upper(sh.name);
         rows.push_back({upper(g_ppv_own[size_t(m)].empty() ? g_ppv_name[size_t(m)] : g_ppv_own[size_t(m)]), value});
