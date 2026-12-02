@@ -189,6 +189,11 @@ std::string g_brand_msg;
 int g_ask_id = -1, g_ask_brand = 0;
 std::vector<int> g_ask_partners;
 constexpr int kBrandValue[3] = {0, 1, 6};  // (RAW, SMACKDOWN, FREE AGENTS: the byte +17)
+// (48 C, the drafts: page 73 the brands' cards - RAW, SMACKDOWN, FREE AGENTS, then SAVE CHANGES and BACK - in front of
+// page 70; 74 the save question. The moves of this visit, (id, the brand before), to undo them on NO.)
+int g_brands_row = 0;
+bool g_brand_keep_row = false;
+std::vector<std::pair<int, int>> g_brand_undo;
 std::string BrandUpper(std::string t) {
   for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
   return t;
@@ -218,6 +223,7 @@ bool BrandMove(uint8_t* base, ExtraBrandPerson& who, int brand) {
     REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS - {} ({}) holds title {}: not to the free agents", who.name, who.id, who.title);
     return false;
   }
+  g_brand_undo.push_back({who.id, who.brand});
   ExtraUniverseSetBrand(base, who.id, brand);
   who.brand = brand;
   g_brands_changed = true;
@@ -811,7 +817,8 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
           g_brand_people = ExtraUniverseBrandPeople(guest_context, base);
           g_brand_tab = 0, g_brand_row = 0, g_brand_msg.clear();
           g_brands_changed = false;
-          g_page = 70;
+          g_brand_undo.clear();
+          g_page = 73, g_brands_row = 0, g_brand_keep_row = false;  // (48 C: the brands' cards first)
           {
             std::string line;
             for (int t = 0; t < 3; ++t) line += fmt::format(" {} {}", BrandName(kBrandValue[t]), BrandMembers(t).size());
@@ -824,7 +831,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
             for (int t = 0; t < 3; ++t) {
               const std::vector<int> m = BrandMembers(t);
               for (size_t i = 0; i < m.size(); ++i)
-                if (g_brand_people[size_t(m[i])].id == std::atoi(at)) g_brand_tab = t, g_brand_row = int(i) + 1;
+                if (g_brand_people[size_t(m[i])].id == std::atoi(at)) g_brand_tab = t, g_brand_row = int(i) + 1, g_brands_row = t, g_brand_keep_row = true;
             }
         }
         if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
@@ -1462,17 +1469,62 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         g_page = 71;
         g_wait_release = true;
       }
-      if (pressed & X_INPUT_GAMEPAD_B) {
+      if (pressed & X_INPUT_GAMEPAD_B) {  // (48 C: back to the brands' cards)
+        g_page = 73, g_brands_row = g_brand_tab;
+        g_wait_release = true;
+      }
+    } else if (g_page == 73 || g_page == 74) {
+      // the brands' cards (48 C, the drafts): up / down a card (RAW, SMACKDOWN, FREE AGENTS) or SAVE CHANGES / BACK; A
+      // on a card - its superstars (page 70); SAVE CHANGES: the hub's own save after a move (as RESET UNIVERSE's - Main,
+      // 1 December), left; BACK or B: after a move asked first (page 74: A yes - saved; B no - the moves undone), else left
+      auto save_leave = [&]() {
         g_page = -1;
         g_wait_release = true;
-        // (the moves saved at once by the hub's own save, as RESET UNIVERSE's - Main, 1 December; only after a change.
-        // The hub stays.)
         if (g_brands_changed) {
           g_brands_changed = false;
+          g_brand_undo.clear();
           g_save_started_at = std::chrono::steady_clock::now();
           g_saving = ExtraUniverseStartSave(guest_context, base) != 0;
           g_save_leaves = false;
           REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS left after changes - the hub's save {}", g_saving ? "started" : "NOT started");
+        }
+      };
+      auto undo_leave = [&]() {
+        for (auto it = g_brand_undo.rbegin(); it != g_brand_undo.rend(); ++it) {
+          ExtraUniverseSetBrand(base, it->first, it->second);
+          if (ExtraBrandPerson* q = BrandPerson(it->first)) q->brand = it->second;
+        }
+        REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS left - {} moves undone, not saved", g_brand_undo.size());
+        g_brand_undo.clear();
+        g_brands_changed = false;
+        g_page = -1;
+        g_wait_release = true;
+      };
+      if (g_page == 74) {
+        if (pressed & X_INPUT_GAMEPAD_A) save_leave();
+        else if (pressed & X_INPUT_GAMEPAD_B) undo_leave();
+        goto pad_done;
+      }
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_brands_row = std::min(g_brands_row + 1, 4);
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_brands_row = std::max(g_brands_row - 1, 0);
+      const bool back = (pressed & X_INPUT_GAMEPAD_B) || (g_brands_row == 4 && (pressed & X_INPUT_GAMEPAD_A));
+      if (g_brands_row <= 2 && (pressed & X_INPUT_GAMEPAD_A)) {
+        g_brand_tab = g_brands_row;
+        if (!g_brand_keep_row) g_brand_row = 0;
+        g_brand_keep_row = false;
+        g_brand_msg.clear();
+        g_page = 70;
+        g_wait_release = true;
+      } else if (g_brands_row == 3 && (pressed & X_INPUT_GAMEPAD_A)) {
+        save_leave();
+      } else if (back) {
+        if (g_brands_changed) {
+          g_page = 74;
+          g_wait_release = true;
+          REXLOG_INFO("[svr2011] universe edit: EDIT BRANDS - BACK after moves: asked to save");
+        } else {
+          g_page = -1;
+          g_wait_release = true;
         }
       }
     } else if (g_page == 71) {
@@ -2132,7 +2184,15 @@ pad_done:
     if (row == 12) help = {"A: LEAVE WITHOUT WRITING."};
   } else if (prow == 4) {
     // EDIT BRANDS (EXTRA_UNIVERSE.md 46)
-    if (g_page == 72) {
+    if (g_page == 74) {
+      rows.push_back({"WOULD YOU LIKE TO SAVE THESE SETTINGS?", ""});
+      rows.push_back({"A: YES", ""});
+      rows.push_back({"B: NO", ""});
+      help = {std::to_string(g_brand_undo.size()) + (g_brand_undo.size() == 1 ? " MOVE. NO: IT IS UNDONE." : " MOVES. NO: THEY ARE UNDONE.")};
+    } else if (g_page == 73) {
+      static const char* const kCardHelp[5] = {"A: RAW'S SUPERSTARS.", "A: SMACKDOWN'S SUPERSTARS.", "A: THE FREE AGENTS.", "A: SAVE THE MOVES AND LEAVE.", "A: LEAVE - ASKED FIRST AFTER A MOVE."};
+      help = {kCardHelp[std::clamp(g_brands_row, 0, 4)]};
+    } else if (g_page == 72) {
       const ExtraBrandPerson* who = BrandPerson(g_ask_id);
       std::string names;
       for (const int p : g_ask_partners)
@@ -2234,7 +2294,8 @@ pad_done:
   const uint32_t picture_sprite = g12 && n12 > 1 && std::memcmp(base + g12 + kRec + 96, "dummy_BG", 9) == 0 && rd(g12 + kRec + 220) ? g12 + kRec : 0;
   const bool draft_show = g_page == 10 && g_show.stock != "ppv" && forms_found && picture_sprite && guest_context;
   const bool draft_belts = g_page == 2 && forms_found && picture_sprite && guest_context;  // (48 B: EDIT CHAMPIONSHIPS as the draft)
-  const bool draft_page = draft_show || draft_belts;
+  const bool draft_brands = g_page == 73 && forms_found && picture_sprite && guest_context;  // (48 C: the brands' cards)
+  const bool draft_page = draft_show || draft_belts || draft_brands;
   {
     static int told = -1;
     if (g_page == 10 && g_show.stock != "ppv" && told != int(draft_show)) {
@@ -2307,7 +2368,7 @@ pad_done:
   const bool form_page = (g_page == 10 && !draft_show) || g_page == 30 || g_page == 50 || g_page == 60 || (g_page == 40 && !g_belt_shows.empty());
   // (48 D, 2: a question - remove / end / cancel / delete?, the reset's warnings and result, the tag partners - drawn in
   // the team menu's style: centred lines, the A answer the blue bar)
-  const bool question_page = g_page == 4 || g_page == 5 || g_page == 6 || g_page == 11 || g_page == 12 || g_page == 13 || g_page == 32 || g_page == 52 || g_page == 63 || g_page == 72;
+  const bool question_page = g_page == 4 || g_page == 5 || g_page == 6 || g_page == 11 || g_page == 12 || g_page == 13 || g_page == 74 || g_page == 32 || g_page == 52 || g_page == 63 || g_page == 72;
   {
     static int told = -1, told_q = -1;
     if (form_page && told != int(forms_found)) {
@@ -2368,7 +2429,40 @@ pad_done:
       static const char* const kBeltPicture[14] = {"belt_WWE", "belt_WorldHeavy", "belt_WWETag", "belt_WorldTag", "belt_Interconti", "belt_US", "belt_Cruiser",
                                                    "belt_Womens", "belt_Hardcore", "belt_ECW", "belt_WCW", "belt_Divas", "belt_UF", "belt_million"};
       const uint32_t hub_bank = rd(root + 228), belt_bank = rd(root + 152);
-      if (draft_belts) {
+      if (draft_brands) {
+        // ---- EDIT BRANDS' cards as the draft ("BRANDS", 48 C): a card a brand - its logo (MY WWE's bank, root + 232:
+        // brandlogo_RAW / SD / FA), its name, MAJOR SHOW, the day its show is on (the week plan) and its superstars;
+        // the cursor's card its name on the red bar; then SAVE CHANGES and BACK
+        static const char* const kLogo[3] = {"brandlogo_RAW", "brandlogo_SD", "brandlogo_FA"};
+        static const char* const kName[3] = {"RAW", "SMACKDOWN", "FREE AGENTS"};
+        static const char* const kToken[3] = {"raw", "smackdown", ""};
+        static const char* const kDayName[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
+        const uint32_t brand_bank = rd(root + 232);
+        const std::array<std::string, 7> plan = ExtraUniversePlanTokens();
+        box(mem(6), 160.0f, 22.0f, 296.0f, 16.0f);
+        text(ent(19), 25.0f, 15.0f, "BRANDS", 200.0f, 1.0f);
+        for (int b = 0; b < 3; ++b) {
+          const float y = 58.0f + 46.0f * float(b);
+          box(mem(0), 160.0f, y, 300.0f, 42.0f);
+          box(mem(0), 58.0f, y, 92.0f, 38.0f);
+          if (const uint32_t o = picture(brand_bank, kLogo[b])) draw_picture(o, 58.0f, y, 84.0f, b == 2 ? 26.0f : 22.0f);
+          else text(mem(19), 58.0f, y, kName[b], 90.0f, 0.6f);
+          if (b == g_brands_row) box(mem(6), 210.0f, y - 9.0f, 196.0f, 14.0f);
+          text(ent(19), 115.0f, y - 16.0f, kName[b], 120.0f, 0.8f);
+          text(ent(19), 230.0f, y - 15.0f, b < 2 ? "MAJOR SHOW" : "NO SHOW", 80.0f, 0.55f);
+          std::string day = b < 2 ? "NOT ON THE SCHEDULE" : "-";
+          for (int d = 0; d < 7 && b < 2; ++d)
+            if (plan[size_t(d)] == kToken[b]) { day = kDayName[d]; break; }
+          text(ent(19), 115.0f, y + 3.0f, fmt::format("{}   {} MEMBERS", day, BrandMembers(b).size()), 190.0f, 0.55f);
+        }
+        static const char* const kRow[2] = {"SAVE CHANGES", "BACK"};
+        for (int i = 0; i < 2; ++i) {
+          const float y = 212.0f + 16.0f * float(i);
+          box(mem(0), 160.0f, y, 296.0f, 13.0f);
+          if (g_brands_row == 3 + i) box(mem(6), 160.0f, y, 296.0f, 13.0f);
+          text(ent(19), 25.0f, y - 6.0f, kRow[i], 150.0f, 0.75f);
+        }
+      } else if (draft_belts) {
         // ---- EDIT CHAMPIONSHIPS as the draft ("SELECT CHAMPIONSHIP", 48 B): the slot's brand, its belt and champion,
         // "<PLACE> / n OF m", a grid of six of the belts the slot can take (LEFT / RIGHT walks them, as before), the
         // slot's on the red bar; under it a window of three of the page's rows (the slots, DIVISIONS, RANKINGS, TAG
