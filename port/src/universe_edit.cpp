@@ -152,6 +152,9 @@ std::vector<ExtraShow> g_shows;
 ExtraShow g_show;                     // (the one being edited)
 std::vector<std::string> g_show_arena_mods;  // (the arena mods it can go back to: the one it came with)
 int g_list_row = 0;
+// (48 E: EDIT CUTSCENES - page 3: every show and its CUTSCENES switch; the shows as the page opened and as changed)
+std::vector<ExtraShow> g_cut_shows, g_cut_was;
+int g_cut_row = 0;
 // (the PAY-PER-VIEW page's twelve events, in the Universe year's order - it starts in month 3: whose night each is)
 std::array<std::string, 12> g_ppv{}, g_ppv_was{}, g_ppv_name{};
 std::array<std::string, 12> g_ppv_own{}, g_ppv_own_was{};  // (an event's typed name, "" the game's own)
@@ -835,6 +838,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
             }
         }
         if (g_row == 1) g_page = 1, g_list_row = 0, g_shows = ExtraUniverseShows();
+        if (g_row == 3) g_page = 3, g_cut_row = 0, g_cut_shows = g_cut_was = ExtraUniverseShows();  // (48 E: EDIT CUTSCENES)
         if (g_row == 2) g_page = 2, g_page_row = 0, g_page_changed = false, g_belts = ExtraUniverseTitles(), g_champ_from_show = false;
         if (g_row == 0) {  // EDIT SCHEDULE: the cursor goes into the panel
           g_page = 0, g_page_row = 0, g_page_changed = false;
@@ -1205,6 +1209,27 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         }
         g_wait_release = !g_reset_done;
         g_reset_done = false;
+      }
+    } else if (g_page == 3) {
+      // EDIT CUTSCENES (48 E): up / down a show, left / right its CUTSCENES - the game's own or OFF (the same switch as
+      // the CUTSCENES row of a show's page, EXTRA_UNIVERSE.md 43); B or A back, the changed shows written
+      const int count = int(g_cut_shows.size());
+      if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_cut_row = std::min(g_cut_row + 1, std::max(0, count - 1));
+      if (act & X_INPUT_GAMEPAD_DPAD_UP) g_cut_row = std::max(g_cut_row - 1, 0);
+      const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+      if (step && g_cut_row < count) g_cut_shows[size_t(g_cut_row)].no_scenes = !g_cut_shows[size_t(g_cut_row)].no_scenes;
+      if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
+        int written = 0;
+        for (size_t i = 0; i < g_cut_shows.size() && i < g_cut_was.size(); ++i)
+          if (g_cut_shows[i].no_scenes != g_cut_was[i].no_scenes) {
+            ExtraUniverseSetShow(base, g_cut_shows[i]);
+            ++written;
+            REXLOG_INFO("[svr2011] universe edit: EDIT CUTSCENES - {} cutscenes {}", g_cut_shows[i].stock.empty() ? g_cut_shows[i].folder : g_cut_shows[i].stock,
+                        g_cut_shows[i].no_scenes ? "off" : "the game's own");
+          }
+        REXLOG_INFO("[svr2011] universe edit: EDIT CUTSCENES left ({} written)", written);
+        g_page = -1;
+        g_wait_release = true;
       }
     } else if (g_page == 1) {
       // EDIT SHOWS, the list: up / down a show, A its rows, B back (a show is made in CREATE -> CREATE SHOW)
@@ -2256,6 +2281,19 @@ pad_done:
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
+  if (prow == 3 && rows.size() == 1 && rows[0].label == "NOT AVAILABLE YET") {
+    // EDIT CUTSCENES (48 E): every show - the game's, then the player's - and its CUTSCENES
+    rows.clear();
+    const std::vector<ExtraShow> shows = g_page == 3 ? g_cut_shows : ExtraUniverseShows();
+    const int count = int(shows.size());
+    const int first = g_page == 3 ? std::clamp(g_cut_row - (kListRows - 1), 0, std::max(0, count - kListRows)) : 0;
+    for (int i = first; i < count && i < first + kListRows; ++i)
+      rows.push_back({upper(shows[size_t(i)].name), shows[size_t(i)].no_scenes ? "OFF" : "GAME'S OWN"});
+    list_head = "SHOW";
+    numbered(first, count, kListRows);
+    if (g_page == 3) bar_row = g_cut_row - first;
+    help = {"OFF: NO STORY SCENES OR RUN-INS ON ITS NIGHTS. A NEW CHAMPION'S MOMENT STAYS.", "LEFT / RIGHT: ON / OFF"};
+  }
   {  // (48 C: the help's action phrases - "A: ...", "X: ...", "Y: ...", "START: ..." - to the button bar; the rest,
      // the explanation, one dim line at the list's foot)
     std::vector<std::string> actions, prose;
@@ -2285,7 +2323,7 @@ pad_done:
     }
     help = foot.empty() ? std::vector<std::string>{} : std::vector<std::string>{foot};
   }
-  const bool picking = (g_page == 70 && g_brand_row == 0) || g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
+  const bool picking = (g_page == 70 && g_brand_row == 0) || g_page == 0 || g_page == 3 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
                        (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 60 && g_page_row >= 1 && g_page_row <= 4) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   // (48, the user's drafts: EDIT SHOW - a show's page, not the pay-per-view's - drawn as the draft when the TEAMS
   // layout's forms are there and the hub's picture sprite (group 12's dummy_BG) is there to copy)
