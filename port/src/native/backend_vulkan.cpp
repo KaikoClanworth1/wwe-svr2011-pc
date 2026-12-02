@@ -304,6 +304,9 @@ class VulkanBackend final : public Backend {
   bool PipelineCreated(plume::RenderPipeline* pipeline) override {
     return pipeline && static_cast<plume::VulkanGraphicsPipeline*>(pipeline)->vk != VK_NULL_HANDLE;
   }
+  bool BufferCreated(plume::RenderBuffer* buffer) override {
+    return buffer && static_cast<plume::VulkanBuffer*>(buffer)->vk != VK_NULL_HANDLE;
+  }
 
   void StallQueue(plume::RenderCommandQueue*) override {
     REXLOG_WARN("native renderer: the test stall is D3D12 only");
