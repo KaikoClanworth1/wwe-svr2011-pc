@@ -1642,6 +1642,11 @@ pad_done:
                            std::memcmp(base + members_form + 5 * kRec + 96, "wideuse14_06", 13) == 0 &&
                            std::memcmp(base + entrance_form + 6 * kRec + 96, "wideuse02_03A", 14) == 0 &&
                            std::memcmp(base + entrance_form + 11 * kRec + 96, "corsor01R_a_type", 17) == 0;
+  // (and group 13, the team's menu - TEAM NAME ... SAVE - whose centred texts and blue SAVE bar our questions take)
+  const uint32_t menu_form = rd(pgroups + 13 * 12) == 15 ? rd(pgroups + 13 * 12 + 4) : 0;
+  const bool menu_found = menu_form && std::memcmp(base + menu_form + 96, "wideuse02_01", 13) == 0 &&
+                          std::memcmp(base + menu_form + 4 * kRec + 96, "wideuse14_05", 13) == 0 &&
+                          std::memcmp(base + menu_form + 10 * kRec + 96, "font000_01", 11) == 0;
   static const char* const kDay[7] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
   // (the page drawn: EDIT UNIVERSE's row; under CREATE the show's page as EDIT SHOWS', else CREATE's own - 9)
   const int prow = g_menu == 1 ? g_row : (g_page == 10 || g_page == 11) ? 1 : g_page == 30 ? 30 : g_page == 40 ? 40 : g_page == 50 ? 50 : (g_page == 51 || g_page == 52) ? 52 : (g_page == 60 || g_page == 61) ? 60 : (g_page == 62 || g_page == 63) ? 62 : (g_page == 31 || g_page == 32) ? 31 : 9;
@@ -2093,7 +2098,7 @@ pad_done:
         std::string part = line.substr(at, end == std::string::npos ? std::string::npos : end - at + 1);
         at = end == std::string::npos ? line.size() : end + 1;
         while (!part.empty() && part.front() == ' ') part.erase(0, 1);
-        while (!part.empty() && (part.back() == ' ' || part.back() == '.')) part.pop_back();
+        while (!part.empty() && (part.back() == ' ' || part.back() == '.' || part.back() == ',')) part.pop_back();  // (a line's comma too: ",." seen)
         if (part.empty()) continue;
         const bool action = part.rfind("A:", 0) == 0 || part.rfind("B:", 0) == 0 || part.rfind("X:", 0) == 0 || part.rfind("Y:", 0) == 0 ||
                             part.rfind("START", 0) == 0 || part.rfind("LEFT / RIGHT", 0) == 0 || part.rfind("RIGHT:", 0) == 0 || part.rfind("LEFT:", 0) == 0;
@@ -2176,17 +2181,65 @@ pad_done:
   // (48 D: a form - a show, CREATE TOURNAMENT / BELT / RIVALRY, a division - drawn as the game's MEMBERS / ENTRANCE
   // form when its parts are there; else as a list, and said once)
   const bool form_page = g_page == 10 || g_page == 30 || g_page == 50 || g_page == 60 || (g_page == 40 && !g_belt_shows.empty());
+  // (48 D, 2: a question - remove / end / cancel / delete?, the reset's warnings and result, the tag partners - drawn in
+  // the team menu's style: centred lines, the A answer the blue bar)
+  const bool question_page = g_page == 4 || g_page == 5 || g_page == 6 || g_page == 11 || g_page == 32 || g_page == 52 || g_page == 63 || g_page == 72;
   {
-    static int told = -1;
+    static int told = -1, told_q = -1;
     if (form_page && told != int(forms_found)) {
       told = int(forms_found);
       REXLOG_INFO("[svr2011] universe edit: forms {} (page {})", forms_found ? "drawn as the game's MEMBERS / ENTRANCE form"
                                                                              : "NOT found - the page drawn as a list", g_page);
     }
+    if (question_page && told_q != int(menu_found)) {
+      told_q = int(menu_found);
+      REXLOG_INFO("[svr2011] universe edit: questions {} (page {})", menu_found ? "drawn as the game's team menu"
+                                                                                : "NOT found - the page drawn as a list", g_page);
+    }
   }
   {  // the list: the game's heading, scroll bar, numbers and names off; our rows; no stripes under them
     Copy& c = g_copies[kList];
-    if (form_page && forms_found && Begin(base, c, rd(list_set + 192), 51)) {
+    if (question_page && menu_found && Begin(base, c, rd(list_set + 192), 51)) {
+      // ---- a question (48 D, 2): every list sprite off; its lines centred in the team menu's text (group 13's
+      // font000_01), the first on the menu's dark bar; the A answer on the menu's blue bar (SAVE's) under them; the B
+      // answer on the button bar when it fits there, else a dim line under the blue bar
+      for (uint32_t i = 0; i < 51; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      auto menu = [&](uint32_t i) { return menu_form + i * kRec; };
+      std::vector<std::string> said;
+      std::string a_answer, b_answer;
+      for (const Row& r : rows) {
+        if (r.label.rfind("A: ", 0) == 0) a_answer = r.label.substr(3);
+        else if (r.label.rfind("B: ", 0) == 0) b_answer = r.label.substr(3);
+        else if (!r.label.empty()) said.push_back(r.label);
+      }
+      auto line = [&](uint32_t from, float y, int pool, const std::string& words, float light) {
+        const uint32_t t = AddText(base, c, from, y, PoolText(base, pool, words), light);
+        WrF(base + t + 20, 280.0f);
+        return t;
+      };
+      float y = 140.0f;
+      for (size_t i = 0; i < said.size() && i < 6; ++i, y += 18.0f) {
+        if (i == 0) WrF(base + Add(base, c, menu(0), y) + 20, 296.0f);
+        line(menu(10), y, int(1 + i), said[i], 1.0f);
+      }
+      if (!a_answer.empty()) {
+        y += 8.0f;
+        Add(base, c, menu(4), y);
+        line(menu(14), y, 12, a_answer, 1.0f);
+        y += 18.0f;
+      }
+      if (!b_answer.empty()) {
+        const std::string b = "B: " + b_answer;
+        if (b.size() <= 26) g_bar_hint.insert(g_bar_hint.begin(), b);
+        else line(menu(14), y + 2.0f, 13, b, 0.6f);
+      }
+      if (!help.empty()) {
+        const uint32_t from = c.at + (39 + 10) * kRec;
+        const uint32_t t = AddText(base, c, from, RdF(base + from + 8), PoolText(base, 23, help[0]), 0.6f);
+        WrF(base + t + 12, 0.6f), WrF(base + t + 16, 0.6f), WrF(base + t + 20, 265.0f);
+      }
+      End(base, c);
+    } else if (form_page && forms_found && Begin(base, c, rd(list_set + 192), 51)) {
       // ---- the form (48 D): every list sprite off; the form's parts copied in from the game's MEMBERS form (group
       // 15: the title strip, the rows' dark and red bars, the blue button, labels and values) and ENTRANCE form (group
       // 17: the value box and its arrows on the row LEFT / RIGHT changes)
