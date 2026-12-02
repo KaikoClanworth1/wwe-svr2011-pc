@@ -247,8 +247,8 @@ struct Copy {
   uint32_t used = 0;                    // (sprites in the copy now)
   std::vector<uint8_t> shown;           // (the game's part as we left it: what differs later, the game wrote)
 };
-enum { kMenu, kFrame, kHead, kList, kBar, kCopies };
-Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 26}, {15 + 2}};
+enum { kMenu, kFrame, kHead, kList, kBar, kBanner, kCopies };
+Copy g_copies[kCopies] = {{24 + 26}, {13 + 2}, {3 + 2}, {51 + 40}, {15 + 2}, {2 + 2}};  // (the list's: 11 labels, 11 values, 2 help, the heading, 11 numbers)
 
 // The game's sprites back in the set record; what the game wrote into our copy goes into its own.
 void Release(uint8_t* base, Copy& c) {
@@ -297,11 +297,15 @@ uint32_t Text(const char* s) {
   return at;
 }
 uint32_t g_title_text = 0;
+// (48 C: the open page's action phrases for the button bar - "X: ADD SUPERSTAR" - taken from its help; one at a
+// time when they don't fit together)
+std::vector<std::string> g_bar_hint;
 std::array<uint32_t, kRows> g_row_text{};
 uint32_t g_create_title_text = 0;
 std::array<uint32_t, kCreateRows> g_create_text{};
 constexpr uint32_t kPoolText = 96;
-std::array<uint32_t, 25> g_pool{};  // (the page's title; eleven labels, eleven values, two help lines)
+std::array<uint32_t, 38> g_pool{};  // (the page's title; eleven labels, eleven values, two help lines; the banner's name;
+                                   // the list's heading; eleven numbers)
 uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
   if (!g_pool[size_t(i)]) g_pool[size_t(i)] = g_memory->SystemHeapAlloc(kPoolText);
   if (!g_pool[size_t(i)]) return 0;
@@ -392,7 +396,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   // Pick the winner's hint in the button bar, while MATCHES is open: a text of our own after the game's prompts.
   // The bar is group 84 of the layout at the root's +52; its prompts are drawn by the game through the group's
   // "font000_button" sprite (no string of its own) - ours is a copy of that sprite with a string, further right.
-  if (open == 0 && !g_active) {
+  {  // (the bar's set, found on any of the hub's screens: MATCHES' hint, and our pages' action hint - 48 C)
     const uint32_t bar = rd(root + 52), bgroups = bar && rd(bar) == rd(layout) ? rd(bar + 12) : 0;
     const uint32_t recs = bgroups && rd(bgroups + 84 * 12) == 15 ? rd(bgroups + 84 * 12 + 4) : 0;
     static uint32_t bar_set = 0, bar_set_of = 0;  // (the group's set record: the one whose sprites are the group's)
@@ -452,7 +456,19 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         REXLOG_INFO("[svr2011] universe edit: test - MATCHES rows{}", now);
       }
     }
-    if (on_list && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+    if (g_active && !g_bar_hint.empty() && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+      // (a page of ours: its action hint after the game's prompts, as the pick's hint; more than fit take turns, 3 s
+      // each - each text made once, kept by its words)
+      static std::map<std::string, uint32_t> hints;
+      const size_t n = g_bar_hint.size();
+      const size_t turn = n ? size_t((std::chrono::steady_clock::now().time_since_epoch() / std::chrono::seconds(3)) % int64_t(n)) : 0;
+      uint32_t& t = hints[g_bar_hint[turn]];
+      if (!t) t = Text(g_bar_hint[turn].c_str());
+      const uint32_t from = c.at + 8 * kRec;
+      const uint32_t at = AddText(base, c, from, RdF(base + from + 8), t, 1.0f);
+      WrF(base + at + 4, 405.0f);
+      End(base, c);
+    } else if (open == 0 && !g_active && on_list && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
       // (the bar's text sprite is right-aligned: its x is where the text ends - test aid SVR2011_TEST_EDIT_HINT_X)
       static const float hint_x = [] {
         const char* e = std::getenv("SVR2011_TEST_EDIT_HINT_X");
@@ -1629,6 +1645,16 @@ pad_done:
   std::vector<Row> rows;
   std::vector<std::string> help;
   int bar_row = g_page == 0 || g_page == 2 ? g_page_row : -1;  // (the selected row's bar)
+  // (the list's form, as the game's TEAMS list - EXTRA_UNIVERSE.md 48: its heading word; the numbers of a list of
+  // things - number_first + 1 on rows number_row0.. for number_count rows; the scroll bar when a list is longer than
+  // the rows shown)
+  std::string list_head;
+  int number_first = 0, number_row0 = 0, number_count = 0;
+  int scroll_total = 0, scroll_first = 0, scroll_shown = 0;
+  auto numbered = [&](int first, int count, int shown, int row0 = 0) {
+    number_first = first, number_row0 = row0, number_count = std::max(0, std::min(count - first, shown));
+    scroll_total = count, scroll_first = first, scroll_shown = shown;
+  };
   auto upper = [](std::string t) {
     for (char& ch : t) ch = char(std::toupper(static_cast<unsigned char>(ch)));
     return t;
@@ -1661,6 +1687,9 @@ pad_done:
       const ExtraDivision& d = g_divs[size_t(i)];
       rows.push_back({upper(d.name), std::string(ExtraUniverseTitleName(d.title)) + ", " + std::to_string(d.members.size())});
     }
+    list_head = "DIVISION";
+    numbered(first, count, kListRows);
+    scroll_total = count + 1;
     help = g_div_row < count ? std::vector<std::string>{"A: CHANGE IT.   X: REMOVE IT."} : std::vector<std::string>{"A: A NEW ONE - ITS NAME FIRST.", "ONLY A DIVISION'S MEMBERS GO AFTER ITS TITLE."};
     bar_row = g_div_row - first;
   } else if (prow == 60 && g_page == 61) {
@@ -1670,6 +1699,8 @@ pad_done:
       const ExtraRank& r = g_div_people[size_t(i)];
       rows.push_back({upper(r.name), std::find(g_div.members.begin(), g_div.members.end(), r.id) != g_div.members.end() ? "IN" : ""});
     }
+    list_head = "SUPERSTAR";
+    numbered(first, count, kListRows);
     if (!count) rows.push_back({"THE SHOW HAS NOBODY FOR IT", ""});
     help = {"A: IN OR OUT.   B: BACK.", std::to_string(g_div.members.size()) + " MEMBERS."};
     bar_row = g_div_person - first;
@@ -1733,6 +1764,8 @@ pad_done:
         rows.push_back({upper(r.name), r.state == 2 ? (r.winner_name.empty() ? std::string("OVER") : "OVER: " + upper(r.winner_name) + " WON")
                                        : r.state == 1 ? std::string("THE FINAL IS TONIGHT") : "WEEK " + std::to_string(r.weeks + 1) + ", " + std::to_string(r.days_left) + " DAYS LEFT"});
       }
+      list_head = "RIVALRY";
+      numbered(first, count, kListRows);
       const ExtraRivalry& r = g_rivs[size_t(std::clamp(g_riv_row, 0, count - 1))];
       std::string final = "ONE ON ONE";
       for (const FinalRule& f : kFinalRules)
@@ -1849,6 +1882,7 @@ pad_done:
   } else if (prow == 0) {
     const std::array<std::string, 7> tokens = g_page == 0 ? g_tokens : ExtraUniversePlanTokens();
     for (int d = 0; d < 7; ++d) rows.push_back({kDay[d], ExtraUniverseChoiceName(tokens[size_t(d)])});
+    list_head = "DAY";
     help = {"ONE SHOW A DAY. PAY-PER-VIEW SUNDAYS STAY.", "TODAY'S SHOW CHANGES AFTER THE NEXT EVENT."};
   } else if (prow == 1 && g_page == 10) {
     static const char* const kTitles[4] = {"PPV ONLY", "MONTHLY", "EVERY 2 WEEKS", "EVERY WEEK"};
@@ -1930,6 +1964,8 @@ pad_done:
       const int b = shows[size_t(i)].base;
       rows.push_back({upper(shows[size_t(i)].name), !shows[size_t(i)].stock.empty() ? "" : b == 2 ? "SMACKDOWN" : b == 4 ? "SUPERSTARS" : "RAW"});
     }
+    list_head = "SHOW";
+    numbered(first, count, kListRows);
     if (g_page == 1) bar_row = g_list_row - first;
     help = {"THE GAME'S SHOWS, THEN YOURS AND THEIR BASE SHOW.", "A NEW ONE: CREATE - CREATE SHOW."};
   } else if (prow == 2 && g_page == 21) {
@@ -1942,6 +1978,8 @@ pad_done:
       const ExtraRank& r = g_ranks[size_t(i)];
       rows.push_back({std::to_string(i + 1) + " " + upper(r.name), r.value >= 1000 ? std::string("CHAMPION") : std::to_string(r.value)});  // (the rank value: the points now)
     }
+    list_head = "RANKING";
+    scroll_total = count, scroll_first = first, scroll_shown = lines;
     bar_row = g_rank_row <= 1 ? g_rank_row : 2 + (g_rank_row - 2 - first);
     help = {g_rank_row == 0 ? "WHOSE ORDER: THE DAY'S SHOW, OR A SHOW WITH ITS OWN."
             : g_rank_row == 1 ? "LEFT / RIGHT: THE TITLE."
@@ -1952,6 +1990,8 @@ pad_done:
     const int first = std::clamp(g_person_row - (kListRows - 1), 0, std::max(0, count - kListRows));
     for (int i = first; i < count && i < first + kListRows; ++i)
       rows.push_back({upper(g_people[size_t(i)].name), kDivision[g_people[size_t(i)].division % 3]});
+    list_head = "SUPERSTAR";
+    numbered(first, count, kListRows);
     bar_row = g_person_row - first;
     help = {"THE SINGLES TITLE A SUPERSTAR GOES AFTER.", "BOTH: AS THE GAME DECIDES."};
   } else if (prow == 2) {
@@ -1961,6 +2001,7 @@ pad_done:
     rows.push_back({"DIVISIONS", ""});
     rows.push_back({"RANKINGS", ""});
     rows.push_back({"TAG TEAMS", ExtraUniverseTeamsLast() ? "LAST" : "AS THE GAME DECIDES"});
+    list_head = "BELT";
     // (eleven rows, ten on the screen with one line of help: the first row scrolls off when the cursor is on the last)
     const int row = g_page == 2 ? g_page_row : 0, first = row >= 10 ? 1 : 0;
     rows.erase(rows.begin() + (first ? 0 : 10));
@@ -1988,6 +2029,8 @@ pad_done:
         const bool marked = std::find(g_pick_marked.begin(), g_pick_marked.end(), p.id) != g_pick_marked.end();
         rows.push_back({(marked ? "* " : "") + upper(p.name), BrandName(p.brand)});
       }
+      list_head = "SUPERSTAR";
+      numbered(first, count, kListRows);
       if (!count) rows.push_back({"NO ONE ELSE", ""});
       bar_row = g_pick_row - first;
       help = {"ADD TO " + std::string(BrandName(kBrandValue[g_brand_tab])) + ": A MARKS, START MOVES THEM.", std::to_string(g_pick_marked.size()) + " MARKED. B: BACK."};
@@ -2001,6 +2044,8 @@ pad_done:
         const ExtraBrandPerson& p = g_brand_people[size_t(members[size_t(i)])];
         rows.push_back({upper(p.name), p.title >= 0 ? std::string("CHAMPION") : std::string()});
       }
+      list_head = "SUPERSTAR";
+      numbered(first, count, kListRows - 1, 1);
       if (g_page == 70) bar_row = g_brand_row == 0 ? 0 : 1 + (g_brand_row - 1 - first);
       help = {!g_brand_msg.empty() ? g_brand_msg
               : g_brand_row == 0 ? "LEFT / RIGHT: THE BRAND. X: ADD SUPERSTAR."
@@ -2029,6 +2074,33 @@ pad_done:
     }
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
+  }
+  {  // (48 C: the help's action phrases - "A: ...", "X: ...", "Y: ...", "START: ..." - to the button bar; the rest,
+     // the explanation, one dim line at the list's foot)
+    std::vector<std::string> actions, prose;
+    for (const std::string& line : help)
+      for (size_t at = 0; at < line.size();) {
+        size_t end = line.find(". ", at);
+        std::string part = line.substr(at, end == std::string::npos ? std::string::npos : end - at + 1);
+        at = end == std::string::npos ? line.size() : end + 1;
+        while (!part.empty() && part.front() == ' ') part.erase(0, 1);
+        while (!part.empty() && (part.back() == ' ' || part.back() == '.')) part.pop_back();
+        if (part.empty()) continue;
+        const bool action = part.rfind("A:", 0) == 0 || part.rfind("B:", 0) == 0 || part.rfind("X:", 0) == 0 || part.rfind("Y:", 0) == 0 ||
+                            part.rfind("START", 0) == 0 || part.rfind("LEFT / RIGHT", 0) == 0 || part.rfind("RIGHT:", 0) == 0 || part.rfind("LEFT:", 0) == 0;
+        (action ? actions : prose).push_back(part);
+      }
+    // (actions that fit together - about 26 characters after the game's prompts - go as one; else each in turn)
+    std::string all;
+    for (const std::string& a : actions) all += (all.empty() ? "" : "   ") + a;
+    g_bar_hint = all.size() <= 26 ? (all.empty() ? std::vector<std::string>{} : std::vector<std::string>{all}) : actions;
+    std::string foot;
+    for (const std::string& t : prose) {
+      const std::string more = foot.empty() ? t + "." : foot + " " + t + ".";
+      if (more.size() > 52 && !foot.empty()) break;
+      foot = more;
+    }
+    help = foot.empty() ? std::vector<std::string>{} : std::vector<std::string>{foot};
   }
   const bool picking = (g_page == 70 && g_brand_row == 0) || g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
                        (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 60 && g_page_row >= 1 && g_page_row <= 4) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
@@ -2079,6 +2151,17 @@ pad_done:
       End(base, c);
     }
   }
+  const std::string banner_title = g_page == 20 ? "DIVISIONS" : g_page == 21 ? "RANKINGS" : page_title;
+  {  // the banner's name (the frame's name_set02: 0 its dark bar, 1 the team's name - "THE HART DYNASTY" on every page
+     // of ours before, seen 1 December): the team's name off, the page's name in its place, the same text sprite
+    Copy& c = g_copies[kBanner];
+    if (Begin(base, c, rd(frame + 9 * kRec + 192), 2)) {
+      Wr32(base + c.buffer + 1 * kRec + 196, 1);
+      const uint32_t from = c.at + 1 * kRec;
+      AddText(base, c, from, RdF(base + from + 8), PoolText(base, 25, banner_title), 1.0f);
+      End(base, c);
+    }
+  }
   {  // the list: the game's heading, scroll bar, numbers and names off; our rows; no stripes under them
     Copy& c = g_copies[kList];
     if (Begin(base, c, rd(list_set + 192), 51)) {
@@ -2093,6 +2176,31 @@ pad_done:
       };
       Wr32(base + c.buffer + 0 * kRec + 196, 1);
       for (uint32_t i = 1; i <= 4; ++i) Wr32(base + c.buffer + i * kRec + 196, 1);
+      // (the heading: the game's own text sprite 0, "TEAM NAME" on the TEAMS list, with the page's word)
+      if (!list_head.empty())
+        shape(AddText(base, c, c.at + 0 * kRec, RdF(base + c.at + 0 * kRec + 8), PoolText(base, 26, list_head), 1.0f), 0.7f, 265.0f);
+      // (the scroll bar: the track 4, the thumb 1-3 - its two ends and middle, centred on their y - placed for the
+      // window shown: the track's 150 from y 112, the thumb its share of it, 40 at least)
+      if (scroll_total > scroll_shown && scroll_shown > 0) {
+        const float track = 150.0f, top0 = 110.0f;
+        const float len = std::max(40.0f, track * float(scroll_shown) / float(scroll_total));
+        const float top = top0 + (track - len) * float(scroll_first) / float(std::max(1, scroll_total - scroll_shown));
+        for (uint32_t i = 1; i <= 4; ++i) Wr32(base + c.buffer + i * kRec + 196, 0);
+        WrF(base + c.buffer + 1 * kRec + 8, top + 8.0f);
+        WrF(base + c.buffer + 2 * kRec + 8, top + len / 2.0f), WrF(base + c.buffer + 2 * kRec + 24, len - 32.0f);
+        WrF(base + c.buffer + 3 * kRec + 8, top + len - 8.0f);
+      }
+      // (the numbers: the game's own sprites 28.., with ours)
+      for (int k = 0; k < number_count; ++k) {
+        const int row = number_row0 + k;
+        if (row < 0 || row >= 11) continue;
+        // (a copy of the row's NAME sprite, moved to the numbers' x: the game's number sprites draw their row's own
+        // number whatever string they get - seen: the first of a scrolled list numbered 2)
+        const uint32_t from = c.at + uint32_t(39 + row) * kRec, number = c.at + uint32_t(28 + row) * kRec;
+        const uint32_t t = AddText(base, c, from, RdF(base + from + 8), PoolText(base, 27 + k, std::to_string(number_first + k + 1)), 1.0f);
+        WrF(base + t + 4, RdF(base + number + 4));
+        shape(t, 0.7f, 24.0f);
+      }
       const uint32_t used = uint32_t(std::min<size_t>(rows.size(), 11 - help.size()));
       for (uint32_t i = 0; i < 11; ++i) {
         Wr32(base + c.buffer + (28 + i) * kRec + 196, 1);
