@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "generated/default/svr2011_init.h"
@@ -52,6 +53,28 @@ REX_HOOK_RAW(sub_827336A0) {
   }
   __imp__sub_827336A0(ctx, base);
 }
+
+// The select screens' rosters (report 881069): sub_82734560(list, pick class, ...) keeps the list's characters
+// a match type may have - its rule record's +64 (+65 for the other side): 1 / 4 / 7 men only, 2 / 5 / 8 divas
+// only, 3 / 6 / 0 / 11 everyone (MIXED TAG 11). Every 6-person type is 1 (6-MAN 08 / 0B, the ROYAL RUMBLEs
+// 14-18, ELIMINATION CHAMBER 27 / 28, 23, 25, 29, 2A, 35, 4C, 56): no stock diva on the grid and the DIVAS tile
+// greyed, mixed_gender_matches or not - sub_82734CA0 itself already lets her join (the shared gender above).
+// With the option a men-only class keeps everyone; the rule record is left as it is. (Called from the filter's
+// hook in superstar_mods.cpp - one hook per function - before the game's code.)
+namespace svr2011 {
+void MixedRosterClass(PPCContext& ctx) {
+  if (REXCVAR_GET(mixed_gender_matches)) {
+    const int32_t cls = ctx.r4.s32;
+    if (cls == 1 || cls == 4 || cls == 7) {
+      static std::atomic<int> lines{0};
+      if (++lines <= 5)
+        REXLOG_INFO("mixed gender: a select roster of pick class {} (men only) keeps everyone (from {:08X})", cls,
+                    uint32_t(ctx.lr));
+      ctx.r4.s64 = 3;  // (everyone)
+    }
+  }
+}
+}  // namespace svr2011
 
 namespace {
 
@@ -164,4 +187,23 @@ REX_HOOK_RAW(sub_82804C00) {
     for (uint32_t k = 0; k < 4; ++k) base[ai + 2728 + k] = uint8_t(v >> (24 - 8 * k));
     if (diva) Note(kTarget, self, Rd32(base + kChars + v * 4), base);
   }
+}
+
+// Test aid SVR2011_TEST_PICK_LOG=1 (report 881069, divas in 6-person matches): each answer of sub_82734CA0
+// (match, slot) - may the slot's character take it (0 none, 1 refused, 2 yes) - with the character, its roster
+// gender (+208, 1 diva) and the rule record's +64 / +65 (the match type's pick rule). 400 lines at most.
+REX_EXTERN(__imp__sub_82734CA0);
+REX_HOOK_RAW(sub_82734CA0) {
+  static const bool log = std::getenv("SVR2011_TEST_PICK_LOG") != nullptr;
+  if (!log) return __imp__sub_82734CA0(ctx, base);
+  const uint32_t match = ctx.r3.u32, slot = ctx.r4.u32, lr = uint32_t(ctx.lr);
+  const uint32_t side = Rd32(base + match + 13520);
+  const uint32_t rec = match + side * 1352;
+  const uint32_t ch = Rd32(base + rec + slot * 204 + 120);
+  const uint32_t rule = Rd32(base + rec), rul = Rd32(base + rec + 1348);
+  __imp__sub_82734CA0(ctx, base);
+  static int lines = 0;
+  if (lines++ < 400)
+    REXLOG_INFO("pick check: rule {:02X} (+64 {} +65 {}) slot {} character {} -> {} (from {:08X})", rule,
+                rul ? base[rul + 64] : 255, rul ? base[rul + 65] : 255, slot, ch, ctx.r3.u32, lr);
 }

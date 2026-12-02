@@ -5485,8 +5485,12 @@ REX_HOOK_RAW(sub_82736E00) {
   ModSortKeys(base, false);
   ctx.r3.u64 = r3;
 }
+namespace svr2011 {
+void MixedRosterClass(PPCContext& ctx);  // (roster.cpp: with mixed_gender_matches a men-only list keeps everyone)
+}
 REX_EXTERN(__imp__sub_82734560);
 REX_HOOK_RAW(sub_82734560) {
+  svr2011::MixedRosterClass(ctx);
   ModSortKeys(base, true);
   __imp__sub_82734560(ctx, base);
   const auto r3 = ctx.r3.u64;
