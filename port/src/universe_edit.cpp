@@ -297,6 +297,9 @@ uint32_t Text(const char* s) {
   return at;
 }
 uint32_t g_title_text = 0;
+// (48 C: the open page's action phrases for the button bar - "X: ADD SUPERSTAR" - taken from its help; one at a
+// time when they don't fit together)
+std::vector<std::string> g_bar_hint;
 std::array<uint32_t, kRows> g_row_text{};
 uint32_t g_create_title_text = 0;
 std::array<uint32_t, kCreateRows> g_create_text{};
@@ -393,7 +396,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   // Pick the winner's hint in the button bar, while MATCHES is open: a text of our own after the game's prompts.
   // The bar is group 84 of the layout at the root's +52; its prompts are drawn by the game through the group's
   // "font000_button" sprite (no string of its own) - ours is a copy of that sprite with a string, further right.
-  if (open == 0 && !g_active) {
+  {  // (the bar's set, found on any of the hub's screens: MATCHES' hint, and our pages' action hint - 48 C)
     const uint32_t bar = rd(root + 52), bgroups = bar && rd(bar) == rd(layout) ? rd(bar + 12) : 0;
     const uint32_t recs = bgroups && rd(bgroups + 84 * 12) == 15 ? rd(bgroups + 84 * 12 + 4) : 0;
     static uint32_t bar_set = 0, bar_set_of = 0;  // (the group's set record: the one whose sprites are the group's)
@@ -453,7 +456,19 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         REXLOG_INFO("[svr2011] universe edit: test - MATCHES rows{}", now);
       }
     }
-    if (on_list && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+    if (g_active && !g_bar_hint.empty() && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
+      // (a page of ours: its action hint after the game's prompts, as the pick's hint; more than fit take turns, 3 s
+      // each - each text made once, kept by its words)
+      static std::map<std::string, uint32_t> hints;
+      const size_t n = g_bar_hint.size();
+      const size_t turn = n ? size_t((std::chrono::steady_clock::now().time_since_epoch() / std::chrono::seconds(3)) % int64_t(n)) : 0;
+      uint32_t& t = hints[g_bar_hint[turn]];
+      if (!t) t = Text(g_bar_hint[turn].c_str());
+      const uint32_t from = c.at + 8 * kRec;
+      const uint32_t at = AddText(base, c, from, RdF(base + from + 8), t, 1.0f);
+      WrF(base + at + 4, 405.0f);
+      End(base, c);
+    } else if (open == 0 && !g_active && on_list && bar_set && bar_set_of == recs && Begin(base, c, bar_set, 15)) {
       // (the bar's text sprite is right-aligned: its x is where the text ends - test aid SVR2011_TEST_EDIT_HINT_X)
       static const float hint_x = [] {
         const char* e = std::getenv("SVR2011_TEST_EDIT_HINT_X");
@@ -2060,6 +2075,33 @@ pad_done:
   } else {
     rows.push_back({"NOT AVAILABLE YET", ""});
   }
+  {  // (48 C: the help's action phrases - "A: ...", "X: ...", "Y: ...", "START: ..." - to the button bar; the rest,
+     // the explanation, one dim line at the list's foot)
+    std::vector<std::string> actions, prose;
+    for (const std::string& line : help)
+      for (size_t at = 0; at < line.size();) {
+        size_t end = line.find(". ", at);
+        std::string part = line.substr(at, end == std::string::npos ? std::string::npos : end - at + 1);
+        at = end == std::string::npos ? line.size() : end + 1;
+        while (!part.empty() && part.front() == ' ') part.erase(0, 1);
+        while (!part.empty() && (part.back() == ' ' || part.back() == '.')) part.pop_back();
+        if (part.empty()) continue;
+        const bool action = part.rfind("A:", 0) == 0 || part.rfind("B:", 0) == 0 || part.rfind("X:", 0) == 0 || part.rfind("Y:", 0) == 0 ||
+                            part.rfind("START", 0) == 0 || part.rfind("LEFT / RIGHT", 0) == 0 || part.rfind("RIGHT:", 0) == 0 || part.rfind("LEFT:", 0) == 0;
+        (action ? actions : prose).push_back(part);
+      }
+    // (actions that fit together - about 26 characters after the game's prompts - go as one; else each in turn)
+    std::string all;
+    for (const std::string& a : actions) all += (all.empty() ? "" : "   ") + a;
+    g_bar_hint = all.size() <= 26 ? (all.empty() ? std::vector<std::string>{} : std::vector<std::string>{all}) : actions;
+    std::string foot;
+    for (const std::string& t : prose) {
+      const std::string more = foot.empty() ? t + "." : foot + " " + t + ".";
+      if (more.size() > 52 && !foot.empty()) break;
+      foot = more;
+    }
+    help = foot.empty() ? std::vector<std::string>{} : std::vector<std::string>{foot};
+  }
   const bool picking = (g_page == 70 && g_brand_row == 0) || g_page == 0 || g_page == 2 || g_page == 10 || g_page == 20 || (g_page == 21 && g_rank_row <= 1) ||
                        (g_page == 30 && g_page_row >= 1 && g_page_row <= 5) || (g_page == 40 && g_page_row <= 2 && !g_belt_shows.empty()) || (g_page == 50 && g_page_row >= 1 && g_page_row <= 6) || (g_page == 60 && g_page_row >= 1 && g_page_row <= 4) || (g_page == 31 && g_tour_row == 0 && g_tours.size() > 1);  // (left / right changes the cursor's value)
   {  // the frame: the teams' pictures off; the hub's banner of today's show in place of the teams' crowd strip
@@ -2152,8 +2194,12 @@ pad_done:
       for (int k = 0; k < number_count; ++k) {
         const int row = number_row0 + k;
         if (row < 0 || row >= 11) continue;
-        const uint32_t from = c.at + uint32_t(28 + row) * kRec;
-        shape(AddText(base, c, from, RdF(base + from + 8), PoolText(base, 27 + k, std::to_string(number_first + k + 1)), 1.0f), 0.7f, 24.0f);
+        // (a copy of the row's NAME sprite, moved to the numbers' x: the game's number sprites draw their row's own
+        // number whatever string they get - seen: the first of a scrolled list numbered 2)
+        const uint32_t from = c.at + uint32_t(39 + row) * kRec, number = c.at + uint32_t(28 + row) * kRec;
+        const uint32_t t = AddText(base, c, from, RdF(base + from + 8), PoolText(base, 27 + k, std::to_string(number_first + k + 1)), 1.0f);
+        WrF(base + t + 4, RdF(base + number + 4));
+        shape(t, 0.7f, 24.0f);
       }
       const uint32_t used = uint32_t(std::min<size_t>(rows.size(), 11 - help.size()));
       for (uint32_t i = 0; i < 11; ++i) {
