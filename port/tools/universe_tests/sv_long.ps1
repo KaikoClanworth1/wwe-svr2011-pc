@@ -3,7 +3,7 @@
 param([string[]]$Only = @())
 $kit = if ($env:SVR2011_UNIVERSE_KIT) { $env:SVR2011_UNIVERSE_KIT } else { throw "set SVR2011_UNIVERSE_KIT to the kit folder - README.md" }
 $dbg = "$PSScriptRoot\..\..\out\build\DebugSuiteUni\svr2011_dbg.exe"
-$svr = "$PSScriptRoot\..\dev\svrtest.ps1"
+$svr = if ($env:SVR2011_SVRTEST) { $env:SVR2011_SVRTEST } else { "$PSScriptRoot\..\dev\svrtest.ps1" }  # (from a worktree: the main checkout's svrtest and its shared game folders - README)
 $ud = "$kit\ud1"
 $proof = "$kit\proof\survivor_long"
 New-Item -ItemType Directory -Force $proof | Out-Null

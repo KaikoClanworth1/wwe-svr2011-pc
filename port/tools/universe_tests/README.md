@@ -22,5 +22,8 @@ powershell -ExecutionPolicy Bypass -File .\third_tests.ps1
 powershell -ExecutionPolicy Bypass -File .\tour_round2.ps1 -Chain N
 ```
 
+**From a git worktree**, also set `SVR2011_SVRTEST` to the main checkout's `port\tools\dev\svrtest.ps1`. Otherwise
+the worktree's own svrtest makes its own game folders (about 1.2 GB each) inside the worktree, not the shared ones.
+
 Two test folders at most (`runs\svrtest\game` / `game2`); start two scripts about 90 s apart. `udump.py` prints a
 save's Universe day and places (used by `rs_tests.ps1` and `tour_round2.ps1`).
