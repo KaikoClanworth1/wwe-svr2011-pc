@@ -12,6 +12,12 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
   - **CREATE BELT**, **CREATE PAY-PER-VIEW**, **CREATE RIVALRY**, **CREATE DIVISION** and **CREATE TOURNAMENT** (4 or 8, for a #1 contendership or a vacant title).
   - **More matches a night** - 5 to 8, 10, 12, 16, 20 or 24, shown in pages of 8 (LT/RT). Brand-exclusive pay-per-views, tag teams that stay together, and rankings you can edit.
   - A **week planner** in the PC launcher and the Android app.
+  - **WATCH** - press Y on a Universe match's VS screen to let the CPU play it.
+  - **RESET UNIVERSE** - starts Universe over (titles, rosters, tag teams and rivalries) after a backup, and saves right away.
+  - **A third brand: ECW** with its own show, and **your custom shows as brands** - join them from MY WWE's BRAND page. Pay-per-views can be exclusive to ECW or a custom brand.
+  - **EDIT BRANDS** - move superstars between brands; **EDIT SHOW**, **EDIT CHAMPIONSHIPS** and **EDIT CUTSCENES** pages, all in the game's own style.
+  - **Survivor Series 3-on-3** elimination match.
+  - For modders: a guide to adding your own pages and rules (port/docs/EXTRA_UNIVERSE_ADDONS.md).
 - **CPU AI** on the CPU tab: eight AI settings, a **REVERSAL WINDOW** row, and **PIN BAR BY DAMAGE** (off by default) - your kick-out bar narrows with the damage you've taken. The CPU now kicks out by how hurt it is: fresh CPUs kick out, badly hurt ones stay down (after a protected first minute).
 - **Royal Rumble: SELECT ARENA** - play the Rumble in any arena or arena mod.
 - **An entrance per attire** (attires 2-4) in CREATE AN ENTRANCE.
@@ -27,6 +33,9 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Slowdown to a crawl, then a crash** in some matches - same cause (potential fix).
 - **Crash when an HD entrance movie first plays** with recording or overlay programs running - it plays on the CPU instead (potential fix).
 - **Crash in a Story Designer match's pause menu** (potential fix).
+- **Lag down to 1 fps, then a crash**, when a match's motions had no room left in memory (potential fix).
+- **Rare crash at start-up** when the PC was low on memory (potential fix).
+- **MIXED GENDER MATCHES:** divas missing from the select screen in some match types (potential fix).
 - **CREATE AN ENTRANCE preview crash** (potential fix).
 - **Online: entrances couldn't be skipped** with CPUs in the match (potential fix); **desync** with camera presets that turn the view.
 - **Android: the game wouldn't start** with a DLC file that was cut short - it's skipped and named on screen (potential fix). **Discovery installs** failing with "can't move the new copy in" (potential fix).
@@ -34,7 +43,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Road to WrestleMania (Streak) as a mod:** the backstage brawl gave your superstar to the CPU.
 - **Universe:** picking the winner of an added match was ignored.
 - **Mod Maker move porter:** ported dives (450 Splash, Frog Splash, Missile Dropkick, Diving Spear) now land; WWE '13 / 2K14 top-rope grapples no longer sink into the ring; impact sounds now land with the move (potential fixes - port the moves again).
-- **Mod Maker:** PS2 Just Bring It ports with twisted arms and knees, Shut Your Mouth hair standing up (potential fix - port them again); the false moving-hair warning; superstar motions too big for the game.
+- **Mod Maker:** PS2 diva ports with arms out of place (potential fix - port them again); PS2 Just Bring It ports with twisted arms and knees, Shut Your Mouth hair standing up (potential fix - port them again); the false moving-hair warning; superstar motions too big for the game.
 - **LIGHT BEAMS off** still loaded the beams; floating crowd in ported arenas with every stand off; Arena Editor boxes drawn dark; OPTIONS text running off screen; Android Discovery not scrolling to results.
 
 ☕ Enjoying the port? **Support me (optional, everything stays free):** https://www.patreon.com/c/KaikoClanworth · https://ko-fi.com/kaikoclanworth · https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2
