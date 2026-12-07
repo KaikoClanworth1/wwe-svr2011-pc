@@ -243,6 +243,8 @@ ExtraBrandPerson* BrandPerson(int id) {
   return nullptr;
 }
 // One move: refused for a champion going to the free agents (his rule); written at once otherwise. -> moved
+// (EDIT BRANDS' one way to move a superstar. A new brand rule - who may not go where - goes here: set g_brand_msg and
+// return false. MY WWE's own BRAND page has its own check, in UniverseEditTick's BRAND page block.)
 bool BrandMove(uint8_t* base, ExtraBrandPerson& who, int tab) {
   const int brand = TabValue(tab);
   const std::string folder = TabFolder(tab);
@@ -279,6 +281,11 @@ float RdF(const uint8_t* p) {
 }
 
 // ---- a group drawn from a longer copy of our own
+// (The drawing of every page of ours - EXTRA_UNIVERSE_ADDONS.md 2. A frame: Release (the frame before put back), then
+// Begin(copy, the game's set record) - the game's sprites copied into our buffer - change them, Add / AddText more
+// sprites copied from any of the game's records (another group's too: a record is 256 bytes, kRec), End - the set
+// record pointed at our copy. The look stays the game's because every sprite is one of the game's. A new kind of
+// drawing: a new entry in the enum and in g_copies, with its room.)
 struct Copy {
   uint32_t room = 0;    // (sprites the buffer holds)
   uint32_t buffer = 0;  // (guest memory)
@@ -347,6 +354,9 @@ std::array<uint32_t, kCreateRows> g_create_text{};
 constexpr uint32_t kPoolText = 96;
 std::array<uint32_t, 39> g_pool{};  // (+ 38: a form's title strip, 48 D)  // (the page's title; eleven labels, eleven values, two help lines; the banner's name;
                                    // the list's heading; eleven numbers)
+// A text for a sprite (+216): slot i of the pool, rewritten each frame. The slots: 0 the page's title, 1-11 the labels,
+// 12-22 the values, 23-24 the help lines, 25 the banner's name, 26 the list's heading, 27-37 the numbers (MY WWE's
+// BRAND tiles reuse 28-), 38 a form's title strip. A page drawing more texts: grow g_pool and give them new slots.
 uint32_t PoolText(uint8_t* base, int i, const std::string& text) {
   if (!g_pool[size_t(i)]) g_pool[size_t(i)] = g_memory->SystemHeapAlloc(kPoolText);
   if (!g_pool[size_t(i)]) return 0;
@@ -364,6 +374,13 @@ bool UniverseEditHubUp() { return g_layout != 0; }
 bool UniverseEditHoldsInput() { return false; }  // (the pad is taken in the tick, as the game reads it)
 
 std::chrono::steady_clock::time_point g_list_seen_at{};  // (the MATCHES list last seen on screen)
+// A frame of the hub (EXTRA_UNIVERSE_ADDONS.md 2): the hub found, our copies released; MY WWE's BRAND page; the pad -
+// one `else if (g_page == N)` block a page; the left menu's rows; the right panel's rows (`prow` / `g_page`), then
+// its drawing - a list, a form (form_page), a question (question_page) or a draft page (draft_page).
+// The pages (g_page): 0 schedule; 1 shows, 10 a show, 11 delete it?, 12 save it?; 2 championships, 13 save them?;
+// 20 divisions (titles), 21 rankings; 3 cutscenes; 4-6 reset; 30 create tournament, 31 tournaments, 32 cancel it?;
+// 40 create belt; 50 create rivalry, 51 rivalries, 52 end it?; 60 a division, 61 its members, 62 divisions, 63 remove
+// it?; 70 a brand's members, 71 add superstar, 72 move the partner?, 73 the brands' cards, 74 save them?, 75 release?
 void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
   using namespace rex::input;
   if (!ExtraUniverseOption() || !g_memory) return;
