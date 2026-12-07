@@ -4524,6 +4524,11 @@ bool ThirdBrandNight(void* guest_context, uint8_t* base, const std::string& key,
   return done_recast;
 }
 }  // namespace
+// The night's booking of ours (EXTRA_UNIVERSE_ADDONS.md 4), once the game has booked the day's cards, in order: an
+// ECW / brand show's pay-per-view re-cast (ThirdBrandNight - the night ends there); a brand's own pay-per-view
+// (ExclusiveNight); ECW's or a brand show's weekly night re-cast (ThirdBrandNight - ends there); a tournament's night
+// (TournamentNight - ends there); the rivalries' matches; Survivor Series' 3-on-3; the added matches from the pool.
+// A new kind of booked match: a step here, people taken from the pool so nobody is booked twice, ExtraUniverseWriteCard.
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   if (!guest_context || !REXCVAR_GET(extra_universe)) return;
   // (one at a time: asked from the pad hook's tick and from the game's own "how many matches" - below - which the
