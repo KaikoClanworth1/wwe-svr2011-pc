@@ -5978,11 +5978,13 @@ REX_HOOK_RAW(sub_825AD850) {  // (id, id) -> the pair's rivalry index from the c
   if (ModOf(a) || ModOf(b)) {
     const uint32_t lr = uint32_t(ctx.lr);
     const uint32_t table = lr >= 0x825AD8E0 && lr < 0x825AFA00 ? PairTable(ctx, base) : 0;
-    if (!table) {  // (a caller not known: no pair)
+    if (!table) {  // (a caller not known: no pair - -1, the game's own answer for a pair without a rivalry)
+      // (seen: lr 825CA4C0, the return of sub_825B05E8 - the hub's title rankings, built at its start, ask without a
+      // table of ours to read. Harmless: report 040cba's crashes, 15-30 minutes later in matches, were elsewhere)
       static bool said = false;
       if (!said) {
         said = true;
-        REXLOG_WARN("[svr2011] universe mods: rivalry pair asked from lr {:08X} - none", lr);
+        REXLOG_INFO("[svr2011] universe mods: rivalry pair asked from lr {:08X} - no rivalry (a caller without a table of ours; the game's answer for no pair)", lr);
       }
       ctx.r3.u64 = uint64_t(int64_t(-1));
       return;

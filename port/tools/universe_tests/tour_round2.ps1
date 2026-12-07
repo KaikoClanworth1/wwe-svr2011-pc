@@ -4,7 +4,7 @@
 param([string]$Chain = "A")
 $kit = if ($env:SVR2011_UNIVERSE_KIT) { $env:SVR2011_UNIVERSE_KIT } else { throw "set SVR2011_UNIVERSE_KIT to the kit folder - README.md" }
 $dbg = "$PSScriptRoot\..\..\out\build\DebugSuiteUni\svr2011_dbg.exe"
-$svr = "$PSScriptRoot\..\dev\svrtest.ps1"
+$svr = if ($env:SVR2011_SVRTEST) { $env:SVR2011_SVRTEST } else { "$PSScriptRoot\..\dev\svrtest.ps1" }  # (from a worktree: the main checkout's svrtest and its shared game folders - README)
 $ud = "$kit\ud"  # (1 Dec: every chain in game2 - game is another chat's; ud2 is gone)
 $summary = "$kit\proof\tournament\round2_$Chain.txt"
 New-Item -ItemType Directory -Force "$kit\proof\tournament" | Out-Null
@@ -251,7 +251,7 @@ if ($Chain -eq "A") {
 } elseif ($Chain -eq "L2") {
     # the hub at 854x480 again: the window's size and the video mode both, the hash log's lines kept
     [void](Launch "looksd2" @("title", "menu UNIVERSE", "until universe edit: the button bar's set found", "wait 15000", "where") @() @{ SVR2011_TEXTURE_HASH_LOG = "1" } @("texture hash") -extra @("--window_width=854", "--window_height=480", "--video_mode_width=854", "--video_mode_height=480"))
-    $log = Get-ChildItem "$PSScriptRoot\..\..\runs\svrtest" -Directory -Filter "*r2looksd2*" -ErrorAction SilentlyContinue
+    $log = Get-ChildItem "$(Split-Path (Split-Path (Split-Path $svr)))\runs\svrtest" -Directory -Filter "*r2looksd2*" -ErrorAction SilentlyContinue
 } elseif ($Chain -eq "S1") {
     # a show's own staff: two staff mods (the game's ring announcer models 187 / 188), NXT on Monday with both in its
     # manifest; RAW's first match of the night played to its start - the models' lookups name the show's staff
