@@ -54,6 +54,8 @@ You can delete `svr2011.nsp` from the card once it's installed.
 
 Everything is in the `SvR2011` folder on the card, so you can also copy files there yourself: `Saves`, `Mods`, `Music` and `Custom Movies`.
 
+On the console, music from files (`Music`, and the theme songs of superstar mods) plays from **mp3** files only. A mod whose theme is an `.m4a` or `.wav` needs it converted to mp3 and its manifest's `song=` changed to match.
+
 ## First start
 
 The first start builds shaders, so it takes longer than later ones. Later loads are also not instant: expect a wait before Press Start.

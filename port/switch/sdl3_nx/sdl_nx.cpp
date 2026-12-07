@@ -1,6 +1,6 @@
 // SDL3 on Horizon: SDL has no Switch backend, and the SDK and the game use about
 // 110 of its functions. This file implements those, against SDL's own headers,
-// with libnx: one window (the NWindow), up to 8 pads, one audio stream (audout),
+// with libnx: one window (the NWindow), up to 8 pads, audio streams mixed into one audout output,
 // timers and the event queue. Anything a console has no use for (mouse capture,
 // clipboard, fullscreen modes) answers quietly.
 #include <SDL3/SDL.h>
@@ -214,7 +214,10 @@ struct SDL_AudioStream {
 };
 
 namespace {
-SDL_AudioStream* g_stream = nullptr;
+// The streams mixed into the output: the game's first (opened first), then user music, clips and host sounds
+// (music.cpp). Held while mixing, so a stream isn't destroyed mid-mix.
+std::mutex g_streams_lock;
+std::vector<SDL_AudioStream*> g_streams;
 std::thread g_audio_thread;
 std::atomic<bool> g_audio_run{false};
 AudioOutBuffer g_audio_buffers[kAudioBuffers];
@@ -238,10 +241,11 @@ void AudioThread() {
     if (R_FAILED(audoutWaitPlayFinish(&done, &count, 100000000ull)) || !done) {
       continue;
     }
-    SDL_AudioStream* s = g_stream;
     size_t need = floats.size();
     std::fill(floats.begin(), floats.end(), 0.0f);
-    if (s && !s->paused) {
+    std::lock_guard<std::mutex> streams(g_streams_lock);
+    for (SDL_AudioStream* s : g_streams) {
+      if (s->paused) continue;
       size_t have;
       {
         std::lock_guard<std::mutex> lock(s->lock);
@@ -254,7 +258,7 @@ void AudioThread() {
       std::lock_guard<std::mutex> lock(s->lock);
       size_t n = std::min(need, s->samples.size());
       for (size_t i = 0; i < n; i++) {
-        floats[i] = s->samples.front() * s->gain;
+        floats[i] += s->samples.front() * s->gain;
         s->samples.pop_front();
       }
     }
@@ -550,17 +554,23 @@ SDL_AudioStream* SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpe
   auto* s = new SDL_AudioStream();
   s->callback = callback;
   s->userdata = userdata;
-  g_stream = s;
+  {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    g_streams.push_back(s);
+  }
   if (!g_audio_run.exchange(true)) {
     g_audio_thread = std::thread(AudioThread);
   }
   return s;
 }
 void SDL_DestroyAudioStream(SDL_AudioStream* s) {
-  if (g_stream == s) {
-    g_stream = nullptr;
+  bool last;
+  {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    g_streams.erase(std::remove(g_streams.begin(), g_streams.end(), s), g_streams.end());
+    last = g_streams.empty();
   }
-  if (g_audio_run.exchange(false) && g_audio_thread.joinable()) {
+  if (last && g_audio_run.exchange(false) && g_audio_thread.joinable()) {
     g_audio_thread.join();
   }
   delete s;
@@ -577,7 +587,8 @@ bool SDL_GetAudioDeviceFormat(SDL_AudioDeviceID, SDL_AudioSpec* spec, int* frame
 }
 const char* SDL_GetAudioDeviceName(SDL_AudioDeviceID) { return "audout"; }
 bool SDL_ResumeAudioDevice(SDL_AudioDeviceID) {
-  if (g_stream) g_stream->paused = false;
+  std::lock_guard<std::mutex> lock(g_streams_lock);
+  if (!g_streams.empty()) g_streams.front()->paused = false;  // (the game's)
   return true;
 }
 bool SDL_ResumeAudioStreamDevice(SDL_AudioStream* s) {

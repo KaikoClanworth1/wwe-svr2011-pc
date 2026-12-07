@@ -28,14 +28,20 @@
 #include <mmreg.h>
 #include <wrl/client.h>
 #include <xaudio2.h>
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__SWITCH__)
 #include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <SDL3/SDL.h>
+#if defined(__ANDROID__)
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
+#else
+// Switch: mp3 through dr_mp3 (public domain / MIT-0) - the SDK's FFmpeg has only the Xbox's audio decoders.
+#define DR_MP3_IMPLEMENTATION
+#include "switch/dr_mp3.h"
+#endif
 #endif
 
 #include <rex/cvar.h>
@@ -108,6 +114,9 @@ constexpr const wchar_t* kExtensions[] = {L".mp3", L".wma", L".m4a", L".aac", L"
 constexpr uint32_t kSlots = 6;   // buffers owned by the player
 constexpr uint32_t kQueued = 4;  // at most this many queued on the voice
 constexpr double kBufferSeconds = 0.1;
+#elif defined(__SWITCH__)
+// (dr_mp3: mp3 only. A mod's m4a theme is converted to mp3 on the PC before it goes on the card.)
+constexpr const wchar_t* kExtensions[] = {L".mp3"};
 #else
 // (Android's decoders: no WMA)
 constexpr const wchar_t* kExtensions[] = {L".mp3", L".m4a", L".aac", L".wav", L".flac", L".ogg"};
@@ -480,8 +489,9 @@ class Player {
   uint32_t next_slot_ = 0;
 };
 
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__SWITCH__)
 
+// Switch: the same player, decoding with dr_mp3 into the SDL shim's float streams (sdl3_nx), mixed over the game.
 // Android: the phone's own decoders (NDK AMediaExtractor + AMediaCodec: mp3,
 // m4a / aac, flac, wav...) into an SDL audio stream, on a thread of its own.
 class Player {
@@ -589,6 +599,30 @@ class Player {
     song_gain_ = clip_gain_ > 0.0f ? clip_gain_ : SongGain(path);
     if (song_gain_ != 1.0f)
       REXLOG_INFO("user music: {} at {:.1f} dB (theme_gain)", path.filename().string(), 20.0f * std::log10(song_gain_));
+#if defined(__SWITCH__)
+    codec_ = new drmp3();
+    if (!drmp3_init_file(codec_, path.c_str(), nullptr)) {
+      delete codec_;
+      codec_ = nullptr;
+      REXLOG_WARN("user music: cannot read {}", path.string());
+      return false;
+    }
+    if (!codec_->sampleRate || codec_->channels < 1 || codec_->channels > 2) {
+      REXLOG_WARN("user music: {} is {} Hz, {} channel(s): the Switch plays mono or stereo mp3 only", path.string(),
+                  codec_->sampleRate, codec_->channels);
+      Close();
+      return false;
+    }
+    step_ = double(codec_->sampleRate) / 48000.0;  // (the shim's output: 48 kHz stereo)
+    pos_ = 0.0;
+    in_[0] = in_[1] = 0.0f;
+    SetFormat(48000, 2);
+    duration_us_ = 0;
+    if (!stream_) {
+      Close();
+      return false;
+    }
+#else
     fd_ = open(path.c_str(), O_RDONLY);
     if (fd_ < 0) {
       REXLOG_WARN("user music: cannot open {}", path.string());
@@ -627,6 +661,7 @@ class Player {
       Close();
       return false;
     }
+#endif
     ended_ = input_done_ = false;
     drain_rounds_ = 0;
     last_queued_ = -1;
@@ -647,10 +682,21 @@ class Player {
     } else {
       SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
     }
+#if defined(__SWITCH__)
+    bytes_per_second_ = rate * channels * int(sizeof(float));  // (the shim's streams hold 32-bit floats)
+#else
     bytes_per_second_ = rate * channels * 2;
+#endif
   }
 
   void Close() {
+#if defined(__SWITCH__)
+    if (codec_) {
+      drmp3_uninit(codec_);
+      delete codec_;
+      codec_ = nullptr;
+    }
+#else
     if (codec_) {
       AMediaCodec_stop(codec_);
       AMediaCodec_delete(codec_);
@@ -664,6 +710,7 @@ class Player {
       close(fd_);
       fd_ = -1;
     }
+#endif
     if (stream_) SDL_ClearAudioStream(stream_);
   }
 
@@ -686,6 +733,36 @@ class Player {
   }
 
   // Keeps ~0.3 s decoded audio queued on the stream.
+#if defined(__SWITCH__)
+  void Feed() {
+    while (!ended_ && SDL_GetAudioStreamQueued(stream_) < int(bytes_per_second_ * 0.3)) {
+      const drmp3_uint64 got = drmp3_read_pcm_frames_f32(codec_, kFrames, pcm_);
+      if (!got) {
+        ended_ = true;
+        REXLOG_INFO("user music: {}: decoded to the end", song_.filename().string());
+        break;
+      }
+      // in_: the last chunk's last frame, then this chunk's frames as stereo.
+      const bool mono = codec_->channels == 1;
+      for (drmp3_uint64 i = 0; i < got; ++i) {
+        in_[2 * i + 2] = pcm_[mono ? i : 2 * i];
+        in_[2 * i + 3] = pcm_[mono ? i : 2 * i + 1];
+      }
+      // ponytail: linear resampling to 48 kHz (a 48 kHz song is copied as is) - enough for themes; a filtered
+      // resampler if 32 / 44.1 kHz songs ever sound dull.
+      out_.clear();
+      for (; pos_ < double(got); pos_ += step_) {
+        const size_t i = size_t(pos_);
+        const float f = float(pos_ - double(i));
+        out_.push_back(in_[2 * i] + (in_[2 * i + 2] - in_[2 * i]) * f);
+        out_.push_back(in_[2 * i + 1] + (in_[2 * i + 3] - in_[2 * i + 1]) * f);
+      }
+      pos_ -= double(got);
+      in_[0] = in_[2 * got], in_[1] = in_[2 * got + 1];
+      if (!out_.empty()) SDL_PutAudioStreamData(stream_, out_.data(), int(out_.size() * sizeof(float)));
+    }
+  }
+#else
   void Feed() {
     while (!ended_ && SDL_GetAudioStreamQueued(stream_) < int(bytes_per_second_ * 0.3)) {
       if (!input_done_) {
@@ -737,6 +814,7 @@ class Player {
       }
     }
   }
+#endif
 
   // Requests (any thread).
   std::atomic<bool> once_;
@@ -754,9 +832,18 @@ class Player {
 
   // The player thread's own.
   std::filesystem::path song_;
+#if defined(__SWITCH__)
+  static constexpr drmp3_uint64 kFrames = 1152;
+  drmp3* codec_ = nullptr;
+  float pcm_[kFrames * 2];
+  float in_[(kFrames + 1) * 2];
+  std::vector<float> out_;
+  double step_ = 1.0, pos_ = 0.0;  // (source frames per output frame; where the next output frame is, in in_)
+#else
   int fd_ = -1;
   AMediaExtractor* extractor_ = nullptr;
   AMediaCodec* codec_ = nullptr;
+#endif
   SDL_AudioStream* stream_ = nullptr;
   int bytes_per_second_ = 1;
   bool ended_ = false, input_done_ = false;
