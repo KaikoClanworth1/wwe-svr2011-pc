@@ -772,6 +772,70 @@ void SetEntranceMedia(uint8_t* profile, const Mod& m, const uint8_t* base_profil
                 int(e[kMovie] << 8 | e[kMovie + 1]));
 }
 
+// What a player can change in a mod slot's profile with CREATE A MOVESET / CREATE AN ENTRANCE: the move block, the
+// entrance numbers and the created entrance's parts - FNV-1a over them. Not the theme and movie (the port's to set,
+// SetEntranceMedia). A slot whose saved profile hashes as the mod's own profile did when the save was written was never
+// edited: a newer version of the mod may replace it. One that differs holds the player's edits: kept, whatever the
+// mod's version (CheckSavedProfiles, ReadModSave).
+uint32_t OwnHash(const uint8_t* profile) {
+  uint32_t h = 2166136261u;
+  const auto add = [&](uint32_t from, uint32_t to) {
+    for (uint32_t i = from; i < to; ++i) h = (h ^ profile[i]) * 16777619u;
+  };
+  add(0, kEntrance);
+  add(kEntrance + 0x14, kEntrance + 0x1A);
+  add(kEntrance + kCaeFrom, kEntrance + kCaeTo);
+  return h;
+}
+// The profile the mod itself gives its slot (as a handover makes it, ApplyRecords): the base's, with the slot's Threads
+// entries, the mod's own moves and entrance and its created entrance. false: the base isn't in the roster.
+bool OwnProfile(const uint8_t* base, const Mod& m, uint8_t* out) {
+  const uint32_t bi = svr2011::RosterIndex(base, m.base);
+  if (bi >= 512) return false;
+  const uint8_t* bp = base + svr2011::RosterEntry(kProfiles, kProfileSize, bi);
+  std::memcpy(out, bp, kProfileSize);
+  svr2011::ThreadsSlots(out, m.folder);
+  SetOwnMoves(out, m);
+  SetCaeParts(out + kEntrance, m, bp + kEntrance);
+  return true;
+}
+
+// The guard against another reset of every player's edits: the fingerprints (all three formulas) and the own hash of
+// fixed fixture mods must stay these values. A change to Fingerprint() or OwnHash() that alters one logs an error at
+// every start - and so in every test run's error count - until the old value is still accepted (SameVersion) and the
+// table is brought up to date with it. (Fixtures: a mod with moves and an entrance; one with a theme, victory and
+// per-attire entrances; one with the per-attire theme and titantron in use.)
+void FingerprintSelfCheck() {
+  struct Fixture {
+    const char* name;
+    uint32_t fp, fp_old, fp_227;
+  };
+  static constexpr Fixture kExpect[] = {
+      {"moves", 0x3ADC4370, 0xCAD917D4, 0xD036AEB0},
+      {"theme", 0xD5E2439F, 0x4CCBC374, 0xD95BEBDF},
+      {"attire_media", 0xB64F4349, 0x0ACB2E1F, 0xB64F4349},
+  };
+  static constexpr uint32_t kOwnExpect = 0x3D69FBBD;
+  Mod f[3];
+  f[0].base = 112, f[0].moves = {{0x006, 745}, {0x008, 7014}, {0x022, 3583}}, f[0].entrance = 535;
+  f[1].base = 105, f[1].moves = {{0x010, 7013}}, f[1].music = 42, f[1].victory = 3, f[1].attire_entrance[1] = 512;
+  f[1].song = "Theme", f[1].movie = 744;
+  f[2].base = 120, f[2].entrance = 505, f[2].attire_music[0] = 17, f[2].attire_titantron[2] = 9;
+  std::string bad;
+  for (int i = 0; i < 3; ++i) {
+    const uint32_t a = Fingerprint(f[i]), b = Fingerprint(f[i], true), c = Fingerprint(f[i], false, true);
+    if (a != kExpect[i].fp || b != kExpect[i].fp_old || c != kExpect[i].fp_227)
+      bad += fmt::format(" {}: {:08X} {:08X} {:08X}", kExpect[i].name, a, b, c);
+  }
+  uint8_t prof[kProfileSize];
+  for (uint32_t i = 0; i < kProfileSize; ++i) prof[i] = uint8_t(i * 7 + 3);
+  if (const uint32_t o = OwnHash(prof); o != kOwnExpect) bad += fmt::format(" own: {:08X}", o);
+  if (!bad.empty())
+    REXLOG_ERROR("[svr2011] superstar mods: the mod fingerprint / own-profile hash changed (now{}) - every player's mod "
+                 "slot edits would be handed over: keep the old values accepted (SameVersion) and update "
+                 "FingerprintSelfCheck's table", bad);
+}
+
 // <folder>/.applied: "song=<name>" / "movie=<id>" / "music=<id>" / "entrance=<n>" lines, all ever set.
 void ReadApplied(Mod& m, const fs::path& folder) {
   if (FILE* t = std::fopen((folder / ".applied").string().c_str(), "rb")) {
@@ -988,6 +1052,7 @@ bool FitModelBudget(svrfmt::Bytes& pac, std::string& notes) {
 }
 
 void LoadMods() {
+  FingerprintSelfCheck();  // (an error line if the formula changed: every test run counts it)
   if (svr2011::NoMods()) return;  // (Start Without Mods: no_mods.h)
   std::error_code ec;
   const fs::path dir = g_game / "Mods" / "Superstars";
@@ -2133,18 +2198,29 @@ fs::file_time_type SaveWriteTime() {
   return ec ? fs::file_time_type{} : t;
 }
 
-void WriteMarks() {
+// A line: id, folder, fingerprint, the mod's name, and (from 2.2.8) "own=" the OwnHash of the profile the mod itself
+// gives the slot now - at the next load a saved profile that still hashes so was never edited (CheckSavedProfiles).
+void WriteMarks(const uint8_t* base) {
   const fs::path f = MarksFile();
   if (f.empty()) return;
   std::error_code ec;
   fs::create_directories(f.parent_path(), ec);
   if (FILE* t = std::fopen(f.string().c_str(), "wb")) {
+    std::vector<uint8_t> own(kProfileSize);
     for (const auto& m : g_mods)
       if (!m.temp) {
         std::string name = m.name;  // (the mod's display name now: an update that renames it is still it)
         for (char& c : name)
           if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-        std::fprintf(t, "%u\t%s\t%08X\t%s\n", m.slot, m.folder.c_str(), m.fingerprint, name.c_str());
+        std::fprintf(t, "%u\t%s\t%08X\t%s", m.slot, m.folder.c_str(), m.fingerprint, name.c_str());
+        if (OwnProfile(base, m, own.data())) {
+          std::fprintf(t, "\town=%08X", OwnHash(own.data()));
+          if (const uint32_t si = svr2011::RosterIndex(base, m.slot); si < 512 && std::getenv("SVR2011_TEST_SLOT_LOG"))
+            REXLOG_INFO("[svr2011] superstar mods: test - id {} ({}) own {:08X}, the slot's profile now {:08X}", m.slot,
+                        m.folder, OwnHash(own.data()),
+                        OwnHash(base + svr2011::RosterEntry(kProfiles, kProfileSize, si)));
+        }
+        std::fprintf(t, "\n");
       }
     std::fclose(t);
   }
@@ -2170,17 +2246,24 @@ void CheckSavedProfiles(uint8_t* base) {
     std::string folder;
     uint32_t fp = 0;
     std::string name;  // (the mod's display name at the write; "" in a mark from before 2.2.6)
+    bool has_own = false;  // (the own= hash: from 2.2.8)
+    uint32_t own = 0;
   };
   std::map<uint32_t, Mark> marks;
   if (FILE* t = std::fopen(MarksFile().string().c_str(), "rb")) {
-    char line[600];
+    char line[700];
     while (std::fgets(line, sizeof line, t)) {
       char folder[512] = {}, name[128] = {};
-      unsigned id = 0, fp = 0;
-      int at = 0;
+      unsigned id = 0, fp = 0, own = 0;
+      int at = 0, at2 = 0;
       if (std::sscanf(line, "%u\t%511[^\t]\t%x%n", &id, folder, &fp, &at) == 3) {
-        if (line[at] == '\t') std::sscanf(line + at + 1, "%127[^\r\n]", name);
-        marks[id] = {folder, fp, name};
+        Mark mk{folder, fp, ""};
+        if (line[at] == '\t' && std::sscanf(line + at + 1, "%127[^\t\r\n]%n", name, &at2) == 1) {
+          mk.name = name;
+          const char* rest = line + at + 1 + at2;
+          if (*rest == '\t' && std::sscanf(rest + 1, "own=%x", &own) == 1) mk.has_own = true, mk.own = own;
+        }
+        marks[id] = mk;
       }
     }
     std::fclose(t);
@@ -2191,12 +2274,37 @@ void CheckSavedProfiles(uint8_t* base) {
     if (si >= 512) continue;
     const uint8_t* p = file.data() + kHeader + kSaveProfiles + si * kProfileSize;
     if (std::getenv("SVR2011_TEST_SLOT_LOG"))
-      REXLOG_INFO("[svr2011] superstar mods: test - id {} is save index {} (id 100's: {}), fingerprint {:08X}", m.slot,
-                  si, svr2011::RosterIndex(base, 100), m.fingerprint);
+      REXLOG_INFO("[svr2011] superstar mods: test - id {} is save index {} (id 100's: {}), fingerprint {:08X}, saved "
+                  "profile own hash {:08X}", m.slot, si, svr2011::RosterIndex(base, 100), m.fingerprint, OwnHash(p));
     if (IsBlank(m.slot, p)) continue;  // (the placeholder saved: the mod's own profile goes in anyway)
     std::string why;
     if (const auto k = marks.find(m.slot); k != marks.end()) {
-      if (k->second.folder != m.folder) why = "made for " + k->second.folder;
+      // The same mod in the slot is never handed over for its version alone - a fingerprint differs after every
+      // update of the port's formula as well as the mod's (2.2.5's movie number, 2.2.7's per-attire keys: each wiped
+      // every player's edits). A saved profile that still hashes as the mod's own profile did at the save (own=) was
+      // never edited: the updated mod's own goes in, so its author's changes arrive. One that differs holds the
+      // player's edits: kept (the theme and movie still brought up to date, SetEntranceMedia). No own= (a mark from
+      // before 2.2.8): kept.
+      // (test aid SVR2011_TEST_SLOT_OLD_RULE=1: 2.2.7's rule - any other fingerprint hands over)
+      static const bool old_rule = std::getenv("SVR2011_TEST_SLOT_OLD_RULE") != nullptr;
+      bool keep_edits = false;
+      if (k->second.folder == m.folder && !SameVersion(m, k->second.fp) && !old_rule) {
+        if (k->second.has_own && OwnHash(p) == k->second.own) {
+          why = "an update of " + m.folder + ", the slot never edited";
+        } else {
+          keep_edits = true;
+          REXLOG_INFO("[svr2011] superstar mods: id {} ({}) - the mod is another version than at the save; the save's "
+                      "profile {}: kept", m.slot, m.folder,
+                      k->second.has_own ? "holds the player's edits" : "is kept (a save from before 2.2.8)");
+        }
+      }
+      if (!why.empty() || keep_edits) {
+        if (keep_edits) {
+          SetOwned(m.slot);
+          std::lock_guard lock(g_owned_mutex);
+          if (!k->second.name.empty()) g_marked_name[m.slot] = k->second.name;
+        }
+      } else if (k->second.folder != m.folder) why = "made for " + k->second.folder;
       else if (!SameVersion(m, k->second.fp)) why = "made for an older " + m.folder;
       else {
         SetOwned(m.slot);  // (this mod's, this version: a renamed record stays its)
@@ -2239,12 +2347,19 @@ void MarksTick(uint8_t* base) {
                   m.slot, m.folder, ent, mv, m.entrance, m.moves.empty() ? 0 : m.moves[0].second);
     }
   }
+  // (test aid SVR2011_TEST_WRITE_MARKS=<s>: the marks written once that many seconds after the start, as a save would)
+  if (static const int at = std::getenv("SVR2011_TEST_WRITE_MARKS") ? std::atoi(std::getenv("SVR2011_TEST_WRITE_MARKS")) : 0;
+      at > 0) {
+    static const auto t0 = std::chrono::steady_clock::now();
+    static bool done = false;
+    if (!done && std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(at)) done = true, WriteMarks(base);
+  }
   const auto t = SaveWriteTime();
   if (t == fs::file_time_type{} || t == g_marks_seen) return;
   const bool first = g_marks_seen == fs::file_time_type{};
   g_marks_seen = t;
   if (first) return;  // (the save there at the start: not one written now)
-  WriteMarks();
+  WriteMarks(base);
 }
 
 // A mod's record selectable: a fetched one (temp) only while the game is online (its lobby and matches) - the
@@ -6050,6 +6165,8 @@ constexpr char kModSaveMagic[8] = {'S', 'V', 'R', 'M', 'O', 'D', 'S', 'V'};
 namespace {
 struct ModSave {
   svrfmt::Bytes record, profile, entry;
+  uint32_t own = 0;  // ('OWN ' block, from 2.2.8: the OwnHash of the mod's own profile when the file was written)
+  bool has_own = false;
 };
 std::map<uint32_t, svrfmt::Bytes> g_stub_record, g_stub_entry;  // slot -> as the game loaded it, before any mod
 std::map<uint32_t, svrfmt::Bytes> g_saved_entry;                // slot -> the .dat's 40-byte entry, to put back
@@ -6081,6 +6198,7 @@ svrfmt::Bytes ModSaveFile(const Mod& m, const ModSave& s) {
   for (const auto& [tag, data] : {std::pair<uint32_t, const svrfmt::Bytes*>{0x52454320, &s.record},
                                   {0x50524F20, &s.profile}, {0x45343020, &s.entry}})
     if (!data->empty()) Put32(blocks, tag), Put32(blocks, uint32_t(data->size())), blocks.insert(blocks.end(), data->begin(), data->end());
+  if (s.has_own) Put32(blocks, 0x4F574E20), Put32(blocks, 4), Put32(blocks, s.own);  // ('OWN ': older games skip it)
   svrfmt::Bytes o(kModSaveMagic, kModSaveMagic + 8);
   Put32(o, 1);
   PutStr(o, m.folder);
@@ -6116,13 +6234,6 @@ bool ReadModSave(const Mod& m, ModSave& s) {
   }
   // Test aid SVR2011_TEST_MOD_SAVE_ANY=1: a .dat made by hand (no fingerprint of the mod's own) is taken.
   static const bool any = std::getenv("SVR2011_TEST_MOD_SAVE_ANY") != nullptr;
-  if (!SameVersion(m, fingerprint) && any) {
-    REXLOG_INFO("[svr2011] per-mod saves: test - {}.dat taken whatever its fingerprint (SVR2011_TEST_MOD_SAVE_ANY)", m.folder);
-  } else if (!SameVersion(m, fingerprint)) {
-    REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod - its defaults instead",
-                m.folder);
-    return false;
-  }
   while (at + 8 <= d.size()) {
     const uint32_t tag = Rd32(d.data() + at), n = Rd32(d.data() + at + 4);
     if (at + 8 + n > d.size()) break;
@@ -6130,7 +6241,22 @@ bool ReadModSave(const Mod& m, ModSave& s) {
     if (tag == 0x52454320 && n == kRecordSize) s.record = b;
     else if (tag == 0x50524F20 && n == kProfileSize) s.profile = b;
     else if (tag == 0x45343020 && n == kEntry40Size) s.entry = b;
+    else if (tag == 0x4F574E20 && n == 4) s.own = Rd32(b.data()), s.has_own = true;
     at += 8 + n;
+  }
+  // (another version of the mod: as CheckSavedProfiles - a profile never edited (own= matches) takes the mod's new
+  // defaults; one the player edited, or a file from before 2.2.8, is kept)
+  if (!SameVersion(m, fingerprint) && any) {
+    REXLOG_INFO("[svr2011] per-mod saves: test - {}.dat taken whatever its fingerprint (SVR2011_TEST_MOD_SAVE_ANY)", m.folder);
+  } else if (!SameVersion(m, fingerprint)) {
+    static const bool old_rule = std::getenv("SVR2011_TEST_SLOT_OLD_RULE") != nullptr;
+    if (old_rule || (s.has_own && s.profile.size() == kProfileSize && OwnHash(s.profile.data()) == s.own)) {
+      REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod and never edited - its "
+                  "new defaults instead", m.folder);
+      return false;
+    }
+    REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod - the player's profile kept",
+                m.folder);
   }
   g_mod_save_written[m.folder] = std::move(d);
   return !s.record.empty() && !s.profile.empty();
@@ -6518,6 +6644,7 @@ void PerModSavesForSave(uint8_t* base, bool saving) {
       if (std::strncmp(reinterpret_cast<const char*>(sr + kFullName), m.name.c_str(), kNameLen - 1)) continue;
       ModSave s{svrfmt::Bytes(sr, sr + kRecordSize), svrfmt::Bytes(sp, sp + kProfileSize),
                 svrfmt::Bytes(se, se + kEntry40Size)};
+      if (std::vector<uint8_t> own(kProfileSize); OwnProfile(base, m, own.data())) s.own = OwnHash(own.data()), s.has_own = true;
       WriteModSave(m, s);
       {
         std::lock_guard lock(g_entry_mutex);
