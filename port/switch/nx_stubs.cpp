@@ -1,5 +1,4 @@
-// What Windows and Android code provide that Switch doesn't have yet (music from the
-// user's files, the crash reporter), and the few C library calls newlib lacks on
+// What Windows and Android code provide that Switch doesn't have yet (the crash reporter), and the few C library calls newlib lacks on
 // Horizon. Crash reports for now: __libnx_exception_handler in nx_main.cpp.
 #include <fcntl.h>
 #include <pthread.h>
@@ -19,15 +18,6 @@
 #include "music.h"
 
 namespace svr2011 {
-
-std::vector<std::filesystem::path> UserMusicSongs() { return {}; }
-void SetSongGain(const std::filesystem::path&, float) {}
-void PlayClip(const std::filesystem::path&, float) {}
-int HostSoundStart(const std::filesystem::path&, bool, float, float) { return 0; }
-void HostSoundStop(int) {}
-void HostSoundPause(int, bool) {}
-void HostSoundVolume(int, float) {}
-bool HostSoundActive(int) { return false; }
 
 void InstallCrashReporter(const std::filesystem::path&) {}
 void SetCrashHook(void (*)()) {}
