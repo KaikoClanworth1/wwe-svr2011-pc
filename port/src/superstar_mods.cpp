@@ -230,6 +230,7 @@ struct Mod {
   // a save's profile for the slot made for another mod - or this one before an update - isn't kept (CheckSavedProfiles)
   uint32_t fingerprint = 0;
   uint32_t fingerprint_old = 0;  // (2.2.4's formula, with this run's theme name and movie number: marks and files from then)
+  uint32_t fingerprint_227 = 0;  // (2.2.7's: the per-attire theme / titantron in even when unused - marks written by it)
   std::vector<uint32_t> caes_set;
   std::vector<uint8_t> abilities;  // (manifest abilities=a,b,...; record +230.., up to 8)
   // its height: a factor of the base's (manifest height=1.05; 0 = the base's)
@@ -658,18 +659,25 @@ void SetOwnMoves(uint8_t* profile, const Mod& m) {
 // saved profile read as "made for an older brock_lesnar" and was handed over at every start, his entrance and
 // move edits lost). SetEntranceMedia brings a slot's theme and movie up to date without a handover.
 // `old`: 2.2.4's formula (the name and number in) - marks and per-mod files written by it still match.
-uint32_t Fingerprint(const Mod& m, bool old = false) {
+// A key added later goes in only when the mod uses it, so every mod without it keeps the fingerprint it had: 2.2.7
+// hashed the per-attire theme / titantron (attire<N>_music= / _titantron=) for every mod, unused (-1) too, and every
+// mod slot's moveset and entrance edits were handed over as "made for an older <folder>" at the first 2.2.7 start.
+// `v227`: that formula - marks and per-mod files written by 2.2.7 still match.
+uint32_t Fingerprint(const Mod& m, bool old = false, bool v227 = false) {
   uint32_t h = 2166136261u;
   const auto add = [&](const void* p, size_t n) {
     for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 16777619u;
   };
   const auto add_int = [&](int64_t v) { add(&v, sizeof v); };
+  const auto used = [](const int (&a)[4]) { return std::any_of(std::begin(a), std::end(a), [](int v) { return v != -1; }); };
   add_int(m.base);
   for (const auto& [off, id] : m.moves) add_int(int64_t(off) << 16 | id);
   add_int(m.entrance);
   for (int e : m.attire_entrance) add_int(e);
-  for (int e : m.attire_music) add_int(e);
-  for (int e : m.attire_titantron) add_int(e);
+  if (v227 || used(m.attire_music) || used(m.attire_titantron)) {
+    for (int e : m.attire_music) add_int(e);
+    for (int e : m.attire_titantron) add_int(e);
+  }
   add(m.cae.data(), m.cae.size());
   if (old) {
     add(m.song.data(), m.song.size());
@@ -681,7 +689,9 @@ uint32_t Fingerprint(const Mod& m, bool old = false) {
   add_int(m.victory);
   return h;
 }
-bool SameVersion(const Mod& m, uint32_t fp) { return fp == m.fingerprint || fp == m.fingerprint_old; }
+bool SameVersion(const Mod& m, uint32_t fp) {
+  return fp == m.fingerprint || fp == m.fingerprint_old || fp == m.fingerprint_227;
+}
 
 // A created entrance's part of the entrance block (docs/ENTRANCE_ATTIRES.md 1): the five scene parts (34 bytes each
 // from +0x1C: motion +14, pyro +10 (5000 = none), ...) and the created-entrance flags +0xC6..+0xC9 (+0xC7 != 0: the
@@ -1368,6 +1378,10 @@ void LoadMods() {
                 temp ? " - fetched from the session's host, this run only" : "");
     m.fingerprint = Fingerprint(m);
     m.fingerprint_old = Fingerprint(m, true);
+    m.fingerprint_227 = Fingerprint(m, false, true);
+    if (std::getenv("SVR2011_TEST_SLOT_LOG"))  // (test aid: marks for a test save are written by hand from these)
+      REXLOG_INFO("[svr2011] superstar mods: test - {} fingerprint {:08X} (2.2.4's {:08X}, 2.2.7's {:08X})", m.folder,
+                  m.fingerprint, m.fingerprint_old, m.fingerprint_227);
     if (!m.victory_song.empty()) svr2011::SetVictoryTrack(m.slot, m.victory_song, m.victory_gain);
     g_mods.push_back(std::move(m));
   }
@@ -2147,9 +2161,11 @@ void CheckSavedProfiles(uint8_t* base) {
   }
   g_marks_seen = SaveWriteTime();  // (the save just loaded: not a write)
   svrfmt::Bytes file;
-  if (g_save_file.empty() || !svrfmt::ReadFile(g_save_file.string(), file) ||
-      file.size() < kHeader + kSaveProfiles + 512 * kProfileSize)
-    return;
+  const bool read = !g_save_file.empty() && svrfmt::ReadFile(g_save_file.string(), file);
+  if (std::getenv("SVR2011_TEST_SLOT_LOG"))
+    REXLOG_INFO("[svr2011] superstar mods: test - saved profiles checked: {} ({} bytes)", g_save_file.string(),
+                read ? file.size() : 0);
+  if (!read || file.size() < kHeader + kSaveProfiles + 512 * kProfileSize) return;
   struct Mark {
     std::string folder;
     uint32_t fp = 0;
