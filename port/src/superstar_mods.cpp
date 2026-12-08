@@ -2255,14 +2255,14 @@ void CheckSavedProfiles(uint8_t* base) {
     while (std::fgets(line, sizeof line, t)) {
       char folder[512] = {}, name[128] = {};
       unsigned id = 0, fp = 0, own = 0;
-      int at = 0, at2 = 0;
+      int at = 0;
       if (std::sscanf(line, "%u\t%511[^\t]\t%x%n", &id, folder, &fp, &at) == 3) {
         Mark mk{folder, fp, ""};
-        if (line[at] == '\t' && std::sscanf(line + at + 1, "%127[^\t\r\n]%n", name, &at2) == 1) {
-          mk.name = name;
-          const char* rest = line + at + 1 + at2;
-          if (*rest == '\t' && std::sscanf(rest + 1, "own=%x", &own) == 1) mk.has_own = true, mk.own = own;
-        }
+        if (line[at] == '\t' && std::sscanf(line + at + 1, "%127[^\t\r\n]", name) == 1) mk.name = name;
+        // (own= found by its tab and key, not after the name: an empty name (manifest "name=") or one past 127
+        // characters left the field unread - the slot then kept its profile and the mod's updates never reached it)
+        if (const char* o = std::strstr(line + at, "\town="); o && std::sscanf(o + 5, "%x", &own) == 1)
+          mk.has_own = true, mk.own = own;
         marks[id] = mk;
       }
     }
