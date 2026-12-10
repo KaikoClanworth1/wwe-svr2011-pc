@@ -3701,6 +3701,7 @@ bool g_fb_logged = false;
 std::vector<uint32_t> g_fb_ids;
 uint32_t g_last_loader = 0;  // (the commentary loader last seen: sub_825FF060's r3)
 std::vector<std::pair<uint32_t, uint32_t>> g_fb_missing;  // (its last frame: slot, id wanted and not loaded)
+uint32_t g_fb_wrestlers = 0;  // (the match placed last: its wrestlers' persons 0-5, a bit each)
 // (report 278f37, log only: a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match - the hold
 // below never passed its checks there. While a wrestler's bank stays missing 10 s, one line says what the bell's check
 // saw: its calls, how many inside the match's sequencer, the stages' vtables there, the sequencers' vtables)
@@ -3801,9 +3802,9 @@ void CommBanksFrame(PPCContext& ctx, uint8_t* base) {
     }
     if (g_fb_logged) return;
     const bool in_match = now - g_fb_from < 10000;
-    std::vector<uint32_t> missing;  // (the match's own people: its characters by person, 0x82E3CC50)
+    std::vector<uint32_t> missing;  // (the match's own wrestlers, as placed: g_fb_wrestlers)
     for (const auto& [slot, id] : g_fb_missing)
-      if (slot < 10 && Rd32(base + 0x82E3CC50 + slot * 4)) missing.push_back(id);
+      if (slot < 6 && (g_fb_wrestlers >> slot & 1)) missing.push_back(id);
     if (g_fb_calls && (missing.empty() || !in_match)) {  // (the line: done or out of time)
       g_fb_logged = true;
       std::string ids, left;
@@ -3926,13 +3927,22 @@ REX_HOOK_RAW(sub_8286E4C8) {
 namespace svr2011 {
 void CommBanksMatchPlaced(uint8_t* base) {
   std::lock_guard<std::mutex> lock(g_bank_mutex);
+  // (the match's wrestlers as placed - its characters by person, 0x82E3CC50, persons 0-5: the fallback's only ones.
+  // Later the list gains others - a person 3 after the bell in a one on one - whose banks the game doesn't load)
+  uint32_t wrestlers = 0;
+  for (uint32_t i = 0; i < 6; ++i)
+    if (Rd32(base + 0x82E3CC50 + i * 4)) wrestlers |= 1u << i;
   const int64_t now = NowMs();
   static int64_t last = 0;
-  if (now - last < 5000) return;
+  if (now - last < 5000) {
+    g_fb_wrestlers |= wrestlers;  // (placed again as it loads: the same match)
+    return;
+  }
   last = now;
+  g_fb_wrestlers = wrestlers;
   std::string left;
   for (const auto& [slot, id] : g_fb_missing)
-    if (slot < 10 && Rd32(base + 0x82E3CC50 + slot * 4)) left += fmt::format(" {}", id);
+    if (slot < 6 && (wrestlers >> slot & 1)) left += fmt::format(" {}", id);
   const bool told_here = g_bank_told && now - g_bank_told_at < 30000;
   REXLOG_INFO("[svr2011] commentary banks: match placed - loader {}; slots{}; missing{}; the bell's hold {}",
               g_banks_seen_at ? fmt::format("seen {} ms ago", now - g_banks_seen_at) : std::string("never seen"),
