@@ -23,7 +23,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <random>
 #include <mutex>
 #include <cstring>
 #include <set>
@@ -321,8 +320,10 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
     const uint8_t *ra = record(a), *rb = record(b);
     if (!ra || !rb) return false;
     const uint32_t pa = Rd16(ra + kSamePerson), pb = Rd16(rb + kSamePerson);
+    // (names only when both have one: two empty names - a mod from a manifest "name=" line - aren't one superstar)
     return (pa && pa == pb) || pa == b || pb == a ||
-           std::strncmp(reinterpret_cast<const char*>(ra + kName), reinterpret_cast<const char*>(rb + kName), 32) == 0;
+           (ra[kName] && rb[kName] &&
+            std::strncmp(reinterpret_cast<const char*>(ra + kName), reinterpret_cast<const char*>(rb + kName), 32) == 0);
   };
   uint32_t ids[30];
   bool picked[30] = {};
@@ -340,7 +341,11 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
     }
   }
   if (repeats.empty()) return;
-  static std::mt19937 rng{std::random_device{}()};
+  // The swap is the same on every machine (no random_device, no std distribution - MSVC's STL and Android's libc++
+  // differ): a hash of the list itself picks from the pool in id order. Two consoles in an online Rumble (none yet)
+  // or a replay rebuilding this list get the same entrants.
+  uint32_t hash = 2166136261u;
+  for (uint32_t k = 0; k < count; ++k) hash = (hash ^ ids[k]) * 16777619u;
   for (const auto& [pos, of] : repeats) {
     const uint8_t* rec = record(ids[pos]);
     if (!rec || !same(ids[pos], ids[of])) continue;
@@ -359,7 +364,8 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
                   pos + 1, of + 1);
       continue;
     }
-    ids[pos] = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(rng)];
+    hash = (hash ^ pos) * 16777619u;
+    ids[pos] = pool[hash % pool.size()];
     Wr32(base + sel + kList + pos * 4, ids[pos]);
     REXLOG_INFO("rumble entrants: {} at entry {} repeats entry {} - {} in its place", was, pos + 1, of + 1, ids[pos]);
   }
