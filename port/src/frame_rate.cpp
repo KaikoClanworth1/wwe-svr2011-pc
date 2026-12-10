@@ -643,6 +643,7 @@ REX_EXTERN(__imp__sub_8269D768);
 REX_HOOK_RAW(sub_8269D768) {
   svr2011::PerfHintThread();  // (android_perf.h: the world update's thread in the phone's hint session)
   if (!g_kernel) g_kernel = REX_KERNEL_STATE();  // (for the stuck-update thread dump)
+  svr2011::CommBanksFrame(ctx, base);  // (a match's missing commentary banks asked for again: superstar_mods.h)
   // Test aid: SVR2011_TEST_GUEST_FAULT=<seconds> - that long after the first world update, one write to guest
   // address 0 (unmapped: a fault no handler takes) - proves guest_faults.cpp: one log line with the place, then a
   // crash report and the game closes (Android: no endless retry).

@@ -48,6 +48,7 @@
 #include "startup_pump.h"
 #include "frame_rate.h"
 #include "cae_attire.h"
+#include "match_types.h"
 
 #include <algorithm>
 #include <atomic>
@@ -3683,17 +3684,23 @@ bool BankLog() {
 }
 int64_t g_bank_wait_from = 0, g_bank_last_ask = 0;
 bool g_bank_told = false;
+int64_t g_bank_told_at = 0;  // (ms: when the bell's hold last finished - a later match's fallback isn't held by it)
 std::vector<uint32_t> g_bank_waited_for;
 thread_local bool t_match_sequencer = false;  // (inside the match's sequencer: sub_82320DD0)
 uint32_t g_ready_args[2] = {};  // (sub_825FF618's last run: r3 r4)
 int64_t g_ready_args_at = 0, g_ready_called_at = 0;
 int g_ready_calls = 0;
-uint32_t g_fb_clock = 0;  // (the fallback: the match clock last seen, readyings this match, the last one, its ids)
+// (the fallback: the match it is for - MatchPlacements() as last seen, and since when (ms) - readyings this match, the
+// last one, its ids. Report 80167f: keyed to the match clock (0x82E3CD0C) it ran at the character select - that clock
+// counts there too - and was used up before the match)
+uint32_t g_fb_placements = 0;
+int64_t g_fb_from = 0;
 int g_fb_calls = 0;
 int64_t g_fb_last = 0;
 bool g_fb_logged = false;
 std::vector<uint32_t> g_fb_ids;
-thread_local bool t_fb_running = false;
+uint32_t g_last_loader = 0;  // (the commentary loader last seen: sub_825FF060's r3)
+std::vector<std::pair<uint32_t, uint32_t>> g_fb_missing;  // (its last frame: slot, id wanted and not loaded)
 // (report 278f37, log only: a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match - the hold
 // below never passed its checks there. While a wrestler's bank stays missing 10 s, one line says what the bell's check
 // saw: its calls, how many inside the match's sequencer, the stages' vtables there, the sequencers' vtables)
@@ -3720,54 +3727,31 @@ REX_HOOK_RAW(sub_825FF060) {
   __imp__sub_825FF060(ctx, base);
   const uint32_t people = Rd32(base + 0x82EC1A68);
   if (!loader || !people || !Rd32(base + 0x82EDEA88)) return;
-  std::vector<uint32_t> missing;
+  std::vector<uint32_t> missing;                         // (the hold's and the gate's: slots with a sound object)
+  std::vector<std::pair<uint32_t, uint32_t>> fb_missing;  // (the fallback's: slot, id - with an object or not)
   std::string table;
   PPCContext c = entry;
   for (uint32_t i = 0; i < 9; ++i) {
     const uint32_t e = loader + 268 + i * 12;
-    if (BankLog())
-      table += fmt::format(" {}:{}/{:08X}/{}", i, Rd32(base + e), Rd32(base + e + 4),
-                           Rd32(base + e + 4) ? Rd16(base + Rd32(base + e + 4) + 4) : 0);
-    if (!Rd32(base + e + 4)) continue;
+    table += fmt::format(" {}:{}/{:08X}/{}", i, Rd32(base + e), Rd32(base + e + 4),
+                         Rd32(base + e + 4) ? Rd16(base + Rd32(base + e + 4) + 4) : 0);
     const uint32_t p = CallR3(c, base, sub_8257C280, people, i);
     if (!p) continue;
     uint32_t id = CallR3(c, base, sub_828B7028, Rd32(base + p));
     if (id >= 50 && id < 70) id += 9950;
     if (CallR3(c, base, sub_828B6CB0, id)) id = uint32_t(int16_t(CallR3(c, base, sub_828B5B48, Rd32(base + 0x82EDEA88), i)) + 1);
-    if (!id || !CallR3(c, base, sub_825FDCD8, id)) continue;
-    if (Rd32(base + e) != id) missing.push_back(id);
+    if (!id || id == 512 || !CallR3(c, base, sub_825FDCD8, id)) continue;  // (512: an empty person - no one)
+    table += fmt::format("={}", id);  // (this slot's person, with commentary)
+    if (Rd32(base + e) == id) continue;
+    // (report 80167f: for the fallback a person whose sound slot has no object yet counts too - the loader skips
+    // him until his slot is readied; CommBanksFrame keeps only the match's own people - the list holds others)
+    fb_missing.emplace_back(i, id);
+    if (Rd32(base + e + 4)) missing.push_back(id);
   }
-  uint32_t fb_args[2] = {};  // (the fallback below: the readying to run, after the lock)
   std::unique_lock<std::mutex> lock(g_bank_mutex);
   const int64_t seen = NowMs();
-  // The fallback (report 278f37, 2.2.7): the hold at the bell only runs where the match's sequencer and its entrance
-  // stage are the ones it knows - a player's 2.2.5 / 2.2.6 logs had no "commentary banks:" line in any match, and with
-  // ENTRANCES off some wrestlers' banks never came. So in a match's first 10 s (its clock, 0x82E3CD0C), offline, with
-  // the bell's check not seen this match and a bank still missing: the slots readied and the loader run as the game
-  // does as an entrance starts (sub_825FF618, its last arguments - the commentary object, checked to own this
-  // loader), every 2 s, 5 times at most. One line per match. Test aid SVR2011_TEST_BANK_FALLBACK_ONLY=1: the hold
-  // at the bell does nothing (as on the player's PC), so the fallback alone is seen.
-  {
-    const uint32_t clock = Rd32(base + 0x82E3CD0C);
-    if (clock < g_fb_clock) g_fb_calls = 0, g_fb_logged = false, g_fb_ids.clear();  // (a new match)
-    g_fb_clock = clock;
-    static const bool fb_off = std::getenv("SVR2011_TEST_BANK_FALLBACK_OFF") != nullptr;  // (test aid: as 2.2.6)
-    if (!fb_off && !missing.empty() && !g_bank_told && !t_fb_running && clock > 0 && clock < 600 && g_fb_calls < 5 &&
-        seen - g_fb_last >= 2000 && g_ready_args[0] && Rd32(base + g_ready_args[0] + 20) == loader &&
-        !svr2011::P2POnlineMode()) {
-      fb_args[0] = g_ready_args[0], fb_args[1] = g_ready_args[1], g_fb_last = seen, ++g_fb_calls;
-      for (uint32_t id : missing)
-        if (std::find(g_fb_ids.begin(), g_fb_ids.end(), id) == g_fb_ids.end()) g_fb_ids.push_back(id);
-    }
-    if (g_fb_calls && !g_fb_logged && (missing.empty() || clock >= 600)) {
-      g_fb_logged = true;
-      std::string ids, left;
-      for (uint32_t id : g_fb_ids) ids += fmt::format(" {}", id);
-      for (uint32_t id : missing) left += fmt::format(" {}", id);
-      REXLOG_INFO("[svr2011] commentary banks: fallback - readied {}x in the match's first seconds for{}; {} at clock {}",
-                  g_fb_calls, ids, missing.empty() ? std::string("all loaded") : "still missing:" + left, clock);
-    }
-  }
+  g_last_loader = loader;
+  g_fb_missing = std::move(fb_missing);
   if (missing.empty()) {
     g_gate_missing_from = 0, g_gate_logged = false;
   } else if (!g_gate_missing_from) {
@@ -3786,16 +3770,65 @@ REX_HOOK_RAW(sub_825FF060) {
   }
   g_banks_missing = std::move(missing);
   g_banks_seen_at = seen;
-  if (BankLog()) g_banks_table = std::move(table);
-  lock.unlock();
-  if (fb_args[0]) {
-    t_fb_running = true;
-    PPCContext f = entry;
-    f.r3.u64 = fb_args[0], f.r4.u64 = fb_args[1];
-    sub_825FF618(f, base);
-    t_fb_running = false;
-  }
+  g_banks_table = std::move(table);
 }
+
+// The fallback (report 278f37, 2.2.7; redone for report 80167f, 2.2.8). The hold at the bell (below) only runs where
+// the match's sequencer and its entrance stage are the ones it knows - players' logs (278f37, 80167f) have no
+// "commentary banks:" line from it in any match with ENTRANCES off, and their wrestlers' banks never came. So, offline,
+// in the first 10 s of the match placed last (MatchPlacements: its people placed - after the entrances' stage, on or
+// off), with the hold not finished for this match and a bank still missing: the slots readied and the loader run as
+// the game does as an entrance starts (sub_825FF618, its last arguments - the commentary object, checked to own the
+// loader), every 2 s, 5 times at most; one line per match. Not while an entrance runs (its state object, 0x82EDE664)
+// and not in a Royal Rumble (rules 0x14-0x18: its later entrants come in, and load, during the match).
+// 2.2.7 ran it from the loader itself: the loader isn't called in a match - it ran at the character select instead
+// (the match clock it used counts there too) and was spent there. Now from the world update (frame_rate.cpp), at the
+// top of a frame. Test aids: SVR2011_TEST_BANK_FALLBACK_ONLY=1 - the hold does nothing (as on the players' PCs);
+// SVR2011_TEST_BANK_FALLBACK_OFF=1 - no fallback (as 2.2.6).
+namespace svr2011 {
+void CommBanksFrame(PPCContext& ctx, uint8_t* base) {
+  static const bool fb_off = std::getenv("SVR2011_TEST_BANK_FALLBACK_OFF") != nullptr;
+  if (fb_off) return;
+  uint32_t args[2] = {};
+  {
+    std::lock_guard<std::mutex> lock(g_bank_mutex);
+    const uint32_t placed = MatchPlacements();
+    if (!placed) return;
+    const int64_t now = NowMs();
+    if (placed != g_fb_placements) {  // (a new match - placed three times as it loads: within 5 s, the same one)
+      if (now - g_fb_from > 5000) g_fb_from = now, g_fb_calls = 0, g_fb_logged = false, g_fb_ids.clear();
+      g_fb_placements = placed;
+    }
+    if (g_fb_logged) return;
+    const bool in_match = now - g_fb_from < 10000;
+    std::vector<uint32_t> missing;  // (the match's own people: its characters by person, 0x82E3CC50)
+    for (const auto& [slot, id] : g_fb_missing)
+      if (slot < 10 && Rd32(base + 0x82E3CC50 + slot * 4)) missing.push_back(id);
+    if (g_fb_calls && (missing.empty() || !in_match)) {  // (the line: done or out of time)
+      g_fb_logged = true;
+      std::string ids, left;
+      for (uint32_t id : g_fb_ids) ids += fmt::format(" {}", id);
+      for (uint32_t id : missing) left += fmt::format(" {}", id);
+      REXLOG_INFO("[svr2011] commentary banks: fallback - readied {}x in the match's first seconds for{}; {} - slots{}",
+                  g_fb_calls, ids, missing.empty() ? std::string("all loaded") : "still missing:" + left, g_banks_table);
+      return;
+    }
+    uint32_t rule = 0, arena = 0;
+    LastMatch(&rule, &arena);
+    const bool told_here = g_bank_told && g_fb_from - g_bank_told_at < 30000;
+    if (!in_match || missing.empty() || told_here || g_fb_calls >= 5 || now - g_fb_last < 2000 ||
+        Rd32(base + 0x82EDE664) || (rule >= 0x14 && rule <= 0x18) || !g_ready_args[0] || !g_last_loader ||
+        Rd32(base + g_ready_args[0] + 20) != g_last_loader || P2POnlineMode())
+      return;
+    args[0] = g_ready_args[0], args[1] = g_ready_args[1], g_fb_last = now, ++g_fb_calls;
+    for (uint32_t id : missing)
+      if (std::find(g_fb_ids.begin(), g_fb_ids.end(), id) == g_fb_ids.end()) g_fb_ids.push_back(id);
+  }
+  PPCContext f = ctx;
+  f.r3.u64 = args[0], f.r4.u64 = args[1];
+  sub_825FF618(f, base);
+}
+}  // namespace svr2011
 
 REX_EXTERN(__imp__sub_825FF618);
 REX_HOOK_RAW(sub_825FF618) {
@@ -3871,7 +3904,7 @@ REX_HOOK_RAW(sub_8286E4C8) {
     ctx.r3.u64 = 0;  // (not done: the entrances' stage stays)
     return;
   }
-  g_bank_told = true;
+  g_bank_told = true, g_bank_told_at = now;
   if (BankLog())
     REXLOG_INFO("[svr2011] commentary banks: test - loader seen {} ms ago, {} missing; entries{}", now - g_banks_seen_at,
                 g_banks_missing.size(), g_banks_table);
@@ -3885,6 +3918,28 @@ REX_HOOK_RAW(sub_8286E4C8) {
     REXLOG_INFO("[svr2011] commentary banks: waited {:.2f} s for{} (slots readied {}x){}", waited / 1000.0, ids,
                 g_ready_calls, left.empty() ? " - all asked for" : " - gave up, still missing:" + left);
 }
+
+// Report 80167f: one line per match as its people are placed (after the entrances' stage, before the bell), whatever
+// the hold and the fallback did - the commentary loader's 9 slots as its last frame left them (i:loaded id/sound
+// object/state, "=id": that person's wrestler, with commentary), who is missing, and whether the bell's hold ran.
+// (A match is placed three times as it loads: once.)
+namespace svr2011 {
+void CommBanksMatchPlaced(uint8_t* base) {
+  std::lock_guard<std::mutex> lock(g_bank_mutex);
+  const int64_t now = NowMs();
+  static int64_t last = 0;
+  if (now - last < 5000) return;
+  last = now;
+  std::string left;
+  for (const auto& [slot, id] : g_fb_missing)
+    if (slot < 10 && Rd32(base + 0x82E3CC50 + slot * 4)) left += fmt::format(" {}", id);
+  const bool told_here = g_bank_told && now - g_bank_told_at < 30000;
+  REXLOG_INFO("[svr2011] commentary banks: match placed - loader {}; slots{}; missing{}; the bell's hold {}",
+              g_banks_seen_at ? fmt::format("seen {} ms ago", now - g_banks_seen_at) : std::string("never seen"),
+              g_banks_table.empty() ? " -" : g_banks_table, left.empty() ? " none" : left,
+              told_here ? "ran" : "didn't run");
+}
+}  // namespace svr2011
 
 // ---- An entrance per attire (manifest attire<N>_entrance=<number>)
 //
