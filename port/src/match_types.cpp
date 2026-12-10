@@ -61,6 +61,7 @@
 #include "caller_nv.h"
 #include "match_box.h"
 #include "match_record.h"
+#include "superstar_mods.h"
 #include "thread_cpu.h"
 #include "util.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -2268,6 +2269,7 @@ REX_HOOK_RAW(sub_822AD738) {
   svr2011::SetMatchLoading(false);  // (its loading screen is up)
   svr2011::LoadWatchDone("a match placed");
   svr2011::g_match_placements.fetch_add(1);
+  svr2011::CommBanksMatchPlaced(base);  // (the commentary banks as the match is placed: superstar_mods.cpp)
   LogMatch(ctx, base, ctx.r4.u32);
   // Research aid (Hell in a Cell roof): SVR2011_TEST_CELL_START=<y tenths> -
   // in a cell match people 0 and 1 start at that height (x -150 / +150, z 0).

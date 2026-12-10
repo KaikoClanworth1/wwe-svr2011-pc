@@ -109,4 +109,11 @@ void CaeMenuLoads();
 // The installed staff mods of a role ("referee" / "ring_announcer"): (folder, name), as loaded at start.
 std::vector<std::pair<std::string, std::string>> StaffModsOf(const std::string& role);
 
+// A match's people placed (match_types.cpp, sub_822AD738): one line - the commentary banks wanted / loaded, the bell's
+// hold (report 80167f).
+void CommBanksMatchPlaced(uint8_t* base);
+// The world update's top (frame_rate.cpp, game thread): in a match's first 10 s, commentary banks still missing are
+// asked for again (offline, not in an entrance or a Royal Rumble) - superstar_mods.cpp.
+void CommBanksFrame(PPCContext& ctx, uint8_t* base);
+
 }  // namespace svr2011
