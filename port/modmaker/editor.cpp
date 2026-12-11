@@ -1951,8 +1951,8 @@ void CrowdPartsRows() {
   if (!ImGui::TreeNodeEx("Crowd parts", g_light.crowd_keep.empty() ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) return;
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
   ImGui::TextWrapped("Leave out a stand, or its back rows (counted from the ring), where the arena has no seats there - "
-                     "an outdoor show's crowd would float in the sky. Seen in the game, not in this view. All stands off also "
-                     "removes the far crowd.");
+                     "an outdoor show's crowd would float in the sky. Seen in the game, not in this view. Any stand cut also "
+                     "removes the far crowd (the game's own seats behind the stands); crowd.far=1 in manifest.txt keeps it.");
   ImGui::PopStyleColor();
   bool changed = false;
   for (int i = 0; i < int(stands.size()); ++i) {
