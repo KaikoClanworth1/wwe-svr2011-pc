@@ -1948,13 +1948,16 @@ void CrowdPartsRows() {
   if (for_arena != g_arena || for_entries != g_arena->entries.size())
     for_arena = g_arena, for_entries = g_arena->entries.size(), stands = CrowdStands(*g_arena);
   if (stands.empty()) return;
-  if (!ImGui::TreeNodeEx("Crowd parts", g_light.crowd_keep.empty() ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) return;
+  if (!ImGui::TreeNodeEx("Crowd parts", g_light.crowd_keep.empty() && g_light.crowd_far < 0 ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) return;
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
   ImGui::TextWrapped("Leave out a stand, or its back rows (counted from the ring), where the arena has no seats there - "
-                     "an outdoor show's crowd would float in the sky. Seen in the game, not in this view. Any stand cut also "
-                     "removes the far crowd (the game's own seats behind the stands); crowd.far=1 in manifest.txt keeps it.");
+                     "an outdoor show's crowd would float in the sky. Seen in the game, not in this view. All stands off also "
+                     "removes the far crowd (the game's own seats behind the stands). An outdoor arena: untick Far crowd "
+                     "(crowd.far=0 in manifest.txt) - it then never shows.");
   ImGui::PopStyleColor();
   bool changed = false;
+  bool far_on = g_light.crowd_far != 0;  // (not "far": a Windows macro)
+  if (ImGui::Checkbox("Far crowd (the game's own seats behind the stands)", &far_on)) g_light.crowd_far = far_on ? -1 : 0, changed = true;
   for (int i = 0; i < int(stands.size()); ++i) {
     const CrowdStand& st = stands[size_t(i)];
     const int all = int(st.rows.size());
@@ -3021,6 +3024,8 @@ void ApplyBuild(Arena& a) {
 
 std::string ManifestLines() {
   std::string s = g_ring.Default() ? "" : g_ring.ManifestLines();
+  // (the far crowd - not baked into arena.pac: the game reads the key; report 93029f)
+  if (g_light.crowd_far >= 0) s += "crowd.far=" + std::to_string(g_light.crowd_far) + "\n";
   if (!g_light.Default()) {
     char b[128];
     if (g_light.color[0] != 1 || g_light.color[1] != 1 || g_light.color[2] != 1 || g_light.strength != 1) {
@@ -3077,6 +3082,8 @@ void FromManifest(const std::string& text) {
       for (std::string part; std::getline(v, part, ',');)
         if (const size_t c = part.find(':'); c != std::string::npos)
           g_light.crowd_keep[std::atoi(part.c_str())] = std::max(0, std::atoi(part.c_str() + c + 1));
+    } else if (line.rfind("crowd.far=", 0) == 0) {
+      g_light.crowd_far = line.substr(10) == "0" ? 0 : line.substr(10) == "1" ? 1 : -1;
     } else if (line.rfind("crowd.light=", 0) == 0) {
       const std::string v = line.substr(12);
       if (v == "neutral") {
