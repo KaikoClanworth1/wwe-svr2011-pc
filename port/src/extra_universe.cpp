@@ -775,6 +775,7 @@ std::atomic<bool> g_extra_any{false};
 thread_local int t_page_scope = 0;
 std::vector<uint32_t> TodayRows(uint8_t* base);
 int PageWindow(size_t rows);
+int MoveUnlisted(uint8_t* base, const uint8_t* card);  // (report aa1d60 - below)
 int ExtraShowOfType(int type) { return type == 1 ? 0 : type == 2 ? 1 : type == 5 ? 2 : type == 4 ? 3 : -1; }
 uint8_t* ExtraCardsHost() {
   if (!g_extra_cards && g_memory) {
@@ -4930,6 +4931,9 @@ REX_HOOK_RAW(sub_825AC908) {
     svr2011::ExtraUniverseFillMatches(&ctx, base);
     ctx = saved;
   }
+  // (report aa1d60: a card the save counts but the game's 8 rows leave out - a cash-in on a full night, a save from
+  // before the fix - goes to our table before the count is taken)
+  svr2011::MoveUnlisted(base, nullptr);
   __imp__sub_825AC908(ctx, base);
   // (more than 8 matches, stage 1 - EXTRA_UNIVERSE.md 32.3: today's show's cards of our own table, past the game's rows)
   if (!svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
@@ -5468,7 +5472,8 @@ bool RegularCards(int type, uint32_t week, uint32_t* at, uint32_t* count) {
 // The rows of a show's week, as sub_825ABCB0 makes them (the regular cards; each of the save's added cards in use put
 // in after the row its +6 names, while that is below the rows so far and the list below 8), then - the current week -
 // our table's cards in use. Guest addresses of the cards.
-std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week) {
+// (the game's own rows - the regular cards and the save's added ones, at most 8 - before ours)
+std::vector<uint32_t> GameRows(uint8_t* base, int type, uint32_t week) {
   std::vector<uint32_t> rows;
   uint8_t* p = Block(base);
   uint32_t at = 0, count = 0;
@@ -5487,10 +5492,25 @@ std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week) {
     rows.insert(rows.begin() + (pos + 1), added + a * kCard);
     if (rows.size() > 8) rows.resize(8);
   }
+  return rows;
+}
+std::vector<uint32_t> ShowRows(uint8_t* base, int type, uint32_t week) {
+  std::vector<uint32_t> rows = GameRows(base, type, week);
+  uint8_t* p = Block(base);
+  if (rows.empty() || !p || week != Week(Rd32(p + kDay))) return rows;
+  const int k = ExtraShowOfType(type);
+  if (k < 0) return rows;
   const uint32_t mine = ExtraCardsOf(base, uint32_t(k));
-  std::vector<uint32_t> ours;
-  for (uint32_t n = 0, c; (c = ExtraNth(base, mine, n)) != 0; ++n) ours.push_back(c);
+  std::vector<uint32_t> ours, placed;
+  for (uint32_t n = 0, c; (c = ExtraNth(base, mine, n)) != 0; ++n) (base[c + 1] != 255 ? placed : ours).push_back(c);
   if (!ours.empty() && !rows.empty()) rows.insert(rows.end() - 1, ours.begin(), ours.end());  // (the main event last)
+  // (a game card moved into our table - MoveUnlisted, report aa1d60: the Money in the Bank cash-in after a title
+  // match - goes right after the row its +6 names, counted over the whole night: sub_825B5700 builds it as match +6 + 1.
+  // Ours are written with title 255; the game's cash-in card carries its title.)
+  for (const uint32_t c : placed) {
+    const int pos = int(static_cast<int8_t>(base[c + 6]));
+    rows.insert(rows.begin() + (pos < 0 ? int(rows.size()) : std::min<int>(pos + 1, int(rows.size()))), c);
+  }
   return rows;
 }
 // (today's show: the block's day as the game reads it - sub_825B7788 / sub_825B7828)
@@ -5506,6 +5526,69 @@ bool TodayHasMine(uint8_t* base) {
   uint8_t* p = Block(base);
   const int k = p ? ExtraShowOfType(StockType(Rd32(p + kDay))) : -1;
   return k >= 0 && ExtraCardsOf(base, uint32_t(k)) != 0;
+}
+// Report aa1d60 (Money in the Bank cash-in, Universe): after a title match the game's cash-in (sub_825B5700, when
+// its prompt is taken) puts a card in one of the save's four added slots after the match's row (sub_825AD240, +6 =
+// the row) and builds it as match row + 1 at once. The game's list holds 8 rows while its count takes every added card
+// in use, so on a night our added matches filled - the pay-per-view's 6 + 2, RAW's 4 + 4 - the new card (or the main
+// event it pushes out) is counted but not listed: building it read a null card (sub_825ADED8 + 0x54), and inside the
+// cash-in match sub_825ACE50 read row 8's +3 (guest 0x3). Here such a card goes into our table instead - the native
+// lists that already take more than 8 rows - placed after the row its +6 names (ShowRows). The save's slot is freed.
+// (card: a card to add - copied; 0: the save's added cards in use that the game's list leaves out, if any)
+bool OursAdd(uint8_t* base, int k, uint32_t day, const uint8_t* card) {
+  uint8_t* host = ExtraCardsHost();
+  if (!host || k < 0 || uint32_t(k) >= kExtraShows) return false;
+  uint8_t* table = host + uint32_t(k) * kExtraCards * kCard;
+  if (g_extra_week[size_t(k)] != int32_t(day / 7)) {  // (another week's cards: this week's start empty)
+    std::memset(table, 0, kExtraCards * kCard);
+    g_extra_week[size_t(k)] = int32_t(day / 7);
+  }
+  for (uint32_t i = 0; i < kExtraCards; ++i)
+    if (!table[i * kCard + 3]) {
+      std::memcpy(table + i * kCard, card, kCard);
+      g_extra_any = true;
+      return true;
+    }
+  return false;
+}
+int MoveUnlisted(uint8_t* base, const uint8_t* card) {
+  uint8_t* p = Block(base);
+  if (!p) return 0;
+  const uint32_t P = uint32_t(p - base), day = Rd32(p + kDay);
+  const int type = StockType(day), k = ExtraShowOfType(type);
+  uint32_t at = 0, regular = 0;
+  if (k < 0 || !RegularCards(type, Week(day), &at, &regular)) return 0;
+  if (card) {
+    if (!OursAdd(base, k, day, card)) return 0;
+    REXLOG_WARN("[svr2011] extra universe: day {} - the game's added card (title {}, after row {}) had no slot left: put in our table",
+                day, int(card[1]), int(static_cast<int8_t>(card[6])));
+    return 1;
+  }
+  const uint32_t added = P + kAddedAt[k];
+  int moved = 0;
+  for (int round = 0; round < 4; ++round) {
+    const std::vector<uint32_t> rows = GameRows(base, type, Week(day));
+    uint32_t in_use = 0;
+    for (uint32_t a = 0; a < 4; ++a) in_use += base[added + a * kCard + 3] != 0;
+    if (regular + in_use <= rows.size()) break;  // (every card counted is listed)
+    // (the card to move: one the list leaves out; else - the list full, a regular row pushed out - the game's own card
+    // with a title (the cash-in), else the last slot in use)
+    int pick = -1;
+    for (uint32_t a = 0; a < 4 && pick < 0; ++a)
+      if (base[added + a * kCard + 3] && std::find(rows.begin(), rows.end(), added + a * kCard) == rows.end()) pick = int(a);
+    for (int a = 3; a >= 0 && pick < 0; --a)
+      if (base[added + a * kCard + 3] && base[added + a * kCard + 1] != 255) pick = a;
+    for (int a = 3; a >= 0 && pick < 0; --a)
+      if (base[added + a * kCard + 3]) pick = a;
+    if (pick < 0) break;
+    uint8_t* c = base + added + uint32_t(pick) * kCard;
+    if (!OursAdd(base, k, day, c)) break;
+    REXLOG_WARN("[svr2011] extra universe: day {} - the save's added card {} (title {}, after row {}) was counted but not in the game's 8 rows: "
+                "moved to our table", day, pick, int(c[1]), int(static_cast<int8_t>(c[6])));
+    c[3] = 0;  // (the slot free: not in use)
+    ++moved;
+  }
+  return moved;
 }
 bool KeepersCompare() {
   static const bool on = std::getenv("SVR2011_TEST_KEEPERS") != nullptr;
@@ -5545,6 +5628,19 @@ uint32_t NativePlace(uint8_t* base, uint32_t i) {
 }
 }  // namespace
 }  // namespace svr2011
+
+// The game's added card (sub_825AD240(this, card): into a free slot of the save's four, 0 when none is free) - report
+// aa1d60: with no slot free the card goes to our table; with one, a card the game's 8 rows then leave out is moved.
+REX_EXTERN(__imp__sub_825AD240);
+REX_HOOK_RAW(sub_825AD240) {
+  const uint32_t card = ctx.r4.u32;
+  __imp__sub_825AD240(ctx, base);
+  if (ctx.r3.u32 == 0 && card) {
+    if (svr2011::MoveUnlisted(base, base + card)) ctx.r3.u64 = 1;
+    return;
+  }
+  svr2011::MoveUnlisted(base, nullptr);
+}
 
 REX_EXTERN(__imp__sub_825AC9C0);
 REX_HOOK_RAW(sub_825AC9C0) {
