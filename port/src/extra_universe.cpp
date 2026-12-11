@@ -4844,7 +4844,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
   int made = 0;
   const int show_k = ExtraShowOfType(type);
   if (extra > save_room && show_k >= 0 && ExtraCardsHost()) {  // (our table: this show's cards for this week, from empty)
-    std::memset(ExtraCardsHost() + uint32_t(show_k) * kExtraCards * kCard, 0, kExtraCards * kCard);
+    // (our table's own cards are always written with title 255 - ShowRows places any other one, a game card moved in
+    // by MoveUnlisted, by its +6. Such a card of this week is kept here - review (d), report aa1d60.)
+    uint8_t* table = ExtraCardsHost() + uint32_t(show_k) * kExtraCards * kCard;
+    const bool same_week = g_extra_week[size_t(show_k)] == int32_t(day / 7);
+    for (uint32_t i = 0; i < kExtraCards; ++i)
+      if (!same_week || table[i * kCard + 1] == 255 || !table[i * kCard + 3]) std::memset(table + i * kCard, 0, kCard);
     g_extra_week[size_t(show_k)] = int32_t(day / 7);
   }
   for (int k = 0; k < extra; ++k) {
@@ -4876,8 +4881,12 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base) {
     if (a0 < 0 || b0 < 0 || (tag && (a1 < 0 || b1 < 0))) break;
     card.people.push_back({a0, 0, 0}), card.people.push_back({b0, 1, 0});
     if (tag) card.people.push_back({a1, 0, 0}), card.people.push_back({b1, 1, 0});
-    uint8_t* slot = k < save_room ? ExtraUniverseCardAt(base, added_table, 0, uint32_t(k + used_slots))
-                    : show_k >= 0 && ExtraCardsHost() ? ExtraCardsHost() + (uint32_t(show_k) * kExtraCards + uint32_t(k - save_room)) * kCard : nullptr;
+    uint8_t* slot = k < save_room ? ExtraUniverseCardAt(base, added_table, 0, uint32_t(k + used_slots)) : nullptr;
+    if (k >= save_room && show_k >= 0 && ExtraCardsHost()) {  // (our table's next free card - a kept moved card stays; title 255)
+      uint8_t* table = ExtraCardsHost() + uint32_t(show_k) * kExtraCards * kCard;
+      for (uint32_t i = 0; i < kExtraCards && !slot; ++i)
+        if (!table[i * kCard + 3]) slot = table + i * kCard;
+    }
     if (!slot || !ExtraUniverseWriteCard(slot, card)) break;
     if (k >= save_room) g_extra_any = true;
     ++made;
@@ -4924,6 +4933,9 @@ REX_HOOK_RAW(sub_82493B98) {
 // game's own matches only when ours were made a tick later (seen on the pay-per-view, EXTRA_UNIVERSE.md 30.12). So
 // the day's added matches are made here too, before the count is taken. The registers are put back: the ranking
 // lists are asked from the game with this context.
+namespace svr2011 {
+void TakeOffMapLog(uint8_t* base);  // (test aid SVR2011_TEST_TAKEOFF_MAP - below)
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_825AC908);
 REX_HOOK_RAW(sub_825AC908) {
   if (REXCVAR_GET(extra_universe)) {
@@ -4934,6 +4946,7 @@ REX_HOOK_RAW(sub_825AC908) {
   // (report aa1d60: a card the save counts but the game's 8 rows leave out - a cash-in on a full night, a save from
   // before the fix - goes to our table before the count is taken)
   svr2011::MoveUnlisted(base, nullptr);
+  svr2011::TakeOffMapLog(base);
   __imp__sub_825AC908(ctx, base);
   // (more than 8 matches, stage 1 - EXTRA_UNIVERSE.md 32.3: today's show's cards of our own table, past the game's rows)
   if (!svr2011::g_extra_any.load(std::memory_order_relaxed)) return;
@@ -5761,20 +5774,66 @@ REX_HOOK_RAW(sub_825AE198) {
 REX_EXTERN(__imp__sub_825ABF10);
 REX_EXTERN(__imp__sub_825B6B08);
 REX_EXTERN(__imp__sub_825B66C0);
+namespace svr2011 {
+namespace {
+// Row i of show k's list this week as sub_825ABE98's hook answers it (ShowRows): the card, and - a game row - its
+// index in the game's own list (GameRows), else -1 (a card of our table). Review B1 (report aa1d60): a card placed
+// mid-list (the cash-in, at +6 + 1) shifts the rows after it, so row i is not "the game's rows, then ours".
+uint32_t TakeOffTarget(uint8_t* base, int k, uint32_t i, int* game_index) {
+  static const int kTypeOf[4] = {1, 2, 5, 4};
+  *game_index = -1;
+  uint8_t* p = Block(base);
+  if (!p || k < 0 || k >= int(kExtraShows)) return 0;
+  const uint32_t day = Rd32(p + kDay);
+  const std::vector<uint32_t> rows = ShowRows(base, kTypeOf[k], Week(day));
+  if (i >= rows.size()) return 0;
+  const uint32_t card = rows[i], mine = ExtraCardsOf(base, uint32_t(k));
+  if (mine && card >= mine && card < mine + kExtraCards * kCard) return card;
+  const std::vector<uint32_t> game = GameRows(base, kTypeOf[k], Week(day));
+  const auto at = std::find(game.begin(), game.end(), card);
+  if (at != game.end()) *game_index = int(at - game.begin());
+  return card;
+}
+}  // namespace
+// Test aid SVR2011_TEST_TAKEOFF_MAP=1: each time today's list changes while it has cards of our table, every row's
+// take-off target is logged beside the row lookup's card (a dry run: nothing is taken off).
+void TakeOffMapLog(uint8_t* base) {
+  static const bool on = std::getenv("SVR2011_TEST_TAKEOFF_MAP") != nullptr;
+  if (!on || !TodayHasMine(base)) return;
+  uint8_t* p = Block(base);
+  const int k = p ? ExtraShowOfType(StockType(Rd32(p + kDay))) : -1;
+  const std::vector<uint32_t> rows = TodayRows(base);
+  static std::vector<uint32_t> last;
+  if (rows == last) return;
+  last = rows;
+  for (uint32_t i = 0; i < rows.size(); ++i) {
+    int gi = -1;
+    const uint32_t t = TakeOffTarget(base, k, i, &gi);
+    REXLOG_INFO("[svr2011] extra universe: test - take-off map row {}: row card {:08X} (title {}, after {}) -> {} {:08X}{}", i,
+                rows[i], int(base[rows[i] + 1]), int(static_cast<int8_t>(base[rows[i] + 6])),
+                gi >= 0 ? "the game's row" : "our table's card", t, gi >= 0 ? fmt::format(" (game index {})", gi) : std::string(),
+                t == rows[i] ? "" : " MISMATCH");
+  }
+}
+}  // namespace svr2011
 REX_HOOK_RAW(sub_825ABF10) {
   using namespace svr2011;
   const uint32_t record = ctx.r3.u32, i = ctx.r4.u32;
   const int k = g_extra_any.load(std::memory_order_relaxed) ? ExtraShowOfRecord(base, record) : -1;
   const uint32_t cards = k >= 0 ? ExtraCardsOf(base, uint32_t(k)) : 0;
-  uint32_t game = Rd32(base + record + 4);
-  const uint32_t added = Rd32(base + record + 12);
-  for (uint32_t a = 0; added && a < 4; ++a) game += base[added + a * kCard + 3] != 0;
-  game = std::min<uint32_t>(game, 8);
-  if (!cards || i < game) {
+  if (!cards) {
     __imp__sub_825ABF10(ctx, base);
     return;
   }
-  const uint32_t card = ExtraNth(base, cards, i - game);
+  // (row i as the row lookup lists it: a game row goes to the game's take-off at its own index, a card of ours is
+  // taken off here - review B1)
+  int game_index = -1;
+  const uint32_t card = TakeOffTarget(base, k, i, &game_index);
+  if (card && game_index >= 0) {
+    ctx.r4.u64 = uint64_t(game_index);
+    __imp__sub_825ABF10(ctx, base);
+    return;
+  }
   if (!card || !Call(ctx, base, __imp__sub_825B6B08, {card, 3})) {
     ctx.r3.u64 = 0;
     return;
