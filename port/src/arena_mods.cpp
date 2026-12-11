@@ -766,18 +766,28 @@ std::atomic<bool> g_crowd_all_off{false};  // (the match's custom arena has ever
 // at 0 rows, and its file's seat table (pack 0x4E20, 21100) has no one left in any people group. The far crowd (the
 // game's own ~10,600 seats, the same in every arena - not in the seat table) is then left out too: a port without
 // the stock bowl showed it floating. Read once per arena (its file at the match's load).
+// Report 93029f: an outdoor port with every stand cut to its front row (crowd.parts=0:1,...,4:1) still had the far
+// crowd floating over it - only all stands at 0 rows leave it out. Opt-in only (the user's choice): the manifest's
+// crowd.far=0 leaves it out always, crowd.far=1 keeps it always; without the key, the rule above as before.
 bool CrowdAllOff(const CustomArena& c) {
   static std::mutex mu;
   static std::map<std::string, bool> known;  // (by its file)
   std::lock_guard lock(mu);
   if (const auto it = known.find(c.file); it != known.end()) return it->second;
   bool& off = known[c.file] = false;
-  std::string parts;
+  std::string parts, far_key;
   for (size_t at = 0; at < c.manifest.size();) {
     size_t end = c.manifest.find('\n', at);
     if (end == std::string::npos) end = c.manifest.size();
     if (c.manifest.compare(at, 12, "crowd.parts=") == 0) parts = c.manifest.substr(at + 12, end - at - 12);
+    if (c.manifest.compare(at, 10, "crowd.far=") == 0) far_key = c.manifest.substr(at + 10, end - at - 10);
     at = end + 1;
+  }
+  while (!far_key.empty() && (far_key.back() == '\r' || far_key.back() == ' ')) far_key.pop_back();
+  if (far_key == "0" || far_key == "1") {
+    off = far_key == "0";
+    REXLOG_INFO("[svr2011] arena mods: {} - crowd.far={}: its far crowd {}", c.name, far_key, off ? "left out" : "kept");
+    return off;
   }
   bool listed = false, all_zero = true;
   for (size_t at = 0; at < parts.size();) {
