@@ -5834,6 +5834,16 @@ REX_HOOK_RAW(sub_825ABF10) {
     __imp__sub_825ABF10(ctx, base);
     return;
   }
+  // (a row card in neither list - not a game row, not in our table: not expected. Nothing taken off, one log line -
+  // the Universe chat's review of 56dc4cb8.)
+  if (card && (card < cards || card >= cards + kExtraCards * kCard)) {
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+      REXLOG_WARN("[svr2011] extra universe: take-off of row {} (show {}): card {:08X} is in neither the game's list nor our table - "
+                  "nothing taken off", i, k, card);
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (!card || !Call(ctx, base, __imp__sub_825B6B08, {card, 3})) {
     ctx.r3.u64 = 0;
     return;
