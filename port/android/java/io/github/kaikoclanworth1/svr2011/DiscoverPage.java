@@ -372,9 +372,16 @@ final class DiscoverPage {
             + "&sort=" + sortKey() + "&page=" + page_n_;
         if (!downloading_) a_.status("Looking…");
         final Answer[] r = new Answer[1];
-        a_.background(() -> r[0] = get(path, 1 << 20, gen), () -> {
+        final int[][] states = new int[1][];
+        // (the rows' installed states here too, off the UI thread - report d3926a: each row without an install record
+        // scanned every Mods folder and read every manifest on the UI thread, 24 times a list; with many mods
+        // installed the tab froze while the list loaded, and a touch then got "isn't responding")
+        a_.background(() -> {
+            r[0] = get(path, 1 << 20, gen);
+            if (r[0].status == 200 && gen == gen_) states[0] = states(json(r[0]).optJSONArray("mods"));
+        }, () -> {
             if (gen != gen_) return;
-            listed(r[0], gen);
+            listed(r[0], gen, states[0]);
         });
     }
 
@@ -406,7 +413,20 @@ final class DiscoverPage {
         list_.invalidate();
     }
 
-    void listed(Answer r, int gen) {
+    // The installed state of each of a list's rows (state()), with one scan of the Mods folders for them all.
+    int[] states(JSONArray mods) {
+        int n = mods == null ? 0 : Math.min(mods.length(), kPerPage);
+        int[] out = new int[n];
+        List<Object[]> index = new ArrayList<>();
+        boolean[] scanned = {false};
+        for (int i = 0; i < n; i++) {
+            JSONObject m = mods.optJSONObject(i);
+            out[i] = m == null ? 0 : state(m, index, scanned);
+        }
+        return out;
+    }
+
+    void listed(Answer r, int gen, int[] states) {
         if (toResults_) {
             toResults_ = false;
             scrollToResults();  // (runs once the rows below are laid out)
@@ -429,7 +449,7 @@ final class DiscoverPage {
             JSONObject m = mods.optJSONObject(i);
             if (m == null) continue;
             mods_list_.add(m);
-            thumbs.add(listRow(m, mods_list_.size() - 1));
+            thumbs.add(listRow(m, mods_list_.size() - 1, states != null && i < states.length ? states[i] : state(m)));
         }
         if (mods_list_.isEmpty()) {
             TextView none = a_.text(total_ == 0 && page_n_ == 0 ? "No mods found." : "No more mods.", 15, LauncherActivity.kDim);
@@ -478,6 +498,12 @@ final class DiscoverPage {
     // author; only when exactly one mod matches, and it's recorded then. A recorded time older than Discovery's
     // updated / created - or, with no time, an older version - is out of date.
     int state(JSONObject m) {
+        return state(m, null, null);
+    }
+
+    // (index: the Mods folders with their manifests, {File, Map}, filled on the first row that needs it - shared by a
+    // list's rows; null: scanned for this call alone)
+    int state(JSONObject m, List<Object[]> index, boolean[] scanned) {
         int id = m.optInt("id");
         if (id <= 0 || !InstallActivity.installed()) return 0;
         File f = recFolder(id);
@@ -485,8 +511,17 @@ final class DiscoverPage {
         if (f == null) {
             File match = null;
             int n = 0;
-            for (File d : ModsPage.modFolders()) {
-                java.util.Map<String, String> man = ModsPage.manifest(d);
+            if (index == null) {
+                index = new ArrayList<>();
+                scanned = new boolean[] {false};
+            }
+            if (!scanned[0]) {
+                scanned[0] = true;
+                for (File d : ModsPage.modFolders()) index.add(new Object[] {d, ModsPage.manifest(d)});
+            }
+            for (Object[] e : index) {
+                File d = (File) e[0];
+                @SuppressWarnings("unchecked") java.util.Map<String, String> man = (java.util.Map<String, String>) e[1];
                 if (!m.optString("name").equalsIgnoreCase(man.getOrDefault("name", ""))) continue;
                 if (got == 0 && !m.optString("author").equalsIgnoreCase(man.getOrDefault("author", ""))) continue;
                 match = d;
@@ -625,7 +660,7 @@ final class DiscoverPage {
         return n > 0 ? "\u25B2 " + n : "No upvotes yet";
     }
 
-    ImageView listRow(JSONObject m, int index) {
+    ImageView listRow(JSONObject m, int index, int st) {
         LinearLayout r = new LinearLayout(a_);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, a_.dp(8), 0, a_.dp(8));
@@ -635,7 +670,6 @@ final class DiscoverPage {
         thumb.setClipToOutline(true);
         // (installed here: a green tick on the picture's top right; an older copy: a gold ↑ UPDATE there - a tap
         // updates it without opening the page; discover_tab.c)
-        final int st = state(m);
         android.widget.FrameLayout pic = new android.widget.FrameLayout(a_);
         pic.addView(thumb, new android.widget.FrameLayout.LayoutParams(a_.dp(112), a_.dp(84)));
         if (st == 1) {
