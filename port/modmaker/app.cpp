@@ -1183,8 +1183,16 @@ void LoadMoveset() {
   if (g_game.empty()) return;
   Bytes d;
   Epac e;
-  if (ReadFile(PathStr(fs::path(g_game) / L"pac" / L"misc.pac"), d) && EpacRead(d, e))
-    for (const auto& g : e.groups)
+  // The move records (MOVS / WAZE): the disc's misc.pac, then each installed DLC package's (report eb850d: a DLC
+  // move - its record live in the package's misc.pac where the disc's is cut, no move kinds - counted as one the game
+  // can't play, and left out of an imported moveset). A DLC record takes an id the disc has no record for, or one
+  // whose disc record has no move kinds.
+  const auto read_waze = [&](const fs::path& pac, bool dlc) {
+    Bytes pd;
+    Epac pe;
+    if (!ReadFile(PathStr(pac), pd) || !EpacRead(pd, pe)) return 0;
+    int taken = 0;
+    for (const auto& g : pe.groups)
       for (const auto& en : g.entries) {
         if (g.type != "MOVS" || en.name.rfind("WAZE", 0) != 0) continue;
         const Bytes raw = Unpack(en.data);
@@ -1198,14 +1206,33 @@ void LoadMoveset() {
           m.id = Le16(r + 0x90);
           const char* nm = reinterpret_cast<const char*>(r + 0x10);
           m.name.assign(nm, strnlen(nm, 64));
-          if (!m.id || m.name.empty() || g_move_infos.count(m.id)) continue;
+          if (!m.id || m.name.empty()) continue;
           std::memcpy(m.bits, r, 16);
           m.situation = r[0x73];
+          const auto has_kinds = [](const MoveInfo& x) {
+            return std::any_of(std::begin(x.bits), std::end(x.bits), [](uint8_t b) { return b != 0; });
+          };
+          if (const auto it = g_move_infos.find(m.id); it != g_move_infos.end()) {
+            if (!dlc || has_kinds(it->second) || !has_kinds(m)) continue;
+          }
           g_move_infos[m.id] = std::move(m);
+          ++taken;
         }
       }
-  d.clear();
-  e = Epac();
+    return taken;
+  };
+  read_waze(fs::path(g_game) / L"pac" / L"misc.pac", false);
+  {
+    std::error_code dec;
+    std::vector<fs::path> pkgs;
+    for (const auto& pkg : fs::directory_iterator(
+             fs::path(g_game) / L"UserData" / L"0000000000000000" / L"5451085D" / L"00000002", dec))
+      if (fs::is_regular_file(pkg.path() / L"pac" / L"misc.pac", dec)) pkgs.push_back(pkg.path());
+    std::sort(pkgs.begin(), pkgs.end());
+    int dlc_moves = 0;
+    for (const auto& pkg : pkgs) dlc_moves += read_waze(pkg / L"pac" / L"misc.pac", true);
+    if (dlc_moves) Log("moveset: " + std::to_string(dlc_moves) + " moves from the installed DLC packages' misc.pac");
+  }
   std::map<int, std::string> names;
   if (ReadFile(PathStr(fs::path(g_game) / L"pac" / L"ch" / L"chEtc.pac"), d) && EpacRead(d, e))
     for (const auto& g : e.groups)
