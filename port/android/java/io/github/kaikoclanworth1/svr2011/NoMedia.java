@@ -2,9 +2,10 @@
 //
 // Titantron and entrance videos land in the game folder: downloaded and bundled mods' movie.mp4 (Mods/Superstars/<mod>,
 // Mods/.backup/...), the player's movies and their HD copies (Custom Movies, Custom Movies/.hd), the game's own
-// (movies, movies/titantron) and the disc's DLC titantrons (UserData/<profile>/.../movies/titantron). Media scanners skip
+// (movies, movies/titantron), the disc's DLC titantrons (UserData/<profile>/.../movies/titantron) and the player's own
+// entrance songs (Music, MusicPage: out of the phone's music app; the game and its jukebox read them by path). Media scanners skip
 // a folder holding a ".nomedia" file and everything under it (the legacy scanner looks up the path, MediaProvider hides
-// the subtree), so one empty file at the top of each of those four is enough - and it stays when a mod's folder is
+// the subtree), so one empty file at the top of each of those five is enough - and it stays when a mod's folder is
 // replaced by an update. The game itself opens the files by path, which .nomedia doesn't touch.
 //
 // Made at the launcher's and the game's start (existing installs get it too) and after a mod install or a movie import
@@ -17,7 +18,7 @@ import java.io.IOException;
 
 final class NoMedia {
     static final String kName = ".nomedia";
-    static final String[] kFolders = {"Custom Movies", "Mods", "movies", "UserData"};
+    static final String[] kFolders = {"Custom Movies", "Mods", "movies", "UserData", "Music"};
 
     private NoMedia() {}
 
