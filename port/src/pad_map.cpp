@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - a controller layout per player (see pad_map.h).
 
 #include "pad_map.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <array>
@@ -32,18 +33,18 @@ constexpr PadInputInfo kInputs[kPadInputs] = {
     {"b", "B", "IRISH WHIP / PIN", 0x2000, 0xE008},
     {"x", "X", "STRIKE", 0x4000, 0xE00A},
     {"y", "Y", "FINISHER / SIGNATURE", 0x8000, 0xE007},
-    {"lb", "LB", "RUN", 0x0100, 0xE00B},
-    {"rb", "RB", "TURN", 0x0200, 0xE00E},
-    {"lt", "LT", "DRAG", 0, 0xE00C},
-    {"rt", "RT", "REVERSE", 0, 0xE00F},
-    {"l3", "L3", "TARGET", 0x0040, 0xE00D},
-    {"r3", "R3", "SUBMIT", 0x0080, 0xE010},
+    {"lb", NxOr("L", "LB"), "RUN", 0x0100, 0xE00B},
+    {"rb", NxOr("R", "RB"), "TURN", 0x0200, 0xE00E},
+    {"lt", NxOr("ZL", "LT"), "DRAG", 0, 0xE00C},
+    {"rt", NxOr("ZR", "RT"), "REVERSE", 0, 0xE00F},
+    {"l3", NxOr("LS PRESS", "L3"), "TARGET", 0x0040, 0xE00D},
+    {"r3", NxOr("RS PRESS", "R3"), "SUBMIT", 0x0080, 0xE010},
     {"up", "D-PAD UP", "TAUNT", 0x0001, 0xE003},
     {"down", "D-PAD DOWN", "TAUNT", 0x0002, 0xE004},
     {"left", "D-PAD LEFT", "TAUNT", 0x0004, 0xE006},
     {"right", "D-PAD RIGHT", "TAUNT", 0x0008, 0xE005},
-    {"start", "START", "PAUSE", 0x0010, 0xE000},
-    {"back", "BACK", "BACK", 0x0020, 0xE001},
+    {"start", NxOr("+", "START"), "PAUSE", 0x0010, 0xE000},
+    {"back", NxOr("-", "BACK"), "BACK", 0x0020, 0xE001},
 };
 constexpr int kLt = 6, kRt = 7;
 

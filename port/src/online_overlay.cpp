@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - the ONLINE overlay (online_overlay.h).
 
 #include "online_overlay.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <atomic>
@@ -381,10 +382,10 @@ void AddFriend(const std::string& name) {
 // -- the overlay -----------------------------------------------------------------------
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 
 // -- The relay warning --------------------------------------------------------

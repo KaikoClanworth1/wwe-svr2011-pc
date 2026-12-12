@@ -14,6 +14,7 @@
 // The Royal Rumble's entrants are another list: there the VS screen's Y does nothing of ours.
 
 #include "universe_watch.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <atomic>
@@ -176,7 +177,10 @@ class WatchHint final : public rex::ui::ImGuiDialog {
     ImFont* font = g_menu_font ? g_menu_font : ImGui::GetFont();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const float r = 10 * s, x = ox + 700 * s, cy = oy + 682 * s;  // (after the bar's ENTRANCE hint)
-    dl->AddCircleFilled(ImVec2(x + r, cy), r, IM_COL32(215, 170, 20, 255), 24);
+    const char* button = "Y";
+    ImU32 disc = IM_COL32(215, 170, 20, 255);
+    svr2011::NxHint(button, disc);
+    dl->AddCircleFilled(ImVec2(x + r, cy), r, disc, 24);
     const ImVec2 gz = font->CalcTextSizeA(13 * s, FLT_MAX, 0.0f, "Y");
     dl->AddText(font, 13 * s, ImVec2(x + r - gz.x * 0.5f, cy - gz.y * 0.5f), IM_COL32(255, 255, 255, 255), "Y");
     const ImVec2 lz = font->CalcTextSizeA(16 * s, FLT_MAX, 0.0f, "WATCH");
