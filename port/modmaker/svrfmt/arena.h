@@ -123,4 +123,9 @@ struct ExportReport {
 // out_dir/arena.fbx, out_dir/textures/<name>.png, out_dir/arena.json
 bool ExportArena(const Arena& a, const std::string& out_dir, const std::string& title, ExportReport& rep);
 
+// The arena's entrance stage from its own models (svrfmt/arena_stage.h): "flat" (at the floor), "raised" (18.1 up, the
+// 2011 ramp), or "" (no stage floor along the aisle: the game reads the collision); `warn` set when the stage is
+// neither (superstars float or sink there - the Mod Maker's save and doctor say so).
+std::string ArenaStageKey(const Arena& a, std::string& warn);
+
 }  // namespace svrfmt

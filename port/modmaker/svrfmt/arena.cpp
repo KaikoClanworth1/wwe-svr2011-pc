@@ -567,4 +567,55 @@ bool ExportArena(const Arena& a, const std::string& out_dir, const std::string& 
   return true;
 }
 
+// The entrance stage (12 Dec, floating entrances): the game walks an arena's entrance at one of two heights - its
+// stage raised (the 2011 arenas: 18.1 up from z 243, the ramp rising from z 97) or flat at the floor (the Royal
+// Rumble arenas) - and a custom arena plays its manifest's stage= (the game's arena_mods.cpp; without the key it reads
+// the stage collision). Here from the arena's own models, as the full preview's stage grid: the highest upward-facing
+// surface (y -30..0.5, y down) at the aisle's middle (x 0), on the stage (z 260-300) and on the ramp (z 150).
+// Returns the key, and fills `warn` when the stage is neither (superstars would float or sink there).
+std::string ArenaStageKey(const Arena& a, std::string& warn) {
+  const auto top_at = [&](float x, float z) {
+    float best = 1e9f;
+    for (const auto& am : a.models)
+      for (const auto& me : am.model.meshes)
+        for (const auto& st : me.strips)
+          for (const auto& t : StripToTriangles(st.indices)) {
+            if (t[0] >= me.verts.size() || t[1] >= me.verts.size() || t[2] >= me.verts.size()) continue;
+            const float* p[3] = {me.verts[t[0]].pos, me.verts[t[1]].pos, me.verts[t[2]].pos};
+            bool in = true;
+            for (const float* q : p) in &= q[1] > -30.0f && q[1] < 0.5f;
+            if (!in) continue;
+            const float ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2];
+            const float vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+            const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            const float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (nl < 1e-6f || std::fabs(ny) / nl < 0.7f) continue;  // (walls)
+            const float det = (p[1][0] - p[0][0]) * (p[2][2] - p[0][2]) - (p[2][0] - p[0][0]) * (p[1][2] - p[0][2]);
+            if (std::fabs(det) < 1e-6f) continue;
+            const float b1 = ((x - p[0][0]) * (p[2][2] - p[0][2]) - (p[2][0] - p[0][0]) * (z - p[0][2])) / det;
+            const float b2 = ((p[1][0] - p[0][0]) * (z - p[0][2]) - (x - p[0][0]) * (p[1][2] - p[0][2])) / det;
+            if (b1 < 0 || b2 < 0 || b1 + b2 > 1) continue;
+            best = std::min(best, p[0][1] + b1 * (p[1][1] - p[0][1]) + b2 * (p[2][1] - p[0][1]));
+          }
+    return best;
+  };
+  float stage = 1e9f;
+  for (float z = 260; z <= 300; z += 10) stage = std::min(stage, top_at(0.0f, z));
+  const float ramp = top_at(0.0f, 150.0f);
+  warn.clear();
+  if (stage > 1e8f) return "";  // (nothing there: the game reads the collision)
+  const float up = -stage;      // (how far up the stage is)
+  if (up < 3.0f) return "flat";
+  if (std::fabs(up - 18.1f) < 3.0f && ramp < 1e8f && std::fabs(-ramp - 7.2f) < 3.0f) return "raised";
+  char b[256];
+  const bool nearer_flat = up < 9.0f;
+  std::snprintf(b, sizeof b,
+                "The entrance stage is %.1f up (ramp %.1f): the game walks a stage at the floor or 18.1 up (ramp 7.2) "
+                "only - superstars will %s %.1f on the stage. Move the stage to one of them.",
+                up, ramp < 1e8f ? -ramp : 0.0f, nearer_flat ? "float" : (up > 18.1f ? "sink" : "float"),
+                nearer_flat ? up : std::fabs(up - 18.1f));
+  warn = b;
+  return nearer_flat ? "flat" : "raised";
+}
+
 }  // namespace svrfmt

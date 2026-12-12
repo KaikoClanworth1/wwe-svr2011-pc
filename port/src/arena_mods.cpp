@@ -71,6 +71,7 @@
 #include "native/native_renderer.h"
 #include "../modmaker/svrfmt/arena_vis.h"
 #include "../modmaker/svrfmt/pac.h"
+#include "../modmaker/svrfmt/arena_stage.h"
 #include "../modmaker/svrfmt/texture.h"
 #include "../modmaker/svrfmt/jboy.h"
 #include "util.h"
@@ -830,6 +831,51 @@ bool CrowdAllOff(const CustomArena& c) {
                                                        : ", no seat table found (far crowd kept)");
   return off;
 }
+// The floating entrances (12 Dec): whether the game walks an arena's entrance stage as raised is its record's flag in
+// misc.pac's STG table (sub_82185258 = sub_828B5678(live arena) = +31: 1 for the stock arenas, 0 for the flat Royal
+// Rumble stages 9 and 22). The entrance motions climb a raised stage - 18 up, the 2011 ramp - with nothing under the
+// entrant (the ground function gives his own height there), so a custom arena plays its base's flag: a flat stage on
+// a raised base (WWE 2K17 bg09 on RAW, SvR 2008 One Night Stand on SmackDown, WWE '13 King of the Ring 1998 on Hell
+// in a Cell) had its superstars walking 18 up in the air until the ring. Its own: the manifest's stage=flat|raised,
+// else its stage collision (stage entry 996, HMD: 96-byte records - a 4x4 frame, then the triangle's outline in its
+// own plane, x z pairs): raised when a floor triangle (flat, y under -10) lies along the aisle (|x| < 40, z 200-320),
+// else flat; no 996 at all: the base's (-1) - svrfmt/arena_stage.h. Read once per arena file.
+std::atomic<int> g_stage_raised{-1};  // the match's custom arena: 1 raised, 0 flat, -1 the base's (sub_82185258 hook)
+
+int StageRaised(const CustomArena& c) {
+  static std::mutex mu;
+  static std::map<std::string, int> known;  // (by its file)
+  std::lock_guard lock(mu);
+  if (const auto it = known.find(c.file); it != known.end()) return it->second;
+  int& raised = known[c.file] = -1;
+  std::string key;
+  for (size_t at = 0; at < c.manifest.size();) {
+    size_t end = c.manifest.find('\n', at);
+    if (end == std::string::npos) end = c.manifest.size();
+    if (c.manifest.compare(at, 6, "stage=") == 0) key = c.manifest.substr(at + 6, end - at - 6);
+    at = end + 1;
+  }
+  while (!key.empty() && (key.back() == '\r' || key.back() == ' ')) key.pop_back();
+  if (key == "flat" || key == "raised") {
+    raised = key == "raised";
+    REXLOG_INFO("[svr2011] arena mods: {} - stage={}: its entrance stage walked {}", c.name, key, key);
+    return raised;
+  }
+  svrfmt::Bytes d;
+  svrfmt::Epac e;
+  if (!svrfmt::ReadFile((g_game / c.file).string(), d) || !svrfmt::EpacRead(d, e)) return raised;
+  int floors = 0;
+  const int from = svrfmt::StageRaisedFromCollision(e, &floors);  // (svrfmt/arena_stage.h)
+  if (from < 0) {
+    REXLOG_INFO("[svr2011] arena mods: {} - no stage collision (996): its entrance stage as its base arena's", c.name);
+    return raised;
+  }
+  raised = from;
+  REXLOG_INFO("[svr2011] arena mods: {} - its stage collision has {} raised floor piece(s) along the aisle: its "
+              "entrance stage walked {}", c.name, floors, raised ? "raised" : "flat");
+  return raised;
+}
+
 // what the last pick (A) or the screen's opening left chosen (B restores it)
 const void* g_committed_custom = nullptr;
 int g_committed_host = -1;
@@ -1513,6 +1559,7 @@ REX_HOOK_RAW(sub_82773F00) {
     return uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
   };
   g_crowd_guard_logged = false, g_crowd_frames = 0;  // (the crowd guard: once per match)
+  g_stage_raised = -1;  // (the match's custom arena's stage: set below)
   LiveArenaPlaysAs(base);
   if (const uint32_t screen = rd(kMatchScreen)) {
     const uint32_t arena = rd(screen + kScreenArena);
@@ -1551,6 +1598,7 @@ REX_HOOK_RAW(sub_82773F00) {
     }
     // (for reports: a custom arena chosen whose file the match doesn't load - the stock arena plays)
     bool all_off = false;
+    int stage = -1;
     if (const auto* c = static_cast<const CustomArena*>(g_redirected_custom); c && g_redirected_file >= 0) {
       if (as != g_redirected_file && svr2011::ArenaNumberFor(g_redirected_file) != as) {
         REXLOG_WARN("[svr2011] arena mods: {} chosen (arena {} plays as {}), but the match is in arena {} (as {}) - not it",
@@ -1558,13 +1606,30 @@ REX_HOOK_RAW(sub_82773F00) {
       } else {
         REXLOG_INFO("[svr2011] arena mods: the match plays {} (BG{:02})", c->name, g_redirected_file);
         all_off = CrowdAllOff(*c);
+        stage = StageRaised(*c);
       }
     }
     g_crowd_all_off = all_off;
+    g_stage_raised = stage;
   } else {
     REXLOG_INFO("[svr2011] arena mods: a match loads with no match screen (arena not checked)");
   }
   __imp__sub_82773F00(ctx, base);
+}
+
+// Is the arena being played one whose entrance stage is raised? (sub_82185258: its misc.pac STG record's +31 - the
+// entrances, the walk-out and character code ask it; 20 callers.) A custom arena's own answer when it has one
+// (StageRaised above), else the base arena's.
+REX_EXTERN(__imp__sub_82185258);
+REX_HOOK_RAW(sub_82185258) {
+  __imp__sub_82185258(ctx, base);
+  const int own = g_stage_raised.load(std::memory_order_relaxed);
+  if (own < 0 || int(ctx.r3.u32 != 0) == own) return;
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) < 3)
+    REXLOG_INFO("[svr2011] arena mods: the entrance stage is {} (the base arena's: {})", own ? "raised" : "flat",
+                ctx.r3.u32 ? "raised" : "flat");
+  ctx.r3.u64 = uint64_t(own);
 }
 
 REX_EXTERN(__imp__sub_826AEF10);
