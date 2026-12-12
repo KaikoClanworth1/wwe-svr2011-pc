@@ -6,6 +6,7 @@
 // ARGB colours, one per colour band. Parts that are painted on the CAW's skin (moustaches, beards 12/13/15, masks,
 // face paint) have no model and can't go on another body: listed, greyed, with the reason (stock_looks::PartUsable).
 #include "stock_looks_page.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <array>
@@ -175,12 +176,13 @@ std::vector<PartRow> ScanParts(const Caw& c, uint32_t attire) {
 }
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32 colour, const char* label) {
+  svr2011::NxHint(button, colour);
   const float r = 13 * s;
   dl->AddCircleFilled(ImVec2(x + r, cy), r, colour, 24);
   const ImVec2 gz = TextSize(g_menu_font, 16 * s, button);

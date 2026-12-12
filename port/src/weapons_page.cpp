@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - MY WWE -> OPTIONS -> WEAPONS (see weapons_page.h).
 
 #include "weapons_page.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <deque>
@@ -597,13 +598,14 @@ std::atomic<bool> g_open{false};
 std::atomic<bool> g_wait_release{false};
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 
 float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32 colour, const char* label) {
+  svr2011::NxHint(button, colour);
   const float r = 13 * s;
   dl->AddCircleFilled(ImVec2(x + r, cy), r, colour, 24);
   const float gs = 16 * s;

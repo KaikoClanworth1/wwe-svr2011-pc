@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - on-screen FPS counter (see fps_overlay.h).
 
 #include "fps_overlay.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <atomic>
@@ -272,7 +273,8 @@ int PerfOverlayLevel() { return g_level.load(); }
 void SetPerfOverlayCorner(int corner) { g_corner = std::clamp(corner, 0, 3); }
 int PerfOverlayCorner() { return g_corner.load(); }
 
-void ShowNotice(const std::string& text, float seconds) {
+void ShowNotice(const std::string& shown, float seconds) {
+  const std::string text = svr2011::NxText(shown.c_str());  // (Switch: its button names)
   std::lock_guard lock(g_notice_mutex);
   // (logged when it comes up - not again while the same text is still showing: hidden tests and players' report logs
   // see what the overlay said; frame shots don't hold the overlay)

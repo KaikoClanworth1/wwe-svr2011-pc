@@ -9,6 +9,7 @@
 // applies at once too) and each player's controller (pad_map.h), and LANGUAGE.
 
 #include "frame_rate.h"
+#include "nx_hint.h"
 #include "free_cam.h"
 #include "graphics_page.h"
 #include "universe_edit.h"
@@ -1318,10 +1319,10 @@ uint16_t GraphicsPage::PadButtons() {
 
 // Text in `font` at `size` pixels.
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 // A help line centred on (cx, cy), kept inside `max_w`: smaller text first (down to 80%), then two lines
 // (the long lines ran past the panel's edges).
@@ -1657,7 +1658,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       if (i < first_input) {
         if (control_tab_ == kPadTab && i == kPadPlayerRow) {
           input = "PLAYER", action = "WHOSE BUTTONS";
-          v = std::to_string(pad_player_ + 1) + (pad_type == PadType::kXbox        ? " - XBOX"
+          v = std::to_string(pad_player_ + 1) + (pad_type == PadType::kXbox        ? svr2011::NxOr(" - SWITCH", " - XBOX")
                                                  : ps                              ? " - PLAYSTATION"
                                                  : pad_type == PadType::kKeyboard  ? " - KEYBOARD"
                                                                                    : " - NO CONTROLLER");

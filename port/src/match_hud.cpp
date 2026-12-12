@@ -1,5 +1,6 @@
 // The port's match HUD - see match_hud.h.
 #include "match_hud.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,13 +47,14 @@ Area GameArea(float dw, float dh) {
 }
 
 ImVec2 Size(ImFont* f, float size, const std::string& t) {
-  return (f ? f : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, t.c_str());
+  return (f ? f : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(t.c_str()).c_str());
 }
 void Text(ImDrawList* dl, ImFont* f, float size, ImVec2 at, ImU32 c, const std::string& t, float a = 1.0f) {
   if (!f) f = ImGui::GetFont();
   const float sh = std::max(1.0f, size * 0.06f);
-  dl->AddText(f, size, ImVec2(at.x + sh, at.y + sh), Alpha(kShadow, a), t.c_str());
-  dl->AddText(f, size, at, Alpha(c, a), t.c_str());
+  const std::string nx = svr2011::NxText(t.c_str());
+  dl->AddText(f, size, ImVec2(at.x + sh, at.y + sh), Alpha(kShadow, a), nx.c_str());
+  dl->AddText(f, size, at, Alpha(c, a), nx.c_str());
 }
 
 // A slanted panel (a parallelogram leaning right, as the game's buttons):
