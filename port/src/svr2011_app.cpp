@@ -1166,6 +1166,7 @@ void Svr2011App::OnPostLoadXexImage() {
     svr2011::InstallTouchControls(imgui_drawer(), window(), g_user_data, immediate_drawer());
     svr2011::InstallPaintPagesOverlay(imgui_drawer());
     svr2011::InstallSlobberKnockerOverlay(imgui_drawer());  // (match_types.h)
+    svr2011::InstallSpecialRefereeOverlay(imgui_drawer());  // (match_types.h: the player referee's count prompt)
     svr2011::InstallHctpOverlay(imgui_drawer());            // (match_types.h: HCTP door prompts)
     svr2011::InstallCrowdOverlay(imgui_drawer());           // (crowd_fight.h: the climb into the crowd)
     svr2011::InstallGauntletEliminatorOverlay(imgui_drawer());
