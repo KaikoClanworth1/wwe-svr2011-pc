@@ -2767,7 +2767,9 @@ bool NoMotionMove(uint16_t id) {
     std::lock_guard lock(g_usable_mutex);
     if (g_bits.empty() || !g_bits[id]) return false;  // (no record with category bits: not this rule's)
     std::lock_guard dlc_lock(g_dlc_moves_mutex);
-    if (!g_dlc_moves.empty() && g_dlc_moves[id]) return false;  // (an installed DLC package's move: ReadDlcMoveIds)
+    // (an installed DLC package's move - ReadDlcMoveIds - unless a pack has ever given that id: a pack's own move
+    // under a DLC id still needs its motions checked)
+    if (!g_dlc_moves.empty() && g_dlc_moves[id] && (g_past_pack.empty() || !g_past_pack[id])) return false;
   }
   std::lock_guard lock(g_motionless_mutex);
   return !g_motion_ids.empty() && !g_motion_ids[id] && !g_pack_motion_ids.count(id);
