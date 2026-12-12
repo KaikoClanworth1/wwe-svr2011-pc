@@ -83,6 +83,11 @@ void SlobberKnockerUpdate(PPCContext& ctx, uint8_t* base);
 // The count over a Slobber Knocker match (slobber_knocker.cpp).
 void InstallSlobberKnockerOverlay(rex::ui::ImGuiDrawer* drawer);
 
+// SPECIAL REFEREE (special_referee.cpp): each world update of such a match (match_types.cpp), and the prompt shown
+// while a pin or a count-out waits on a player refereeing.
+void SpecialRefereeUpdate(uint8_t* base);
+void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer);
+
 // GAUNTLET ELIMINATOR (gauntlet_eliminator.cpp): the match set up is one
 // (match_types.cpp), a new one starts, each world update while it runs,
 // before each call of the falls judge, its panel over the match.

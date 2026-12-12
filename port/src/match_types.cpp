@@ -369,6 +369,24 @@ std::vector<WeaponsRow> g_elim_rows;  // (group, place in the group)
 bool g_pending_elimination = false;
 bool g_elimination = false;  // the match set up is an ELIMINATION one
 uint32_t g_elim_text[2] = {};
+// SPECIAL REFEREE (suggestions 5d18a6 / 24241f): TRIPLE THREAT rows after ELIMINATION playing the game's own rule
+// 0x53 - people 0 and 1 wrestle (teams 0, 1), person 2 is the special referee (team 2, slot kind 1: role +2624 1).
+// The game's own referee code runs it: a CPU referee counts pins and count-outs (both end the match), a player's
+// counts with A; he can't be pinned (+446 1). Picked on TRIPLE THREAT's select screen (three picks, the third the
+// referee: slot 2 kind 0 while it runs, 1 again as the people are built). YOU REFEREE: player 1 plays the referee -
+// the controllers of the first and third picks swap as the people are built.
+constexpr uint32_t kSgrLabel = 0x0FA0B130, kSgrText = 0x0FA0B131, kSgrYouLabel = 0x0FA0B132, kSgrYouText = 0x0FA0B133;
+constexpr uint32_t kSpecialRef = 0x53, kTripleThreatGroup = 0x08, kSgrRefSlot = 2;
+int g_sgr_row = -1, g_sgr_you_row = -1;  // their places in TRIPLE THREAT
+bool g_pending_sgr = false, g_pending_sgr_you = false;
+bool g_sgr = false, g_sgr_you = false;  // the match set up is a SPECIAL REFEREE one (player 1 the referee)
+uint32_t g_sgr_text[4] = {};
+// Test aid: SVR2011_TEST_SGR_SELECT=native - the game's own select screen of rule 0x53 (its 1 on 1 select with a
+// third person) instead of TRIPLE THREAT's.
+bool SgrNativeSelect() {
+  static const bool on = [] { const char* v = std::getenv("SVR2011_TEST_SGR_SELECT"); return v && !std::strcmp(v, "native"); }();
+  return on;
+}
 
 // Developer aid: SVR2011_TEST_RULE=<hex id> plays that rule record wherever
 // the game would play ONE ON ONE -> NORMAL (id 0), to try a rule in game.
@@ -394,6 +412,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   g_roof_rows.clear();
   g_stages_rows.clear();
   g_elim_rows.clear();
+  g_sgr_row = g_sgr_you_row = -1;
   const uint32_t total = Rd32(table + 4), shown = Rd32(table + 8);
   if (total == 0 || total > 0x1000 || kFirst + total * kRec > size) return {};
   // Test aid: SVR2011_TEST_MENU_DUMP=<hex group> - that group's records and
@@ -429,6 +448,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   bool structure_on[std::size(kStructures)];
   for (size_t s = 0; s < std::size(kStructures); ++s) structure_on[s] = svr2011::MatchTypeSwitchOn(kStructures[s].mod);
   const bool gauntlet_elim = svr2011::MatchTypeSwitchOn("gauntlet_eliminator");
+  const bool special_ref = svr2011::MatchTypeSwitchOn("special_referee");
   const bool roof_start = svr2011::MatchTypeSwitchOn("hiac_roof_start");
   const bool more_backstage = svr2011::MatchTypeSwitchOn("backstage_more_people");
   const bool free_roam_on = svr2011::MatchTypeSwitchOn("free_roaming_backstage");
@@ -537,6 +557,28 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
       out.insert(out.end(), copy.begin(), copy.end());
       ++added;
       REXLOG_INFO("match types: ELIMINATION (rule {:02X}) at group {:02X} row {}", rule, in_group, index);
+    }
+    // SPECIAL REFEREE and SPECIAL REFEREE: YOU REFEREE after TRIPLE THREAT's NORMAL (and its ELIMINATION): copies of
+    // that row playing rule 0x53
+    if (special_ref && Rd32(rec + 0x5C) == kTripleThreat && Rd32(rec + 0x18) == kTripleThreatGroup) {
+      for (int k = 0; k < 2; ++k) {
+        std::vector<uint8_t> copy(rec, rec + kRec);
+        Wr32(copy.data() + 0x00, k ? kSgrYouLabel : kSgrLabel);
+        Wr32(copy.data() + 0x04, k ? kSgrYouText : kSgrText);
+        Wr32(copy.data() + 0x40, 0);
+        Wr32(copy.data() + 0x5C, kSpecialRef);
+        uint8_t* prev = out.data() + out.size() - kRec;  // (the group's last row stays last)
+        const uint32_t flags = Rd32(prev + 0x3C);
+        Wr32(prev + 0x3C, flags & ~2u);
+        Wr32(copy.data() + 0x3C, (Rd32(copy.data() + 0x3C) & ~2u) | (flags & 2u));
+        int index = 0;
+        for (size_t at = kFirst; at < out.size(); at += kRec)
+          if (Rd32(out.data() + at + 0x18) == kTripleThreatGroup) ++index;
+        (k ? g_sgr_you_row : g_sgr_row) = index;
+        out.insert(out.end(), copy.begin(), copy.end());
+        ++added;
+      }
+      REXLOG_INFO("match types: SPECIAL REFEREE at group {:02X} rows {} and {}", kTripleThreatGroup, g_sgr_row, g_sgr_you_row);
     }
     if (slobber && Rd32(rec) == kGauntletRow && Rd32(rec + 0x18) == kHandicapGroup) {
       std::vector<uint8_t> copy(rec, rec + kRec);
@@ -920,6 +962,13 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
     if (rule == kLumberjack) {
       for (int i = 2; i < 6; ++i) rec[2 + i * 3 + 1] = 3, rec[2 + i * 3 + 2] = 2;
     }
+    // SPECIAL REFEREE: the referee (person 2) a wrestler's slot while TRIPLE THREAT's select screen runs - the third
+    // pick; kind 1 again as the people are built (sub_828BBEF0 below)
+    if (rule == kSpecialRef) {
+      rec[2 + kSgrRefSlot * 3 + 2] = 0;
+      // (and TRIPLE THREAT's +20: 0x53 has 0, and with it the select screen gave player 1's own pick to slot 2)
+      std::memcpy(rec + 20, from + 20, 4);
+    }
     // Slobber Knocker: the 2 waiting opponents (people 2-3, kind 3) as manager
     // slots while the select screen runs (it would have them picked); kind 3
     // again as the people are built (sub_828BBEF0 below).
@@ -971,7 +1020,8 @@ const std::map<std::string, bool>& MatchTypeSwitches() {
                           "free_roaming_backstage", "backstage_more_people", "weapons_everywhere", "slobber_knocker",
                           "three_stages_of_hell", "elimination", "mystery_opponent", "hiac_tables_ladders", "hiac_roof_start",
                           "three_stages_tables_ladders",
-                          "gauntlet_eliminator", "cage_weapons", "inferno_weapons", "online_first_blood"}) {
+                          "gauntlet_eliminator", "cage_weapons", "inferno_weapons", "online_first_blood",
+                          "special_referee"}) {
       // (Start Without Mods: none - they count as mods for online, online_files.h ActiveMatchMods)
       m[k] = !NoMods() && !std::filesystem::exists(dir / k / "disabled", ec);
       // (FREE-ROAMING BACKSTAGE is removed - the user's call for 2.1.6: its rows never added, its rules played as
@@ -1248,6 +1298,13 @@ REX_HOOK_RAW(sub_8243FCC8) {
     g_pending_like = kLumberjackLike;
     g_pending_select_only = true;
   }
+  g_pending_sgr_you = group == kTripleThreatGroup && g_sgr_you_row >= 0 && ctx_row == uint32_t(g_sgr_you_row);
+  g_pending_sgr = g_pending_sgr_you || (group == kTripleThreatGroup && g_sgr_row >= 0 && ctx_row == uint32_t(g_sgr_row));
+  if (g_pending_sgr && !SgrNativeSelect()) {  // (TRIPLE THREAT's select screen: three picks)
+    g_pending_rule_lo = g_pending_rule_hi = kSpecialRef;
+    g_pending_like = kTripleThreat;
+    g_pending_select_only = true;
+  }
   // (test aid SVR2011_TEST_MODE: ONE ON ONE NORMAL as the mode's row)
   if (g_test_mode != TestMode::kNone && result == 2000) {
     switch (g_test_mode) {
@@ -1386,6 +1443,10 @@ REX_HOOK_RAW(sub_827374A0) {
   g_elimination = g_pending_elimination && (rule == kTripleThreat || rule == kFatal4Way) && !Rd32(base + kStoryContext);
   g_pending_elimination = false;
   if (g_elimination) REXLOG_INFO("match types: ELIMINATION (rule {:02X})", rule);
+  g_sgr = g_pending_sgr && rule == kSpecialRef && !Rd32(base + kStoryContext);
+  g_sgr_you = g_sgr && g_pending_sgr_you;
+  g_pending_sgr = g_pending_sgr_you = false;
+  if (g_sgr) REXLOG_INFO("match types: SPECIAL REFEREE{} (rule {:02X})", g_sgr_you ? " - player 1 referees" : "", rule);
   g_weapons = g_pending_weapons && WeaponsRule(rule) && !Rd32(base + kStoryContext);
   g_pending_weapons = false;
   if (g_weapons) REXLOG_INFO("match types: WEAPONS EVERYWHERE (rule {:02X})", rule);
@@ -1644,6 +1705,78 @@ void FillLumberjackSlots(uint8_t* base, uint32_t match) {
   FillRandomSlots(base, match, LumberjackCount(), 3, LumberjackKind(), "lumberjacks");
 }
 
+// SPECIAL REFEREE, as the people are built (11-12 Dec): the rule's referee slot (person 2) kind 1 again - the
+// select screen had it a wrestler's (ShapeRule) - and who plays whom. A match slot: its first word the kind (0
+// wrestler, 1 the special referee; sub_828B9D70 sets it), +4 1 when an AI runs him, slot -4's low bits who plays him (the character's
+// +1152: a player 0-3, 6 the CPU), slot -8 the select screen's own flag. TRIPLE THREAT's select screen gives player
+// 1's own pick to any slot (11 Dec: the referee's, slot 2), so the players are put where the row asks: SPECIAL REFEREE
+// - a player wrestles (a player's referee changes places with a CPU wrestler); YOU REFEREE - player 1 referees (a CPU
+// referee changes places with player 1's wrestler, else any player's). Once per match set-up (a REMATCH may build
+// them again from the same, changed slots).
+uint32_t g_sgr_swapped_setup = ~0u;
+void SgrPeople(uint8_t* base, uint32_t match) {
+  if (const uint32_t rules = Rd32(base + kRules)) {
+    uint8_t* rec = base + rules + kSpecialRef * kRuleSize;
+    // (the select screen over: the rule's own select fields again)
+    if (g_saved.rule == kSpecialRef) {
+      for (const Span& span : kSelect) std::memcpy(rec + span.at, g_saved.rec + span.at, span.size);
+      std::memcpy(rec + 20, g_saved.rec + 20, 4);
+    }
+    rec[2 + kSgrRefSlot * 3 + 2] = 1;
+  }
+  uint8_t* slot[3];
+  for (uint32_t i = 0; i < 3; ++i) slot[i] = base + match + kSlots + i * kSlotSize;
+  uint8_t* ref = slot[kSgrRefSlot];
+  if (Rd32(ref + 8) == 51200) {  // (no third pick: nobody to referee - or the menus' people after the match)
+    static uint32_t told = ~0u;
+    if (told != g_setup_serial) {
+      told = g_setup_serial;
+      REXLOG_INFO("match types: SPECIAL REFEREE - slot {} empty", kSgrRefSlot);
+    }
+    return;
+  }
+  // (kinds, the slot's first word - as the game's own setter sub_828B9D70(match, person, kind) writes it: two
+  // wrestlers and the referee)
+  Wr32(slot[0], 0), Wr32(slot[1], 0), Wr32(ref, 1);
+  // (rule 0x53 has three people: slots 3-5 empty - 12 Dec, a fourth person, role 3, stood in the ring's middle)
+  for (uint32_t i = 3; i < 6; ++i) {
+    uint8_t* s = base + match + kSlots + i * kSlotSize;
+    if (Rd32(s + 8) != 51200 || Rd32(s))
+      REXLOG_INFO("match types: SPECIAL REFEREE - slot {} emptied (kind {}, +8 {})", i, Rd32(s), Rd32(s + 8));
+    Wr32(s, 0), Wr32(s + 8, 51200);
+  }
+  const auto player = [](const uint8_t* s) { return (s[-4] & 7) < 4; };
+  const auto swap_places = [](uint8_t* a, uint8_t* b) {
+    std::swap(a[-8], b[-8]);
+    const uint8_t pa = a[-4] & 7, pb = b[-4] & 7;
+    a[-4] = uint8_t((a[-4] & ~7) | pb), b[-4] = uint8_t((b[-4] & ~7) | pa);
+    std::swap(a[4], b[4]);  // (+4: an AI runs him - test_match.cpp)
+  };
+  // (test aid: SVR2011_TEST_MATCH's cpu=all - test_match.cpp - makes the three CPUs here too; its own fill leaves
+  // the select screen's player 1 pick a player's)
+  static const bool all_cpu = [] { const char* v = std::getenv("SVR2011_TEST_MATCH"); return v && std::strstr(v, "cpu=all"); }();
+  if (all_cpu)
+    for (uint8_t* s : slot) s[-8] = 1, s[-4] = uint8_t((s[-4] & ~7) | 6), s[4] = 1;
+  if (g_sgr_swapped_setup != g_setup_serial) {
+    g_sgr_swapped_setup = g_setup_serial;
+    uint8_t* with = nullptr;
+    if (!g_sgr_you && player(ref)) {
+      for (int i = 0; i < 2 && !with; ++i)
+        if (!player(slot[i])) with = slot[i];
+    } else if (g_sgr_you && !player(ref)) {
+      for (int i = 0; i < 2 && !with; ++i)
+        if ((slot[i][-4] & 7) == 0) with = slot[i];
+      for (int i = 0; i < 2 && !with; ++i)
+        if (player(slot[i])) with = slot[i];
+    }
+    if (with) swap_places(with, ref);
+  }
+  const auto who = [&](const uint8_t* s) {
+    return fmt::format("{} ({})", Rd32(s + 8) / 100, player(s) ? fmt::format("player {}", (s[-4] & 7) + 1) : std::string("the CPU"));
+  };
+  REXLOG_INFO("match types: SPECIAL REFEREE - superstar {} referees; {} vs {}", who(ref), who(slot[0]), who(slot[1]));
+}
+
 // People 2.. of the match's slots: `count` random superstars (not the picks,
 // their gender), CPU, on `team` with slot kind `kind`.
 void FillRandomSlots(uint8_t* base, uint32_t match, uint32_t count, uint8_t team, uint8_t kind, const char* what) {
@@ -1772,6 +1905,7 @@ REX_HOOK_RAW(sub_828BBEF0) {
   if (base[0x82E3DE00] == kLumberjack && !Rd32(base + kStoryContext) && ctx.r3.u32) {
     FillLumberjackSlots(base, ctx.r3.u32);
   }
+  if (g_sgr && ctx.r3.u32) SgrPeople(base, ctx.r3.u32);
   // (report 6d63a6: SLOBBER KNOCKER with nobody waiting - 2 people, the match over at the first fall - with no fill
   // line logged. Once per match set-up, when a gauntlet row is on or the live rule is the gauntlet: what this
   // hook's conditions saw and slots 2-5's picks, +8 - 51200 empty)
@@ -2898,6 +3032,7 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
   svr2011::CrowdHandoffUpdate(ctx, base);  // (a fan hands a weapon over the barricade: crowd_fight.h)
   svr2011::MatchBoxUpdate(ctx, base);      // (the match's black box: match_box.h)
   svr2011::MatchRecordUpdate(ctx, base);   // (match recordings: match_record.h)
+  if (g_sgr && base[0x82E3DE00] == kSpecialRef) svr2011::SpecialRefereeUpdate(base);  // (the player referee's prompt)
   // (the CPU stall net: the referee - person 6 - counting someone out, motion 191)
   if (const uint32_t ref = Rd32(base + kChars + 6 * 4); ref && Rd32(base + ref + 212) == kRefCounting)
     g_count_seen = Rd32(base + 0x82E3CD0C) + 1;
@@ -4062,6 +4197,22 @@ uint32_t MatchTypeString(uint32_t id) {
       std::memcpy(g_memory->TranslateVirtual<char*>(g_stages_text[k]), kText[k], n);
     }
     return g_stages_text[k];
+  }
+  if (id >= kSgrLabel && id <= kSgrYouText && g_memory) {
+    static const char* const kText[] = {
+        "SPECIAL REFEREE",
+        "One on one with a Superstar as the referee: your third pick. He counts the pins and the count-outs - "
+        "whoever plays him decides how fast.",
+        "SPECIAL REFEREE: YOU REFEREE",
+        "Your first pick wrestles your second - you are your third pick, the referee: press A to count a pin or "
+        "a count-out."};
+    const uint32_t k = id - kSgrLabel;
+    if (!g_sgr_text[k]) {
+      const uint32_t n = uint32_t(std::strlen(kText[k]) + 1);
+      g_sgr_text[k] = g_memory->SystemHeapAlloc(n);
+      std::memcpy(g_memory->TranslateVirtual<char*>(g_sgr_text[k]), kText[k], n);
+    }
+    return g_sgr_text[k];
   }
   if ((id == kElimLabel || id == kElimText) && g_memory) {
     static const char* const kText[] = {

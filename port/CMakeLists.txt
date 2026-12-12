@@ -91,6 +91,7 @@ set(SVR2011_SOURCES
     src/cpu_ai_trace.cpp
     src/cpu_smart.cpp
     src/crowd_fight.cpp
+    src/special_referee.cpp
     src/fast_loads.cpp
     src/fast_start.cpp
     src/players.cpp
