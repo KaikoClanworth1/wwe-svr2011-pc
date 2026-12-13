@@ -68,6 +68,15 @@ struct SuperstarModEntrance {
 std::vector<SuperstarModEntrance> SuperstarModEntrances();
 // A mod's folder in Mods/Superstars ("" for no mod).
 std::string SuperstarModFolder(uint32_t id);
+// A mod's entrance media on this PC (online_entrance_media.cpp, suggestion 3a7e5a): its theme's USER PLAYLIST name
+// here ("" none - a name can differ between PCs: "<name> [<folder>]" where the player has a song of that name), its
+// user movie id here (0 none - ids are each PC's own), and the files they came from. False for no mod.
+struct SuperstarModMedia {
+  std::string song;
+  int movie = 0;
+  std::filesystem::path theme_file, movie_file;
+};
+bool SuperstarModMediaOf(uint32_t id, SuperstarModMedia* out);
 // A mod's loading picture file (manifest loading=, else its load.dds; "" for none).
 std::string SuperstarModLoading(uint32_t id);
 // Before a match's people are built (sub_828BC5E8): a slot that changed hands at a save load and holds the old
