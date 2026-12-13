@@ -36,6 +36,11 @@ struct OnlineRulesSetup {
   bool ge = false;       // (GAUNTLET ELIMINATOR: the lobby's CPUs are the entrants; rule 0x52)
   bool roof = false;     // (HELL IN A CELL: START ON THE ROOF)
   bool slobber = false;  // (SLOBBER KNOCKER: the 2 players a team against the lobby's CPUs in turn; rule 0x52)
+  // BACKSTAGE (TRIPLE THREAT / FATAL-4-WAY / TAG TEAM TORNADO, suggestion 5cdfab): the area's rule 0x70 + area,
+  // played with the session's people and teams - shaped like `like` (the session's rule), as the offline BACKSTAGE
+  // submenus do (match_types.cpp). -1: not backstage.
+  int backstage = -1;
+  uint32_t like = 0;
   int set = 0;
 };
 OnlineRulesSetup OnlineRulesFor(uint32_t rule);
