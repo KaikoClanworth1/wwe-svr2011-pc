@@ -111,7 +111,7 @@
 {L"pac\\plist360_4x3.h", 4594ull, 0xE5D4D363u, 0x00000000u, 0},
 {L"pac\\prtcls.pac", 39768064ull, 0xD28A24F6u, 0x00000000u, 0},
 {L"pac\\sound.pac", 354304ull, 0x5D23ABDFu, 0x00000000u, 0},
-{L"pac\\string.pac", 30156800ull, 0xE741F14Au, 0x33042AF3u, 0},
+{L"pac\\string.pac", 30156800ull, 0xE741F14Au, 0x4F33E5FAu, 0},
 {L"pac\\wuniData.pac", 135168ull, 0x00CB2DA1u, 0x00000000u, 0},
 {L"pac\\bg\\bg00.pac", 9402368ull, 0xCFB0933Du, 0x00000000u, 0},
 {L"pac\\bg\\bg01.pac", 9637888ull, 0xC1869FBEu, 0x00000000u, 0},

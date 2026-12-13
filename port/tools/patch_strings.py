@@ -29,8 +29,9 @@ PHRASES = [
     (b"your Xbox 360 console.", b"the game."),
     (b"If you rip a music CD to the console, you can set your favorite music as background music.",
      b"Put .mp3 files in the game's Music folder to use your own music as background music."),
+    # (the USER PLAYLIST notice: the PC's text - src/dlc.cpp SVR_MUSIC_*; Android and the Switch have their own there)
     (b"create a Playlist containing\nonly that song through the Xbox Dashboard.",
-     b"put only that song in its own\nfolder in the game's Music folder."),
+     b"add it on the launcher's Music\ntab or to the game's Music folder."),
     # Online Axxess: none needed on the PC (all content is licensed)
     (b' This item is free with redemption of the single-use Online Axxess code found on the back of your game manual. If the code has already been redeemed by a previous owner, then you can purchase an Online Axxess code in the store.',
      b''),
@@ -42,15 +43,15 @@ PHRASES = [
      b' Please note: This purchase does not include WWE Legend Bret Hart.'),
     # (the same in the other languages)
     (b'usa la Xbox Dashboard per creare una playlist contenente solo la canzone desiderata.',
-     b'mettila da sola in una cartella dentro la cartella Music del gioco.'),
+     b'aggiungila nella scheda Music del launcher o nella cartella Music del gioco.'),
     (b'erstelle \xc3\xbcber die Xbox Steuerung eine Wiedergabeliste, die nur diesen Song enth\xc3\xa4lt.',
-     b'lege nur diesen Song in einen eigenen Ordner im Music-Ordner des Spiels.'),
+     b'f\xc3\xbcge ihn im Music-Tab des Launchers oder im Music-Ordner des Spiels hinzu.'),
     (b'crea una lista de reproducci\xc3\xb3n que solo contenga esa canci\xc3\xb3n con el Interfaz Xbox.',
-     b'pon solo esa canci\xc3\xb3n en su propia carpeta dentro de la carpeta Music del juego.'),
+     b'a\xc3\xb1\xc3\xa1dela en la pesta\xc3\xb1a Music del launcher o en la carpeta Music del juego.'),
     (b"cr\xc3\xa9ez une s\xc3\xa9lection ne contenant que cette musique\nvia l'Interface Xbox.",
-     b'mettez-la seule dans un dossier\ndu dossier Music du jeu.'),
+     b"ajoutez-la dans l'onglet Music du launcher\nou le dossier Music du jeu."),
     (b'Xbox \xe3\x83\x80\xe3\x83\x83\xe3\x82\xb7\xe3\x83\xa5\xe3\x83\x9c\xe3\x83\xbc\xe3\x83\x89\xe3\x81\x8b\xe3\x82\x89\xe3\x80\x81\n\xe3\x81\x9d\xe3\x81\xae\xe6\x9b\xb2\xe3\x81\xa0\xe3\x81\x91\xe3\x81\x8c\xe5\x85\xa5\xe3\x81\xa3\xe3\x81\x9fPlaylist\xe3\x82\x92\xe4\xbd\x9c\xe6\x88\x90\xe3\x81\x97\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xe3\x80\x82',
-     b'\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0\xe3\x81\xaeMusic\xe3\x83\x95\xe3\x82\xa9\xe3\x83\xab\xe3\x83\x80\xe3\x81\xab\xe3\x80\x81\n\xe3\x81\x9d\xe3\x81\xae\xe6\x9b\xb2\xe3\x81\xa0\xe3\x81\x91\xe3\x81\xae\xe3\x83\x95\xe3\x82\xa9\xe3\x83\xab\xe3\x83\x80\xe3\x82\x92\xe4\xbd\x9c\xe3\x81\xa3\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xe3\x80\x82'),
+     b'\xe3\x83\xa9\xe3\x83\xb3\xe3\x83\x81\xe3\x83\xa3\xe3\x83\xbc\xe3\x81\xaeMusic\xe3\x82\xbf\xe3\x83\x96\xe3\x81\x8b\xe3\x80\x81\n\xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0\xe3\x81\xaeMusic\xe3\x83\x95\xe3\x82\xa9\xe3\x83\xab\xe3\x83\x80\xe3\x81\xab\xe8\xbf\xbd\xe5\x8a\xa0\xe3\x81\x97\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84\xe3\x80\x82'),
     (b"storage device", b"save folder"),
     # CAW logos: the port allows 10 High Resolution logos (src/caw_logos.cpp)
     (b"A maximum of 2 different High Resolution logos can be",
