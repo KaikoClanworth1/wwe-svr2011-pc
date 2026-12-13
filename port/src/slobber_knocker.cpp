@@ -301,6 +301,9 @@ constexpr uint32_t kLooksAt[] = {8, 12, 16, 20};  // (+16 too: an empty one read
 // grid's greyed tile can't warn. So, as the list goes into the match: a repeat (same id, same person or same name) is
 // swapped for a superstar not in the list yet - selectable, not DLC, of the repeat's gender (an all-women Rumble
 // stays one). The 6 picks' positions keep theirs; the other copy is the one swapped. Logs each swap.
+namespace svr2011 {
+bool SameTwiceAllowed();  // (roster.cpp: one superstar may be picked twice here)
+}
 namespace {
 void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
   constexpr uint32_t kList = 13544, kCount = 13664, kWhich = 13520, kSelSize = 1352, kPicks = 120, kPickSize = 204;
@@ -336,6 +339,8 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
     if (!record(ids[k])) continue;
     for (uint32_t j = 0; j < k; ++j) {
       if (!record(ids[j]) || !same(ids[j], ids[k])) continue;
+      // (two of the player's own picks: kept with same_superstar_twice - roster.cpp; only the random fill's repeats go)
+      if (picked[k] && picked[j] && svr2011::SameTwiceAllowed()) continue;
       repeats.emplace_back(picked[k] && !picked[j] ? j : k, picked[k] && !picked[j] ? k : j);
       break;
     }
