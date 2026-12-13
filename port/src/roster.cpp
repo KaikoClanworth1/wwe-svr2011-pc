@@ -34,6 +34,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -42,8 +43,15 @@
 #include "generated/default/svr2011_init.h"
 #include "p2p.h"
 
+namespace svr2011 {
+uint32_t MainMenuRow();  // (menu_hooks.cpp: the main menu's last choice - 0 PLAY, 1 UNIVERSE, 2 ROAD TO WRESTLEMANIA, 3 CREATE MODES, 4 ONLINE)
+}
+
 REXCVAR_DEFINE_BOOL(mixed_gender_matches, true, "Gameplay",
                     "Divas and male superstars may be picked for the same match");
+REXCVAR_DEFINE_BOOL(same_superstar_twice, true, "Gameplay",
+                    "One superstar may be picked more than once in a match (John Cena vs John Cena) - not in Universe, "
+                    "Road to WrestleMania or Story Designer matches");
 
 REX_EXTERN(__imp__sub_827336A0);
 REX_HOOK_RAW(sub_827336A0) {
@@ -189,19 +197,70 @@ REX_HOOK_RAW(sub_82804C00) {
   }
 }
 
+// One superstar twice (suggestions aa8e16 / 1b4391, 13 Dec): sub_82734CA0 (match, slot) - may the slot's character
+// take it: 0 none, 1 refused, 2 yes - refuses a character another pick already is: the side's picks (count +88) by
+// "same person" (sub_828B6DF0, the records' +228), the next ones (count +92) by id, each only when that pick's +80
+// (picked) is set. The engine plays one superstar in two slots - his own attire each, entrances, tags, the result
+// (mirror runs: Cena vs Cena, a Cena & Cena tag, a mod twice). With same_superstar_twice (always online, where both
+// games must judge alike) the other picks of this one have +80 cleared while the game's code runs and put back after:
+// its other checks - gender, the match type's class, tag teams - stay. Not in Universe, Road to WrestleMania or the
+// CREATE MODES' Story Designer (their records and rivalries are per superstar), and not in the Royal Rumble's entrant
+// editor (+13680: its own lists - slobber_knocker.cpp keeps the random fill from repeating; the 6 picks may).
+namespace svr2011 {
+bool SameTwiceAllowed() {
+  if (P2POnlineMode()) return true;
+  if (!REXCVAR_GET(same_superstar_twice)) return false;
+  const uint32_t row = MainMenuRow();
+  return row != 1 && row != 2 && row != 3;
+}
+}  // namespace svr2011
+
 // Test aid SVR2011_TEST_PICK_LOG=1 (report 881069, divas in 6-person matches): each answer of sub_82734CA0
 // (match, slot) - may the slot's character take it (0 none, 1 refused, 2 yes) - with the character, its roster
 // gender (+208, 1 diva) and the rule record's +64 / +65 (the match type's pick rule). 400 lines at most.
 REX_EXTERN(__imp__sub_82734CA0);
 REX_HOOK_RAW(sub_82734CA0) {
   static const bool log = std::getenv("SVR2011_TEST_PICK_LOG") != nullptr;
-  if (!log) return __imp__sub_82734CA0(ctx, base);
   const uint32_t match = ctx.r3.u32, slot = ctx.r4.u32, lr = uint32_t(ctx.lr);
   const uint32_t side = Rd32(base + match + 13520);
   const uint32_t rec = match + side * 1352;
   const uint32_t ch = Rd32(base + rec + slot * 204 + 120);
-  const uint32_t rule = Rd32(base + rec), rul = Rd32(base + rec + 1348);
+  // (the other picks of this one: +80 cleared for the game's code, put back after)
+  uint32_t cleared[32];
+  uint32_t n_cleared = 0;
+  if (ch && slot < 32 && !Rd32(base + match + 13680) && svr2011::SameTwiceAllowed()) {
+    const uint32_t n = std::min<uint32_t>(Rd32(base + rec + 88) + Rd32(base + rec + 92), 32);
+    for (uint32_t k = 0; k < n; ++k) {
+      if (k == slot) continue;
+      const uint32_t pick = rec + 120 + k * 204;
+      const uint32_t other = Rd32(base + pick);
+      if (!other || !Rd32(base + pick + 80)) continue;
+      bool same = other == ch;
+      if (!same) {
+        PPCContext c = ctx;
+        c.r3.u64 = other, c.r4.u64 = ch;
+        sub_828B6DF0(c, base);
+        same = c.r3.u32 != 0;
+      }
+      if (!same) continue;
+      cleared[n_cleared++] = pick + 80;
+    }
+  }
+  uint8_t saved[32][4];
+  for (uint32_t i = 0; i < n_cleared; ++i) {
+    std::memcpy(saved[i], base + cleared[i], 4);
+    std::memset(base + cleared[i], 0, 4);
+  }
   __imp__sub_82734CA0(ctx, base);
+  for (uint32_t i = 0; i < n_cleared; ++i) std::memcpy(base + cleared[i], saved[i], 4);
+  if (n_cleared) {
+    static std::atomic<int> lines{0};
+    if (lines.fetch_add(1) < 20)
+      REXLOG_INFO("[svr2011] same superstar twice: slot {} (superstar {}) - {} other pick(s) of him set aside for the "
+                  "check -> {}", slot, ch, n_cleared, ctx.r3.u32);
+  }
+  if (!log) return;
+  const uint32_t rule = Rd32(base + rec), rul = Rd32(base + rec + 1348);
   static int lines = 0;
   if (lines++ < 400)
     REXLOG_INFO("pick check: rule {:02X} (+64 {} +65 {}) slot {} character {} -> {} (from {:08X})", rule,
