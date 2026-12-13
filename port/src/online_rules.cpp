@@ -69,13 +69,13 @@ constexpr Option kSkOpt{kSlobber, 0, "SLOBBER KNOCKER",
 
 // BACKSTAGE (suggestion 5cdfab): the 7 areas of TWO ON TWO -> BACKSTAGE (rules 0x70-0x76) for TRIPLE THREAT,
 // FATAL-4-WAY and TAG TEAM TORNADO - the online lists have backstage only for one on one (type 5, 0x1B-0x21). Each
-// area's name is the game's own (its rule-name helper sub_824CCB38, read once as CREATE SESSION is made, below);
-// "AREA n" until then.
+// area's name is the menu's (the TWO ON TWO -> BACKSTAGE row's label, match_types.h BackstageAreaLabel - read once
+// as CREATE SESSION is made, below); "AREA n" when unknown.
 constexpr uint32_t kBackstageFirst = 0x70, kBackstageAreas = 7;
 char g_area_name[kBackstageAreas][64] = {"BACKSTAGE: AREA 1", "BACKSTAGE: AREA 2", "BACKSTAGE: AREA 3", "BACKSTAGE: AREA 4",
                                          "BACKSTAGE: AREA 5", "BACKSTAGE: AREA 6", "BACKSTAGE: AREA 7"};
 std::atomic<bool> g_area_names_read{false};
-bool BackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F; }
+bool OnlineBackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F; }
 
 // The mode's normal matches (one on one, two on two, 3-man, 4-man) and
 // their Extreme Rules ones; 6-man tag and handicap have no Extreme Rules
@@ -92,7 +92,7 @@ std::vector<Option> OptionsFor(uint32_t rule) {
     if (rule == 0x0D) o.push_back(kMysteryOpt);  // (TRIPLE THREAT: 2 players + the hidden CPU)
     if (rule == 0x08) o.push_back(kGeOpt);       // (6-MAN: 2 players + 4 CPU entrants)
     if (rule == 0x08) o.push_back(kSkOpt);       // (6-MAN: the 2 players against 4 CPUs in turn)
-    if (BackstageRule(rule))
+    if (OnlineBackstageRule(rule))
       for (uint32_t a = 0; a < kBackstageAreas; ++a)
         o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
   } else if (rule >= 0x4D && rule <= 0x50) {
@@ -375,28 +375,28 @@ REX_HOOK_RAW(sub_824CCB38) {
       REXLOG_INFO("online rules: CREATE SESSION match is rule {:02X}", rule);
     }
   }
-  // (once, on CREATE SESSION's own call: the backstage areas' names - each rule record's name string id (+60),
-  // one of the game's area names; the helper itself returned an empty text for 0x70-0x76)
+  // (once, on CREATE SESSION's own call: the backstage areas' names - the menu's area rows' labels (string ids of the
+  // game's text: GM OFFICE ... PARKING LOT); the rule records' own names (+60) are other texts and the rule-name helper
+  // gave none for 0x70-0x76)
   if (cs && !g_area_names_read.load()) {
     struct Area {
       uint32_t id;
       const char* name;
     };
-    static constexpr Area kAreas[] = {{0x9B, "GM OFFICE"},         {0x9C, "LOCKER ROOM A"},  {0x9D, "LOCKER ROOM B"},
-                                      {0x9E, "LARGE LOCKER ROOM"}, {0x9F, "INTERVIEW AREA"}, {0xA0, "CATERING AREA"},
-                                      {0xA1, "PARKING LOT"}};
-    const uint8_t* rp = base + 0x82EDE954;  // (-> the rule records, 100 bytes each)
-    const uint32_t rules = uint32_t(rp[0]) << 24 | uint32_t(rp[1]) << 16 | uint32_t(rp[2]) << 8 | rp[3];
-    for (uint32_t a = 0; rules && a < kBackstageAreas; ++a) {
-      const uint8_t* q = base + rules + (kBackstageFirst + a) * 100 + 60;
-      const uint32_t id = uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
+    static constexpr Area kAreas[] = {{0xA0D7, "GM OFFICE"},         {0xA0D8, "LOCKER ROOM A"},  {0xA0D9, "LOCKER ROOM B"},
+                                      {0xA0DA, "LARGE LOCKER ROOM"}, {0xA0DB, "INTERVIEW AREA"}, {0xA0DC, "CATERING AREA"},
+                                      {0xA0DD, "PARKING LOT"},       {0xA08B, "GM OFFICE"},      {0xA0AC, "PARKING LOT"}};
+    bool any = false;
+    for (uint32_t a = 0; a < kBackstageAreas; ++a) {
+      const uint32_t id = svr2011::BackstageAreaLabel(kBackstageFirst + a);
+      any = any || id;
       const char* name = nullptr;
       for (const Area& k : kAreas)
         if (k.id == id) name = k.name;
       if (name) std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name);
-      REXLOG_INFO("online rules: backstage rule {:02X} - name string {:X} ({})", kBackstageFirst + a, id, name ? name : "not known");
+      REXLOG_INFO("online rules: backstage rule {:02X} - menu label {:X} ({})", kBackstageFirst + a, id, name ? name : "not known");
     }
-    g_area_names_read = rules != 0;
+    g_area_names_read = any;
   }
   __imp__sub_824CCB38(ctx, base);
 }

@@ -26,6 +26,9 @@ void LastMatch(uint32_t* rule, uint32_t* arena);
 uint32_t MatchPlacements();
 // A backstage match's rule (its rooms are bg78 - where backstage mods play).
 bool BackstageRule(uint32_t rule);
+// The menu's label (string id) of the TWO ON TWO -> BACKSTAGE area row playing `rule` (0x70-0x76), 0 unknown -
+// online PORT RULES' area names (online_rules.cpp). Read as the menu table is.
+uint32_t BackstageAreaLabel(uint32_t rule);
 
 // Match type mods: each match type the port adds is on unless
 // <game>\Mods\MatchTypes\<id>\disabled exists (the launcher's Mods tab; read

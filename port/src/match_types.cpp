@@ -122,6 +122,7 @@ bool g_free_roam = false;
 // backstage's (78, the area is the rule's) where the session's is a ring arena (the load crashed in it: LAN 13 Dec,
 // both games, lr 826A0FC0 reading guest 0).
 bool g_online_backstage = false;
+std::atomic<uint32_t> g_area_label[7];  // (the BACKSTAGE area rows' labels by rule 0x70-0x76: BackstageAreaLabel)
 constexpr uint32_t kBackstageArena = 78;
 
 // BACKSTAGE submenus (like ONE ON ONE's and TWO ON TWO's) for TRIPLE THREAT,
@@ -441,7 +442,11 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
     node = std::max(node, Rd32(rec + 0x1C) + 1);
     group = std::max(group, Rd32(rec + 0x18) + 1);
     if (Rd32(rec) == kBackstageSubmenu && Rd32(rec + 0x18) == kBackstageSubmenuGroup) submenu = rec;
-    if (Rd32(rec + 0x18) == kBackstageAreasGroup && Rd32(rec + 0x54) == kScreenMatch) areas.push_back(rec);
+    if (Rd32(rec + 0x18) == kBackstageAreasGroup && Rd32(rec + 0x54) == kScreenMatch) {
+      areas.push_back(rec);
+      const uint32_t r = Rd32(rec + 0x5C);
+      if (r >= kBackstageFirstRule && r <= kBackstageLastRule) g_area_label[r - kBackstageFirstRule] = Rd32(rec);
+    }
   }
   std::vector<uint8_t> out(table, table + kFirst);
   std::vector<uint8_t> tail;  // the submenus' areas: new groups, at the end
@@ -1015,6 +1020,9 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
 }  // namespace
 
 namespace svr2011 {
+uint32_t BackstageAreaLabel(uint32_t rule) {
+  return rule >= kBackstageFirstRule && rule <= kBackstageLastRule ? g_area_label[rule - kBackstageFirstRule].load() : 0;
+}
 
 const std::map<std::string, bool>& MatchTypeSwitches() {
   static const std::map<std::string, bool> on = [] {
