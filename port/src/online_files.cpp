@@ -148,6 +148,12 @@ void Check(fs::path game, fs::path user_data) {
   const auto t0 = std::chrono::steady_clock::now();
   int read = 0, bad = 0;
   std::string first_bad;
+  std::vector<std::string> differ;  // (game_files_differ.txt below: one line a file)
+  auto hex = [](uint32_t v) {
+    char b[12];
+    std::snprintf(b, sizeof b, "%08X", v);
+    return std::string(b);
+  };
   for (const GameFile& g : kFiles) {
     std::wstring wpath = g.path;
     std::string rel(wpath.begin(), wpath.end());  // (the list is ASCII)
@@ -156,7 +162,10 @@ void Check(fs::path game, fs::path user_data) {
     std::error_code ec;
     const uint64_t size = fs::file_size(p, ec);
     if (ec) {
-      if (!Optional(wpath) && !bad++) first_bad = rel + " (missing)";
+      if (!Optional(wpath)) {
+        if (!bad++) first_bad = rel + " (missing)";
+        differ.push_back(rel + "\tmissing\t(disc: " + std::to_string(g.size) + " bytes, CRC " + hex(g.crc) + ")");
+      }
       continue;
     }
     Cached c{size, MTime(p), 0};
@@ -167,8 +176,22 @@ void Check(fs::path game, fs::path user_data) {
       ++read;
     }
     now[rel] = c;
-    if (size != g.size || (c.crc != g.crc && (!g.crc_ported || c.crc != g.crc_ported)))
+    if (size != g.size || (c.crc != g.crc && (!g.crc_ported || c.crc != g.crc_ported))) {
       if (!bad++) first_bad = rel;
+      // (a size that differs: its CRC isn't read - the check never reads such a file)
+      differ.push_back(rel + "\t" + std::to_string(size) + " bytes" + (size != g.size ? "" : ", CRC " + hex(c.crc)) +
+                       "\t(disc: " + std::to_string(g.size) + " bytes, CRC " + hex(g.crc) +
+                       (g.crc_ported ? ", or the port's patched CRC " + hex(g.crc_ported) : std::string()) + ")");
+    }
+  }
+  // For problem reports (report c7695c: "13 differ" and no names): the game files that differ from the disc, with
+  // their size and CRC, in the user data - the launchers' report bundles take the file (launcher/report.c,
+  // ProblemReport.java). Written at each check; "all clean" when nothing differs.
+  if (std::ofstream out(user_data / "game_files_differ.txt", std::ios::trunc); out) {
+    out << "Game files that differ from the disc, " << SVR2011_PORT_VERSION << " - " << differ.size() << " of "
+        << std::size(kFiles) << "\n";
+    if (differ.empty()) out << "all clean\n";
+    for (const std::string& line : differ) out << line << "\n";
   }
   if (std::ofstream out(cache_file, std::ios::trunc); out)
     for (const auto& [path, c] : now) out << path << '\t' << c.size << ' ' << c.mtime << ' ' << std::hex << c.crc << std::dec << '\n';
