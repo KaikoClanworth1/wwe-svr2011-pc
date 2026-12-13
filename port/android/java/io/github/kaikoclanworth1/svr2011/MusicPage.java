@@ -40,6 +40,7 @@ final class MusicPage {
     private final LauncherActivity a_;
     private LinearLayout list_;
     private MediaPlayer player_;
+    private File playing_;  // (the song the preview plays)
     private boolean busy_;
 
     MusicPage(LauncherActivity a) { a_ = a; }
@@ -199,26 +200,28 @@ final class MusicPage {
     }
 
     void play(File f) {
-        stop();
+        stop(null);
         try {
             player_ = new MediaPlayer();
+            playing_ = f;
             player_.setDataSource(f.getPath());
-            player_.setOnCompletionListener(mp -> stop());
+            player_.setOnCompletionListener(mp -> stop("Played " + f.getName() + "."));
             player_.prepare();
             player_.start();
-            a_.status("Playing " + f.getName() + " (20 s) - tap Stop to end it.");
+            a_.status("Playing " + f.getName() + " (20 s at most) - tap Stop to end it.");
             final MediaPlayer mine = player_;
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                if (player_ == mine) stop();  // (this preview only, not a later one)
+                if (player_ == mine) stop("Played 20 s of " + f.getName() + ".");  // (this preview only, not a later one)
             }, 20000);
         } catch (IOException | RuntimeException e) {
-            stop();
+            stop(null);
             a_.status("Can't play " + f.getName() + " here (" + e.getClass().getSimpleName() + ").");
         }
         refresh();
     }
 
-    void stop() {
+    // Ends the preview, if one plays; `said` goes to the status line then (null: the status stays).
+    void stop(String said) {
         if (player_ == null) return;
         try {
             player_.stop();
@@ -226,6 +229,8 @@ final class MusicPage {
         }
         player_.release();
         player_ = null;
+        playing_ = null;
+        if (said != null) a_.status(said);
         refresh();
     }
 
@@ -241,18 +246,19 @@ final class MusicPage {
         }
         Arrays.sort(songs, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
         for (File s : songs) {
-            Button play = a_.button(player_ != null ? "Stop" : "Play", LauncherActivity.kCard);
+            final boolean mine = s.equals(playing_);  // (Stop on the song that plays; Play on the others switches)
+            Button play = a_.button(mine ? "Stop" : "Play", LauncherActivity.kLine);
             play.setTextSize(13);
             play.setMinHeight(a_.dp(40));
             play.setOnClickListener(v -> {
-                if (player_ != null) stop();
+                if (mine) stop("Stopped.");
                 else play(s);
             });
             Button del = a_.button("Delete", LauncherActivity.kBackground);
             del.setTextSize(13);
             del.setMinHeight(a_.dp(40));
             del.setOnClickListener(v -> a_.confirm("Delete " + s.getName() + "?", "Delete", () -> {
-                stop();
+                stop(null);
                 a_.status(s.delete() ? "Deleted " + s.getName() + "." : "Could not delete " + s.getName() + ".");
                 refresh();
             }));
