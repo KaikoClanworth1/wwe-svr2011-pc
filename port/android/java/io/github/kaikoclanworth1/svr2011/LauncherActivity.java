@@ -118,7 +118,13 @@ public class LauncherActivity extends Activity {
         DiscoverPage discover = new DiscoverPage(this, mods);
         addPage(tabRow, content, "Discovery", discover.view(), discover::onShow);
         MoviesPage movies = new MoviesPage(this);
-        addPage(tabRow, content, "Movies", movies.view(), movies::refresh);
+        MusicPage music = new MusicPage(this);  // (entrance music, under the movies: suggestion 637eaf)
+        LinearLayout moviesView = (LinearLayout) movies.view();
+        music.build(moviesView);
+        addPage(tabRow, content, "Movies & music", moviesView, () -> {
+            movies.refresh();
+            music.refresh();
+        });
         InstallPage install = new InstallPage(this);
         addPage(tabRow, content, "Install", install.view(), install::refresh);
         String tab = getIntent().getStringExtra("tab");
@@ -130,6 +136,11 @@ public class LauncherActivity extends Activity {
         // (--es svr2011_report_server <test server>: Report a problem and My reports use it instead of the
         // settings' online_server - tests only, and still only a server on this phone or its network)
         if (ReportSend.testRun) ReportSend.testServer = getIntent().getStringExtra("svr2011_report_server");
+        // (--es svr2011_test_music_import <path>[|<path>...], with svr2011_test: those files copied into Music as a
+        // pick on the Movies & music tab would - MusicPage)
+        String musicImport = getIntent().getStringExtra("svr2011_test_music_import");
+        if (ReportSend.testRun && musicImport != null && !musicImport.isEmpty())
+            music.importAll(java.util.Arrays.asList(musicImport.split("\\|")));
         String reportSend = getIntent().getStringExtra("report_send");
         if (reportSend != null) ReportForm.testSend(this, new java.io.File(reportSend));
         // The shaders from this APK into the game folder (when it's newer).

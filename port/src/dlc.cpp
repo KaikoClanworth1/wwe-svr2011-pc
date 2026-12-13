@@ -76,6 +76,32 @@ uint64_t DlcPackageSize(const std::filesystem::path& path) {
 // rewritten as tools/patch_strings.py does the game's (keep the tables in
 // sync). Strings only get shorter and are padded with nulls, so offsets
 // stay valid. Idempotent.
+// The USER PLAYLIST notice (CREATE AN ENTRANCE -> MUSIC): where the player's songs go - each song in the game's
+// Music folder is a playlist of its own (music.cpp). Android: the launcher's Movies & music tab (MusicPage); the PC:
+// the launcher's Music tab or the folder; the Switch: the folder. The disc's Xbox Dashboard sentence and the port's
+// earlier "in its own folder" one (installs patched before) both become it. tools/patch_strings.py has the PC's.
+#if defined(__ANDROID__)
+#define SVR_MUSIC_EN "add it on the launcher's\nMovies & music tab."
+#define SVR_MUSIC_IT "aggiungila nella scheda Movies & music del launcher."
+#define SVR_MUSIC_DE "f\xC3\xBCge ihn im Tab Movies & music des Launchers hinzu."
+#define SVR_MUSIC_ES "a\xC3\xB1\xC3\xA1""dela en la pesta\xC3\xB1""a Movies & music del launcher."
+#define SVR_MUSIC_FR "ajoutez-la dans l'onglet\nMovies & music du launcher."
+#define SVR_MUSIC_JA "\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\x81\xE3\x83\xA3\xE3\x83\xBC\xE3\x81\xAEMovies & music\xE3\x82\xBF\xE3\x83\x96\xE3\x81\xA7\n\xE8\xBF\xBD\xE5\x8A\xA0\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"
+#elif defined(__SWITCH__)
+#define SVR_MUSIC_EN "put it in the game's\nMusic folder."
+#define SVR_MUSIC_IT "mettila nella cartella Music del gioco."
+#define SVR_MUSIC_DE "lege ihn in den Music-Ordner des Spiels."
+#define SVR_MUSIC_ES "ponla en la carpeta Music del juego."
+#define SVR_MUSIC_FR "mettez-la dans le dossier\nMusic du jeu."
+#define SVR_MUSIC_JA "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0\xE3\x81\xAEMusic\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x81\xAB\n\xE5\x85\xA5\xE3\x82\x8C\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"
+#else
+#define SVR_MUSIC_EN "add it on the launcher's Music\ntab or to the game's Music folder."
+#define SVR_MUSIC_IT "aggiungila nella scheda Music del launcher o nella cartella Music del gioco."
+#define SVR_MUSIC_DE "f\xC3\xBCge ihn im Music-Tab des Launchers oder im Music-Ordner des Spiels hinzu."
+#define SVR_MUSIC_ES "a\xC3\xB1\xC3\xA1""dela en la pesta\xC3\xB1""a Music del launcher o en la carpeta Music del juego."
+#define SVR_MUSIC_FR "ajoutez-la dans l'onglet Music du launcher\nou le dossier Music du jeu."
+#define SVR_MUSIC_JA "\xE3\x83\xA9\xE3\x83\xB3\xE3\x83\x81\xE3\x83\xA3\xE3\x83\xBC\xE3\x81\xAEMusic\xE3\x82\xBF\xE3\x83\x96\xE3\x81\x8B\xE3\x80\x81\n\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0\xE3\x81\xAEMusic\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x81\xAB\xE8\xBF\xBD\xE5\x8A\xA0\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"
+#endif
 const std::pair<std::string_view, std::string_view> kStringPatches[] = {
     {"Please don't turn off \nyour Xbox 360 console.", "Please don't close \nthe game."},
     {"Please don't turn off your Xbox 360 console\n", "Please don't close the game\n"},
@@ -83,8 +109,8 @@ const std::pair<std::string_view, std::string_view> kStringPatches[] = {
     {"your Xbox 360 console.", "the game."},
     {"If you rip a music CD to the console, you can set your favorite music as background music.",
      "Put .mp3 files in the game's Music folder to use your own music as background music."},
-    {"create a Playlist containing\nonly that song through the Xbox Dashboard.",
-     "put only that song in its own\nfolder in the game's Music folder."},
+    {"create a Playlist containing\nonly that song through the Xbox Dashboard.", SVR_MUSIC_EN},
+    {"put only that song in its own\nfolder in the game's Music folder.", SVR_MUSIC_EN},
     // Online Axxess: none needed on the PC (all content is licensed)
     {" This item is free with redemption of the single-use Online Axxess code found on the back of your game manual. If the code has already been redeemed by a previous owner, then you can purchase an Online Axxess code in the store.",
      ""},
@@ -95,16 +121,16 @@ const std::pair<std::string_view, std::string_view> kStringPatches[] = {
     {" Please note: This purchase does not include Online Axxess or WWE Legend Bret Hart.",
      " Please note: This purchase does not include WWE Legend Bret Hart."},
     // (the same in the other languages)
-    {"usa la Xbox Dashboard per creare una playlist contenente solo la canzone desiderata.",
-     "mettila da sola in una cartella dentro la cartella Music del gioco."},
-    {"erstelle \xC3\xBC""ber die Xbox Steuerung eine Wiedergabeliste, die nur diesen Song enth\xC3\xA4lt.",
-     "lege nur diesen Song in einen eigenen Ordner im Music-Ordner des Spiels."},
-    {"crea una lista de reproducci\xC3\xB3n que solo contenga esa canci\xC3\xB3n con el Interfaz Xbox.",
-     "pon solo esa canci\xC3\xB3n en su propia carpeta dentro de la carpeta Music del juego."},
-    {"cr\xC3\xA9""ez une s\xC3\xA9lection ne contenant que cette musique\nvia l'Interface Xbox.",
-     "mettez-la seule dans un dossier\ndu dossier Music du jeu."},
-    {"Xbox \xE3\x83\x80\xE3\x83\x83\xE3\x82\xB7\xE3\x83\xA5\xE3\x83\x9C\xE3\x83\xBC\xE3\x83\x89\xE3\x81\x8B\xE3\x82\x89\xE3\x80\x81\n\xE3\x81\x9D\xE3\x81\xAE\xE6\x9B\xB2\xE3\x81\xA0\xE3\x81\x91\xE3\x81\x8C\xE5\x85\xA5\xE3\x81\xA3\xE3\x81\x9FPlaylist\xE3\x82\x92\xE4\xBD\x9C\xE6\x88\x90\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82",
-     "\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0\xE3\x81\xAEMusic\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x81\xAB\xE3\x80\x81\n\xE3\x81\x9D\xE3\x81\xAE\xE6\x9B\xB2\xE3\x81\xA0\xE3\x81\x91\xE3\x81\xAE\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x82\x92\xE4\xBD\x9C\xE3\x81\xA3\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82"},
+    {"usa la Xbox Dashboard per creare una playlist contenente solo la canzone desiderata.", SVR_MUSIC_IT},
+    {"mettila da sola in una cartella dentro la cartella Music del gioco.", SVR_MUSIC_IT},
+    {"erstelle \xC3\xBC""ber die Xbox Steuerung eine Wiedergabeliste, die nur diesen Song enth\xC3\xA4lt.", SVR_MUSIC_DE},
+    {"lege nur diesen Song in einen eigenen Ordner im Music-Ordner des Spiels.", SVR_MUSIC_DE},
+    {"crea una lista de reproducci\xC3\xB3n que solo contenga esa canci\xC3\xB3n con el Interfaz Xbox.", SVR_MUSIC_ES},
+    {"pon solo esa canci\xC3\xB3n en su propia carpeta dentro de la carpeta Music del juego.", SVR_MUSIC_ES},
+    {"cr\xC3\xA9""ez une s\xC3\xA9lection ne contenant que cette musique\nvia l'Interface Xbox.", SVR_MUSIC_FR},
+    {"mettez-la seule dans un dossier\ndu dossier Music du jeu.", SVR_MUSIC_FR},
+    {"Xbox \xE3\x83\x80\xE3\x83\x83\xE3\x82\xB7\xE3\x83\xA5\xE3\x83\x9C\xE3\x83\xBC\xE3\x83\x89\xE3\x81\x8B\xE3\x82\x89\xE3\x80\x81\n\xE3\x81\x9D\xE3\x81\xAE\xE6\x9B\xB2\xE3\x81\xA0\xE3\x81\x91\xE3\x81\x8C\xE5\x85\xA5\xE3\x81\xA3\xE3\x81\x9FPlaylist\xE3\x82\x92\xE4\xBD\x9C\xE6\x88\x90\xE3\x81\x97\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82", SVR_MUSIC_JA},
+    {"\xE3\x82\xB2\xE3\x83\xBC\xE3\x83\xA0\xE3\x81\xAEMusic\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x81\xAB\xE3\x80\x81\n\xE3\x81\x9D\xE3\x81\xAE\xE6\x9B\xB2\xE3\x81\xA0\xE3\x81\x91\xE3\x81\xAE\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80\xE3\x82\x92\xE4\xBD\x9C\xE3\x81\xA3\xE3\x81\xA6\xE3\x81\x8F\xE3\x81\xA0\xE3\x81\x95\xE3\x81\x84\xE3\x80\x82", SVR_MUSIC_JA},
     {"storage device", "save folder"},
     {"A maximum of 2 different High Resolution logos can be",
      "Up to 10 different High Resolution logos can be"},
@@ -140,7 +166,11 @@ constexpr std::string_view kStringTriggers[] = {"Xbox LIVE", "Xbox 360", "storag
                                                 "A maximum of 2 different High Resolution",
                                                 "VIEW GAMER CARD   ", "Marketplace", "Onlinemenu",
                                                 "gamer profile", "Gamertag", "GAMERTAG", "Xbox",
-                                                "Online Axxess", "ONLINE Axxess", "ONLINE AXXESS"};
+                                                "Online Axxess", "ONLINE Axxess", "ONLINE AXXESS",
+                                                // (the port's earlier USER PLAYLIST notice: installs patched before)
+                                                "its own\nfolder in the game's Music", "mettila da sola in una cartella",
+                                                "lege nur diesen Song in einen eigenen", "su propia carpeta dentro",
+                                                "mettez-la seule dans un dossier", "\xE3\x81\x9D\xE3\x81\xAE\xE6\x9B\xB2\xE3\x81\xA0\xE3\x81\x91\xE3\x81\xAE\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xAB\xE3\x83\x80"};
 
 // -- Fan Axxess ----------------------------------------------------------------------
 //
@@ -309,7 +339,7 @@ void PatchOnlineStrings(const std::filesystem::path& file) {
 #if defined(__SWITCH__)
   // 30 MB to read and search at every start: once, unless the file's size changes.
   std::error_code size_ec;
-  const std::string stamp_value = std::to_string(std::filesystem::file_size(file, size_ec));
+  const std::string stamp_value = std::to_string(std::filesystem::file_size(file, size_ec)) + ":2";  // (:2 the music notice)
   const auto stamp = std::filesystem::path(file).concat(".patched");
   {
     std::ifstream old_stamp(stamp);

@@ -16,6 +16,7 @@
  *   Paint Tool the Paint Tool's logos (10 pages of 20): see them, export as PNG, import images.
  *
  * Command line (tests):  --capture <play|settings|install|dlc|saves|paint|mods> <file.bmp> [--paint-page <1-10>]
+ *                        (--capture saves <file.bmp> --caw-edit [<n>]: Edit Superstar's window)
  *                          [--report-window <1|2>]  (Report a problem's window instead: the questions / as after a
  *                          failed send)
  *                          [--online-mods show | <share 0|1> <KB/s> <joiners> <mod MB> <session MB>]  (online: the
@@ -32,6 +33,9 @@
  *                        --reports-edit <game folder> <server> <report id> <text> [<picture>...]   (a change)
  *                        --import-360 <360 save folder> <saves folder>   (Xbox 360 saves -> port saves)
  *                        --import-caw <saves folder> <file.cas>...   (Created Superstars + their logos)
+ *                        --edit-caw <saves folder> [<NNCreateSuperStar.cas> key=value...]   (Edit Superstar: no
+ *                            keys lists them; keys name, short, gender 0/1, class 1-4, height 0-255, and
+ *                            grapple / strikes / submission / durability / technical / speed / charisma 1-100)
  *                        --clean-save <saves folder> <Mods\Superstars> [--with-off] [--apply]   (save cleaner)
  *                        --adb-install <game folder>   (Install to phone over USB, no window)
  *                        --setup-check <game folder>   (the Setup tab's rows, no window)
@@ -98,6 +102,7 @@ static void setup_console_progress(int permille, const WCHAR *text);
 #include "update_log.h"
 #include "stfs.h"
 #include "caw_import.h"
+#include "caw_edit.h"
 #include "save_cleaner.h"
 #include "verify.h"
 
@@ -183,7 +188,7 @@ enum {
     ID_DLC_DIR, ID_DLC_BROWSE, ID_DLC_INSTALL, ID_DLC_STATUS, ID_DLC_LIST,
     /* saves */
     ID_SV_LIST, ID_SV_BACKUP, ID_SV_RESTORE, ID_SV_BACKUPS, ID_SV_EXPORT, ID_SV_IMPORT, ID_SV_DELETE, ID_SV_OPEN, ID_SV_CLEAN,
-    ID_SV_STATUS, ID_SV_FOLDER, ID_SV_CHANGE, ID_SV_DEFAULT, ID_SV_PRESET, ID_SV_PRESET_NEW, ID_SV_IMPORT360, ID_SV_IMPORTCAW, ID_SV_PERMOD, ID_SV_BIGROSTER,
+    ID_SV_STATUS, ID_SV_FOLDER, ID_SV_CHANGE, ID_SV_DEFAULT, ID_SV_PRESET, ID_SV_PRESET_NEW, ID_SV_IMPORT360, ID_SV_IMPORTCAW, ID_SV_EDITCAW, ID_SV_PERMOD, ID_SV_BIGROSTER,
     /* paint tool */
     ID_PT_GRID, ID_PT_EXPORT, ID_PT_IMPORT, ID_PT_DELETE, ID_PT_EXPORTALL, ID_PT_REFRESH, ID_PT_STATUS,
     ID_PT_PREV, ID_PT_NEXT, ID_PT_PAGE,
@@ -5386,7 +5391,8 @@ static void build_ui(void)
     add(TAB_SAVES, L"Button", L"Delete selected", BS_PUSHBUTTON | WS_TABSTOP, X0 + 430, 312, 130, 30, ID_SV_DELETE);
     add(TAB_SAVES, L"Button", L"Clean save of unused mods\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0, 350, 200, 30,
         ID_SV_CLEAN);
-    add(TAB_SAVES, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, X0 + 210, 350, 350, 36, ID_SV_STATUS);
+    add(TAB_SAVES, L"Button", L"Edit Superstar\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 210, 350, 140, 30, ID_SV_EDITCAW);
+    add(TAB_SAVES, L"Static", L"", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, X0 + 360, 350, 200, 36, ID_SV_STATUS);
     add(TAB_SAVES, L"Static", L"Save preset:", SS_LEFT, X0, 400, 84, 20, 0);
     add(TAB_SAVES, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X0 + 88, 396, 212, 240, ID_SV_PRESET);
     add(TAB_SAVES, L"Button", L"New\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 310, 394, 110, 30, ID_SV_PRESET_NEW);
@@ -8074,6 +8080,87 @@ static int caw_import_files(const WCHAR *saves, const WCHAR *files, int n, WCHAR
     return done;
 }
 
+/* Edit Superstar: a Created Superstar's names, gender, weight class, ratings and height (caw_edit.c), both of
+ * its files backed up into <game>\SaveBackups\<date time> (Superstar edit) first. Refused while the game runs,
+ * or while its scratch folder Saves\.mount holds files (a game that didn't close: the next start moves them
+ * back - SDK SetFlatSavesRoot). */
+static int saves_mount_busy(const WCHAR *saves)
+{
+    WCHAR pat[MAX_PATH], sub[MAX_PATH], pat2[MAX_PATH];
+    WIN32_FIND_DATAW fd, fd2;
+    HANDLE f, g;
+    int busy = 0;
+    if (!join(sub, saves, L".mount") || !join(pat, sub, L"*") || (f = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        WCHAR dir[MAX_PATH];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+            continue;
+        if (!join(dir, sub, fd.cFileName) || !join(pat2, dir, L"*") || (g = FindFirstFileW(pat2, &fd2)) == INVALID_HANDLE_VALUE)
+            continue;
+        do
+            if (!(fd2.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                busy = 1;
+        while (!busy && FindNextFileW(g, &fd2));
+        FindClose(g);
+    } while (!busy && FindNextFileW(f, &fd));
+    FindClose(f);
+    return busy;
+}
+
+static void saves_edit_caw(void)
+{
+    static CawProfile *list;
+    WCHAR saves[MAX_PATH], err[400], base[MAX_PATH], out[MAX_PATH], stamp[96];
+    SYSTEMTIME st;
+    int n, i, pick = 0;
+    if (!s_game_dir[0]) {
+        saves_status(L"Install the game first (Install tab).");
+        return;
+    }
+    if (saves_locked() || !saves_dir(saves))
+        return;
+    if (saves_mount_busy(saves)) {
+        MessageBoxW(s_wnd, L"The game didn't close properly last time: some save files are still in its scratch "
+                    L"folder (Saves\\.mount). Start the game once and quit it from the menu, then try again.",
+                    WINDOW_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    for (;;) {
+        free(list);
+        list = NULL;
+        if ((n = caw_edit_list(saves, &list, err, 400)) < 0) {
+            saves_status(L"%s", err);
+            return;
+        }
+        if (!n) {
+            saves_status(L"No Created Superstars in %s.", saves);
+            return;
+        }
+        if ((i = caw_edit_dialog(s_wnd, s_inst, s_font, MulDiv(100, s_dpi, 96), L"Edit Superstar", list, n, pick)) < 0)
+            return;
+        pick = i;
+        GetLocalTime(&st);
+        swprintf_s(stamp, 96, L"%04u-%02u-%02u %02u-%02u-%02u (Superstar edit)", st.wYear, st.wMonth, st.wDay,
+                   st.wHour, st.wMinute, st.wSecond);
+        if (!join(base, s_game_dir, L"SaveBackups") || !join(out, base, stamp)) {
+            saves_status(L"Nothing was changed (no backup folder).");
+            return;
+        }
+        if (!caw_edit_write(saves, &list[i], out, err, 400)) {
+            MessageBoxW(s_wnd, err, WINDOW_TITLE, MB_OK | MB_ICONWARNING);
+            continue;
+        }
+        saves_refresh();
+        {
+            WCHAR nm[96];
+            MultiByteToWideChar(CP_ACP, 0, list[i].name, -1, nm, 96);
+            saves_status(L"%s saved. The two files as they were are in %s.", nm, out);
+        }
+        return;
+    }
+}
+
 static void saves_import_caw(void)
 {
     static WCHAR files[32768];
@@ -10316,6 +10403,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         case ID_SV_PRESET_NEW: presets_new();    break;
         case ID_SV_IMPORT360:  saves_import_360(); break;
         case ID_SV_IMPORTCAW:  saves_import_caw(); break;
+        case ID_SV_EDITCAW:    saves_edit_caw(); break;
         case ID_SV_PRESET:
             if (HIWORD(wp) == CBN_SELCHANGE)
                 presets_pick();
@@ -11129,6 +11217,74 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             wprintf(L"cleaned %d\n", n);
         return n < 0;
     }
+    if (argv && argc >= 3 && !wcscmp(argv[1], L"--edit-caw")) {   /* <saves folder> [<file> key=value...] */
+        static const char *const keys[7] = { "grapple", "submission", "speed", "technical", "durability",
+                                             "charisma", "strikes" };   /* (kCawRatingNames' order) */
+        CawProfile *list = NULL;
+        WCHAR err[400], backup[MAX_PATH];
+        int n, i, k, ok = 1;
+        console_setup();
+        if ((n = caw_edit_list(argv[2], &list, err, 400)) < 0) {
+            wprintf(L"failed: %s\n", err);
+            return 1;
+        }
+        if (argc == 3) {
+            for (i = 0; i < n; i++) {
+                const CawProfile *p = &list[i];
+                WCHAR h[16];
+                caw_height_text(p->height, h, 16);
+                if (p->problem[0])
+                    wprintf(L"%s: can't be edited: %s\n", p->file, p->problem);
+                else
+                    wprintf(L"%s slot %d name \"%S\" short \"%S\" gender %d class %d height %d (%s) grapple %d strikes %d "
+                            L"submission %d durability %d technical %d speed %d charisma %d\n", p->file, p->slot, p->name,
+                            p->short_name, p->gender, p->weight_class, p->height, h, p->rating[0], p->rating[6],
+                            p->rating[1], p->rating[4], p->rating[3], p->rating[2], p->rating[5]);
+            }
+            free(list);
+            return 0;
+        }
+        for (i = 0; i < n && _wcsicmp(list[i].file, argv[3]); i++)
+            ;
+        if (i == n || list[i].problem[0]) {
+            wprintf(L"failed: %s %s\n", argv[3], i == n ? L"isn't there" : list[i].problem);
+            free(list);
+            return 1;
+        }
+        for (k = 4; k < argc && ok; k++) {
+            char a[160], *eq;
+            int r;
+            WideCharToMultiByte(CP_ACP, 0, argv[k], -1, a, 160, NULL, NULL);
+            if ((eq = strchr(a, '=')) == NULL) {
+                ok = 0;
+                break;
+            }
+            *eq++ = 0;
+            if (!strcmp(a, "name")) strncpy_s(list[i].name, CAW_EDIT_NAME, eq, _TRUNCATE);
+            else if (!strcmp(a, "short")) strncpy_s(list[i].short_name, CAW_EDIT_SHORT, eq, _TRUNCATE);
+            else if (!strcmp(a, "gender")) list[i].gender = atoi(eq);
+            else if (!strcmp(a, "class")) list[i].weight_class = atoi(eq);
+            else if (!strcmp(a, "height")) list[i].height = atoi(eq);
+            else {
+                for (r = 0; r < 7 && strcmp(a, keys[r]); r++)
+                    ;
+                if (r == 7)
+                    ok = 0;
+                else
+                    list[i].rating[r] = atoi(eq);
+            }
+        }
+        if (!ok) {
+            wprintf(L"failed: unknown key (name, short, gender, class, height, grapple ... charisma)\n");
+            free(list);
+            return 1;
+        }
+        swprintf_s(backup, MAX_PATH, L"%s\\.caw_edit_backup", argv[2]);
+        ok = caw_edit_write(argv[2], &list[i], backup, err, 400);
+        wprintf(ok ? L"saved %s (backup in %s)\n" : L"failed: %s\n", ok ? argv[3] : err, backup);
+        free(list);
+        return !ok;
+    }
     if (argv && argc >= 4 && !wcscmp(argv[1], L"--import-caw")) {   /* <saves folder> <file.cas>... */
         static WCHAR list[32768];
         WCHAR msg[1400];
@@ -11352,6 +11508,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         /* ... --big-roster-warning: the big roster's Turn on / Cancel warning is captured instead. */
         if (argc >= 5 && !wcscmp(argv[4], L"--big-roster-warning"))
             capture_report = -1;
+        /* ... --caw-edit [<n>]: Edit Superstar's window (the saves' n-th Created Superstar, 1-based) instead. */
+        if (argc >= 5 && !wcscmp(argv[4], L"--caw-edit"))
+            capture_report = -2 - (argc >= 6 ? _wtoi(argv[5]) - 1 : 0);
         /* ... --week-save (with week): the week plan page's Save week pressed, then the shot (its status line). */
         if (argc >= 5 && !wcscmp(argv[4], L"--week-save"))
             capture_week_save = 1;
@@ -11734,7 +11893,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 fclose(f);
             }
         }
-        if (capture_report < 0)
+        if (capture_report <= -2) {
+            CawProfile *list = NULL;
+            WCHAR saves[MAX_PATH], err[400];
+            const int n = saves_dir(saves) ? caw_edit_list(saves, &list, err, 400) : 0;
+            if (n > 0)
+                caw_edit_capture(s_wnd, s_inst, s_font, MulDiv(100, s_dpi, 96), list, n, -2 - capture_report,
+                                 capture_wnd, capture_file);
+            free(list);
+        } else if (capture_report < 0)
             big_roster_confirm(capture_file);
         else if (capture_report)
             report_window(capture_report, capture_file);

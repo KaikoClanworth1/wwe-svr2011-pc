@@ -179,6 +179,7 @@ struct Mod {
   uint32_t attire_pairs = 0;               // guest: 4 x {u32 name string id, s32 unlock} (sub_828C4060)
   std::string song;                 // its theme: a USER PLAYLIST name ("" = the base's)
   int movie = 0;                    // its entrance movie: a user movie id (0 = the base's)
+  fs::path theme_file, movie_file;  // (the files they came from: online_entrance_media.cpp compares them by hash)
   int music = 0;                    // a theme of the game's own (manifest music=1-253, when there's no song=; 0 = the base's)
   // every theme / movie the port has set for it (<folder>/.applied): a slot
   // still holding one of them (or the base's) follows the manifest; anything
@@ -595,6 +596,7 @@ void InstallMedia(Mod& m, const fs::path& folder, const std::string& song, const
     const fs::path to = music / (theme + fs::path(song).extension().string());
     if (!music.empty() && CopyIfChanged(folder / song, to)) {
       m.song = theme;
+      m.theme_file = folder / song;
       svr2011::SetSongGain(to, song_gain);
     }
   }
@@ -609,6 +611,7 @@ void InstallMedia(Mod& m, const fs::path& folder, const std::string& song, const
     if (mp4 && !movies.empty() && fs::exists(folder / movie, ec) && svr2011::RegisterHdMovie(file, folder / movie)) ok = true;
     if (ok) {
       m.movie = svr2011::ReserveUserMovie(file);
+      m.movie_file = folder / movie;
       svr2011::FinishUserMovie(file);
     }
   }
@@ -788,6 +791,21 @@ uint32_t OwnHash(const uint8_t* profile) {
   add(kEntrance + kCaeFrom, kEntrance + kCaeTo);
   return h;
 }
+// The same, in two parts (2.2.8, the user: an update brings the mod's new moves to a slot whose entrance the player
+// edited, and the other way round): the moves part - everything before the entrance block (the moves) - and the
+// entrance part - the entrance numbers and the created entrance. Each part of a slot is the player's if it differs
+// from the mod's own at the save, else the mod's new one goes in (CheckSavedProfiles, ReadModSave).
+uint32_t OwnHashMoves(const uint8_t* profile) {
+  uint32_t h = 2166136261u;
+  for (uint32_t i = 0; i < kEntrance; ++i) h = (h ^ profile[i]) * 16777619u;
+  return h;
+}
+uint32_t OwnHashEntrance(const uint8_t* profile) {
+  uint32_t h = 2166136261u;
+  for (uint32_t i = kEntrance + 0x14; i < kEntrance + 0x1A; ++i) h = (h ^ profile[i]) * 16777619u;
+  for (uint32_t i = kEntrance + kCaeFrom; i < kEntrance + kCaeTo; ++i) h = (h ^ profile[i]) * 16777619u;
+  return h;
+}
 // The profile the mod itself gives its slot (as a handover makes it, ApplyRecords): the base's, with the slot's Threads
 // entries, the mod's own moves and entrance and its created entrance. false: the base isn't in the roster.
 bool OwnProfile(const uint8_t* base, const Mod& m, uint8_t* out) {
@@ -799,6 +817,19 @@ bool OwnProfile(const uint8_t* base, const Mod& m, uint8_t* out) {
   SetOwnMoves(out, m);
   SetCaeParts(out + kEntrance, m, bp + kEntrance);
   return true;
+}
+// A slot whose saved profile the player edited in one part only (OwnHashMoves / OwnHashEntrance): the other part from
+// the mod's own profile now - the moves part as a whole, the entrance part's numbers and created entrance (then the
+// theme and movie brought up to date as for any slot, SetEntranceMedia). `bp`: the base's profile.
+void TakeOwnParts(const uint8_t* base, const Mod& m, uint8_t* sp, const uint8_t* bp, bool moves, bool entrance) {
+  std::vector<uint8_t> own(kProfileSize);
+  if ((!moves && !entrance) || !OwnProfile(base, m, own.data())) return;
+  if (moves) std::memcpy(sp, own.data(), kEntrance);
+  if (entrance) {
+    std::memcpy(sp + kEntrance + 0x14, own.data() + kEntrance + 0x14, 6);
+    std::memcpy(sp + kEntrance + kCaeFrom, own.data() + kEntrance + kCaeFrom, kCaeTo - kCaeFrom);
+    SetEntranceMedia(sp, m, bp);
+  }
 }
 
 // The guard against another reset of every player's edits: the fingerprints (all three formulas) and the own hash of
@@ -816,7 +847,7 @@ void FingerprintSelfCheck() {
       {"theme", 0xD5E2439F, 0x4CCBC374, 0xD95BEBDF},
       {"attire_media", 0xB64F4349, 0x0ACB2E1F, 0xB64F4349},
   };
-  static constexpr uint32_t kOwnExpect = 0x3D69FBBD;
+  static constexpr uint32_t kOwnExpect = 0x3D69FBBD, kOwnMovesExpect = 0x408919C5, kOwnEntranceExpect = 0xDCA4BFBD;
   Mod f[3];
   f[0].base = 112, f[0].moves = {{0x006, 745}, {0x008, 7014}, {0x022, 3583}}, f[0].entrance = 535;
   f[1].base = 105, f[1].moves = {{0x010, 7013}}, f[1].music = 42, f[1].victory = 3, f[1].attire_entrance[1] = 512;
@@ -831,6 +862,8 @@ void FingerprintSelfCheck() {
   uint8_t prof[kProfileSize];
   for (uint32_t i = 0; i < kProfileSize; ++i) prof[i] = uint8_t(i * 7 + 3);
   if (const uint32_t o = OwnHash(prof); o != kOwnExpect) bad += fmt::format(" own: {:08X}", o);
+  if (const uint32_t o = OwnHashMoves(prof); o != kOwnMovesExpect) bad += fmt::format(" own moves: {:08X}", o);
+  if (const uint32_t o = OwnHashEntrance(prof); o != kOwnEntranceExpect) bad += fmt::format(" own entrance: {:08X}", o);
   if (!bad.empty())
     REXLOG_ERROR("[svr2011] superstar mods: the mod fingerprint / own-profile hash changed (now{}) - every player's mod "
                  "slot edits would be handed over: keep the old values accepted (SameVersion) and update "
@@ -1944,6 +1977,7 @@ std::mutex g_slots_mutex;
 struct Kept {
   uint32_t slot = 0;
   svrfmt::Bytes record, profile;
+  bool take_moves = false, take_entrance = false;  // (per-mod saves: a part of `profile` the mod's update replaces)
 };
 std::vector<Kept> g_kept;
 void RecordStubs(uint8_t* base);     // (per-mod saves, below)
@@ -2191,6 +2225,9 @@ bool SameName(const char* a, const std::string& b) {
 }
 
 std::set<uint32_t> g_stale;  // slots to hand over at this load's ApplyRecords
+// slots whose saved profile the player edited in one part only: (take the mod's moves, take its entrance) at this
+// load's ApplyRecords (TakeOwnParts) - the rest of the profile, the player's, kept
+std::map<uint32_t, std::pair<bool, bool>> g_take_parts;
 fs::file_time_type g_marks_seen;
 fs::path MarksFile() { return g_save_file.empty() ? fs::path() : g_save_file.parent_path() / ".universe" / "mod_profiles.txt"; }
 fs::file_time_type SaveWriteTime() {
@@ -2215,7 +2252,9 @@ void WriteMarks(const uint8_t* base) {
           if (c == '\t' || c == '\n' || c == '\r') c = ' ';
         std::fprintf(t, "%u\t%s\t%08X\t%s", m.slot, m.folder.c_str(), m.fingerprint, name.c_str());
         if (OwnProfile(base, m, own.data())) {
-          std::fprintf(t, "\town=%08X", OwnHash(own.data()));
+          // (own= kept for older games; ownm= / owne= the two parts, from 2.2.8: CheckSavedProfiles decides each)
+          std::fprintf(t, "\town=%08X\townm=%08X\towne=%08X", OwnHash(own.data()), OwnHashMoves(own.data()),
+                       OwnHashEntrance(own.data()));
           if (const uint32_t si = svr2011::RosterIndex(base, m.slot); si < 512 && std::getenv("SVR2011_TEST_SLOT_LOG"))
             REXLOG_INFO("[svr2011] superstar mods: test - id {} ({}) own {:08X}, the slot's profile now {:08X}", m.slot,
                         m.folder, OwnHash(own.data()),
@@ -2231,6 +2270,7 @@ void WriteMarks(const uint8_t* base) {
 void CheckSavedProfiles(uint8_t* base) {
   constexpr size_t kHeader = 0x18, kSaveProfiles = 0x3C160;
   g_stale.clear();
+  g_take_parts.clear();
   {
     std::lock_guard lock(g_owned_mutex);
     g_owned.clear();  // (a save loaded: who owns each slot is this save's, below and in ApplyRecords)
@@ -2249,6 +2289,8 @@ void CheckSavedProfiles(uint8_t* base) {
     std::string name;  // (the mod's display name at the write; "" in a mark from before 2.2.6)
     bool has_own = false;  // (the own= hash: from 2.2.8)
     uint32_t own = 0;
+    bool has_parts = false;  // (ownm= / owne=: the two parts, from 2.2.8's split)
+    uint32_t own_moves = 0, own_entrance = 0;
   };
   std::map<uint32_t, Mark> marks;
   if (FILE* t = std::fopen(MarksFile().string().c_str(), "rb")) {
@@ -2264,6 +2306,10 @@ void CheckSavedProfiles(uint8_t* base) {
         // characters left the field unread - the slot then kept its profile and the mod's updates never reached it)
         if (const char* o = std::strstr(line + at, "\town="); o && std::sscanf(o + 5, "%x", &own) == 1)
           mk.has_own = true, mk.own = own;
+        unsigned om = 0, oe = 0;
+        if (const char* a = std::strstr(line + at, "\townm="), *b = std::strstr(line + at, "\towne=");
+            a && b && std::sscanf(a + 6, "%x", &om) == 1 && std::sscanf(b + 6, "%x", &oe) == 1)
+          mk.has_parts = true, mk.own_moves = om, mk.own_entrance = oe;
         marks[id] = mk;
       }
     }
@@ -2290,7 +2336,18 @@ void CheckSavedProfiles(uint8_t* base) {
       static const bool old_rule = std::getenv("SVR2011_TEST_SLOT_OLD_RULE") != nullptr;
       bool keep_edits = false;
       if (k->second.folder == m.folder && !SameVersion(m, k->second.fp) && !old_rule) {
-        if (k->second.has_own && OwnHash(p) == k->second.own) {
+        // (2.2.8: with ownm= / owne= each part on its own - a part the player didn't edit takes the update, the
+        // other keeps the player's edits; a mark with own= only: the whole profile as one, as 2.2.7.1's own rule)
+        const bool moves_unedited = k->second.has_parts && OwnHashMoves(p) == k->second.own_moves;
+        const bool entrance_unedited = k->second.has_parts && OwnHashEntrance(p) == k->second.own_entrance;
+        if (k->second.has_parts && moves_unedited != entrance_unedited) {
+          keep_edits = true;
+          g_take_parts[m.slot] = {moves_unedited, entrance_unedited};
+          REXLOG_INFO("[svr2011] superstar mods: id {} ({}) - an update of the mod: the {} the player didn't edit "
+                      "take the update, the player's {} kept", m.slot, m.folder,
+                      moves_unedited ? "moves" : "entrance", moves_unedited ? "entrance" : "moves");
+        } else if (k->second.has_parts ? moves_unedited && entrance_unedited
+                                       : k->second.has_own && OwnHash(p) == k->second.own) {
           why = "an update of " + m.folder + ", the slot never edited";
         } else {
           keep_edits = true;
@@ -2420,6 +2477,12 @@ void ApplyRecords(uint8_t* base) {
       if (k) {
         std::memcpy(sp, k->profile.data(), kProfileSize);
         svr2011::ThreadsSlots(sp, m.folder);  // (Threads slots: kept by folder)
+        if (k->take_moves || k->take_entrance) {  // (the .dat's one unedited part: the mod's update - ReadModSave)
+          TakeOwnParts(base, m, sp, bp, k->take_moves, k->take_entrance);
+          if (FirstTime(fmt::format("take parts {}", m.slot)))
+            REXLOG_INFO("[svr2011] per-mod saves: id {} ({}) - the update's {} put in, the player's {} kept", m.slot,
+                        m.folder, k->take_moves ? "moves" : "entrance", k->take_moves ? "entrance" : "moves");
+        }
       } else {
         std::memcpy(sp, bp, kProfileSize);
         svr2011::ThreadsSlots(sp, m.folder);  // (not the base's Threads slots)
@@ -2448,7 +2511,15 @@ void ApplyRecords(uint8_t* base) {
       g_handed[m.slot] = {svrfmt::Bytes(sp, sp + kProfileSize), kHandoverFrames};  // (RedoHandovers)
       REXLOG_INFO("[svr2011] superstar mods: profile {} -> id {} (its saved profile was another mod's)", m.base, m.slot);
     }
-    const bool same_name = !std::strncmp(reinterpret_cast<char*>(sr + kFullName), m.name.c_str(), kNameLen - 1);
+    // (an update of the mod, the slot edited in one part: the other part from the mod's new version - CheckSavedProfiles)
+    if (const auto tp = g_take_parts.find(m.slot); tp != g_take_parts.end() && !stale) {
+      TakeOwnParts(base, m, sp, bp, tp->second.first, tp->second.second);
+      g_handed[m.slot] = {svrfmt::Bytes(sp, sp + kProfileSize), kHandoverFrames};  // (RedoHandovers)
+      REXLOG_INFO("[svr2011] superstar mods: id {} ({}) - the update's {} put in, the player's {} kept", m.slot, m.folder,
+                  tp->second.first ? "moves" : "entrance", tp->second.first ? "entrance" : "moves");
+      g_take_parts.erase(tp);
+    }
+    const bool same_name =!std::strncmp(reinterpret_cast<char*>(sr + kFullName), m.name.c_str(), kNameLen - 1);
     // A player's rename changes the full name only (+34); the second name (+102) stays the one the mod's record
     // was given (354d4e: "Mitsuharu Misawa" renamed, +102 kept). A record with another second name is another
     // mod's, left in the save on this id - a removed mod's (report e5c301, 2.2.5: "Cody Rhodes" on 148 in both names,
@@ -6232,6 +6303,9 @@ struct ModSave {
   svrfmt::Bytes record, profile, entry;
   uint32_t own = 0;  // ('OWN ' block, from 2.2.8: the OwnHash of the mod's own profile when the file was written)
   bool has_own = false;
+  uint32_t own_moves = 0, own_entrance = 0;  // ('OWNP' block, 2.2.8's split: OwnHashMoves / OwnHashEntrance of it)
+  bool has_parts = false;
+  bool take_moves = false, take_entrance = false;  // (read back: the part(s) to take from the mod's new version)
 };
 std::map<uint32_t, svrfmt::Bytes> g_stub_record, g_stub_entry;  // slot -> as the game loaded it, before any mod
 std::map<uint32_t, svrfmt::Bytes> g_saved_entry;                // slot -> the .dat's 40-byte entry, to put back
@@ -6264,6 +6338,8 @@ svrfmt::Bytes ModSaveFile(const Mod& m, const ModSave& s) {
                                   {0x50524F20, &s.profile}, {0x45343020, &s.entry}})
     if (!data->empty()) Put32(blocks, tag), Put32(blocks, uint32_t(data->size())), blocks.insert(blocks.end(), data->begin(), data->end());
   if (s.has_own) Put32(blocks, 0x4F574E20), Put32(blocks, 4), Put32(blocks, s.own);  // ('OWN ': older games skip it)
+  if (s.has_parts)  // ('OWNP': 2.2.7.1 and older skip it)
+    Put32(blocks, 0x4F574E50), Put32(blocks, 8), Put32(blocks, s.own_moves), Put32(blocks, s.own_entrance);
   svrfmt::Bytes o(kModSaveMagic, kModSaveMagic + 8);
   Put32(o, 1);
   PutStr(o, m.folder);
@@ -6307,6 +6383,7 @@ bool ReadModSave(const Mod& m, ModSave& s) {
     else if (tag == 0x50524F20 && n == kProfileSize) s.profile = b;
     else if (tag == 0x45343020 && n == kEntry40Size) s.entry = b;
     else if (tag == 0x4F574E20 && n == 4) s.own = Rd32(b.data()), s.has_own = true;
+    else if (tag == 0x4F574E50 && n == 8) s.own_moves = Rd32(b.data()), s.own_entrance = Rd32(b.data() + 4), s.has_parts = true;
     at += 8 + n;
   }
   // (another version of the mod: as CheckSavedProfiles - a profile never edited (own= matches) takes the mod's new
@@ -6315,13 +6392,24 @@ bool ReadModSave(const Mod& m, ModSave& s) {
     REXLOG_INFO("[svr2011] per-mod saves: test - {}.dat taken whatever its fingerprint (SVR2011_TEST_MOD_SAVE_ANY)", m.folder);
   } else if (!SameVersion(m, fingerprint)) {
     static const bool old_rule = std::getenv("SVR2011_TEST_SLOT_OLD_RULE") != nullptr;
-    if (old_rule || (s.has_own && s.profile.size() == kProfileSize && OwnHash(s.profile.data()) == s.own)) {
+    const bool whole = s.profile.size() == kProfileSize;
+    const bool moves_unedited = whole && s.has_parts && OwnHashMoves(s.profile.data()) == s.own_moves;
+    const bool entrance_unedited = whole && s.has_parts && OwnHashEntrance(s.profile.data()) == s.own_entrance;
+    if (old_rule || (s.has_parts ? moves_unedited && entrance_unedited
+                                 : s.has_own && whole && OwnHash(s.profile.data()) == s.own)) {
       REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod and never edited - its "
                   "new defaults instead", m.folder);
       return false;
     }
-    REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod - the player's profile kept",
-                m.folder);
+    if (s.has_parts && moves_unedited != entrance_unedited) {  // (2.2.8's split: the unedited part takes the update)
+      s.take_moves = moves_unedited, s.take_entrance = entrance_unedited;
+      REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod - the {} the player didn't "
+                  "edit take the update, the player's {} kept", m.folder, moves_unedited ? "moves" : "entrance",
+                  moves_unedited ? "entrance" : "moves");
+    } else {
+      REXLOG_INFO("[svr2011] per-mod saves: {}.dat was made for another version of the mod - the player's profile kept",
+                  m.folder);
+    }
   }
   g_mod_save_written[m.folder] = std::move(d);
   return !s.record.empty() && !s.profile.empty();
@@ -6397,6 +6485,7 @@ void StartModSaves() {
     if (!ReadModSave(m, s)) continue;
     Kept& k = KeptFor(m.slot);
     k.record = s.record, k.profile = s.profile;
+    k.take_moves = s.take_moves, k.take_entrance = s.take_entrance;
     // (the file's record names the id the mod had when it was saved: its id of this run - slots move with big_roster)
     if (k.record.size() >= kRecordSize)
       for (uint32_t off : {kOwnId, kOwnId2, kSamePerson}) k.record[off] = uint8_t(m.slot >> 8), k.record[off + 1] = uint8_t(m.slot);
@@ -6709,7 +6798,10 @@ void PerModSavesForSave(uint8_t* base, bool saving) {
       if (std::strncmp(reinterpret_cast<const char*>(sr + kFullName), m.name.c_str(), kNameLen - 1)) continue;
       ModSave s{svrfmt::Bytes(sr, sr + kRecordSize), svrfmt::Bytes(sp, sp + kProfileSize),
                 svrfmt::Bytes(se, se + kEntry40Size)};
-      if (std::vector<uint8_t> own(kProfileSize); OwnProfile(base, m, own.data())) s.own = OwnHash(own.data()), s.has_own = true;
+      if (std::vector<uint8_t> own(kProfileSize); OwnProfile(base, m, own.data())) {
+        s.own = OwnHash(own.data()), s.has_own = true;
+        s.own_moves = OwnHashMoves(own.data()), s.own_entrance = OwnHashEntrance(own.data()), s.has_parts = true;
+      }
       WriteModSave(m, s);
       {
         std::lock_guard lock(g_entry_mutex);
@@ -6940,6 +7032,12 @@ std::string SuperstarModLoading(uint32_t id) {
 uint32_t SuperstarModBase(uint32_t id) {
   const Mod* m = ModOf(id);
   return m ? m->base : 0;
+}
+bool SuperstarModMediaOf(uint32_t id, SuperstarModMedia* out) {
+  const Mod* m = ModOf(id);
+  if (!m || !out) return false;
+  out->song = m->song, out->movie = m->movie, out->theme_file = m->theme_file, out->movie_file = m->movie_file;
+  return true;
 }
 uint32_t SuperstarModIdOf(const std::string& folder) {
   for (const auto& m : g_mods)
