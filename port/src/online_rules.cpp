@@ -415,5 +415,10 @@ REX_HOOK_RAW(sub_824CCB38) {
     }
     g_area_names_read = any;
   }
+  // (ROYAL RUMBLE size: outside CREATE SESSION - the lobby's header, ... - the 30-man rule's name is the chosen size's;
+  // the screens said "30-MAN ROYAL RUMBLE" over a 10-man match. Names only: the rule itself is switched at the set-up)
+  if (!cs && ctx.r3.u32 == kRumble30 && !g_cs_alive.load())
+    if (const auto v = svr2011::PortRules(); v && Mode(*v >> 16) == kRumbleSize && (*v & 0xFFFF) >= 0x14 && (*v & 0xFFFF) <= 0x17)
+      ctx.r3.u64 = *v & 0xFFFF;
   __imp__sub_824CCB38(ctx, base);
 }
