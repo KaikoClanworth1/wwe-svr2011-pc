@@ -840,7 +840,6 @@ bool CrowdAllOff(const CustomArena& c) {
 // else its stage collision (stage entry 996, HMD: 96-byte records - a 4x4 frame, then the triangle's outline in its
 // own plane, x z pairs): raised when a floor triangle (flat, y under -10) lies along the aisle (|x| < 40, z 200-320),
 // else flat; no 996 at all: the base's (-1) - svrfmt/arena_stage.h. Read once per arena file.
-std::atomic<int> g_stage_raised{-1};  // the match's custom arena: 1 raised, 0 flat, -1 the base's (sub_82185258 hook)
 
 int StageRaised(const CustomArena& c) {
   static std::mutex mu;
@@ -1559,7 +1558,6 @@ REX_HOOK_RAW(sub_82773F00) {
     return uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
   };
   g_crowd_guard_logged = false, g_crowd_frames = 0;  // (the crowd guard: once per match)
-  g_stage_raised = -1;  // (the match's custom arena's stage: set below)
   LiveArenaPlaysAs(base);
   if (const uint32_t screen = rd(kMatchScreen)) {
     const uint32_t arena = rd(screen + kScreenArena);
@@ -1598,7 +1596,6 @@ REX_HOOK_RAW(sub_82773F00) {
     }
     // (for reports: a custom arena chosen whose file the match doesn't load - the stock arena plays)
     bool all_off = false;
-    int stage = -1;
     if (const auto* c = static_cast<const CustomArena*>(g_redirected_custom); c && g_redirected_file >= 0) {
       if (as != g_redirected_file && svr2011::ArenaNumberFor(g_redirected_file) != as) {
         REXLOG_WARN("[svr2011] arena mods: {} chosen (arena {} plays as {}), but the match is in arena {} (as {}) - not it",
@@ -1606,11 +1603,10 @@ REX_HOOK_RAW(sub_82773F00) {
       } else {
         REXLOG_INFO("[svr2011] arena mods: the match plays {} (BG{:02})", c->name, g_redirected_file);
         all_off = CrowdAllOff(*c);
-        stage = StageRaised(*c);
+        StageRaised(*c);  // (read and logged here once; the sub_82185258 hook asks it per call - cached)
       }
     }
     g_crowd_all_off = all_off;
-    g_stage_raised = stage;
   } else {
     REXLOG_INFO("[svr2011] arena mods: a match loads with no match screen (arena not checked)");
   }
@@ -1621,9 +1617,17 @@ REX_HOOK_RAW(sub_82773F00) {
 // entrances, the walk-out and character code ask it; 20 callers.) A custom arena's own answer when it has one
 // (StageRaised above), else the base arena's.
 REX_EXTERN(__imp__sub_82185258);
+// Asked for the first entrance before the match's load (sub_82773F00 runs after each entrance - its check comes too
+// late) and kept across matches, so the answer comes from the live settings' arena (0x82E3DE40, the number the game
+// reads the record by) each time: the custom arena's when that arena's file is the custom one (or it is the tile it
+// was picked on, before LiveArenaPlaysAs), else the base's.
 REX_HOOK_RAW(sub_82185258) {
   __imp__sub_82185258(ctx, base);
-  const int own = g_stage_raised.load(std::memory_order_relaxed);
+  const uint8_t* q = base + 0x82E3DE40;
+  const int arena = int(uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]);
+  const auto* c = static_cast<const CustomArena*>(g_redirected_custom);
+  const int own = c && g_redirected_file >= 0 && (arena == g_redirected_file || arena == g_redirected_host)
+                      ? StageRaised(*c) : -1;
   if (own < 0 || int(ctx.r3.u32 != 0) == own) return;
   static std::atomic<int> told{0};
   if (told.fetch_add(1) < 3)
