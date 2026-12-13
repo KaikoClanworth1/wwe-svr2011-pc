@@ -224,6 +224,17 @@ REX_HOOK_RAW(sub_82734CA0) {
   const uint32_t match = ctx.r3.u32, slot = ctx.r4.u32, lr = uint32_t(ctx.lr);
   const uint32_t side = Rd32(base + match + 13520);
   const uint32_t rec = match + side * 1352;
+  // (test aid SVR2011_TEST_PICK_SAME=1: at the select screen's confirm of slot 1 - the call from 0x8245E41C - it takes
+  // slot 0's superstar, as if the player had picked that tile again: a scripted run can't steer the grid's cursor)
+  static const bool same_test = std::getenv("SVR2011_TEST_PICK_SAME") != nullptr;
+  if (same_test && slot == 1 && lr == 0x8245E41C) {
+    const uint8_t* p0 = base + rec + 120;
+    uint8_t* p1 = base + rec + 120 + 204;
+    if (const uint32_t first = Rd32(p0); first && first != Rd32(p1)) {
+      REXLOG_INFO("[svr2011] same superstar twice: test - slot 1 {} -> slot 0's {}", Rd32(p1), first);
+      std::memcpy(p1, p0, 4);
+    }
+  }
   const uint32_t ch = Rd32(base + rec + slot * 204 + 120);
   // (the other picks of this one: +80 cleared for the game's code, put back after)
   uint32_t cleared[32];
@@ -259,7 +270,8 @@ REX_HOOK_RAW(sub_82734CA0) {
       REXLOG_INFO("[svr2011] same superstar twice: slot {} (superstar {}) - {} other pick(s) of him set aside for the "
                   "check -> {}", slot, ch, n_cleared, ctx.r3.u32);
   }
-  if (!log) return;
+  // (not the grid's per-frame asks - 0x82466878 each slot, 0x8244C640 / 0x8244C67C each gender: they filled the 400)
+  if (!log || lr == 0x82466878 || lr == 0x8244C640 || lr == 0x8244C67C) return;
   const uint32_t rule = Rd32(base + rec), rul = Rd32(base + rec + 1348);
   static int lines = 0;
   if (lines++ < 400)
