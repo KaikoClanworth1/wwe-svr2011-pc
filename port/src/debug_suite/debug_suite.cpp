@@ -19,6 +19,7 @@
 #include <rex/system/xmemory.h>
 
 #include "frame_rate.h"
+#include "script_input.h"
 #include "frame_stats.h"
 #include "match_diag.h"
 #include "native/texture_packs.h"
@@ -157,6 +158,14 @@ void CueThread() {
 
 void Install(rex::memory::Memory* memory) {
   REXLOG_WARN("{}", kMarker);
+  // (the script step "shot [name]": the next frame, as shot_9NNNNN.png - script_input.h)
+  svr2011::SetScriptShotHandler([](const char* name) {
+    static std::atomic<int> n{0};
+    const int k = n.fetch_add(1);
+    g_shot_ms = 900000 + k;
+    g_shot_due = true;
+    REXLOG_INFO("SVRDBG: script shot '{}' -> shot_{:06d}.png", name, 900000 + k);
+  });
   g_base = memory ? memory->virtual_membase() : nullptr;
   g_out = REXCVAR_GET(dbg_out).empty() ? fs::current_path() / "dbg" : fs::path(REXCVAR_GET(dbg_out));
   std::error_code ec;
