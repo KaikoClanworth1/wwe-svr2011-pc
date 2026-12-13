@@ -40,7 +40,7 @@ namespace {
 
 using svr2011::NowMs;
 
-enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8, kBackstage = 9 };
+enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8, kBackstage = 9, kRumbleSize = 10 };
 struct Option {
   Mode mode;
   int set;
@@ -78,6 +78,15 @@ std::atomic<bool> g_area_names_read{false};
 // (0x09 TAG TEAM TORNADO - 2 on 2, everyone legal; 0x0F is the 1 ON 2 HANDICAP tornado: both played backstage on LAN 13 Dec)
 bool OnlineBackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F || rule == 0x09; }
 
+// ROYAL RUMBLE's size (suggestion 5cdfab, part 2): the online Royal Rumble plays the 30-man rule 0x18 only; the
+// other sizes are the game's own rules (0x14 10-MAN, 0x15 15-MAN, 0x16 20-MAN, 0x17 25-MAN - 15 / 25 are offline's
+// restored rows, played natively). The set is the rule.
+constexpr Option kRumbleSizes[] = {{kRumbleSize, 0x14, "10-MAN ROYAL RUMBLE", "Ten entrants: the players and CPU superstars."},
+                                   {kRumbleSize, 0x15, "15-MAN ROYAL RUMBLE", "Fifteen entrants: the players and CPU superstars."},
+                                   {kRumbleSize, 0x16, "20-MAN ROYAL RUMBLE", "Twenty entrants: the players and CPU superstars."},
+                                   {kRumbleSize, 0x17, "25-MAN ROYAL RUMBLE", "Twenty-five entrants: the players and CPU superstars."}};
+constexpr uint32_t kRumble30 = 0x18;
+
 // The mode's normal matches (one on one, two on two, 3-man, 4-man) and
 // their Extreme Rules ones; 6-man tag and handicap have no Extreme Rules
 // rule (Weapons Everywhere plays them as they are).
@@ -96,6 +105,8 @@ std::vector<Option> OptionsFor(uint32_t rule) {
     if (OnlineBackstageRule(rule))
       for (uint32_t a = 0; a < kBackstageAreas; ++a)
         o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
+  } else if (rule == kRumble30) {  // (ROYAL RUMBLE: NONE is the game's 30-man)
+    for (const Option& r : kRumbleSizes) o.push_back(r);
   } else if (rule == 0x09) {  // (TAG TEAM TORNADO: its backstage areas)
     for (uint32_t a = 0; a < kBackstageAreas; ++a)
       o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
@@ -128,7 +139,7 @@ bool CreateSessionShown() { return NowMs() - g_cs_at.load() < 300; }
 // The picked match (CREATE SESSION's name read).
 uint32_t PickedRule() { return g_cs_rule.load(); }
 std::string Describe(uint32_t value) {
-  for (uint32_t rule : {0x00u, 0x31u, 0x3Cu, 0x0Du, 0x08u, 0x48u})
+  for (uint32_t rule : {0x00u, 0x31u, 0x3Cu, 0x0Du, 0x08u, 0x48u, 0x18u, 0x09u})
     for (const Option& o : OptionsFor(rule))
       if (Value(o) == value) return o.name;
   return "UNKNOWN";
@@ -302,6 +313,8 @@ OnlineRulesSetup OnlineRulesFor(uint32_t rule) {
   } else if (mode == kGauntletElim) {
     s.ge = true;
     s.rule = 0x52;  // (the gauntlet, set up as GAUNTLET ELIMINATOR: match_types.cpp)
+  } else if (mode == kRumbleSize) {
+    s.rule = uint32_t(set);  // (the Royal Rumble of that size: the game's own rule)
   } else if (mode == kBackstage) {
     s.backstage = set;
     s.like = rule;
