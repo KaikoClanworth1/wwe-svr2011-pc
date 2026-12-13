@@ -179,6 +179,7 @@ struct Mod {
   uint32_t attire_pairs = 0;               // guest: 4 x {u32 name string id, s32 unlock} (sub_828C4060)
   std::string song;                 // its theme: a USER PLAYLIST name ("" = the base's)
   int movie = 0;                    // its entrance movie: a user movie id (0 = the base's)
+  fs::path theme_file, movie_file;  // (the files they came from: online_entrance_media.cpp compares them by hash)
   int music = 0;                    // a theme of the game's own (manifest music=1-253, when there's no song=; 0 = the base's)
   // every theme / movie the port has set for it (<folder>/.applied): a slot
   // still holding one of them (or the base's) follows the manifest; anything
@@ -595,6 +596,7 @@ void InstallMedia(Mod& m, const fs::path& folder, const std::string& song, const
     const fs::path to = music / (theme + fs::path(song).extension().string());
     if (!music.empty() && CopyIfChanged(folder / song, to)) {
       m.song = theme;
+      m.theme_file = folder / song;
       svr2011::SetSongGain(to, song_gain);
     }
   }
@@ -609,6 +611,7 @@ void InstallMedia(Mod& m, const fs::path& folder, const std::string& song, const
     if (mp4 && !movies.empty() && fs::exists(folder / movie, ec) && svr2011::RegisterHdMovie(file, folder / movie)) ok = true;
     if (ok) {
       m.movie = svr2011::ReserveUserMovie(file);
+      m.movie_file = folder / movie;
       svr2011::FinishUserMovie(file);
     }
   }
@@ -7029,6 +7032,12 @@ std::string SuperstarModLoading(uint32_t id) {
 uint32_t SuperstarModBase(uint32_t id) {
   const Mod* m = ModOf(id);
   return m ? m->base : 0;
+}
+bool SuperstarModMediaOf(uint32_t id, SuperstarModMedia* out) {
+  const Mod* m = ModOf(id);
+  if (!m || !out) return false;
+  out->song = m->song, out->movie = m->movie, out->theme_file = m->theme_file, out->movie_file = m->movie_file;
+  return true;
 }
 uint32_t SuperstarModIdOf(const std::string& folder) {
   for (const auto& m : g_mods)

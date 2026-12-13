@@ -41,6 +41,7 @@ set(SVR2011_SOURCES
     src/online_cpu.cpp
     src/online_cas.cpp
     src/online_mods.cpp
+    src/online_entrance_media.cpp
     src/mod_transfer.cpp
     src/online_chat.cpp
     src/online_overlay.cpp
