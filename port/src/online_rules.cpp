@@ -375,28 +375,28 @@ REX_HOOK_RAW(sub_824CCB38) {
       REXLOG_INFO("online rules: CREATE SESSION match is rule {:02X}", rule);
     }
   }
-  // (once, on CREATE SESSION's own call: the backstage areas' names - rules 0x70-0x76 through the same helper; it
-  // returns the name's text, 8-bit)
+  // (once, on CREATE SESSION's own call: the backstage areas' names - each rule record's name string id (+60),
+  // one of the game's area names; the helper itself returned an empty text for 0x70-0x76)
   if (cs && !g_area_names_read.load()) {
-    for (uint32_t a = 0; a < kBackstageAreas; ++a) {
-      PPCContext c = ctx;
-      c.r3.u64 = kBackstageFirst + a;
-      __imp__sub_824CCB38(c, base);
-      const uint32_t at = c.r3.u32;
-      if (at < 0x10000u) continue;  // (a heap string: any guest address)
-      std::string name;
-      for (uint32_t i = 0; i < 40 && base[at + i]; ++i) {
-        const char ch = char(base[at + i]);
-        if (ch >= 32 && ch < 127) name += ch;
-      }
-      if (name.empty()) {
-        REXLOG_INFO("online rules: backstage rule {:02X} - no 8-bit name at {:08X}", kBackstageFirst + a, at);
-        continue;
-      }
-      std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name.c_str());
-      REXLOG_INFO("online rules: backstage rule {:02X} is '{}'", kBackstageFirst + a, name);
+    struct Area {
+      uint32_t id;
+      const char* name;
+    };
+    static constexpr Area kAreas[] = {{0x9B, "GM OFFICE"},         {0x9C, "LOCKER ROOM A"},  {0x9D, "LOCKER ROOM B"},
+                                      {0x9E, "LARGE LOCKER ROOM"}, {0x9F, "INTERVIEW AREA"}, {0xA0, "CATERING AREA"},
+                                      {0xA1, "PARKING LOT"}};
+    const uint8_t* rp = base + 0x82EDE954;  // (-> the rule records, 100 bytes each)
+    const uint32_t rules = uint32_t(rp[0]) << 24 | uint32_t(rp[1]) << 16 | uint32_t(rp[2]) << 8 | rp[3];
+    for (uint32_t a = 0; rules && a < kBackstageAreas; ++a) {
+      const uint8_t* q = base + rules + (kBackstageFirst + a) * 100 + 60;
+      const uint32_t id = uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
+      const char* name = nullptr;
+      for (const Area& k : kAreas)
+        if (k.id == id) name = k.name;
+      if (name) std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name);
+      REXLOG_INFO("online rules: backstage rule {:02X} - name string {:X} ({})", kBackstageFirst + a, id, name ? name : "not known");
     }
-    g_area_names_read = true;
+    g_area_names_read = rules != 0;
   }
   __imp__sub_824CCB38(ctx, base);
 }

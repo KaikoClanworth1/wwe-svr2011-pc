@@ -118,6 +118,11 @@ constexpr uint32_t kFreeRoamLabel = 0x9C90;
 constexpr uint32_t kWholeBackstage = 0x19, kWholeBackstage2 = 0x1A;  // 1 on 1, 2 on 2
 // The match being played is a free-roaming backstage one (set at match set-up).
 bool g_free_roam = false;
+// ONLINE BACKSTAGE (PORT RULES, suggestion 5cdfab): the match set up is a backstage area's - its arena is the
+// backstage's (78, the area is the rule's) where the session's is a ring arena (the load crashed in it: LAN 13 Dec,
+// both games, lr 826A0FC0 reading guest 0).
+bool g_online_backstage = false;
+constexpr uint32_t kBackstageArena = 78;
 
 // BACKSTAGE submenus (like ONE ON ONE's and TWO ON TWO's) for TRIPLE THREAT,
 // FATAL-4-WAY and 6-MAN: the 7 areas of TWO ON TWO -> BACKSTAGE (menu group
@@ -1353,6 +1358,7 @@ REX_HOOK_RAW(sub_827374A0) {
   svr2011::MysteryOpponentOnline(online.on && online.mystery && !Rd32(base + kStoryContext));
   g_online_from = g_online_to = ~0u;
   if (online.on && !Rd32(base + kStoryContext) && online.rule != rule) g_online_from = rule, g_online_to = online.rule;
+  if (!online.on) g_online_backstage = false;
   if (online.on && !Rd32(base + kStoryContext)) {
     rule = online.rule;
     ctx.r4.u64 = rule;
@@ -1374,6 +1380,7 @@ REX_HOOK_RAW(sub_827374A0) {
     // BACKSTAGE (suggestion 5cdfab): as the offline BACKSTAGE submenus (g_backstage) - the area's rule played with
     // the session's people and teams; online the lobby fills the slots, so the whole record is shaped (not only the
     // select screen's part)
+    g_online_backstage = online.backstage >= 0;
     if (online.backstage >= 0) {
       g_pending_rule_lo = kBackstageFirstRule;
       g_pending_rule_hi = kBackstageLastRule;
@@ -1891,6 +1898,11 @@ REX_HOOK_RAW(sub_82760E40) {
 
 REX_EXTERN(__imp__sub_828BBEF0);
 REX_HOOK_RAW(sub_828BBEF0) {
+  // (ONLINE BACKSTAGE: the backstage's arena - the match's arena at +244 goes to the live rules' +64 here)
+  if (g_online_backstage && ctx.r3.u32 && svr2011::P2POnlineMode() && Rd32(base + ctx.r3.u32 + 244) != kBackstageArena) {
+    REXLOG_INFO("match types: online BACKSTAGE - arena {} -> {} (the backstage's)", Rd32(base + ctx.r3.u32 + 244), kBackstageArena);
+    Wr32(base + ctx.r3.u32 + 244, kBackstageArena);
+  }
   if (std::getenv("SVR2011_TEST_PEOPLE")) {  // (test aid: the match's slots 0-5, 64 bytes each)
     for (uint32_t i = 0; i < 6; ++i) {
       const uint32_t slot = ctx.r3.u32 + 432 + i * 2116;
