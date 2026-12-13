@@ -1626,8 +1626,19 @@ REX_HOOK_RAW(sub_82185258) {
   const uint8_t* q = base + 0x82E3DE40;
   const int arena = int(uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]);
   const auto* c = static_cast<const CustomArena*>(g_redirected_custom);
-  const int own = c && g_redirected_file >= 0 && (arena == g_redirected_file || arena == g_redirected_host)
-                      ? StageRaised(*c) : -1;
+  int own = -1;
+  if (c && g_redirected_file >= 0 && (arena == g_redirected_file || arena == g_redirected_host)) {
+    // (20 callers, some per frame: the last custom arena's answer kept here - StageRaised locks and looks up by file)
+    static std::atomic<const void*> cached_for{nullptr};
+    static std::atomic<int> cached{-1};
+    if (cached_for.load(std::memory_order_acquire) == c) {
+      own = cached.load(std::memory_order_relaxed);
+    } else {
+      own = StageRaised(*c);
+      cached.store(own, std::memory_order_relaxed);
+      cached_for.store(c, std::memory_order_release);
+    }
+  }
   if (own < 0 || int(ctx.r3.u32 != 0) == own) return;
   static std::atomic<int> told{0};
   if (told.fetch_add(1) < 3)
