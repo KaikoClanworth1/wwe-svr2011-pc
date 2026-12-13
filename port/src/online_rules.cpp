@@ -68,14 +68,15 @@ constexpr Option kSkOpt{kSlobber, 0, "SLOBBER KNOCKER",
                         "You two as a team against a line of CPU opponents, one at a time, until one of you is beaten."};
 
 // BACKSTAGE (suggestion 5cdfab): the 7 areas of TWO ON TWO -> BACKSTAGE (rules 0x70-0x76) for TRIPLE THREAT,
-// FATAL-4-WAY and TAG TEAM TORNADO - the online lists have backstage only for one on one (type 5, 0x1B-0x21). Each
+// FATAL-4-WAY, TAG TEAM TORNADO (0x09) and the 1 ON 2 HANDICAP tornado (0x0F) - the online lists have backstage only for one on one (type 5, 0x1B-0x21). Each
 // area's name is the menu's (the TWO ON TWO -> BACKSTAGE row's label, match_types.h BackstageAreaLabel - read once
 // as CREATE SESSION is made, below); "AREA n" when unknown.
 constexpr uint32_t kBackstageFirst = 0x70, kBackstageAreas = 7;
 char g_area_name[kBackstageAreas][64] = {"BACKSTAGE: AREA 1", "BACKSTAGE: AREA 2", "BACKSTAGE: AREA 3", "BACKSTAGE: AREA 4",
                                          "BACKSTAGE: AREA 5", "BACKSTAGE: AREA 6", "BACKSTAGE: AREA 7"};
 std::atomic<bool> g_area_names_read{false};
-bool OnlineBackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F; }
+// (0x09 TAG TEAM TORNADO - 2 on 2, everyone legal; 0x0F is the 1 ON 2 HANDICAP tornado: both played backstage on LAN 13 Dec)
+bool OnlineBackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F || rule == 0x09; }
 
 // The mode's normal matches (one on one, two on two, 3-man, 4-man) and
 // their Extreme Rules ones; 6-man tag and handicap have no Extreme Rules
@@ -95,6 +96,9 @@ std::vector<Option> OptionsFor(uint32_t rule) {
     if (OnlineBackstageRule(rule))
       for (uint32_t a = 0; a < kBackstageAreas; ++a)
         o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
+  } else if (rule == 0x09) {  // (TAG TEAM TORNADO: its backstage areas)
+    for (uint32_t a = 0; a < kBackstageAreas; ++a)
+      o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
   } else if (rule >= 0x4D && rule <= 0x50) {
     o.push_back(kWe);
   } else if (rule >= 0x48 && rule <= 0x4B) {  // (TLC: the table / ladder sets, played in it)
