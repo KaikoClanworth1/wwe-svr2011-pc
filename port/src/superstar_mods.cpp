@@ -6022,11 +6022,49 @@ REX_HOOK_RAW(sub_82518F38) {
   TraceList("82518F38", screen, Rd32(base + screen + kKind), lr_cc, Rd32(base + screen + kCount));
   if (Rd32(base + screen + kKind) != 1) return;  // (DOWNLOADED SUPERSTAR)
   const uint32_t had = Rd32(base + screen + kCount);
-  uint32_t n = std::min(had, kCap);
-  const auto add = HighModsMissing(base, screen + kIds, n);
-  for (uint32_t id : add)
-    if (n < kCap) Wr32(base + screen + kIds + n * 4, id), ++n;
-  if (n != had) Wr32(base + screen + kCount, n);  // (also a game count past the cap: its own ids 50-321)
+  constexpr uint32_t kTable = 222;  // (the id table's slots: the game's own rows are in it)
+  const uint32_t own = std::min(had, kTable);
+  std::vector<uint32_t> rows;
+  for (uint32_t i = 0; i < own; ++i) rows.push_back(Rd32(base + screen + kIds + i * 4));
+  const auto add = HighModsMissing(base, screen + kIds, own);
+  rows.insert(rows.end(), add.begin(), add.end());
+  // More than the cap (report a2068b: 228 superstar mods, about 238 rows - the 18 newest, big roster's highest ids,
+  // were the ones cut): the screen holds 230 rows at most in arrays of its own, read by code that can't all be
+  // redirected (sub_82519338 among them - report 155f7d), so the oldest mods give way: the DLC's superstars and the
+  // newest installs (manifest.txt's time, else the folder's) keep their rows, in the list's own order.
+  std::vector<std::string> left_out;
+  if (rows.size() > kCap) {
+    std::vector<std::pair<int64_t, uint32_t>> mods;  // (install time, id)
+    for (uint32_t id : rows)
+      if (const Mod* m = ModOf(id)) {
+        std::error_code ec;
+        auto t = fs::last_write_time(m->dir / "manifest.txt", ec);
+        if (ec) t = fs::last_write_time(m->dir, ec);
+        mods.emplace_back(ec ? INT64_MIN : int64_t(t.time_since_epoch().count()), id);
+      }
+    std::sort(mods.begin(), mods.end());  // (oldest first; ties by id)
+    std::vector<uint32_t> out;
+    for (size_t k = 0; k < mods.size() && rows.size() - out.size() > kCap; ++k) out.push_back(mods[k].second);
+    std::vector<uint32_t> kept;
+    for (uint32_t id : rows)
+      if (std::find(out.begin(), out.end(), id) == out.end()) kept.push_back(id);
+    if (kept.size() > kCap) kept.resize(kCap);  // (the game's own rows alone past it: as before)
+    for (uint32_t id : out)
+      if (const Mod* m = ModOf(id)) left_out.push_back(m->name.empty() ? m->folder : m->name);
+    rows = std::move(kept);
+  }
+  const uint32_t n = uint32_t(rows.size());
+  for (uint32_t i = 0; i < n; ++i) Wr32(base + screen + kIds + i * 4, rows[i]);
+  if (n != had) Wr32(base + screen + kCount, n);
+  if (!left_out.empty()) {
+    static std::atomic<int> told_out{0};
+    if (told_out.fetch_add(1) < 6) {
+      std::string names;
+      for (const auto& nm : left_out) names += (names.empty() ? "" : ", ") + nm;
+      REXLOG_WARN("[svr2011] superstar mods: Community Creations' superstar list holds {} - the {} oldest mod(s) left "
+                  "out: {}", kCap, left_out.size(), names);
+    }
+  }
   if (add.empty()) return;
   static std::atomic<int> told{0};
   if (told.fetch_add(1) < 6)
