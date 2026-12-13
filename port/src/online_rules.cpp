@@ -17,6 +17,7 @@
 #include <cfloat>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -39,7 +40,7 @@ namespace {
 
 using svr2011::NowMs;
 
-enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8 };
+enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8, kBackstage = 9 };
 struct Option {
   Mode mode;
   int set;
@@ -66,6 +67,16 @@ constexpr Option kRoofOpt{kRoof, 0, "START ON THE ROOF", "The match starts on to
 constexpr Option kSkOpt{kSlobber, 0, "SLOBBER KNOCKER",
                         "You two as a team against a line of CPU opponents, one at a time, until one of you is beaten."};
 
+// BACKSTAGE (suggestion 5cdfab): the 7 areas of TWO ON TWO -> BACKSTAGE (rules 0x70-0x76) for TRIPLE THREAT,
+// FATAL-4-WAY and TAG TEAM TORNADO - the online lists have backstage only for one on one (type 5, 0x1B-0x21). Each
+// area's name is the game's own (its rule-name helper sub_824CCB38, read once as CREATE SESSION is made, below);
+// "AREA n" until then.
+constexpr uint32_t kBackstageFirst = 0x70, kBackstageAreas = 7;
+char g_area_name[kBackstageAreas][64] = {"BACKSTAGE: AREA 1", "BACKSTAGE: AREA 2", "BACKSTAGE: AREA 3", "BACKSTAGE: AREA 4",
+                                         "BACKSTAGE: AREA 5", "BACKSTAGE: AREA 6", "BACKSTAGE: AREA 7"};
+std::atomic<bool> g_area_names_read{false};
+bool BackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F; }
+
 // The mode's normal matches (one on one, two on two, 3-man, 4-man) and
 // their Extreme Rules ones; 6-man tag and handicap have no Extreme Rules
 // rule (Weapons Everywhere plays them as they are).
@@ -81,6 +92,9 @@ std::vector<Option> OptionsFor(uint32_t rule) {
     if (rule == 0x0D) o.push_back(kMysteryOpt);  // (TRIPLE THREAT: 2 players + the hidden CPU)
     if (rule == 0x08) o.push_back(kGeOpt);       // (6-MAN: 2 players + 4 CPU entrants)
     if (rule == 0x08) o.push_back(kSkOpt);       // (6-MAN: the 2 players against 4 CPUs in turn)
+    if (BackstageRule(rule))
+      for (uint32_t a = 0; a < kBackstageAreas; ++a)
+        o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
   } else if (rule >= 0x4D && rule <= 0x50) {
     o.push_back(kWe);
   } else if (rule >= 0x48 && rule <= 0x4B) {  // (TLC: the table / ladder sets, played in it)
@@ -284,6 +298,10 @@ OnlineRulesSetup OnlineRulesFor(uint32_t rule) {
   } else if (mode == kGauntletElim) {
     s.ge = true;
     s.rule = 0x52;  // (the gauntlet, set up as GAUNTLET ELIMINATOR: match_types.cpp)
+  } else if (mode == kBackstage) {
+    s.backstage = set;
+    s.like = rule;
+    s.rule = kBackstageFirst + uint32_t(set);  // (the area's 2-on-2 rule, shaped like `rule`: match_types.cpp)
   } else {
     s.weapons = true;  // (Tables & Ladders, Weapons Inside: the structure's weapons)
   }
@@ -314,6 +332,7 @@ REX_HOOK_RAW(sub_824EAD88) {
       uint8_t* q = base + settings + 32;
       q[0] = uint8_t(rule >> 24), q[1] = uint8_t(rule >> 16), q[2] = uint8_t(rule >> 8), q[3] = uint8_t(rule);
       REXLOG_INFO("online rules: test - CREATE SESSION's match set to rule {:02X} (SVR2011_TEST_SESSION_RULE)", rule);
+      g_cs_rule = rule;  // (and the PORT RULES row lists that rule's options: LB / RB pick one - a scripted test)
       // (and SVR2011_TEST_SESSION_KIND=<hex>: its kind, +20 - the MATCH TYPE row's, which a joiner's lobby counts its
       // slots by: 0D with 4B, as report 12ef81's session property 1000000D)
       if (const char* kv = std::getenv("SVR2011_TEST_SESSION_KIND"); kv && *kv) {
@@ -348,12 +367,36 @@ REX_HOOK_RAW(sub_824EAAF8) {
 // when the MATCH TYPE list returns).
 REX_EXTERN(__imp__sub_824CCB38);
 REX_HOOK_RAW(sub_824CCB38) {
-  if (uint32_t(ctx.lr) == 0x824EB3B8 && g_cs_alive.load()) {
+  const bool cs = uint32_t(ctx.lr) == 0x824EB3B8 && g_cs_alive.load();
+  if (cs) {
     const uint32_t rule = ctx.r3.u32;
     if (rule != g_cs_rule.exchange(rule)) {
       g_choice = 0;  // (another match: NONE again)
       REXLOG_INFO("online rules: CREATE SESSION match is rule {:02X}", rule);
     }
+  }
+  // (once, on CREATE SESSION's own call: the backstage areas' names - rules 0x70-0x76 through the same helper; it
+  // returns the name's text, 8-bit)
+  if (cs && !g_area_names_read.load()) {
+    for (uint32_t a = 0; a < kBackstageAreas; ++a) {
+      PPCContext c = ctx;
+      c.r3.u64 = kBackstageFirst + a;
+      __imp__sub_824CCB38(c, base);
+      const uint32_t at = c.r3.u32;
+      if (at < 0x10000u) continue;  // (a heap string: any guest address)
+      std::string name;
+      for (uint32_t i = 0; i < 40 && base[at + i]; ++i) {
+        const char ch = char(base[at + i]);
+        if (ch >= 32 && ch < 127) name += ch;
+      }
+      if (name.empty()) {
+        REXLOG_INFO("online rules: backstage rule {:02X} - no 8-bit name at {:08X}", kBackstageFirst + a, at);
+        continue;
+      }
+      std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name.c_str());
+      REXLOG_INFO("online rules: backstage rule {:02X} is '{}'", kBackstageFirst + a, name);
+    }
+    g_area_names_read = true;
   }
   __imp__sub_824CCB38(ctx, base);
 }

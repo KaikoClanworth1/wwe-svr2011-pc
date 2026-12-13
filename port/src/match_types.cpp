@@ -1371,6 +1371,16 @@ REX_HOOK_RAW(sub_827374A0) {
       g_pending_like = kLumberjackLike;
       g_pending_select_only = true;
     }
+    // BACKSTAGE (suggestion 5cdfab): as the offline BACKSTAGE submenus (g_backstage) - the area's rule played with
+    // the session's people and teams; online the lobby fills the slots, so the whole record is shaped (not only the
+    // select screen's part)
+    if (online.backstage >= 0) {
+      g_pending_rule_lo = kBackstageFirstRule;
+      g_pending_rule_hi = kBackstageLastRule;
+      g_pending_like = online.like;
+      g_pending_select_only = false;
+      REXLOG_INFO("match types: online BACKSTAGE - rule {:02X} shaped like {:02X}", rule, online.like);
+    }
     g_pending_set = online.set;
   }
   // Test aid: SVR2011_TEST_SETUP_TRACE=1 - each match set-up with its caller
