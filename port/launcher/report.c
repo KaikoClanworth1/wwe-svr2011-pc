@@ -881,7 +881,7 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
     WCHAR dir[MAX_PATH], sub[MAX_PATH];
     SYSTEMTIME st;
     Zip z;
-    char info[768];
+    char info[1024];  /* (the header with the contents line: about 700 bytes at most) */
     OSVERSIONINFOW os = {sizeof os};
     crc_init();
     *logs = *crashes = 0;
@@ -904,7 +904,8 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
                   "made: %04d-%02d-%02d %02d:%02d:%02d\r\n"
                   "contents: the newest game logs (logs/, with updater.log: the updates and repairs), crash reports (crashes/), svr2011.toml "
                   "(account token and password removed), saves_check.txt (the Created Superstar saves' "
-                  "checksums, not the saves), dlc_check.txt (the installed DLC packages' names and files), mods_text.txt "
+                  "checksums, not the saves), dlc_check.txt (the installed DLC packages' names and files), "
+                  "game_files_differ.txt (the game's own files that differ from the disc, by size and CRC), mods_text.txt "
                   "(the superstar mods' text files), with its tick save/ "
                   "(the main save SaveData.dat - no Created Superstars or Paint Tool); "
                   "IP addresses blanked (x.x.x.x)\r\n",
@@ -934,6 +935,17 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
     add_settings(&z, game_dir);
     add_saves_check(&z, game_dir);
     add_dlc_check(&z, game_dir);   /* (the installed DLC: report 16947c) */
+    /* (the game's file check, written at each start - src/online_files.cpp: which game files differ from the
+       disc, by size and CRC; report c7695c had "13 differ" and no names) */
+    swprintf_s(sub, MAX_PATH, L"%s\\UserData\\game_files_differ.txt", game_dir);
+    {
+        size_t n = 0;
+        uint8_t *d = read_file(sub, &n, 1u << 20);
+        if (d) {
+            zip_add(&z, "game_files_differ.txt", d, n);
+            free(d);
+        }
+    }
     add_mods_text(&z, game_dir);
     if (match_dir && match_dir[0])
         add_match(&z, match_dir);
