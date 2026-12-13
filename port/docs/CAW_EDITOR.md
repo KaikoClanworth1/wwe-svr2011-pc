@@ -73,3 +73,12 @@ The game's view, on a private copy of a test save:
   stops at 100. The editor offers 1-100 only.
 - The height byte: six RIGHT presses moved 155 -> 161 (6'4" -> 6'5"). A stored 255 loads as 7'2".
 - Weight class 1 shows Cruiserweight. 3 shows Heavyweight.
+
+In-game proof, 13 Dec 2026 (launcher 3a3cc439, a private test save). The launcher edited Created Superstar 2
+(name PROOF EDIT, short PROOF, Super heavyweight, height 230, attributes 91/82/73/64/55/46/100). Then:
+- the game loaded it: "checksums agree (with SaveData.dat)";
+- its list showed PROOF EDIT;
+- the HEIGHT page showed 6'11" and Super Heavyweight;
+- ATTRIBUTES showed Grapple 91, Strikes 82, Submission 73, Durability 64, Technical 55, Speed 46, Charisma 100,
+  OVERALL 81;
+- a one-on-one match with it against Kane ran 45 s with no crash, and the game quit cleanly.
