@@ -332,8 +332,15 @@ uint32_t MatchMove(uint8_t* base, uint32_t slot, uint32_t got) {
     std::lock_guard lock(mu);
     if (logged.size() < 64 && !logged[slot << 16 | id]) {
       logged[slot << 16 | id] = true;
-      REXLOG_WARN("[svr2011] cam mods: slot {} move {} has no record (pack removed?) or can't be played - {} in this match",
-                  slot, id, def);
+      // (which rule: report 723277 - a Created Superstar's DLC moves swapped out, the player with the DLC)
+      const char* why = planted ? "test aid"
+                        : svr2011::MoveMissing(id, false) ? "a move a pack once gave, no pack gives now"
+                        : svr2011::NoMotionMove(id) ? "its record has no motion in the game's or the DLC's motion pacs"
+                        : svr2011::MoveMissing(id, true) ? "its pack's motions missing or left out"
+                        : !svr2011::OnlinePackMoveAllowed(id) ? "online: a pack not every player has"
+                                                              : "a pack move the game can't start";
+      REXLOG_WARN("[svr2011] cam mods: slot {} move {} has no record (pack removed?) or can't be played - {} in this match "
+                  "({})", slot, id, def, why);
     }
   }
   return (got & 0x8000) | def;

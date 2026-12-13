@@ -15,6 +15,8 @@
 //   host's custom arena; "" none), u16 superstars {u16 id, key, label},
 //   u16 arenas {key, label}  (strings: u8 length + bytes), then (games of later versions) move packs, the host's
 //   agreed packs + an echo, backstage mods, weapon mods {key, label} and the host's agreed mod weapons {key, u8 n}
+// and (suggestion 3a7e5a) 'M' + its superstar mods' entrance media {key, song name, u16 movie id, u64 theme hash, u64
+// movie hash} - after the weapon section, which a game with media then always sends (0 weapons: as having none)
 // (a table over 1000 bytes goes in parts: u8 3, ... - SendTable) and the host tells a refused picker why: u8 2,
 // u64 session, u64 to, text.
 // Test aids: SVR2011_TEST_LOBBY_LOG logs the tables and translations;
@@ -30,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -94,7 +97,34 @@ struct Mine {
   std::map<std::string, std::pair<std::string, std::string>> pack_of;  // move pack key -> (kind, folder)
   std::set<std::string> backstage;  // backstage mod keys ("bs:" + its key)
   std::map<std::string, int> weapon_id;  // weapon mod key -> its weapon id here (weapon_mods.h)
+  struct Media {
+    std::string song;
+    int movie = 0;
+    uint64_t theme_hash = 0, movie_hash = 0;
+  };
+  std::map<std::string, Media> media;  // superstar mod key -> its entrance media here (suggestion 3a7e5a)
 };
+
+// A media file's hash: FNV-1a 64 over its size and its first and last 256 KB (0: no file).
+uint64_t MediaHash(const fs::path& file) {
+  std::error_code ec;
+  if (file.empty() || !fs::is_regular_file(file, ec)) return 0;
+  const uint64_t size = fs::file_size(file, ec);
+  if (ec) return 0;
+  uint64_t h = 0xCBF29CE484222325ull;
+  for (int i = 0; i < 8; ++i) h = (h ^ uint8_t(size >> (8 * i))) * 0x100000001B3ull;
+  std::ifstream in(file, std::ios::binary);
+  std::vector<char> buf(256 * 1024);
+  auto add = [&](uint64_t at) {
+    in.clear();
+    in.seekg(std::streamoff(at));
+    in.read(buf.data(), std::streamsize(buf.size()));
+    for (std::streamsize i = 0; i < in.gcount(); ++i) h = (h ^ uint8_t(buf[size_t(i)])) * 0x100000001B3ull;
+  };
+  add(0);
+  if (size > buf.size()) add(size > 2 * buf.size() ? size - buf.size() : buf.size());
+  return h;
+}
 
 std::set<std::string> Hidden() {
   std::set<std::string> out;
@@ -140,6 +170,16 @@ const Mine& MyMods() {
       if (!e.is_directory() || hidden.count(folder) || !svr2011::ModKey("Backstage", folder, &key, &label)) continue;
       m.backstage.insert("bs:" + key), m.label["bs:" + key] = label;
     }
+    // (the superstar mods' entrance media: names, ids and file hashes - suggestion 3a7e5a)
+    for (const auto& [id, key] : m.key_of) {
+      svr2011::SuperstarModMedia md;
+      if (!svr2011::SuperstarModMediaOf(id, &md) || (md.song.empty() && !md.movie)) continue;
+      Mine::Media e;
+      e.song = md.song, e.movie = md.movie;
+      e.theme_hash = md.song.empty() ? 0 : MediaHash(md.theme_file);
+      e.movie_hash = md.movie ? MediaHash(md.movie_file) : 0;
+      m.media[key] = e;
+    }
     if (svr2011::OnlineModsAllowed())  // (weapon mods: by their own keys - not in the gameplay set, online_files.h)
       for (const auto& w : svr2011::WeaponMods())
         if (w.extreme && !w.key.empty() && !hidden.count(w.folder)) m.weapon_id[w.key] = w.id, m.label[w.key] = w.name;
@@ -168,6 +208,13 @@ struct Theirs {
   std::set<std::string> weapons;           // its weapon mod keys
   std::vector<std::pair<std::string, int>> wpicks;  // (the host) its mod weapons every player has: {key, count}
   bool weapons_known = false;
+  struct Media {
+    std::string key;
+    int movie = 0;
+    uint64_t theme_hash = 0, movie_hash = 0;
+  };
+  std::map<std::string, Media> media_by_song;  // its superstar mods' entrance media, by its USER PLAYLIST name
+  std::map<int, Media> media_by_movie;         // ... by its user movie id (a mod with a movie and no theme)
   uint64_t echo = 0;                       // (a client) the host's agreed list it has (its hash)
   bool packs_known = false;                // (it sent its packs: a game of this version)
   Clock::time_point heard;
@@ -341,13 +388,21 @@ void SendTable(const svr2011::P2PLobby& lobby) {
   }
   Put16(o, uint16_t(m.backstage.size()));
   for (const auto& key : m.backstage) PutStr(o, key), PutStr(o, m.label.at(key));
-  if (!m.weapon_id.empty()) {  // (weapon mods: only games that have some - the others lack every mod weapon)
+  // (weapon mods: only games that have some - the others lack every mod weapon; a game with entrance media sends the
+  // section anyway - 0 weapons, the same as none - so that its media section after it is read as that)
+  if (!m.weapon_id.empty() || !m.media.empty()) {
     Put16(o, uint16_t(m.weapon_id.size()));
     for (const auto& [key, id] : m.weapon_id) PutStr(o, key), PutStr(o, m.label.at(key));
     std::lock_guard lock(g_mutex);
     Put16(o, uint16_t(lobby.host ? g_wpicks.size() : 0));
     if (lobby.host)
       for (const auto& [key, n] : g_wpicks) PutStr(o, key), o.push_back(uint8_t(n));
+  }
+  if (!m.media.empty()) {  // (the entrance media: 'M', then {key, song, u16 movie id, u64 theme hash, u64 movie hash})
+    o.push_back('M');
+    Put16(o, uint16_t(m.media.size()));
+    for (const auto& [key, e] : m.media)
+      PutStr(o, key), PutStr(o, e.song), Put16(o, uint16_t(e.movie)), Put64(o, e.theme_hash), Put64(o, e.movie_hash);
   }
   // (test aid: SVR2011_TEST_TABLE_PAD=<n> - n made-up superstar mods more in the table, a big mod list)
   static const int pad = [] {
@@ -494,6 +549,20 @@ void OnTable(In& r) {
       t.wpicks.emplace_back(std::move(key), n);
     }
     t.weapons_known = r.ok;
+  }
+  if (r.ok && r.at < r.n && r.p[r.at] == 'M') {  // (the superstar mods' entrance media - suggestion 3a7e5a)
+    r.u8();
+    const uint16_t nm = r.u16();
+    for (uint16_t i = 0; i < nm && r.ok; ++i) {
+      Theirs::Media e;
+      e.key = r.str();
+      const std::string song = r.str();
+      e.movie = r.u16();
+      e.theme_hash = r.u64(), e.movie_hash = r.u64();
+      if (!r.ok) break;
+      if (!song.empty()) t.media_by_song[song] = e;
+      if (e.movie) t.media_by_movie[e.movie] = e;
+    }
   }
   if (!r.ok || !xuid || xuid == MyXuid()) return;
   if (t.name.empty()) t.name = "A player";
@@ -849,6 +918,38 @@ void OnlineModsFrame(PPCContext& ctx, uint8_t* base) {
     TranslateBlock(base + L + kBlocks + j * kBlockSize, host);
   }
   if (LogOn()) REXLOG_INFO("online mods: the lobby's records read again in this game's numbering");
+}
+
+namespace {
+// (under g_mutex) This PC's media for their entry `e` (the same mod: the same key).
+bool MediaMatch(const Theirs::Media& e, svr2011::OnlineModMedia* out) {
+  const Mine& m = MyMods();
+  const auto it = m.media.find(e.key);
+  if (it == m.media.end()) return false;
+  out->label = m.label.count(e.key) ? m.label.at(e.key) : e.key;
+  out->song = it->second.song, out->movie = it->second.movie;
+  out->song_same = !it->second.song.empty() && it->second.theme_hash && it->second.theme_hash == e.theme_hash;
+  out->movie_same = it->second.movie && it->second.movie_hash && it->second.movie_hash == e.movie_hash;
+  return true;
+}
+}  // namespace
+
+bool OnlineModMediaBySong(const std::string& their_song, OnlineModMedia* out) {
+  if (their_song.empty() || !out) return false;
+  std::lock_guard lock(g_mutex);
+  for (const auto& [x, t] : g_theirs)
+    if (const auto it = t.media_by_song.find(their_song); it != t.media_by_song.end() && MediaMatch(it->second, out))
+      return true;
+  return false;
+}
+
+bool OnlineModMediaByMovie(int their_movie, OnlineModMedia* out) {
+  if (!their_movie || !out) return false;
+  std::lock_guard lock(g_mutex);
+  for (const auto& [x, t] : g_theirs)
+    if (const auto it = t.media_by_movie.find(their_movie); it != t.media_by_movie.end() && MediaMatch(it->second, out))
+      return true;
+  return false;
 }
 
 std::string OnlineModsHostName() {

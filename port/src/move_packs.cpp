@@ -2150,12 +2150,45 @@ bool EntranceScriptExists(int n) {
   return g_mod_scripts.count(n) != 0;
 }
 
+// Moves the installed DLC packages bring: ids with a record and category bits in a package's own misc.pac MOVS/WAZE
+// (report 723277: a Created Superstar's DLC taunts 7353 / 7430 / 7432 and 4730, chosen in CREATE A MOVE-SET, swapped
+// for the category's default in every match by NoMotionMove - their motions sit in the package's m_dlc02 / mpsp_dlc02
+// per-wrestler records under other ids, not as motion ids equal to the move's, so the motion-id rule can't see them).
+// The game plays them: never judged "no motion".
+std::vector<bool> g_dlc_moves;
+std::mutex g_dlc_moves_mutex;
+std::vector<bool> ReadDlcMoveIds(const fs::path& dlc_root) {
+  std::vector<bool> ids;
+  std::error_code ec;
+  if (dlc_root.empty() || !fs::is_directory(dlc_root, ec)) return ids;
+  size_t n = 0;
+  for (const auto& pkg : fs::directory_iterator(dlc_root, ec)) {
+    Bytes blob;
+    if (!ReadEntry(pkg.path() / "pac" / "misc.pac", "MOVS/WAZE", blob)) continue;
+    const Bytes w = svrfmt::Unpack(blob);
+    if (w.size() < 272) continue;
+    if (ids.empty()) ids.assign(65536, false);
+    for (uint32_t k = 0, c = Le32(w.data() + 4); k < c && 272 + size_t(k + 1) * 160 <= w.size(); ++k) {
+      const uint8_t* r = w.data() + 272 + size_t(k) * 160;
+      if (std::any_of(r, r + 16, [](uint8_t b) { return b != 0; }) && !ids[Le16(r + 0x90)]) ids[Le16(r + 0x90)] = true, ++n;
+    }
+  }
+  if (n) REXLOG_INFO("[svr2011] move packs: {} moves with records in the installed DLC packages' misc.pac (never judged "
+                     "\"no motion\")", n);
+  return ids;
+}
+
 void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& dlc_root) {
   if (const char* v = std::getenv("SVR2011_TEST_PLIST"); v && *v) {  // (test aid: a folder made by hand)
     g_folder = v;
     return;
   }
   const fs::path game = rex::filesystem::GetExecutableFolder();
+  {
+    std::vector<bool> dlc_moves = ReadDlcMoveIds(dlc_root);
+    std::lock_guard lock(g_dlc_moves_mutex);
+    g_dlc_moves = std::move(dlc_moves);
+  }
   if (svr2011::NoMods()) {  // (Start Without Mods: the overlay left as it is, the stock tables - no_mods.h)
     REXLOG_INFO("[svr2011] move packs: started without mods - none merged, the overlay kept");
     LoadMoveTables(game);
@@ -2733,6 +2766,10 @@ bool NoMotionMove(uint16_t id) {
   {
     std::lock_guard lock(g_usable_mutex);
     if (g_bits.empty() || !g_bits[id]) return false;  // (no record with category bits: not this rule's)
+    std::lock_guard dlc_lock(g_dlc_moves_mutex);
+    // (an installed DLC package's move - ReadDlcMoveIds - unless a pack has ever given that id: a pack's own move
+    // under a DLC id still needs its motions checked)
+    if (!g_dlc_moves.empty() && g_dlc_moves[id] && (g_past_pack.empty() || !g_past_pack[id])) return false;
   }
   std::lock_guard lock(g_motionless_mutex);
   return !g_motion_ids.empty() && !g_motion_ids[id] && !g_pack_motion_ids.count(id);

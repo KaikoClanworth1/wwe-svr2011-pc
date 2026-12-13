@@ -52,7 +52,7 @@ typedef struct {
 static Mod s_mods[MODS_MAX];
 static int s_nmods;
 static int s_base;                 /* first control id */
-static HWND s_list, s_status, s_wnd, s_update;
+static HWND s_list, s_status, s_wnd, s_update, s_slots;
 static int s_n_updates;            /* (rows with an update on Discovery: the Update button shows) */
 static int s_installed_dirty = 1;
 static WCHAR s_installed[MAX_PATH];  /* (defined with install_file below) */  /* (mods_find_installed's list made again) */
@@ -60,7 +60,7 @@ static WCHAR s_game[MAX_PATH];
 static int s_filling;              /* (checkbox notifications while filling the list) */
 
 enum { M_LIST, M_ADD, M_REMOVE, M_FOLDER, M_MAKER, M_STATUS, M_BACKGROUND, M_ON, M_OFF, M_SHRINK, M_LEVEL, M_UPDATE,
-       M_ENTRANCES };
+       M_ENTRANCES, M_SLOTS };
 
 static void status(const WCHAR *t)
 {
@@ -149,6 +149,16 @@ static void superstar_limit(void)
     room = s_star_ids - holders;
     for (i = 0; i < nwait; i++)
         if (i >= room) waiting[i]->left_out = 1, s_stars_out++;
+    /* (always on the page, not only when some are left out - suggestion 4a1569) */
+    if (s_slots) {
+        WCHAR t[128];
+        if (s_stars_out)
+            swprintf_s(t, 128, L"%d of %d superstar mod slots used - %d more on, NOT IN GAME", s_stars_on - s_stars_out,
+                       s_star_ids, s_stars_out);
+        else
+            swprintf_s(t, 128, L"%d of %d superstar mod slots used", s_stars_on, s_star_ids);
+        SetWindowTextW(s_slots, t);
+    }
 }
 
 static void trim(WCHAR *s)
@@ -2485,6 +2495,9 @@ void mods_build(HWND wnd, mods_add_fn add, int tab, int id_base, HFONT title_fon
     ShowWindow(s_update, SW_HIDE);
     /* (two mods with one entrance number for different entrances: the later one moved - entrance_check) */
     add(tab, L"Button", L"Check entrance numbers", BS_PUSHBUTTON | WS_TABSTOP, 28, 496, 170, 30, id_base + M_ENTRANCES);
+    /* (superstar mods that are on against the game's ids - superstar_limit keeps it current) */
+    s_slots = add(tab, L"Static", L"", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 210, 496, 378, 30, id_base + M_SLOTS);
+    superstar_limit();
 }
 
 int mods_command(int id, int code)

@@ -65,4 +65,18 @@ std::vector<std::string> OnlineModsLackedFromHost();
 // (a client) The session's host's name, as its mod table says ("" none yet).
 std::string OnlineModsHostName();
 
+// Another player's mod superstar's entrance media (online_entrance_media.cpp, suggestion 3a7e5a). Each game's table
+// carries, for its superstar mods with a theme or a movie, the mod's key, its USER PLAYLIST name and user movie id ON
+// THAT PC and a hash of each file (size + its first and last 256 KB: not the whole movie at every lobby). By the other
+// player's name or movie id: this PC's name / movie id for the same mod (the same key) and whether each file hashes
+// the same here. False when no other player's table has it (no such mod, or a game without the media table).
+struct OnlineModMedia {
+  std::string label;  // ("Bob Orton 1.3.1")
+  std::string song;   // this PC's USER PLAYLIST name ("" none)
+  int movie = 0;      // this PC's user movie id (0 none)
+  bool song_same = false, movie_same = false;
+};
+bool OnlineModMediaBySong(const std::string& their_song, OnlineModMedia* out);
+bool OnlineModMediaByMovie(int their_movie, OnlineModMedia* out);
+
 }  // namespace svr2011
