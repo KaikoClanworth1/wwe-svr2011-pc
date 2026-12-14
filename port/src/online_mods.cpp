@@ -1089,15 +1089,29 @@ bool OnlineModEveryoneHas(uint32_t id) {
 
 }  // namespace svr2011
 
+namespace svr2011 {
+bool SameTwiceAllowed();  // (roster.cpp: one superstar may be picked twice - always online)
+}
+
 // The host's "can this superstar be had" (sub_828A5F58(L, id), the pick
-// handler's only): no, for a mod someone in the lobby lacks.
+// handler's only): no, for a mod someone in the lobby lacks. Otherwise, with one superstar twice allowed
+// (same_superstar_twice: always online - roster.cpp), yes even when another slot holds the same person: the game's
+// answer was "This Superstar has been selected by another player" (the joiner's list opens on the host's pick).
+// Only the host judges a pick, so every game agrees. (The game asks only for stock / downloaded superstars,
+// sub_828B78C0 kinds 1-2: created ones were never "taken".)
 REX_EXTERN(__imp__sub_828A5F58);
 REX_HOOK_RAW(sub_828A5F58) {
   if (t_refuse) {
     ctx.r3.u64 = 0;
     return;
   }
+  const uint32_t id = ctx.r4.u32;
   __imp__sub_828A5F58(ctx, base);
+  if (!ctx.r3.u32 && svr2011::SameTwiceAllowed()) {
+    ctx.r3.u64 = 1;
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 8) REXLOG_INFO("online mods: superstar {} picked again - one superstar twice allowed", id);
+  }
 }
 
 // A client: a slot's record from the host (sub_828ADDF8(L, msg, slot): msg +8
