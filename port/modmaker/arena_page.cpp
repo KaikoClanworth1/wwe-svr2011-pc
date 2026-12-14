@@ -3,6 +3,7 @@
 // a backstage brawl room rebuilt (bg78). Builds the .svrmod (manifest.txt,
 // arena.pac, banner.dds, vs/*.dds) and installs it. The game: arena_mods.cpp.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -306,6 +307,13 @@ bool FinishBuild(BuildJob& job, std::vector<ZipEntry>& files) {
     job.manifest += std::string("needs=") + kNeedsVersion + "\n";
     Log(std::string("  The arena is bigger than its slot's or holds more 3D detail than the game's own: it needs version ") +
         kNeedsVersion + " or newer (older ones crash loading it).");
+  }
+  if (!job.backstage) {  // (the entrance stage: stage=, and a warning when the game can't walk it - svrfmt ArenaStageKey)
+    std::string warn;
+    if (const std::string key = ArenaStageKey(*job.arena, warn); !key.empty()) {
+      job.manifest += "stage=" + key + "\n";
+      Log("  Entrance stage: " + key + (warn.empty() ? std::string() : " - WARNING: " + warn));
+    }
   }
   files.push_back({"manifest.txt", Bytes(job.manifest.begin(), job.manifest.end())});
   AddModProject(files, job.project);

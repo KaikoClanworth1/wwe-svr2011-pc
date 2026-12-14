@@ -26,6 +26,9 @@ void LastMatch(uint32_t* rule, uint32_t* arena);
 uint32_t MatchPlacements();
 // A backstage match's rule (its rooms are bg78 - where backstage mods play).
 bool BackstageRule(uint32_t rule);
+// The menu's label (string id) of the TWO ON TWO -> BACKSTAGE area row playing `rule` (0x70-0x76), 0 unknown -
+// online PORT RULES' area names (online_rules.cpp). Read as the menu table is.
+uint32_t BackstageAreaLabel(uint32_t rule);
 
 // Match type mods: each match type the port adds is on unless
 // <game>\Mods\MatchTypes\<id>\disabled exists (the launcher's Mods tab; read
@@ -82,6 +85,11 @@ void SlobberKnockerUpdate(PPCContext& ctx, uint8_t* base);
 
 // The count over a Slobber Knocker match (slobber_knocker.cpp).
 void InstallSlobberKnockerOverlay(rex::ui::ImGuiDrawer* drawer);
+
+// SPECIAL REFEREE (special_referee.cpp): each world update of such a match (match_types.cpp), and the prompt shown
+// while a pin or a count-out waits on a player refereeing.
+void SpecialRefereeUpdate(uint8_t* base);
+void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer);
 
 // GAUNTLET ELIMINATOR (gauntlet_eliminator.cpp): the match set up is one
 // (match_types.cpp), a new one starts, each world update while it runs,

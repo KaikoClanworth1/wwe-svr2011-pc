@@ -14,6 +14,7 @@ the "Report a problem" zip (launcher `report.c`, `SvR2011 Launcher.exe --report
 | `logs/updater.log` | the updater's runs (each step of an update / repair and how it ended) and the launcher's update and file-check messages (`update_log.h`; its last result also goes in report.json as `updater`) |
 | `svr2011.toml` | the settings, account token and password removed |
 | `saves_check.txt` | each `NNCreateSuperStar.cas`: size, save slot, the attires with a picture, its three checksums and SaveData.dat's copy for its slot, "agree" or "DON'T AGREE"; SaveData.dat's own checksum. Never the saves |
+| `game_files_differ.txt` | the game's own files that differ from the disc (the game writes it at each start, `src/online_files.cpp`): path, size and CRC, or "missing", with the disc's size and CRC (and the port's patched one for `string.pac`); "all clean" when none. PC and Android reports |
 | `mods_text.txt` | each superstar mod's `manifest.txt`, `moves.txt` and `threads.txt` (64 KB each, 512 KB in all). Never models or pictures |
 
 IP addresses are blanked in the logs (x.x.x.x).

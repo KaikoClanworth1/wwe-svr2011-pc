@@ -86,5 +86,5 @@ LEGEND+ = reversal chance 200, rates 10 (the sliders' maximum), damage / reversa
 LEGEND is unchanged. Online the host's values count for everyone: session property `0x1000F005` (reversal chance
 in the top byte, then 4 bits each for rates, damage, pin, momentum, 0xC5 marker).
 
-Test aids: `SVR2011_TEST_DIFFICULTY=<0-3>` (the match's difficulty), `SVR2011_TEST_CPU_LOG=1` (every 10 s: each
+Test aids: `SVR2011_TEST_DIFFICULTY=<0-3>` (the match's difficulty; offline only - online the match setup sets it, so a write there made states no player can have), `SVR2011_TEST_CPU_LOG=1` (every 10 s: each
 CPU's reversal rolls taken / made, its PROB, and the damage fields' total).

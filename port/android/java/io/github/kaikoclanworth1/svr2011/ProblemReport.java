@@ -3,7 +3,8 @@
 // cache, gone once sent - reports are sent, not saved) with the newest game logs, crash reports and svr2011.toml (the account's token and
 // password removed), plus report.txt (app version, phone, Android version),
 // saves_check.txt (the Created Superstar saves' checksums, not the saves),
-// dlc_check.txt (the installed DLC packages' names and files) and
+// dlc_check.txt (the installed DLC packages' names and files), game_files_differ.txt (the game files that
+// differ from the disc - the game writes it) and
 // mods_text.txt (the superstar mods' text files) - port/docs/PROBLEM_REPORTS.md.
 
 package io.github.kaikoclanworth1.svr2011;
@@ -50,7 +51,8 @@ final class ProblemReport {
                 + "contents: the newest game logs (logs/), crash reports (crashes/) and svr2011.toml "
                 + "(account token and password removed), dlc_check.txt (the installed DLC packages' names and files), "
                 + "input_devices.txt (the controllers and keyboards the phone sees, by name and kind), "
-                + "install_log.txt (the end of Mods/.install.log: what mod installs changed or could not do)"
+                + "install_log.txt (the end of Mods/.install.log: what mod installs changed or could not do), "
+                + "game_files_differ.txt (the game's own files that differ from the disc, by size and CRC)"
                 + (withSave ? ", the main save (save/: SaveData.dat - "
                 + "no Created Superstars or Paint Tool)" : "") + "; IP addresses blanked (x.x.x.x)\n";
             // (the player's words first: what a reader looks for)
@@ -73,6 +75,10 @@ final class ProblemReport {
             addSavesCheck(zip, gameFolder);
             addDlcCheck(zip, gameFolder);   // (the installed DLC: report 16947c)
             addInstallLog(zip, gameFolder);  // (the mods' install record: report a20de4)
+            // (the game's file check, written at each start - online_files.cpp: which game files differ from the disc,
+            // by size and CRC; report c7695c had "13 differ" and no names)
+            File differ = new File(gameFolder, "UserData/game_files_differ.txt");
+            if (differ.isFile()) put(zip, "game_files_differ.txt", read(differ, 1 << 20));
             addModsText(zip, gameFolder);
             try {
                 put(zip, "input_devices.txt", inputDevices().getBytes(StandardCharsets.UTF_8));  // (report 344f7f)

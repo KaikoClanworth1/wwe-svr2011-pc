@@ -33,6 +33,7 @@ uint32_t ExtraUniverseString(uint8_t* base, uint32_t id);
 
 // The option extra_universe (on or off, whatever the plan).
 bool ExtraUniverseOption();
+std::string ExtraUniversePersonName(uint8_t* base, int id);  // (the roster's name for a person, "" none)
 
 // The in-game editor (universe_edit.cpp). A day's choice is the word its plan line would hold: none, raw, smackdown,
 // superstars, or a custom show (a show mod's folder; or "<name>,<base>[,<arena>]").
@@ -45,7 +46,11 @@ void ExtraUniverseSetPlan(uint8_t* base, const std::array<std::string, 7>& token
 // RESET UNIVERSE: the Universe block as the game makes it at start (day 84) - the calendar, the superstars' points,
 // the allies and enemies, the cards, the news; the custom shows' cards cleared. The champions and the week plan
 // stay. False: not possible now. The hub must be left and entered again after it (it books the first show then).
-bool ExtraUniverseReset(uint8_t* base);
+// RESET UNIVERSE (EXTRA_UNIVERSE.md 45): a backup first, then the Universe, its champions and our set-up as at the start.
+// note: the line for the page (the backup's name, or why nothing was reset).
+bool ExtraUniverseReset(uint8_t* base, void* guest_context, std::string* note);
+uint32_t ExtraUniverseStartSave(void* guest_context, uint8_t* base);  // (the hub's own save, at once: 0 not started)
+bool ExtraUniverseSaveBuilt();                                        // (since then, the save's image built)
 
 // EDIT SHOWS: the show mods (Mods\Shows), in folder order. base: 1 RAW, 2 SmackDown, 4 Superstars; arena: the game's
 // arena number (0-18), -1 the base show's own; arena_mod: an arena mod's folder, used before the number.
@@ -102,6 +107,8 @@ bool ExtraUniverseTitleFits(int title, int slot);
 // The title has a champion in the save now. A vacant title as a brand's belt never gets one: the game books only
 // "#1 contender's" matches for it, at the pay-per-view too [seen over a month] - so the page offers held titles only.
 bool ExtraUniverseTitleHeld(uint8_t* base, int title);
+// The title's holder(s) by name - "A & B" for a tag team title, "" vacant (the save's title table).
+std::string ExtraUniverseChampionNames(uint8_t* base, int title);
 
 // For title_new.cpp's hooks: the class (0-3) EDIT CHAMPIONSHIPS' table has the title in, 4 in no brand; -1 while the
 // belts are the game's own.
@@ -168,6 +175,23 @@ struct ExtraPerson {
 // The roster's people with a name, in the roster's order.
 std::vector<ExtraPerson> ExtraUniversePeople(uint8_t* base);
 void ExtraUniverseSetDivision(int id, int division);
+
+// ---- EDIT BRANDS (EXTRA_UNIVERSE.md 46): the roster record's Universe brand byte +17 - 0 RAW, 1 SmackDown, 6 free
+// agent (4 the legends, 2 / 3 / 5 the selector's other logos) - the byte MY WWE's own brand page writes (+16 is left
+// as it is, as there). In the save with the game's save.
+struct ExtraBrandPerson {
+  int id = 0;
+  std::string name;
+  int brand = 0;   // (+17)
+  std::string folder;  // (+17 = 2: the custom show whose brand they are - extra_brands.txt; "" ECW's - EXTRA_UNIVERSE.md 49)
+  int title = -1;  // (a title they hold, 0-13; -1 none)
+};
+// Everyone the game has in Universe (its own check), the legends left out, in the roster's order.
+std::vector<ExtraBrandPerson> ExtraUniverseBrandPeople(void* guest_context, uint8_t* base);
+void ExtraUniverseSetBrand(uint8_t* base, int id, int brand);
+int ExtraUniverseBrandByte(uint8_t* base, int id);  // (the roster's +17 as it is; -1 no record)
+// A Universe tag team's other members (the save's team table), empty: in no team.
+std::vector<int> ExtraUniverseTeamPartners(uint8_t* base, int id);
 
 // ---- typing a name with the game's own on-screen keyboard (EXTRA_UNIVERSE.md 28; a trial behind a test switch).
 // The same three steps the hub's TEAMS page takes to rename a team, from the pad hook (guest_context: the hook's
@@ -258,6 +282,23 @@ std::vector<std::vector<int>> ExtraUniverseMatchGroups(const std::string& show);
 // Tag teams that last (item 8): with it the game takes nobody out of a team and wipes no team after a match.
 bool ExtraUniverseTeamsLast();
 void ExtraUniverseSetTeamsLast(bool last);
+// The third brand (EXTRA_UNIVERSE.md 49): its members are the roster's +17 = 2 - MY WWE's ECW logo, a value the game's
+// own booking leaves out - and its show: "off" (none - its members parked, as the game leaves them), "superstars"
+// (the default: the game's spare weekly show) or "show:<folder>" (a show of the player's). extra_matches.txt's line
+// "third-brand=". On that show's nights the game's card is re-cast with the brand's members (8 at least).
+std::string ExtraUniverseThirdBrandShow();
+void ExtraUniverseSetThirdBrandShow(const std::string& show);
+// Custom shows as brands (49, 6b): Saves\.universe\extra_brands.txt - "show=<folder>" a show that is its own brand,
+// "member=<id>,<folder>" its members (+17 = 2 as ECW's, so the game books them nowhere; the file tells the brands apart).
+std::vector<std::string> ExtraUniverseBrandShows();
+void ExtraUniverseSetBrandShow(const std::string& folder, bool own);
+void ExtraUniverseSetBrandFolder(int id, const std::string& folder);  // ("" - not a custom brand's)
+// The way back: every member of a custom brand (folder) - or ECW's ("") - to RAW / SmackDown: a custom show's to its
+// base show's brand (Superstars: by turns), ECW's by turns. -> how many.
+int ExtraUniverseReleaseBrand(uint8_t* base, const std::string& folder);
+// A custom show's picture as a texture name the hub's bank has: its calendar tile's stand-in (cale_*, its picture all
+// run long) - "" when it has none (not in the week plan, or no picture). For a tile of the show elsewhere (49).
+std::string ExtraUniverseShowPictureName(const std::string& folder);
 void ExtraUniverseTestPairs(void* guest_context, uint8_t* base);  // (test aid SVR2011_TEST_PAIR)
 std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base, int title, const std::string& set);
 
@@ -270,11 +311,19 @@ void ExtraUniverseFillMatches(void* guest_context, uint8_t* base);
 // Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
 // (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
 void ExtraUniverseSimPick(int side);
+// More than 8 matches (EXTRA_UNIVERSE.md 32.8): the MATCHES page in pages of 8 - the button bar's hint ("" while today
+// has 8 or fewer) and LT / RT on the list (-1 / +1, taken by the page's next function).
+std::string ExtraUniversePageHint(uint8_t* base);
+void ExtraUniversePageStep(int step);
+void ExtraUniversePageTick(void* guest_context, uint8_t* base);  // (the hub's tick: a step applied at once)
+void ExtraUniversePagePlay(uint8_t* base);  // (A on the match list: the set-up takes the page's offset)
 
 // For EDIT UNIVERSE's top picture: a picture object of the hub's menu textures by name ("PPV_BG_raw" ...), a copy of
 // `model` (an object of a "dummy" sprite) set to the texture found in `bank`. guest_context: the calling hook's
 // PPCContext, left as it was. 0: none.
 uint32_t ExtraUniversePicture(void* guest_context, uint8_t* base, uint32_t model, uint32_t bank, const char* name);
+// Whether texture bank 'bank' holds a picture named 'name' (no object made).
+bool ExtraUniverseBankHas(void* guest_context, uint8_t* base, uint32_t bank, const char* name);
 
 // For sub_825B7788's hook (universe_log.cpp): the show type of a day by the plan, or -1 for the game's own answer.
 int ExtraUniverseShowType(uint32_t day, int stock);

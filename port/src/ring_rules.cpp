@@ -236,6 +236,12 @@ void HeapExhausted(const uint8_t* base, uint32_t heap, uint32_t size, uint32_t l
   std::abort();  // (the crash reporter writes the report, the log carries the line above)
 }
 
+// The wrestlers' model heaps: 17 + the person, six of them. 17-20 only (the four people of most matches) left the
+// fifth and sixth without the fallback - report dba538 (Android, 2.2.7.1): an Elimination Chamber's select screen with
+// big superstar mods, "heap 21" (person 4) / "heap 22" (person 5): 65664 bytes FAILED at lr 826A14DC, then the
+// decoder (sub_826AEF10) wrote to the 0 it got.
+bool ModelHeap(uint32_t heap) { return heap >= 17 && heap <= 22; }
+
 void NoteFailed(const uint8_t* base, uint32_t heap, uint32_t size, uint32_t lr) {
   static std::mutex m;
   static std::set<uint64_t> seen;
@@ -265,6 +271,25 @@ bool ForcedFail(uint32_t heap) {
 }
 }  // namespace
 
+// A heap-42 ask with no room: who asked, once per pair. The allocator's caller is often the heap's own new
+// (sub_8269BBA0) - its caller then, from its frame's back chain and saved lr. Report c04831: "lr 8269BC0C" said
+// nothing about the 36 MB ask.
+static void NoteHeap42Ask(const PPCContext& ctx, const uint8_t* base, uint32_t size, uint32_t caller) {
+  const auto rd = [&](uint32_t a) {
+    const uint8_t* q = base + a;
+    return uint32_t(q[0]) << 24 | q[1] << 16 | q[2] << 8 | q[3];
+  };
+  const uint32_t chain = ctx.r1.u32 >= 0x40000000u && ctx.r1.u32 < 0x80000000u ? rd(ctx.r1.u32) : 0;
+  const uint32_t outer = chain >= 0x40000000u && chain < 0x80000000u ? rd(chain - 8) : 0;
+  static std::mutex m;
+  static std::set<uint64_t> told;
+  {
+    std::lock_guard lock(m);
+    if (told.size() >= 32 || !told.insert(uint64_t(caller) << 32 | outer).second) return;
+  }
+  REXLOG_WARN("[svr2011] heap 42: {} bytes asked for with no room (caller {:08X} < {:08X})", size, caller, outer);
+}
+
 REX_EXTERN(__imp__sub_8269A8D8);
 REX_HOOK_RAW(sub_8269A8D8) {
   const uint32_t size = ctx.r3.u32, caller = uint32_t(ctx.lr);  // (the caller: ctx.lr after the call can be the allocator's own)
@@ -282,14 +307,16 @@ REX_HOOK_RAW(sub_8269A8D8) {
     sub_8269A478(ctx, base);
     const uint32_t heap = ctx.r3.u32;
     ctx = saved;
-    if (heap == 42)
+    if (heap == 42) {
+      NoteHeap42Ask(ctx, base, size, caller);
       if (const uint32_t p = svr2011::CawHeapFallback(size)) {
         ctx.r3.u64 = p;
         return;
       }
+    }
     // (the stage's heap full - an arena with more 3D detail than the game's own: caw_limits.h kStageHeap; the
     // match's weapons' heap - OPTIONS -> WEAPONS picks: kWeaponHeap; heap 12, kMatchLoadHeap - physical: the sign
-    // bank's textures are copied into it; a wrestler's model heap 17-20, its small blocks - physical as its big ones,
+    // bank's textures are copied into it; a wrestler's model heap 17-22 (ModelHeap), its small blocks - physical as its big ones,
     // sub_8269BA30's hook: a Created Superstar with many parts filled 17 in Road to WrestleMania and the story's copy of
     // 337 bytes, sub_823C6858, wrote to the 0 it got: report c85461)
     if (heap == kLoaderHeap)  // (the game's text: LoaderFallback)
@@ -297,7 +324,7 @@ REX_HOOK_RAW(sub_8269A8D8) {
         ctx.r3.u64 = p;
         return;
       }
-    const bool model_heap = heap >= 17 && heap <= 20;
+    const bool model_heap = ModelHeap(heap);
     if ((heap == svr2011::kStageHeap || heap == svr2011::kWeaponHeap || model_heap || (heap == kMatchLoadHeap && size >= kMatchLoadFallbackMin)) &&
         svr2011::BigModelMemory())
       if (const uint32_t p = svr2011::FallbackBlock(size, !model_heap && heap != kMatchLoadHeap)) {
@@ -355,23 +382,25 @@ REX_HOOK_RAW(sub_8269BA30) {
     sub_8269A478(ctx, base);
     const uint32_t heap = ctx.r3.u32;
     ctx = saved;
-    if (heap == 42)
+    if (heap == 42) {
+      NoteHeap42Ask(ctx, base, units * 16, caller);
       if (const uint32_t p = svr2011::CawHeapFallback(units * 16)) {
         ctx.r3.u64 = p;
         return;
       }
+    }
     // (the match's weapons' heap full - OPTIONS -> WEAPONS picks: caw_limits.h kWeaponHeap; the stage's heap too:
     // an arena about 5x the game's own 3D detail (654k vertices) asked it for 322,752 bytes this way, lr 8215140C -
     // 0, the decoder then wrote to it from the arena load, sub_821878A0; and heap 53 - the game's 25 MB rest, where a
     // character file is read whole (sub_826A1420, lr 826A14EC): a 547k-vertex superstar's 27 MB ch.pac didn't fit)
-    // (and the wrestlers' model heaps 17-20: the 547k-vertex superstar's model asked one for 28.7 MB this way - GPU
+    // (and the wrestlers' model heaps 17-22 - ModelHeap: the 547k-vertex superstar's model asked one for 28.7 MB this way - GPU
     // data, so the physical fallback, as model_mem.cpp's model-heap one)
     if (heap == kLoaderHeap)  // (the game's text: LoaderFallback)
       if (const uint32_t p = LoaderFallback(units * 16, 16, caller)) {
         ctx.r3.u64 = p;
         return;
       }
-    const bool model_heap = heap >= 17 && heap <= 20;
+    const bool model_heap = ModelHeap(heap);
     if ((heap == svr2011::kWeaponHeap || heap == svr2011::kStageHeap || heap == 53 || model_heap ||
          (heap == kMatchLoadHeap && units * 16 >= kMatchLoadFallbackMin)) &&
         svr2011::BigModelMemory())

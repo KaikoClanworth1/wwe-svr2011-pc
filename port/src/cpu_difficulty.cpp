@@ -29,6 +29,7 @@
 #include <rex/ppc.h>
 
 #include "cpu_smart.h"
+#include "frame_rate.h"
 #include "graphics_page.h"
 #include "infinite_finishers.h"
 #include "p2p.h"
@@ -130,13 +131,23 @@ void LogTick(uint8_t* base) {
               base[kGame + kDifficulty], line, g_damage.load(), g_hits.load());
 }
 
-// Test aid: SVR2011_TEST_DIFFICULTY=<0-3> - the match's DIFFICULTY (set before each CPU's AI is made).
+// Test aid: SVR2011_TEST_DIFFICULTY=<0-3> - the match's DIFFICULTY (set before each CPU's AI is made). Offline only:
+// online the match's DIFFICULTY comes from the match setup (sub_828BBEF0 copies match +76, 76 bytes, over game block
+// +10312 at match load; the online match builds fill match +106 through sub_828C0440), not from a player's OPTIONS, so
+// a write here made a state no real player can have - the 7 Dec LAN "proof" for 378b16 split only because of it.
 void TestDifficulty(uint8_t* base) {
   static const int level = [] {
     const char* v = std::getenv("SVR2011_TEST_DIFFICULTY");
     return v && *v ? std::atoi(v) : -1;
   }();
-  if (level >= 0 && level <= 3) base[kGame + kDifficulty] = uint8_t(level);
+  if (level < 0 || level > 3) return;
+  if (Lockstep()) {
+    static bool told = false;
+    if (!told) REXLOG_WARN("[svr2011] SVR2011_TEST_DIFFICULTY ignored online (the match setup's DIFFICULTY stays)");
+    told = true;
+    return;
+  }
+  base[kGame + kDifficulty] = uint8_t(level);
 }
 
 }  // namespace

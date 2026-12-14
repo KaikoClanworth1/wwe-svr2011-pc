@@ -164,11 +164,29 @@ uint32_t CawHeapFallback(uint32_t size) {
                 g_fallback_bytes >> 20, size);
     return 0;
   }
-  const uint32_t ptr = g_memory->SystemHeapAlloc(size, 0x1000, rex::memory::kSystemHeapPhysical);
+  // (test aid SVR2011_TEST_CAW_HEAP_PHYS_NO_ROOM=<bytes>: a block that big or bigger finds no physical room)
+  static const uint32_t test_phys_no_room = [] {
+    const char* v = std::getenv("SVR2011_TEST_CAW_HEAP_PHYS_NO_ROOM");
+    return v ? uint32_t(std::strtoul(v, nullptr, 0)) : 0u;
+  }();
+  uint32_t ptr = test_phys_no_room && size >= test_phys_no_room
+                     ? 0
+                     : g_memory->SystemHeapAlloc(size, 0x1000, rex::memory::kSystemHeapPhysical);
+  // (a big block with no physical room: the virtual system heap. In a match heap 42 holds the motion buffer - 36 MB,
+  // read by the CPU only; report c04831: heap 42 had no 36 MB, the physical pool none in one piece either, the game
+  // got 0 and read below it. A CAW editor's texture there would draw wrong, never crash)
+  bool cpu = false;
+  if (!ptr && size >= (4u << 20)) {
+    ptr = g_memory->SystemHeapAlloc(size, 0x1000, rex::memory::kSystemHeapVirtual);
+    cpu = ptr != 0;
+  }
   if (!ptr) {
     REXLOG_WARN("[svr2011] caw limits: the editor's part heap is full, no fallback memory for {} bytes", size);
     return 0;
   }
+  if (cpu)
+    REXLOG_WARN("[svr2011] caw limits: the editor's part heap (42) is full and the physical memory has no {} bytes in "
+                "one piece - from the virtual heap at {:08X}", size, ptr);
   g_fallback[ptr] = size;
   g_fallback_bytes += size;
   g_fallback_blocks = uint32_t(g_fallback.size());

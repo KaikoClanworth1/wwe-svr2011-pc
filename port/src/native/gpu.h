@@ -45,6 +45,7 @@ class Backend {
   virtual void DrainDebugMessages(plume::RenderDevice* device) = 0;
   virtual void LogBuffer(plume::RenderBuffer* buffer, uint64_t size) = 0;
   virtual bool PipelineCreated(plume::RenderPipeline* pipeline) = 0;
+  virtual bool BufferCreated(plume::RenderBuffer* buffer) = 0;
   virtual void StallQueue(plume::RenderCommandQueue* queue) = 0;
   // A pipeline cache kept on disk (Vulkan: a VkPipelineCache; D3D12: a
   // pipeline library).
@@ -101,6 +102,9 @@ void DrainDebugMessages(plume::RenderDevice* device);
 void LogBuffer(plume::RenderBuffer* buffer, uint64_t size);
 // Whether the driver built the pipeline (plume returns one either way).
 bool PipelineCreated(plume::RenderPipeline* pipeline);
+// Whether the driver made the buffer (plume returns one either way: a failed
+// allocation - out of memory - left a buffer whose map() crashed).
+bool BufferCreated(plume::RenderBuffer* buffer);
 // The pipeline cache file (per API): read before the first pipeline, written
 // when new pipelines were built. Compiled pipelines then load from it the
 // next time instead of being compiled again (phones' drivers keep none).

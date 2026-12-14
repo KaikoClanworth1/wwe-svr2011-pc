@@ -134,6 +134,33 @@ slot can't be tested with a forced start in a normal match.
   0000 0000 is the attacker's flight alone, 0030 / 0040 / 0050 the pair's branches (hit / miss ...). For a corner
   move the flight goes to x 0 and each branch to the template's x 30 / 40 / 50 (before, the first pair block -
   0030, a landing - was taken as the move).
+- **A dive lands when its flight reaches the mat** (2.2.7, reports 8eadff / 2fa242; potential fix). A stock
+  dive's flight ends in a drop past root height 7000 (3578, 3538, 3555); the game lands the dive when the
+  attacker's root gets there. The template's drop now follows any source flight that ends short of it (root <
+  `FLIGHT_LANDED`, 3000) - before, only one ending as high as it left. WWE '12 / '13's 450 Splash 2 ended ~1 m
+  above the mat in 2011's turnbuckle frame: the dive never landed and only its get-up played. Changed with it:
+  450 Splash 1, Diving Spear, Missile Dropkick 1 / 2, Frog Splash 1 (only the flight, x 0 y 0).
+- **Top-rope grapples start where 2011's do** (2.2.7, report 19cc6b; potential fix). 2011 bases a top-rope
+  grapple's victim on the turnbuckle and its attacker on the mat; WWE '13 bases both up top, so a ported
+  attacker started ~1000 units into the ring and the standing layout (`PAIR_GAP`) put the pair ~1250 further
+  apart than the template's (Top Rope Brainbuster 56220 on Super Arm Drag 5687). On a MVMT/CORN template whose
+  attacker starts more than `CORNER_LAYOUT_OFF` (400) higher or lower than the source's, each person's start is
+  anchored to the template's own, height included. A coded category (WWE '13 DLC, 2K14+) on a move named "Top
+  Rope" / "Diving" goes on a CORN template (the names had given 56220 STN2 and Santino Cobra).
+  - Follow-up, not done: two-person corner moves whose victim starts off the template's in x / z only (WWE '13's
+    Stratusfaction 2 on 23201: 1658 units) would take the same anchoring; left out until seen in-game.
+- **Per-key sounds** (WAZA evt records) are scaled per phase to the ported phase's length, as the motions' own
+  events are (2.2.7, report d97ff8). They are still the template's sounds, not the source's.
+- **Impact sounds on the ported landings** (2.2.7, report d97ff8, potential: the user's listen decides). 2011's
+  stock moves put sound ids 800-808 / 850-854 (the body hitting the mat) on the frame a root's fall stops: 70-85%
+  within 2 frames of a stop against 10-15% by chance, measured on all stock WAZA evt records. The other ids
+  (101-114, 9007-9012 ...: swings, steps, voices) aren't tied to the root and keep their retimed frames. A landing
+  is a frame where either person's root falls at least 20 units (height runs downward) and the next frame falls at
+  most 0.6 of that. Each impact sound goes to the strongest landing within 6 frames of its retimed frame, else
+  stays (simulated on stock data: within 2 frames of the true hit 39-56% -> 75-79%; about 6-9% end on a wrong
+  landing). Matching every template hit to a source hit in order was tried and dropped (61%). The report logs
+  each moved sound's frame (old -> new). `--impact-snap off` keeps today's retimed frames. Impact cues inside the
+  tracks (op 193) are not moved: about 1.6% of stock impact sounds.
 
 ### 2.6 Face events
 

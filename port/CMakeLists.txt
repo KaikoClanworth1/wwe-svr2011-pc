@@ -41,6 +41,7 @@ set(SVR2011_SOURCES
     src/online_cpu.cpp
     src/online_cas.cpp
     src/online_mods.cpp
+    src/online_entrance_media.cpp
     src/mod_transfer.cpp
     src/online_chat.cpp
     src/online_overlay.cpp
@@ -92,6 +93,7 @@ set(SVR2011_SOURCES
     src/cpu_ai_trace.cpp
     src/cpu_smart.cpp
     src/crowd_fight.cpp
+    src/special_referee.cpp
     src/fast_loads.cpp
     src/fast_start.cpp
     src/players.cpp
@@ -111,6 +113,7 @@ set(SVR2011_SOURCES
     src/universe_log.cpp
     src/extra_universe.cpp
     src/universe_edit.cpp
+    src/universe_watch.cpp
     src/crowd_signs.cpp
     src/media_mods.cpp
     src/vs_styles.cpp
@@ -121,6 +124,7 @@ set(SVR2011_SOURCES
     modmaker/svrfmt/jboy.cpp
     modmaker/svrfmt/mod_travel.cpp
     modmaker/svrfmt/arena_vis.cpp
+    modmaker/svrfmt/arena_stage.cpp
     src/crowd_off.cpp
     src/frame_rate.cpp
     src/roster.cpp
@@ -481,7 +485,7 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/svr2011_launcher.c")
         modmaker/svrfmt/wwe13.cpp modmaker/editor.cpp modmaker/char_preview.cpp modmaker/svrfmt/ring_kit.cpp modmaker/svrfmt/arena_build.cpp
         modmaker/svrfmt/pac.cpp modmaker/svrfmt/archive.cpp modmaker/svrfmt/texture.cpp modmaker/svrfmt/jboy.cpp modmaker/svrfmt/mod_travel.cpp modmaker/svrfmt/disc.cpp modmaker/pac_editor.cpp modmaker/loudness.cpp modmaker/port_page.cpp modmaker/attire_page.cpp
         modmaker/pac_attires.cpp modmaker/installed_page.cpp modmaker/svrfmt/char_fbx.cpp modmaker/rig_map.cpp launcher/unzip.c
-        modmaker/svrfmt/fbx_write.cpp modmaker/svrfmt/png.cpp modmaker/svrfmt/arena.cpp modmaker/svrfmt/arena_vis.cpp modmaker/svrfmt/arena_full.cpp
+        modmaker/svrfmt/fbx_write.cpp modmaker/svrfmt/png.cpp modmaker/svrfmt/arena.cpp modmaker/svrfmt/arena_vis.cpp modmaker/svrfmt/arena_stage.cpp modmaker/svrfmt/arena_full.cpp
         modmaker/svrfmt/arena_import.cpp modmaker/svrfmt/model_objects.cpp modmaker/svrfmt/zip_write.cpp
         modmaker/third_party/ufbx/ufbx.c launcher/bink_decode.c
         ${IMGUI_SRC}/imgui.cpp ${IMGUI_SRC}/imgui_draw.cpp ${IMGUI_SRC}/imgui_tables.cpp
@@ -501,7 +505,7 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/svr2011_launcher.c")
     # (Media Foundation only when used: Windows "N" without the Media Feature Pack)
     target_link_options(svr2011_modmaker PRIVATE -Wl,/DELAYLOAD:mfplat.dll -Wl,/DELAYLOAD:mfreadwrite.dll)
     set_target_properties(svr2011_modmaker PROPERTIES OUTPUT_NAME "SvR2011 Mod Maker")
-    add_executable(svr2011_launcher WIN32 launcher/svr2011_launcher.c launcher/move_warning.c launcher/apk_package.c launcher/switch_package.c launcher/report.c launcher/report_send.c launcher/update_log.c launcher/report_receipts.c launcher/reports_tab.c launcher/suggestions_tab.c launcher/supporters_tab.c launcher/week_tab.c launcher/settings_page.c launcher/entrance_clash.c launcher/report_match.c launcher/report_flow.c launcher/stfs.c launcher/caw_import.c launcher/save_cleaner.c launcher/verify.c launcher/movie_maker.c launcher/bink_encode.c launcher/bink_decode.c launcher/updater.c launcher/release_check.c launcher/unzip.c launcher/mods_tab.c launcher/backgrounds.c launcher/music_tab.c launcher/roster_tab.c launcher/texpacks_tab.c launcher/ui_theme.c launcher/setup_tab.c launcher/discover_tab.c launcher/music_level.c launcher/nat_check.c launcher/launcher.rc src/utf8.manifest)
+    add_executable(svr2011_launcher WIN32 launcher/svr2011_launcher.c launcher/move_warning.c launcher/apk_package.c launcher/switch_package.c launcher/report.c launcher/report_send.c launcher/update_log.c launcher/report_receipts.c launcher/reports_tab.c launcher/suggestions_tab.c launcher/supporters_tab.c launcher/week_tab.c launcher/settings_page.c launcher/entrance_clash.c launcher/report_match.c launcher/report_flow.c launcher/stfs.c launcher/caw_import.c launcher/caw_edit.c launcher/save_cleaner.c launcher/verify.c launcher/movie_maker.c launcher/bink_encode.c launcher/bink_decode.c launcher/updater.c launcher/release_check.c launcher/unzip.c launcher/mods_tab.c launcher/backgrounds.c launcher/music_tab.c launcher/roster_tab.c launcher/texpacks_tab.c launcher/ui_theme.c launcher/setup_tab.c launcher/discover_tab.c launcher/music_level.c launcher/nat_check.c launcher/launcher.rc src/utf8.manifest)
     set_target_properties(svr2011_launcher PROPERTIES OUTPUT_NAME "SvR2011 Launcher")
     # The hybrid CRT: the VC++ part (vcruntime) built in, the Universal CRT from Windows (ucrtbase.dll /
     # api-ms-win-crt-*, part of Windows 10+; Windows 7/8.1 with update KB2999226). The launcher starts

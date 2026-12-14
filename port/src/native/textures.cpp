@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - native renderer textures (see textures.h).
 
 #include "native/textures.h"
+#include "native/gpu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -840,7 +841,7 @@ std::shared_ptr<plume::RenderTexture> PadPictureResource(const Context& ctx, con
   const uint32_t row_pitch = (pic.width * 4 + 255) & ~255u;
   std::shared_ptr<plume::RenderBuffer> staging =
       ctx.device->createBuffer(plume::RenderBufferDesc::UploadBuffer(uint64_t(row_pitch) * pic.height));
-  if (!staging) return nullptr;
+  if (!backend::BufferCreated(staging.get())) return nullptr;
   auto* mapped = static_cast<uint8_t*>(staging->map());
   for (uint32_t y = 0; y < pic.height; ++y)
     std::memcpy(mapped + size_t(y) * row_pitch, pic.rgba->data() + size_t(y) * pic.width * 4, pic.width * 4);
@@ -995,7 +996,7 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   }
   if (!mapped) {
     staging = ctx.device->createBuffer(plume::RenderBufferDesc::UploadBuffer(total));
-    if (!staging) return false;
+    if (!backend::BufferCreated(staging.get())) return false;
     mapped = static_cast<uint8_t*>(staging->map());
     staging_buffer = staging.get();
   }
@@ -1301,7 +1302,7 @@ bool Replace(const Context& ctx, Entry& e, const xenos::xe_gpu_texture_fetch_t& 
   }
   if (!mapped) {
     staging = ctx.device->createBuffer(plume::RenderBufferDesc::UploadBuffer(total));
-    if (!staging) return false;
+    if (!backend::BufferCreated(staging.get())) return false;
     mapped = static_cast<uint8_t*>(staging->map());
     staging_buffer = staging.get();
   }

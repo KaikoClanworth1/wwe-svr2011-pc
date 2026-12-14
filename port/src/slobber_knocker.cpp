@@ -43,6 +43,7 @@
 #include "match_hud.h"
 #include "match_types.h"
 #include "../modmaker/svrfmt/bytes.h"
+#include "big_roster.h"
 #include "util.h"
 
 namespace {
@@ -292,6 +293,90 @@ thread_local uint32_t t_update_pair = 0;  // (inside sub_8280CFD0 for this pair)
 thread_local bool t_stand_in = false;    // (+8 / +12 / +16 / +20 given the character this update: logged)
 constexpr uint32_t kLooksAt[] = {8, 12, 16, 20};  // (+16 too: an empty one read at its +304 - guest 0x130 - in a stalled rumble, 3 Nov)
 }  // namespace
+// One superstar twice in a Royal Rumble (report 261503: two Candice Michelles - a superstar mod - in a 30-man,
+// all-women Rumble). The game's random fill (sub_82735608) keeps its 24 random entrants apart from the 6 picks by
+// "same person" (record +228, sub_828B6DF0), and the entrant editor checks each pick against the ones made in that
+// visit (sub_82734CA0's list at +13696) - but an entrant already in the list from the random fill or an earlier visit
+// isn't in either, and mods are picked from the EXTRA list (managers.cpp), whose entries are all enabled, so the
+// grid's greyed tile can't warn. So, as the list goes into the match: a repeat (same id, same person or same name) is
+// swapped for a superstar not in the list yet - selectable, not DLC, of the repeat's gender (an all-women Rumble
+// stays one). The 6 picks' positions keep theirs; the other copy is the one swapped. Logs each swap.
+namespace svr2011 {
+bool SameTwiceAllowed();  // (roster.cpp: one superstar may be picked twice here)
+}
+namespace {
+void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
+  constexpr uint32_t kList = 13544, kCount = 13664, kWhich = 13520, kSelSize = 1352, kPicks = 120, kPickSize = 204;
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260;
+  constexpr uint32_t kOwnId = 32, kName = 34, kGender = 208, kSelectable = 221, kSamePerson = 228, kDlc = 257;
+  const uint32_t count = Rd32(base + sel + kCount);
+  if (count < 10 || count > 30) return;  // (a Royal Rumble's 10-30; other rules have none)
+  auto record = [&](uint32_t id) -> const uint8_t* {
+    if (!id || id >= 1000) return nullptr;
+    const uint32_t index = svr2011::RosterIndex(base, id);
+    if (index >= 1000) return nullptr;
+    const uint8_t* rec = base + svr2011::RosterEntry(kRecords, kRecordSize, index);
+    return Rd16(rec + kOwnId) == id ? rec : nullptr;
+  };
+  auto same = [&](uint32_t a, uint32_t b) {
+    if (a == b) return true;
+    const uint8_t *ra = record(a), *rb = record(b);
+    if (!ra || !rb) return false;
+    const uint32_t pa = Rd16(ra + kSamePerson), pb = Rd16(rb + kSamePerson);
+    // (names only when both have one: two empty names - a mod from a manifest "name=" line - aren't one superstar)
+    return (pa && pa == pb) || pa == b || pb == a ||
+           (ra[kName] && rb[kName] &&
+            std::strncmp(reinterpret_cast<const char*>(ra + kName), reinterpret_cast<const char*>(rb + kName), 32) == 0);
+  };
+  uint32_t ids[30];
+  bool picked[30] = {};
+  for (uint32_t k = 0; k < count; ++k) ids[k] = Rd32(base + sel + kList + k * 4);
+  const uint32_t picks = sel + Rd32(base + sel + kWhich) * kSelSize + kPicks;
+  for (uint32_t s = 0; s < 6; ++s)
+    if (const uint32_t pos = Rd32(base + picks + s * kPickSize + 44); pos < count) picked[pos] = true;
+  std::vector<std::pair<uint32_t, uint32_t>> repeats;  // (position, the one it repeats)
+  for (uint32_t k = 0; k < count; ++k) {
+    if (!record(ids[k])) continue;
+    for (uint32_t j = 0; j < k; ++j) {
+      if (!record(ids[j]) || !same(ids[j], ids[k])) continue;
+      // (two of the player's own picks: kept with same_superstar_twice - roster.cpp; only the random fill's repeats go)
+      if (picked[k] && picked[j] && svr2011::SameTwiceAllowed()) continue;
+      repeats.emplace_back(picked[k] && !picked[j] ? j : k, picked[k] && !picked[j] ? k : j);
+      break;
+    }
+  }
+  if (repeats.empty()) return;
+  // The swap is the same on every machine (no random_device, no std distribution - MSVC's STL and Android's libc++
+  // differ): a hash of the list itself picks from the pool in id order. Two consoles in an online Rumble (none yet)
+  // or a replay rebuilding this list get the same entrants.
+  uint32_t hash = 2166136261u;
+  for (uint32_t k = 0; k < count; ++k) hash = (hash ^ ids[k]) * 16777619u;
+  for (const auto& [pos, of] : repeats) {
+    const uint8_t* rec = record(ids[pos]);
+    if (!rec || !same(ids[pos], ids[of])) continue;
+    const uint8_t gender = rec[kGender];
+    std::vector<uint32_t> pool;
+    for (uint32_t id = 1; id < 1000; ++id) {
+      const uint8_t* r = record(id);
+      if (!r || r[kSelectable] != 1 || r[kDlc] || r[kGender] != gender) continue;
+      bool in = false;
+      for (uint32_t k = 0; k < count && !in; ++k) in = same(ids[k], id);
+      if (!in) pool.push_back(id);
+    }
+    const uint32_t was = ids[pos];
+    if (pool.empty()) {
+      REXLOG_WARN("rumble entrants: {} at entry {} repeats entry {} - no one of that gender left to swap in", was,
+                  pos + 1, of + 1);
+      continue;
+    }
+    hash = (hash ^ pos) * 16777619u;
+    ids[pos] = pool[hash % pool.size()];
+    Wr32(base + sel + kList + pos * 4, ids[pos]);
+    REXLOG_INFO("rumble entrants: {} at entry {} repeats entry {} - {} in its place", was, pos + 1, of + 1, ids[pos]);
+  }
+}
+}  // namespace
+
 // Test aid SVR2011_TEST_RUMBLE_ENTRANTS="<pos>:<id>,<pos>:<id>" (svrtest --rumble): the selection's entrant list
 // (u32[30] at +13544, count +13664 - docs/MATCH_TYPES_RESEARCH.md) as sub_82736020(selection) copies it into the
 // match: those positions (0-29; 0 and 1 start in the ring) get those superstar ids - a Royal Rumble's entrants are
@@ -324,6 +409,7 @@ REX_HOOK_RAW(sub_82736020) {
       REXLOG_INFO("rumble entrants: test - forced, list{}", list());
     }
   }
+  if (const uint32_t sel = ctx.r3.u32) RumbleNoRepeats(base, sel);
   __imp__sub_82736020(ctx, base);
 }
 

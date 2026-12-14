@@ -27,6 +27,9 @@ Options (convert):
     --id N         the 2011 record to use (default: a free one - a record 2011 keeps without
                    motions - with the same name if there is one, else the first free one)
     --name TEXT    the move's name (default: the source game's)
+    --impact-snap off   keep the template's impact sounds (ids 800-808 / 850-854) at their linearly
+                   retimed frames (default on: each moved to the hardest landing in the ported tracks
+                   within 6 frames - IMPACT_SNAP; report d97ff8)
 
 Games:
     wwe12   WWE '12 - motions are WWE '13's ZMOT/YANM curves on the Biped rig: decoded by
@@ -108,6 +111,9 @@ FACING_GAP = {'wwe2k15': 1500, 'wwe13': 1500, 'wwe12': 1500,   # (WWE '13: the s
 # nothing subtracted; the victim always faces the attacker (facings 180 degrees apart - Texas Piledriver, Powerslam 6,
 # Flip Bottom, Tiger Bomb 2) and a standing grapple's bases end up this many root units apart, straight ahead
 PAIR_GAP = 1500
+# (a corner template's attacker start this much higher or lower than the source's - root units: a top-rope grapple,
+# each person anchored to the template's own start, report 19cc6b)
+CORNER_LAYOUT_OFF = 400
 
 
 class BadInput(Exception):
@@ -1714,13 +1720,38 @@ def scale_travel(keys, k):
     return [((x0 + (r[0] - x0) * k, r[1], z0 + (r[2] - z0) * k), a) for r, a in keys]
 
 
+FLIGHT_LANDED = 3000   # (a dive's attacker root at or past this height, in its turnbuckle frame: down at the mat)
+
+
+# The template's impact sounds (WAZA evt ids 800-808 / 850-854, the body hitting the mat) moved onto the ported
+# move's own landings (report d97ff8): 2011's stock moves put them on the frame a root's fall stops (0-1 frames
+# before it; 70-85% within 2 frames of a stop, 10-15% by chance), the other ids (101-114, 9007-9012 ... - swings,
+# steps, voices) are not tied to the root and keep their retimed frames. A landing: a root falling at least
+# LAND_FALL units a frame (height runs downward: falling = the value growing) and the next frame's fall at most
+# LAND_STOP of it, its strength the speed lost. An impact sound goes to the strongest landing within IMPACT_SNAP
+# frames of its retimed frame, else stays (on stock data: within 2 frames of the true hit 39-56% -> 75-79%).
+IMPACT_IDS = frozenset(range(800, 809)) | frozenset(range(850, 855))
+IMPACT_SNAP = 6
+LAND_FALL, LAND_STOP = 20.0, 0.6
+
+
+def landings(roots):
+    """[(strength, frame)] - the frames a root's fall stops (roots: a key frame's root, one a frame)"""
+    out = []
+    for f in range(1, len(roots) - 1):
+        v, v2 = roots[f][1] - roots[f - 1][1], roots[f + 1][1] - roots[f][1]
+        if v >= LAND_FALL and v2 <= v * LAND_STOP:
+            out.append((v - v2, f))
+    return out
+
+
 def fall_tail(tk):
     """A 2011 dive's flight ends in a drop: the attacker's root falls on past the mat (7000 on the last key -
     Diving Double Axe Handle 3538, Frog Splash 3555) and the game lands the dive when the root reaches the mat.
     (the key the drop starts at, [root height change per key from the key before it]) - (None, []) when the
     template's flight ends in the air"""
     ks = [(k['frame'], k['root'][1]) for k in tk if k.get('root')]
-    if len(ks) < 3 or ks[-1][1] < 3000:
+    if len(ks) < 3 or ks[-1][1] < FLIGHT_LANDED:
         return None, []
     i = len(ks) - 1
     while i > 1 and ks[i - 1][1] > ks[0][1]:   # (back to where it passes its start height going down)
@@ -2078,6 +2109,7 @@ def convert(a, rep):
         rep['notes'].append('source start gap %.0f units; root heights at the start: attacker %.0f, victim %.0f' %
                             (gap, R0.keys(att, 2, face)[0][0][1], k1[0][0][1]))
     tid = int(a['template']) if a.get('template') else None
+    corner_named = False   # (steered to CORN by its name: no standing fallback)
     if tid and not usable11(g11.waze, tid):
         rep['warnings'].append("template %d is a move the game can't play (no move record): picked another" % tid)
         tid, a = None, dict(a, template=None)
@@ -2088,7 +2120,15 @@ def convert(a, rep):
             rep['notes'].append('template: the 2011 move of the same name')
         else:
             cat11 = coded_category(g, g11, cat0)
-            if cat11:
+            if cat11 and cat11 != ['CORN'] and re.search(r'\b(TOP ROPE|DIVING)\b', (name or '').upper()):
+                # (a coded category says nothing about where the move starts - WWE '13's DLC2 holds standing and
+                # top-rope moves alike - and the names gave its Top Rope Brainbuster 56220 STN2 and Santino Cobra as
+                # the template, report 19cc6b: a move named for the top rope / a dive goes on a corner template.
+                # Names only: the victim's start height doesn't tell, '13 bases a turnbuckle victim up there.)
+                rep['notes'].append('category %s: named for the top rope / a dive - 2011 CORN, not %s' %
+                                    (cat0.strip(), '/'.join(cat11)))
+                cat11, corner_named = ['CORN'], True
+            elif cat11:
                 rep['notes'].append('category %s = 2011 %s (by the moves both games name alike)' % (cat0.strip(), '/'.join(cat11)))
     # A tag team move: 2011's (MVMT/TEAM, x 0 only) drive three people - y 0 attacker, y 1 victim, y 2 partner - and
     # keep the source's layout: fitted on the 50 WWE '13 tag moves 2011 also has, its victim and partner match 2011's
@@ -2208,7 +2248,7 @@ def convert(a, rep):
         stat = 'STAT' in (cat11 if isinstance(cat11, list) else [cat11.strip() if cat11 else ''])
         # (not for a corner move from up high - WWE '13's Diving Double Axe Handle 1 onto a standing victim got Roll Up)
         high = corner and min(k[0][1] for k in att_keys) < -1000
-        if vic is not None and (tid is None or stat or score > 6) and cat11 not in (['ANAS'], 'ANAS') and not (high and tid):
+        if vic is not None and (tid is None or stat or score > 6) and cat11 not in (['ANAS'], 'ANAS') and not (high and tid) and not (corner_named and tid):
             t2, s2 = choose_template(g11, ['STN1', 'STN2'], nf, gap, reversals=rev, with_score=True)
             if t2 is not None and (tid is None or s2 < score):
                 rep['notes'].append('a poor fit in MVMT/%s (score %.1f): the standing grapples fit better (%.1f)' %
@@ -2282,6 +2322,7 @@ def convert(a, rep):
     # source) had his victim's travel mirrored, and a turned one (the Mandible Claw) his victim 2 x the anchor off
     offset = None
     victim_placed = False
+    victim_off = (0.0, 0.0, 0.0)   # (a placed victim's start anchor: corner templates only)
     r0 = template_start(g11, tid) if vic is not None and vface is None and not tag else None
     if tag:   # (the three keep the source's relation: no anchor shift, no singles pair layout)
         offset = (0.0, 0.0, 0.0)
@@ -2310,6 +2351,21 @@ def convert(a, rep):
         keys_of[0][1] = R.keys(vic, nf, vface)
         victim_placed = True
         rep['notes'].append("victim placed in 2011's pair layout (facing the attacker, %d root units ahead)" % PAIR_GAP)
+        # A two-person move on a corner template (2011's top-rope grapples, MVMT/CORN: Super Arm Drag 5687) doesn't
+        # start in the standing layout: 2011 bases the victim on the turnbuckle and the attacker on the mat, WWE '13 both
+        # up top - its Top Rope Brainbuster (56220) put the attacker ~1000 units into the ring and the pair ~1250
+        # further apart than the template's (report 19cc6b). Each person's start is anchored to the template's own
+        # (height too); the source's motion from there on is kept.
+        v_t = template_start(g11, tid, 1)
+        if v_t and keys_of[0][1] and any(p.startswith('MVMT/CORN') for p, kd, ks in g11.banks_of(tid) if kd == 'YMKs'):
+            v0, dy = keys_of[0][1][0][0], r0[1] - a0[1]
+            dv = (v_t[0] - v0[0], v_t[1] - v0[1], v_t[2] - v0[2])
+            # (on the attacker's height gap alone - the top-rope grapples, ~1000; a corner move's victim off in x / z
+            # only - WWE '13's Stratusfaction 2, 1658 units - is left as it was: not seen in-game, Main 30 Nov)
+            if abs(dy) > CORNER_LAYOUT_OFF:
+                offset, victim_off = (offset[0], dy, offset[2]), dv
+                rep['notes'].append("corner template: each person's start anchored to the template's (attacker height "
+                                    "%+.0f, victim %+.0f / %+.0f / %+.0f root units)" % ((dy,) + dv))
     # (a one-person dive's travel is the game's: in a stock dive the attacker's own root moves a few units and the game
     # carries his base to the target during the dive - Diving Double Axe Handle 3538: 52 root units. A ported flight
     # kept WWE '13's own 1600 on top of the game's and landed metres past or beside the target. Its horizontal travel
@@ -2367,6 +2423,8 @@ def convert(a, rep):
     lines = ['wazecopy %d %d' % (new_id, tid), 'wazename %d %s' % (new_id, name)]
     progress(60, 'tracks')
     nmot = 0
+    phase_len = {}   # (x -> (ported frames, template frames), the body's keyframe copy)
+    port_roots = {}   # ((x, y) -> the ported track's root, a key frame each: its landings - IMPACT_SNAP)
     ymb_ns, ymb_solved, ymb_built = None, {}, {}
     ymb_shift = None   # (YMBs: the source moved so its attacker starts where the template's does - as the YMKs path)
     landing = {}   # (a dive's drop to the mat: from the keyframe bank, the packed copies too - fall_tail)
@@ -2451,17 +2509,19 @@ def convert(a, rep):
                     if r0:
                         offset = (r0[0] - src_keys[0][0][0], 0.0, r0[2] - src_keys[0][0][2])
                 # (a placed victim has the anchor in his frame already)
-                off = (0.0, 0.0, 0.0) if (y == 1 and victim_placed) else (offset or (0.0, 0.0, 0.0))
+                off = victim_off if (y == 1 and victim_placed) else (offset or (0.0, 0.0, 0.0))
                 tev = [(k['frame'], k['events']) for k in tk if k.get('events')]
                 lim = 0x20 if packed else 0x7f
                 drop, tail = fall_tail(tk) if (x, y) == (0, 0) and not packed else (None, [])
                 if packed and (x, y) == (0, 0):   # (the packed copy keys every 5 frames: the keyframe bank's drop)
                     drop, tail = landing.get('drop', (None, []))
-                if tail and src_keys[-1][0][1] < src_keys[0][0][1] + 300:   # (ends as high as it left from)
+                if tail and src_keys[-1][0][1] < FLIGHT_LANDED:   # (ends short of where 2011 lands a dive)
                     # A source flight that ends in the air (WWE '12's Diving Double Axe Handle: its own engine brought
                     # the base down) hung at turnbuckle height in 2011, the root never reaching the mat: the
                     # template's drop goes on after it, the last pose held (copying the template's 7000 onto the last
-                    # key alone froze it in the air).
+                    # key alone froze it in the air). Not only a flight that ends as high as it left: WWE '12 / '13's
+                    # 450 Splash 2 (45130) ends ~660 units below its start yet ~1 m above the mat in 2011's turnbuckle
+                    # frame - the dive never landed and only its get-up played (reports 2fa242, 8eadff).
                     landing['drop'] = (drop, tail)
                     (r1, a1), ns = src_keys[-1], len(src_keys) - 1
                     src_keys = src_keys + [((r1[0], r1[1] + d, r1[2]), a1) for d in tail]
@@ -2487,7 +2547,7 @@ def convert(a, rep):
                 def pose(f):
                     root, ang = src_keys[min(f, n)]
                     bones = {k: {ax: ang[k]['xyz'.index(ax)] for ax in ymks.axes_of(ymks.TYPES_M1[k])} for k in range(21)}
-                    return (root[0] + off[0], root[1], root[2] + off[2]), bones
+                    return (root[0] + off[0], root[1] + off[1], root[2] + off[2]), bones
 
                 ks_ = []
                 for f in range(0, n + 1, step):
@@ -2495,6 +2555,8 @@ def convert(a, rep):
                     ks_.append(dict(frame=f, count=step - 1, root=root, bones=bones, events=evs.pop(f, [])))
                 for f, ev in sorted(evs.items()):
                     ks_.append(dict(frame=f, count=0, root=None, bones=None, events=ev))
+                if not packed and y in (0, 1):   # (the landings the template's impact sounds go to - IMPACT_SNAP)
+                    port_roots[(x, y)] = [k['root'] for k in ks_ if k['root'] is not None]
                 data, frames = ymks.build_motion(ks_, n + 1, packed=packed), n + 1
             else:
                 data, frames = e['data'], e['frames']   # (props, cameras, reversal branches: the template's)
@@ -2511,10 +2573,51 @@ def convert(a, rep):
             open(os.path.join(pd, fn), 'wb').write(data)
             lines.append('motion %s %s %d %d %d %d %s' % (pac, path, new_id, x, y, frames, fn))
             nmot += 1
+            if y == 0 and not packed and x not in phase_len and e.get('frames'):
+                phase_len[x] = (frames, e['frames'])   # (the phase's ported length, the template's: its sounds' scale)
+    retimed, snap = 0, a.get('impact_snap') != 'off'
+    land, imp = {}, dict(total=0, moved=0, on=0, none=0)   # (x -> the ported phase's landings; impact sounds)
+    snapped = []
     for kind, grp, r, ev in g11.records(tid):
         r = bytearray(r)
         struct.pack_into('<H', r, 0, new_id)
+        x = r[2] if kind == 'evt' and len(r) > 2 and r[2] in phase_len else None
+        scale = (phase_len[x][0] / float(phase_len[x][1])) if x is not None and phase_len[x][0] != phase_len[x][1] \
+            else None
+        if x is not None and snap and x not in land:
+            land[x] = sorted(set(l for y in (0, 1) for l in landings(port_roots.get((x, y), []))))
+        if x is not None and (scale or (snap and land[x])):
+            # (the per-key sounds - impacts, grunts - at the template's frames: scaled to the ported phase's length, as
+            # the motions' own events are (retime) and as the 2007-2009 path does; copied as they were, they played
+            # at the template's times on a longer or shorter port - WWE '13's Soda Twist, One and Only, report d97ff8).
+            # The impact sounds then go to the ported move's own landings (IMPACT_SNAP).
+            ev = bytearray(ev)
+            for o in range(0, len(ev) - 3, 4):
+                sid, fr = struct.unpack_from('<Hh', ev, o)
+                g_ = max(-32768, min(32767, int(round(fr * scale)))) if scale else fr
+                if snap and sid in IMPACT_IDS:
+                    near = [(s, t) for s, t in land[x] if abs(t - g_) <= IMPACT_SNAP]
+                    t = max(near)[1] if near else g_
+                    imp['total'] += 1
+                    imp['moved' if t != g_ else ('on' if near else 'none')] += 1
+                    if t != g_:
+                        snapped.append('x%d y%d sound %d: frame %d -> %d (template %d)' % (x, r[3], sid, g_, t, fr))
+                    g_ = t
+                struct.pack_into('<Hh', ev, o, sid, g_)
+            ev = bytes(ev)
+            retimed += 1 if scale else 0
         lines.append('%s %d %s%s' % (kind, grp, r.hex(), (' ' + ev.hex()) if kind == 'evt' else ''))
+    if retimed:
+        rep['notes'].append("the template's per-key sounds retimed to the ported phases (%s)" % ', '.join(
+            'x%d %d -> %d frames' % (x, t, p) for x, (p, t) in sorted(phase_len.items()) if p != t))
+    if imp['total']:
+        rep['notes'].append("the template's impact sounds on the ported landings: %d of %d moved, %d already on one, "
+                            "%d with none within %d frames (kept)%s" % (imp['moved'], imp['total'], imp['on'],
+                                                                        imp['none'], IMPACT_SNAP,
+                                                                        ''.join('; ' + s for s in dict.fromkeys(snapped))))
+    elif not snap:
+        rep['notes'].append('impact sounds left at their retimed frames (--impact-snap off)')
+    rep['impact_sounds'] = imp
     open(os.path.join(pd, 'pack.txt'), 'w', newline='\n').write('\n'.join(lines) + '\n')
     rep['notes'].append('%d motions in %d banks, %d frames at 30 Hz' % (nmot, len(g11.banks_of(tid)), nf))
     rep['dropped'].append('finger poses (the template\'s); the source\'s own sounds and damage timing (the template\'s, retimed)')

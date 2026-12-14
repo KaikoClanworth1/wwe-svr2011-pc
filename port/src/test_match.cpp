@@ -40,6 +40,7 @@
 #include "fast_start.h"
 #include "match_record.h"
 #include "p2p.h"
+#include "universe_watch.h"
 #include "rtwm_streak.h"
 #include "script_input.h"
 #include "superstar_mods.h"
@@ -359,6 +360,7 @@ REX_HOOK_RAW(sub_828BC5E8) {
     }
     svr2011::SetSuperstarLoading(load);
   }
+  svr2011::UniverseWatchCommit(base, ctx.r3.u32);  // (a Universe match's WATCH: everyone the CPU's - universe_watch.h)
   __imp__sub_828BC5E8(ctx, base);
   svr2011::FastStartPeopleCommitted(base);  // (back from Road to WrestleMania: on to the main menu)
 }

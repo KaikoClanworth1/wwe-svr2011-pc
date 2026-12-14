@@ -643,6 +643,7 @@ REX_EXTERN(__imp__sub_8269D768);
 REX_HOOK_RAW(sub_8269D768) {
   svr2011::PerfHintThread();  // (android_perf.h: the world update's thread in the phone's hint session)
   if (!g_kernel) g_kernel = REX_KERNEL_STATE();  // (for the stuck-update thread dump)
+  svr2011::CommBanksFrame(ctx, base);  // (a match's missing commentary banks asked for again: superstar_mods.h)
   // Test aid: SVR2011_TEST_GUEST_FAULT=<seconds> - that long after the first world update, one write to guest
   // address 0 (unmapped: a fault no handler takes) - proves guest_faults.cpp: one log line with the place, then a
   // crash report and the game closes (Android: no endless retry).
@@ -1915,6 +1916,32 @@ REX_HOOK_RAW(sub_822446E0) {
   const uint32_t pinner = Rd32(base + kChars + Rd32(base + judge + 112) * 4);
   const uint32_t ref = RefereeOf(base);
   const uint32_t frame = Rd32(base + kMatchFrames);
+  // The pin judge reads the pinner's opponent (+96) with no null check (sub_821BD388(+96)): 0 there crashed it in a
+  // Special Guest Referee match (rule 0x53, 11 Nov). With none, the nearest wrestler of another team (role +2624 0,
+  // +1800) is his opponent; with no such wrestler the pin is off (+516 0) and the judge isn't run this update.
+  if (pinner && !Rd32(base + pinner + 96)) {
+    uint32_t nearest = 0;
+    float best = 1e9f;
+    const auto f32 = [&](uint32_t a) { const uint32_t v = Rd32(base + a); float x; std::memcpy(&x, &v, 4); return x; };
+    for (uint32_t i = 0; i < 6; ++i) {
+      const uint32_t ch = Rd32(base + kChars + i * 4);
+      if (!ch || ch == pinner || ch < 0x40000000u || (ch & 3) || Rd32(base + ch + 2624) != 0 ||
+          Rd32(base + ch + 1800) == Rd32(base + pinner + 1800))
+        continue;
+      const float dx = f32(ch + 288) - f32(pinner + 288), dz = f32(ch + 296) - f32(pinner + 296), d = dx * dx + dz * dz;
+      if (d < best) best = d, nearest = ch;
+    }
+    static int told = 0;
+    if (told++ < 5)
+      REXLOG_WARN("frame rate: the pin judge's pinner (person {}) has no opponent (+96 0) - {}", Rd32(base + judge + 112),
+                  nearest ? "his opponent is now the nearest wrestler of another team" : "no wrestler of another team: the pin is off");
+    if (!nearest) {
+      Wr32(base + pinner + 516, 0);
+      ctx.r3.u64 = 0;
+      return;
+    }
+    Wr32(base + pinner + 96, nearest);
+  }
   const bool pin_on = pinner && Rd32(base + pinner + 516) == 2;
   const bool counting = ref && (Rd32(base + ref + 212) & 0x7FFF) == 190;
   g_pin_counting = pin_on && counting;

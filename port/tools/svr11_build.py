@@ -6,9 +6,13 @@
     py svr11_build.py --gear-json <gear.json> --onto <target ch.pac>,<attire> <out ch.pac> [report.json]
                       (gear meshes from the FBX path onto an existing model's attire: gear_port.py)
 
-The caller (FBX reader + tools/rig_maps.json) has already retargeted the meshes to the 2011 bind
-skeleton (tools/svr11_skeleton.json: 10 cm units, -Y up, -Z front, pelvis origin, A-pose) and
-named the weights by 2011 bones. model.json:
+The caller (FBX reader + tools/rig_maps.json, ps2_char ...) has already retargeted the meshes to the 2011
+bind skeleton (10 cm units, -Y up, -Z front, pelvis origin) and named the weights by 2011 bones. The pose
+must be the TEMPLATE's own rest pose, not tools/svr11_skeleton.json's (a man's A-pose, = ch104): the builder
+keeps the template's bone turns and moves only the joints, and the diva templates (ch109 143 147 164 174 182
+224 290-297) rest with the arms 25-31 degrees lower, ch164 also the legs straight down (men's ch153 / ch195 differ
+too) - a limb posed onto another rest pose sits that far off its bone and every motion puts it wrong (report
+e12f6b; the FBX reader aims at the template's bones, ps2_char.template_joints, w13_char LIMB_AIM). model.json:
 
     {"version": 1,
      "template": "<a stock 2011 chNNN.pac: node frames, shader parameters, face animation, cube map>",

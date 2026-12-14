@@ -76,6 +76,9 @@ void LogBuffer(plume::RenderBuffer* buffer, uint64_t size) {
 bool PipelineCreated(plume::RenderPipeline* pipeline) {
   return g_backend && g_backend->PipelineCreated(pipeline);
 }
+bool BufferCreated(plume::RenderBuffer* buffer) {
+  return g_backend && g_backend->BufferCreated(buffer);
+}
 void LoadPipelineCache(plume::RenderDevice* device, const std::filesystem::path& file) {
   if (g_backend) g_backend->LoadPipelineCache(device, file);
 }

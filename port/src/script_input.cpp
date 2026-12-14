@@ -25,6 +25,10 @@
 #include "touch_controls.h"
 
 namespace svr2011 {
+namespace {
+void (*g_script_shot)(const char*) = nullptr;
+}  // namespace
+void SetScriptShotHandler(void (*handler)(const char* name)) { g_script_shot = handler; }
 
 namespace {
 
@@ -204,6 +208,12 @@ void ScriptInputDriver::ParseLine(const std::string& line) {
     if (player >= 1) svr2011::SetTestPadType(uint32_t(player - 1), type);
   } else if (verb == "wait") {
     in >> step.ms;
+    queue_.push_back(step);
+  } else if (verb == "shot") {  // (test aid: SetScriptShotHandler)
+    std::string name;
+    in >> name;
+    step.shot = name.empty() ? std::string("script") : name;
+    step.ms = 300;
     queue_.push_back(step);
   } else if (verb == "sdcopy" || verb == "sdpaste") {  // (story_designer.h: Ctrl+C / Ctrl+V on its lists)
     step.sd = verb == "sdcopy" ? 1 : 2;
@@ -403,6 +413,7 @@ ScriptInputDriver::Step ScriptInputDriver::CurrentStep() {
       continue;
     }
     if (current_.sd) StoryListKey(current_.sd == 2);
+    if (!current_.shot.empty() && g_script_shot) g_script_shot(current_.shot.c_str());
     if (current_.paste) PasteForTest(current_.text);
     else if (current_.copy) CopyForTest();
     else if (!current_.text.empty()) TypeText(current_.text);

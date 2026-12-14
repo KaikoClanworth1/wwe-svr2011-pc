@@ -228,6 +228,10 @@ class D3D11Backend final : public Backend {
   bool PipelineCreated(plume::RenderPipeline* pipeline) override {
     return pipeline && static_cast<plume::D3D11GraphicsPipeline*>(pipeline)->valid;
   }
+  bool BufferCreated(plume::RenderBuffer* buffer) override {
+    auto* b = static_cast<plume::D3D11Buffer*>(buffer);
+    return b && (b->cpu != nullptr || b->d3d != nullptr);
+  }
 
   void StallQueue(plume::RenderCommandQueue*) override {}
 

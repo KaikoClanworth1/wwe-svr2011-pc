@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "svrfmt/arena.h"
+#include "svrfmt/arena_stage.h"
 #include "svrfmt/cache_limits.h"
 #include "tool_run.h"
 #include "svrfmt/pac.h"
@@ -877,6 +878,28 @@ void CheckArena(const fs::path& dir, std::vector<Problem>& p) {
   const Manifest m = ReadManifest(dir);
   if (m.found) ManifestBasics(dir, m, "arena", p), TrailingSpaces(dir, m, p);
   CheckArenaPac(dir, dir / "arena.pac", p);
+  {  // (the entrance stage, 12 Dec: the game walks a stage at the floor or 18.1 up - svrfmt/arena_stage.h, ArenaStageKey)
+    Bytes b;
+    Epac e;
+    Arena a;
+    if (ReadFile(PathStr(dir / "arena.pac"), b) && b.size() >= 0x800 && !std::memcmp(b.data(), "EPAC", 4) && EpacRead(b, e) &&
+        a.LoadData(b)) {
+      std::string warn;
+      const std::string model = ArenaStageKey(a, warn);  // ("" nothing along the aisle: nothing to say)
+      const std::string key = Trim(m.Get("stage"));
+      // what the game walks: stage=, else the collision, else the base arena's (flat only for the Royal Rumble's)
+      const int from = StageRaisedFromCollision(e);
+      const bool walked_raised = key == "flat" ? false : key == "raised" ? true : from >= 0 ? from == 1
+                                                                                            : Trim(m.Get("base")) != "arena_RR";
+      if (!warn.empty())
+        p.push_back(Warning(warn).With(kOpen, OpenIt(dir)));
+      else if (!model.empty() && (model == "raised") != walked_raised)
+        p.push_back(Warning(std::string("The arena's entrance stage is ") + (model == "raised" ? "raised" : "at the floor") +
+                            ", but the game walks it as " + (walked_raised ? "raised" : "flat") + ": superstars " +
+                            (walked_raised ? "float about 18 up" : "sink into it") + " on their way to the ring.")
+                        .With("Fix it", Set(dir, "stage", model), "fixed (stage=" + model + ")"));
+    }
+  }
   {  // (the match lighting: svrfmt/wwe13.h DarkLightSets)
     Bytes b;
     Epac e;

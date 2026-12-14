@@ -852,6 +852,20 @@ bool ReportPage::DrawEditor(ImGuiIO& io, ImDrawList* dl, float s, const std::fun
   ImGui::End();
   ImGui::PopStyleColor(2);
   ImGui::PopStyleVar(2);
+  // The text as typed, drawn over the panel: the ImGui box sits under the page's foreground drawing (on a phone it
+  // showed nothing). Long text: its end stays in sight.
+  {
+    const float fs = 20 * s, pad = 10 * s;
+    dl->AddRectFilled(ta, tb, IM_COL32(34, 34, 40, 255), 4 * s);
+    dl->AddRect(ta, tb, IM_COL32(150, 18, 20, 255), 4 * s, 0, 1.5f * s);
+    const float wrap = tb.x - ta.x - 2 * pad;
+    const ImVec2 z = TextSize(g_menu_font, fs, buf_[0] ? buf_ : "A", multi ? wrap : 0);
+    const float room = tb.y - ta.y - 2 * pad;
+    const float y = multi ? ta.y + pad + std::min(0.0f, room - z.y) : (ta.y + tb.y - z.y) * 0.5f;
+    dl->PushClipRect(ImVec2(ta.x + 2, ta.y + 2), ImVec2(tb.x - 2, tb.y - 2), true);
+    Text(dl, g_menu_font, fs, ImVec2(ta.x + pad, y), kWhite, buf_, multi ? wrap : 0);
+    dl->PopClipRect();
+  }
 
   // The keys.
   const float kx = 190, ky = multi ? 372 : 236, kw = 90, kh = 44;
@@ -1247,7 +1261,8 @@ void ReportPage::OnDraw(ImGuiIO& io) {
 // ---------------------------------------------------------------------------
 // The pause menu's row (sub_824271E8 makes the pause screen, vtable 0x820183E0; its rows: a 20-byte entry each at
 // +40 - +16 the label, +0 / +4 its state - +44 how many (+36's +28 the cursor's), +48 the cursor, +16 the screen's state (1 opening, 2 up,
-// 5 a row chosen). The rows come from a table of 8 (0x820182F8, the 8th left out in most matches); a row's index is what
+// 5 a row chosen). The rows come from a table of 8 (0x820182F8, the 8th left out in most matches - the Story Designer's
+// pause has all 8, and then no room for ours: see the +5100 check); a row's index is what
 // sub_824068A8(screens, kind) opens: 0 RETURN TO GAME, 1 RESTART MATCH, 2 HIGHLIGHT REEL, 3 VISUAL PRESENTATION,
 // 4 CONTROL SETTINGS, 5 MATCH INFORMATION, 6 QUIT MATCH, 7 the 8th).
 
@@ -1279,6 +1294,17 @@ REX_HOOK_RAW(sub_824271E8) {
   if (svr2011::Lockstep()) return;  // (online: the match doesn't pause - no REPORT A PROBLEM there)
   const uint32_t items = Rd32(base + o + 40), count = Rd32(base + o + 44);
   if (!items || count == 0 || count + 1 > kMaxRows) return;
+  // The rows' highlight values: a float a row at +5092, made for 8 (sub_82407940(screen + 5088, 8, row), its size
+  // at +5100). With all 8 of the game's rows (the Story Designer's pause) ours would be the 9th: the cursor on it wrote
+  // past the array into the next block's header on the game's heap, and the next allocation there crashed (report
+  // fc37ae: MATCH INFORMATION / QUIT MATCH, sub_8269A8D8 on heap 39). No REPORT A PROBLEM there - the launcher has it.
+  const uint32_t room = Rd32(base + o + 5100);
+  if (count + 1 > room) {
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 3)
+      REXLOG_INFO("[svr2011] report: pause menu has {} rows and room for {} - no REPORT A PROBLEM row", count, room);
+    return;
+  }
   uint32_t quit = count;
   for (uint32_t i = 0; i < count; ++i)
     if (Rd32(base + items + i * 20 + 16) == kQuitLabel) quit = i;

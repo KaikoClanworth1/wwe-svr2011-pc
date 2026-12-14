@@ -259,6 +259,9 @@ class D3D12Backend final : public Backend {
   bool PipelineCreated(plume::RenderPipeline* pipeline) override {
     return d3d12::PipelineCreated(pipeline);
   }
+  bool BufferCreated(plume::RenderBuffer* buffer) override {
+    return buffer && static_cast<plume::D3D12Buffer*>(buffer)->d3d != nullptr;
+  }
   void StallQueue(plume::RenderCommandQueue* queue) override { d3d12::StallQueue(queue); }
 
   // The compiled pipelines (an ID3D12PipelineLibrary): without it every
