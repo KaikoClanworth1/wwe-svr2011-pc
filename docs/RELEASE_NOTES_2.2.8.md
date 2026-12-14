@@ -1,0 +1,42 @@
+💬 **Join the Discord:** https://discord.com/invite/QhGSuDKHwk
+
+**Download:** `SvR2011-PC-v2.2.8.zip` for PC (Windows 8.1 or newer, Linux / Steam Deck through Proton) - or `SvR2011-Android-v2.2.8.apk` on its own for Android. `SvR2011-Mods-v2.2.8.zip` holds the bundled mods.
+
+⚠️ **Only download the port from this GitHub page.** It's free. If someone sends you to Telegram or asks you to pay, it isn't us.
+
+Fixes marked "potential" couldn't be fully proven here, so please report it if the problem is still there.
+
+## 🆕 New
+- **Pick the same superstar more than once** - John Cena vs John Cena, or one superstar in two attires (exhibition and online; not in Universe, Road to WrestleMania or Story Designer). New option: Gameplay > same_superstar_twice (on).
+- **Special Guest Referee** - PLAY > TRIPLE THREAT has **SPECIAL REFEREE** (the third pick is the referee) and **SPECIAL REFEREE: YOU REFEREE** (you count the pins with A).
+- **Online:**
+  - **Your opponent's mod entrance music and movie** now play on your side when you both have the same mod with the same files (before: silence and a wrong or blank movie).
+  - **Backstage brawls** for Triple Threat, Fatal 4-Way, Tag Team Tornado and Handicap Tornado - pick the area in PORT RULES.
+  - **Royal Rumble size** - 10, 15, 20, 25 or 30 men in PORT RULES.
+- **Edit Superstar** (PC launcher, Saves tab) - change a Created Superstar's name, short name, gender, weight class, the 7 attributes (1-100) and height. Your save is backed up first.
+- **Android: Movies & music tab** - add your own entrance songs from the phone; pick them in CREATE AN ENTRANCE > MUSIC > USER PLAYLIST.
+- **Higher frame rates (PC, D3D12, experimental, off by default)** - in-between frames for 120 / 180 / 240 fps shown (`native_frame_interp` in svr2011.toml). The game itself still runs at 60. The VSYNC row gets **ON (VARIABLE REFRESH)**.
+- **Mods page** always shows how many superstar mod slots are used.
+- **Mod updates keep your in-game edits** - when a mod updates, the moves and the entrance are each kept if you edited them in game, or take the mod's new version if you didn't.
+- **Arena mods:** a **Far crowd** tick box in the Mod Maker for outdoor arenas.
+- **Problem reports** now list any game files that were changed or damaged.
+- Faster drawing on PC (D3D12 / D3D11): the graphics command thread uses about half the CPU it did.
+
+## 🛠️ Fixes
+- **Superstars walking in the air** on their way to the ring in converted arenas with a flat entrance stage, like the WWE 2K17 arena (potential fix).
+- **Crash loading a 6-person match** (Elimination Chamber) with big mod models, mostly on Android (potential fix).
+- **Universe: Money in the Bank cash-in crash** on a night with many matches (potential fix).
+- **Created Superstars' DLC moves swapped for default moves** in matches with the DLC and a move pack installed (potential fix).
+- **Royal Rumble:** the same superstar could enter twice by chance (your own picks can still repeat); move packs past the game's memory limit for a Rumble's move banks (potential fix).
+- **Commentary names missing** with ENTRANCE OFF on the VS screen (potential fix).
+- **Community Creations:** with more than 220 downloaded and mod superstars, the superstar list for a downloaded move-set now keeps your newest mods (the oldest give way; the log names them). Before, the newest ones were missing (potential fix).
+- **Mod Maker:** importing a whole moveset now keeps moves that come from another installed mod's move pack, and DLC moves count as playable (potential fix).
+- **Mod updates replaced your in-game moveset and entrance edits** (2.2.7 / 2.2.7.1).
+- **Android: Discovery list froze** while it loaded (potential fix).
+- **REPORT A PROBLEM** now shows the text you type.
+- **Switch:** the Road to WrestleMania (Streak) backstage brawl gave a mod superstar the wrong controller.
+- The USER PLAYLIST notice now says where to add songs on each platform.
+
+☕ Enjoying the port? **Support me (optional, everything stays free):** https://www.patreon.com/c/KaikoClanworth · https://ko-fi.com/kaikoclanworth · https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2
+
+💬 **Join the Discord:** https://discord.com/invite/QhGSuDKHwk
