@@ -16,4 +16,8 @@ struct DisplaySize {
 // 5120x2880,... - that list (the largest is the desktop's).
 std::vector<DisplaySize> DisplaySizes(void* hwnd);
 
+// The refresh rate (Hz) of the display the game's window is on, as Windows has it set now; 0: not known (no window
+// found, not Windows, Proton).
+int GameDisplayRefreshHz();
+
 }  // namespace svr2011

@@ -232,9 +232,20 @@ void FpsOverlay::OnDraw(ImGuiIO& io) {
     const ImVec4 colour = t.fps >= cap * 0.97   ? ImVec4(0.45f, 1.0f, 0.45f, 1.0f)
                           : t.fps >= cap * 0.75 ? ImVec4(1.0f, 0.85f, 0.3f, 1.0f)
                                                 : ImVec4(1.0f, 0.4f, 0.4f, 1.0f);
-    ImGui::TextColored(colour, "FPS %.0f", t.fps);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%.1f ms  1%% low %.0f", t.frame_ms, t.low_1pct_fps);
+#ifndef SVR2011_D3D_TRACE
+    // In-between frames on (native_frame_interp): the counter shows what is SHOWN - the frames a second on screen
+    // and the time between two of them - with the game's own frames beside it (the colour still follows those).
+    if (const float shown = native::InBetweenShownFps(); shown > 0.0f) {
+      ImGui::TextColored(colour, "FPS %.0f", shown);
+      ImGui::SameLine();
+      ImGui::TextDisabled("%.1f ms  (game %.0f, 1%% low %.0f)", 1000.0f / shown, t.fps, t.low_1pct_fps);
+    } else
+#endif
+    {
+      ImGui::TextColored(colour, "FPS %.0f", t.fps);
+      ImGui::SameLine();
+      ImGui::TextDisabled("%.1f ms  1%% low %.0f", t.frame_ms, t.low_1pct_fps);
+    }
 #ifndef SVR2011_D3D_TRACE  // the census build has no native renderer
     ImGui::SameLine();
     ImGui::TextDisabled("|  %s", native::RendererLabel().c_str());

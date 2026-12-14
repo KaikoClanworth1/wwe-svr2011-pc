@@ -575,7 +575,7 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
     return *v[std::clamp(row - int(kAiAggression), 0, 7)];
   }
   int perf_ = 1, corner_ = 0;  // (PERFORMANCE: 0 off, 1 the frame rate, 2 everything; its corner)
-  bool vsync_ = true, native_ = true, full_speed_ = true;
+  bool vsync_ = true, vsync_vrr_ = true, native_ = true, full_speed_ = true;
   bool high_priority_ = false;  // (process_priority 1: above normal, perf_hooks.cpp)
   int display_ = kWindowed;  // (DisplayMode)
   bool effects_ = true, fps60_ = true;
@@ -748,6 +748,7 @@ void GraphicsPage::Load() {
     language_at_start_ = at_start;
   }
   vsync_ = rex::cvar::Query<bool>("vsync");
+  vsync_vrr_ = rex::cvar::Query<bool>("vsync_vrr");
   full_speed_ = rex::cvar::Query<bool>("full_speed");
   high_priority_ = rex::cvar::Query<int32_t>("process_priority") >= 1;
   display_ = CurrentDisplayMode();
@@ -1098,9 +1099,17 @@ void GraphicsPage::Change(int row, int dir) {
       SetTargetFrameRate(TargetFrameRate());  // (the frame clock: 30 needs it on)
       break;
     case kVsync:
-      vsync_ = !vsync_;
-      rex::cvar::SetFlagByName("vsync", vsync_ ? "true" : "false");
-      SaveSetting("vsync", vsync_ ? "true" : "false");
+      // OFF / ON (the newest frame at each refresh) / ON (VARIABLE REFRESH) (one present per refresh - what a
+      // G-Sync / FreeSync screen follows; the default): vsync + vsync_vrr.
+      {
+        const int state = ((!vsync_ ? 0 : vsync_vrr_ ? 2 : 1) + dir + 3) % 3;
+        vsync_ = state != 0;
+        if (vsync_) vsync_vrr_ = state == 2;
+        rex::cvar::SetFlagByName("vsync", vsync_ ? "true" : "false");
+        rex::cvar::SetFlagByName("vsync_vrr", vsync_vrr_ ? "true" : "false");
+        SaveSetting("vsync", vsync_ ? "true" : "false");
+        SaveSetting("vsync_vrr", vsync_vrr_ ? "true" : "false");
+      }
       break;
     case kDisplay:
       display_ = (display_ + dir + kDisplayModes) % kDisplayModes;
@@ -1735,7 +1744,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
         return display_ != kWindowed || resolution_ >= int(g_resolutions.size()) ? "FULL SCREEN"
                                                                                  : g_resolutions[resolution_].label.c_str();
       case kDisplay: return kDisplayModeNames[display_];
-      case kVsync: return vsync_ ? "ON" : "OFF";
+      case kVsync: return !vsync_ ? "OFF" : vsync_vrr_ ? "ON (VARIABLE REFRESH)" : "ON";
       case kFrameRate: {
         static char fps[16];
         std::snprintf(fps, sizeof(fps), "%d FPS", kFrameRates[frame_rate_]);
@@ -1932,7 +1941,10 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
         return display_ == kExclusive ? "Full screen: the game takes the display (F11 switches to a window)."
                : display_ == kBorderless ? "Borderless: a window covering the screen (F11 switches)."
                                          : "Play in a window (F11 switches to full screen).";
-      case kVsync: return "Waits for the monitor's refresh: no tearing.";
+      case kVsync:
+        return !vsync_ ? "Frames are shown at once: the least delay, may tear. A variable refresh screen follows them."
+               : vsync_vrr_ ? "One frame per refresh, no tearing. A G-Sync / FreeSync screen follows the game's frames."
+                            : "The newest frame at each refresh, no tearing. The screen stays at its own rate.";
       case kFrameRate: return "Frames a second in matches, at most (menus: 60). The game always runs at its normal speed.";
       case kFpsCounter: return "FPS: the frame rate. FULL: also the game's video memory (its textures and render targets). F2 switches it.";
       case kOverlayCorner: return "Which corner of the screen the performance numbers sit in.";

@@ -67,4 +67,38 @@ std::vector<DisplaySize> DisplaySizes(void* hwnd) {
   return out;
 }
 
+int GameDisplayRefreshHz() {
+#if defined(_WIN32)
+  if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return 0;
+  struct Find {
+    DWORD pid;
+    HWND found;
+  } find{GetCurrentProcessId(), nullptr};
+  EnumWindows(
+      [](HWND h, LPARAM p) -> BOOL {
+        auto* f = reinterpret_cast<Find*>(p);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        wchar_t title[128];
+        if (pid == f->pid && GetWindowTextW(h, title, 128) && wcsstr(title, L"SmackDown")) {
+          f->found = h;
+          return FALSE;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&find));
+  if (!find.found) return 0;
+  MONITORINFOEXW mi = {};
+  mi.cbSize = sizeof(mi);
+  HMONITOR monitor = MonitorFromWindow(find.found, MONITOR_DEFAULTTONEAREST);
+  if (!monitor || !GetMonitorInfoW(monitor, &mi)) return 0;
+  DEVMODEW dm = {};
+  dm.dmSize = sizeof(dm);
+  if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0;
+  return dm.dmDisplayFrequency > 1 ? int(dm.dmDisplayFrequency) : 0;
+#else
+  return 0;
+#endif
+}
+
 }  // namespace svr2011
