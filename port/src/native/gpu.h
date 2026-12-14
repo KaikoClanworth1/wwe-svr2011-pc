@@ -35,7 +35,12 @@ class Backend {
   virtual plume::RenderFormat DepthFormat() const { return plume::RenderFormat::D24_UNORM_S8_UINT; }
   virtual void PublishFrame(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width,
                             uint32_t height, plume::RenderCommandFence* fence) = 0;
+  // An in-between frame (native_frame_interp): shown once, at the next swap, before the frame PublishFrame gave.
+  virtual void PublishInBetween(const std::shared_ptr<plume::RenderTexture>&, uint32_t, uint32_t,
+                                plume::RenderCommandFence*) {}
   virtual bool GetFrame(rex::external_frame::Frame& frame) = 0;
+  // When the emulator last fetched the frame itself (not an in-between one): steady_clock ticks, 0 unknown.
+  virtual int64_t LastFrameFetchNs() { return 0; }
   virtual void ClearFrame() = 0;
   virtual bool DeviceLost(plume::RenderDevice* device) = 0;
   virtual void ReportDeviceLost(plume::RenderDevice* device) = 0;
@@ -84,7 +89,10 @@ plume::RenderFormat DepthFormat();
 // backend keeps the image alive while the emulator may still read it.
 void PublishFrame(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width,
                   uint32_t height, plume::RenderCommandFence* fence);
+void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width, uint32_t height,
+                      plume::RenderCommandFence* fence);
 bool GetFrame(rex::external_frame::Frame& frame);
+int64_t LastFrameFetchNs();
 void ClearFrame();
 
 // The GPU stopped: whether the device is lost, and a report of why (with

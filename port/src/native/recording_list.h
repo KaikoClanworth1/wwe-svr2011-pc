@@ -16,6 +16,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -36,6 +37,27 @@ class RecordingList final : public plume::RenderCommandList {
   // Waits until everything recorded so far has been replayed (before the
   // real list is submitted), then reuses the arena.
   void Finish();
+
+  // In-between frames (native_frame_interp): a deferred list is only recorded - no worker replay - and then replayed
+  // whole, more than once: ReplayAll(target, 0) as recorded; ReplayAll(target, step) (1-3) with every
+  // setGraphicsRootDescriptorAlt's reference for that step and the frame image swapped for the in-between one (SetAlt).
+  // Reset() empties it for the next frame.
+  void SetDeferred(bool on) { deferred_ = on; }
+  bool deferred() const { return deferred_; }
+  void SetAlt(const plume::RenderFramebuffer* framebuffer, const plume::RenderFramebuffer* alt_framebuffer,
+              const plume::RenderTexture* texture, plume::RenderTexture* alt_texture) {
+    fb_from_ = framebuffer, fb_to_ = alt_framebuffer, tex_from_ = texture, tex_to_ = alt_texture;
+  }
+  void ReplayAll(plume::RenderCommandList* target, int step);
+  // Test aid: a recorded copy of the frame image into buffers[k] is made only in step k + 1's replay - of that
+  // step's image (the in-between frames shot beside the frame; until Reset).
+  void SetStepShots(const plume::RenderBuffer* const buffers[3]) {
+    for (int k = 0; k < 3; ++k) step_shot_[k] = buffers[k];
+  }
+  void Reset();
+  // setGraphicsRootDescriptor with the references the in-between replays (steps 1-3) bind instead.
+  void setGraphicsRootDescriptorAlt(plume::RenderBufferReference bufferReference,
+                                    const plume::RenderBufferReference alts[3], uint32_t rootDescriptorIndex);
 
   // plume::RenderCommandList (the calls the renderer makes; others abort).
   void begin() override;
@@ -116,6 +138,17 @@ class RecordingList final : public plume::RenderCommandList {
   size_t Replay(const uint8_t* p);
 
   plume::RenderCommandList* target_ = nullptr;
+  bool deferred_ = false;
+  int alt_ = 0;  // (the in-between step being replayed, 0: as recorded)
+  // (test aid SVR2011_TEST_INTERP_SHOT=1: a frame shot shows the in-between frame instead of the frame)
+  bool shot_alt_ = [] {
+    const char* v = std::getenv("SVR2011_TEST_INTERP_SHOT");
+    return v && v[0] == '1';
+  }();
+  const plume::RenderFramebuffer *fb_from_ = nullptr, *fb_to_ = nullptr;
+  const plume::RenderTexture* tex_from_ = nullptr;
+  plume::RenderTexture* tex_to_ = nullptr;
+  const plume::RenderBuffer* step_shot_[3] = {};
   std::vector<std::unique_ptr<Chunk>> chunks_;
   size_t write_chunk_ = 0, write_offset_ = 0;  // (the producer's)
   size_t ops_since_publish_ = 0;

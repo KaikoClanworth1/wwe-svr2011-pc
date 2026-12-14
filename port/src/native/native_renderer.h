@@ -56,6 +56,9 @@ bool NativeActive();
 // What draws the game right now, for the FPS counter: "Native 2x",
 // "Emulated", or "Emulated (native failed)".
 std::string RendererLabel();
+// In-between frames (native_frame_interp): the frames shown a second while they are made (the game's own and the
+// in-between ones, measured over the last half second); 0 while none are.
+float InBetweenShownFps();
 // The renderer's own costs per frame over about the last second (the performance overlay): recording the frame's
 // draws on the CPU, waiting for the GPU to finish the frame before (high: the GPU is the limit), submitting, and the
 // draws; the textures' host memory. Zero before the first frames.
