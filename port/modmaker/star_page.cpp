@@ -503,6 +503,7 @@ void MoveNoteTag(int slot) {
 struct PackMove {
   int id = 0, from = 0;
   std::string name, pack;
+  std::string other_mod;  // (another superstar mod's moves\ folder brings it: that mod's folder name)
 };
 const std::vector<PackMove>& PackMoves() {
   static std::vector<PackMove> v;
@@ -515,7 +516,20 @@ const std::vector<PackMove>& PackMoves() {
   for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Moves", ec))
     if (e.is_directory(ec)) packs.push_back({e.path(), Utf8(e.path().filename().wstring())});
   if (!g_star.pack.empty()) packs.push_back({fs::path(g_star.pack), "this mod's pack"});
-  for (const auto& [dir, label] : packs) {
+  // (and every installed superstar mod's moves\ folder: the game merges them all, so a mod's moves list may name a
+  // move another mod's pack brings - report eb850d: hulk_hogan_nwo's 2403 "Clothesline 14", 3364 and 6187 from
+  // hulk_hogan's pack were "moves the game can't play" to the import, and left out)
+  const size_t others_from = packs.size();
+  for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Superstars", ec)) {
+    const fs::path mv = e.path() / L"moves";
+    if (!e.is_directory(ec) || !fs::exists(mv / L"pack.txt", ec)) continue;
+    if (!g_star.pack.empty() && fs::equivalent(mv, fs::path(g_star.pack), ec)) continue;  // (this mod's: above)
+    packs.push_back({mv, Utf8(e.path().filename().wstring()) + "'s pack"});
+  }
+  for (size_t pi = 0; pi < packs.size(); ++pi) {
+    const fs::path& dir = packs[pi].first;
+    const std::string& label = packs[pi].second;
+    const std::string other = pi >= others_from ? Utf8(dir.parent_path().filename().wstring()) : std::string();
     Bytes t;
     if (!ReadFile(PathStr(dir / L"pack.txt"), t)) continue;
     std::map<int, PackMove> by;
@@ -531,7 +545,7 @@ const std::vector<PackMove>& PackMoves() {
       if (std::sscanf(line.c_str(), "%15s %d", word, &id) < 2 || id <= 0) continue;
       if (std::strcmp(word, "waze") && std::strcmp(word, "wazecopy") && std::strcmp(word, "wazename")) continue;  // (motions, records)
       PackMove& m = by[id];
-      m.id = id, m.pack = label;
+      m.id = id, m.pack = label, m.other_mod = other;
       if (!std::strcmp(word, "wazecopy") && std::sscanf(line.c_str(), "%*s %d %d", &id, &from) == 2) m.from = from;
       else if (!std::strcmp(word, "waze")) m.from = m.from ? m.from : id;
       else if (!std::strcmp(word, "wazename")) {
@@ -662,6 +676,23 @@ bool MoveUsable(int id, const std::wstring& pack) {
   return it != infos.end() && std::any_of(std::begin(it->second.bits), std::end(it->second.bits), [](uint8_t b) { return b != 0; });
 }
 
+// The superstar mod whose move pack alone brings `id` ("" when misc.pac, this mod's pack or Mods\Moves has it): the
+// move plays only while that mod stays installed (report eb850d).
+std::string OtherModFor(int id, const std::wstring& pack) {
+  if (PackMoveIds(pack).count(id)) return "";
+  const auto& infos = MoveInfos();
+  if (const auto it = infos.find(id);
+      it != infos.end() && std::any_of(std::begin(it->second.bits), std::end(it->second.bits), [](uint8_t b) { return b != 0; }))
+    return "";
+  std::string other;
+  for (const PackMove& pm : PackMoves())
+    if (pm.id == id) {
+      if (pm.other_mod.empty()) return "";
+      if (other.empty()) other = pm.other_mod;
+    }
+  return other;
+}
+
 // Slot -> move id ("0xOFF=id" lines, a moves.txt) on top of `full`; a ported mod's "# same: / # similar:" notes too.
 void OverlayMoves(const std::string& t, std::vector<int>& full, std::map<int, std::string>& notes) {
   std::string note;
@@ -694,6 +725,7 @@ void TakeWholeMoveset(const std::vector<int>& full, const std::map<int, std::str
   g_star.moveset.clear(), g_star.moveset_note.clear(), g_star.moves.clear();
   int n = 0;
   std::string skipped;
+  std::map<std::string, std::string> needs;  // (another mod's pack -> the slots its moves fill)
   for (int s = 0; s < int(full.size()) && s < kMoveSlots; ++s) {
     const int was = s < int(base.size()) ? base[size_t(s)] : 0;
     if (!full[size_t(s)] || full[size_t(s)] == was) continue;
@@ -705,10 +737,18 @@ void TakeWholeMoveset(const std::vector<int>& full, const std::map<int, std::str
     }
     g_star.moveset[s] = full[size_t(s)], ++n;
     if (const auto it = notes.find(s); it != notes.end()) g_star.moveset_note[s] = it->second;
+    if (const std::string other = OtherModFor(full[size_t(s)], pack); !other.empty()) {
+      char b[32];
+      std::snprintf(b, sizeof b, " 0x%03X=%d", s * 2, full[size_t(s)]);
+      needs[other] += b;
+    }
   }
   if (!pack.empty()) g_star.pack = simple_port::CombinePacks(g_star.pack, pack);
   Touch();
   if (!skipped.empty()) Log("import moveset: " + from + ": moves the game can't play, the style's kept:" + skipped);
+  for (const auto& [other, slots] : needs)
+    Log("import moveset: " + from + ": moves from " + other + "'s move pack (they play while " + other +
+        " stays installed):" + slots);
   Log("import moveset: " + from + ": " + std::to_string(n) + " slots differ from the style's" + (pack.empty() ? "" : ", with its move pack"));
   Status(from + "'s whole moveset is your superstar's now (" + std::to_string(n) + " slots differ from your fighting style's).");
 }
@@ -3446,6 +3486,15 @@ void Problems(std::vector<Problem>& p) {
                         Touch();
                       }, "the style's moves are back in those slots"));
     }
+  }
+  {  // (moves another superstar mod's pack brings: they play only while that mod is installed - report eb850d)
+    std::map<std::string, int> needs;
+    for (const auto& [slot, id] : g_star.moveset)
+      if (const std::string other = OtherModFor(id, g_star.pack); !other.empty()) ++needs[other];
+    for (const auto& [other, count] : needs)
+      p.push_back(Warning(std::to_string(count) + " move(s) in the moveset come from the move pack of another mod, " +
+                          other + ": they play only while " + other + " stays installed. Without it those slots do "
+                          "the base superstar's moves."));
   }
   tag(kStepMoves);
   auto clean = [](char* s) {  // letters and digits only, capitals (the announcer's clip names)
