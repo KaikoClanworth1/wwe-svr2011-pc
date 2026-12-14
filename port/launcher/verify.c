@@ -20,6 +20,14 @@ static const GameFile k_files[] = {
 };
 #define N_FILES ((int)(sizeof k_files / sizeof k_files[0]))
 
+/* string.pac as an older port version left it (2.2.7.x's PC wording, before the USER PLAYLIST notice changed in
+ * 2.2.8): not damage - the game rewrites it to the current wording on its next start. Without this, Verify after an
+ * update but before the first start called it damaged. */
+static int older_ported_crc(const GameFile *g, uint32_t c)
+{
+    return wcscmp(g->path, L"pac\\string.pac") == 0 && c == 0x33042AF3u;
+}
+
 /* menu.pac's MFLO/0000 slot (src/game_files.cpp kMflo, kMfloSlot). */
 #define MENU_TABLE_AT   0x25F000u
 #define MENU_TABLE_SIZE 0x6800u
@@ -207,7 +215,8 @@ int verify_game_files(const WCHAR *game, volatile LONG *cancel, VerifyProgress p
         CloseHandle(h);
         if (!ok)
             break;
-        if (at != g->size || (c != g->crc && (!g->crc_ported || c != g->crc_ported))) {
+        if (at != g->size ||
+            (c != g->crc && (!g->crc_ported || c != g->crc_ported) && !older_ported_crc(g, c))) {
             if (i == 0 && at == g->size)   /* (default.xex: another release's) */
                 out->other_release = 1;
             add_bad(out, p, 0);
