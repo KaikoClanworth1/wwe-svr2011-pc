@@ -37,7 +37,7 @@
 
 REXCVAR_DEFINE_BOOL(gpu_wait_yield, true, "GPU",
                     "Let the render thread's GPU waits yield the CPU core instead of spinning");
-REXCVAR_DEFINE_INT32(process_priority, 1, "GPU",
+REXCVAR_DEFINE_INT32(process_priority, 0, "GPU",
                      "The game's CPU priority: 0 normal, 1 above normal (busy PCs: background programs at normal "
                      "priority no longer take the game's cores)");
 REXCVAR_DEFINE_BOOL(native_memcpy, true, "GPU",
@@ -65,8 +65,8 @@ void InstallPerfSettings() {
   }).detach();
 #endif
 #if defined(_WIN32)
-  // (on by default from 2.2.8: on a busy PC the game's threads otherwise wait behind background programs. Our own
-  // hidden test games stay at normal priority - they run beside the user's own games.)
+  // (the player's choice, off by default - Settings' page or process_priority = 1. Our own hidden test games stay
+  // at normal priority either way: they run beside the user's own games.)
   if (REXCVAR_GET(process_priority) >= 1 && !std::getenv("SVR2011_WINDOW_HIDDEN"))
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 #endif

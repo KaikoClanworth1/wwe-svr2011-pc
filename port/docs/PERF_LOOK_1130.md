@@ -27,7 +27,7 @@ so frame rates are not baselines; in the one quiet moment the 1v1 held 60.0 fps)
 
 | # | change | state | proof |
 |---|---|---|---|
-| 6 | `process_priority` default 1 (above normal); hidden test games stay normal | committed fd59e37e | measured on 5 Oct (two busy cores: 55 -> 59 fps); not re-measured |
+| 6 | `process_priority` 1 (above normal); hidden test games stay normal | fd59e37e made it the default; for 2.2.8 it stays 0, the player's choice (Main, 14 Dec) | measured on 5 Oct (two busy cores: 55 -> 59 fps); not re-measured |
 | 3 | the game's memcpy runs as the host's, for ranges that lie apart | committed 6c5c1e25 | exact: 4,000 random copies and 2.42 M real copies done both ways, 0 different. Speed gain not measured (see below) |
 | 4 | buffer look-ups through a last-used memo | committed 3b541245 | one run: renderer 2.1-2.25 ms a frame with it, 2.4-2.65 without - inside the noise below |
 | 5 | SDK: float constants stored in one go on D3D12 / D3D11 | patch file, committed 03ce8ca4; Main applies it to the shared SDK after 2.2.7 | GPU Commands thread about halved in 5 pairs (D3D12 match 0.58-0.68 vs 1.16-1.49 ms a frame); match frames draw correctly on both |
