@@ -45,3 +45,8 @@ registers = ["r31"]
 name = "NxCallerNv"
 address = 0x825AD904  # sub_825AD8E0
 registers = ["r30"]
+
+[[midasm_hook]]
+name = "NxCallerNv"
+address = 0x8252E580  # sub_8252E4A8 -> sub_828BB290 (rtwm_streak.cpp RtwmBrawlPad: the builder's player pad)
+registers = ["r26"]
