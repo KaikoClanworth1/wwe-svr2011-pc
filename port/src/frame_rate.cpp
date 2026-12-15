@@ -1908,6 +1908,15 @@ uint32_t RefereeOf(uint8_t* base) {
       if (Rd32(base + c + 2624) == 1) return c;
   return 0;
 }
+
+// A player referees (YOU REFEREE: special_referee.cpp): each number of the count is his own A. What stands in for a CPU
+// referee's lost press - the guard below and sub_822EB8D8's - is off then: it counted 2 and 3 for him after his first A
+// (Fold, 15 Dec). Without his A the game starts the count again.
+bool PlayerReferees(uint8_t* base) {
+  if (!svr2011::SpecialRefereeMatch()) return false;
+  const uint32_t ref = RefereeOf(base);
+  return ref && Rd32(base + ref + 1152) < svr2011::kMaxPlayers;
+}
 }  // namespace
 
 REX_EXTERN(__imp__sub_822446E0);
@@ -1991,7 +2000,9 @@ REX_HOOK_RAW(sub_822446E0) {
   const int32_t count = int32_t(Rd32(base + judge + 100));
   const uint32_t pinned = pinner ? Rd32(base + pinner + 96) : 0;
   const uint32_t motions = pinner && pinned ? (Rd32(base + pinner + 212) << 16) ^ Rd32(base + pinned + 212) : 0;
-  if (g_pin.held && g_pin.judge == judge && pin_on && motions == g_pin.motions && !counting) {
+  if (PlayerReferees(base)) {
+    g_pin = PinGuard{};
+  } else if (g_pin.held && g_pin.judge == judge && pin_on && motions == g_pin.motions && !counting) {
     // (held, and the referee's count motion ended with the pin still on in the same motions: the lost step at the
     // 3 - the 3 now, or he'd count again)
     g_pin.broken = true;
@@ -2122,7 +2133,7 @@ REX_HOOK_RAW(sub_822EB8D8) {
   bool pressed = false;
   uint32_t word = 0;
   if (!off && gate && judge && y0 == 1 && (Rd32(base + ch + 212) & 0x7FFF) == 190 && f0 >= kPressFrame &&
-      Rd32(base + judge + 92) == 1) {
+      Rd32(base + judge + 92) == 1 && !PlayerReferees(base)) {
     const uint32_t pinner = Rd32(base + kChars + Rd32(base + judge + 112) * 4);
     if (pinner && Rd32(base + pinner + 516) == 2) {
       word = Rd32(base + gate + 72);
