@@ -4886,6 +4886,7 @@ REX_HOOK_RAW(sub_82451EF8) {
 }
 
 namespace svr2011 {
+bool SpecialRefereeMatch() { return g_sgr >= 0; }
 int SpecialRefereeSelectSlot(uint8_t* base) {
   if (g_sgr < 0 || SgrNativeSelect()) return -1;
   // (the set-up on the screen is this mode's: the select record's first word is its rule)

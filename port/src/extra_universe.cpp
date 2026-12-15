@@ -35,6 +35,7 @@
 #include "arena_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
+#include "match_types.h"
 #include "title_mods.h"
 #include "big_roster.h"
 #include "keyboard_typing.h"
@@ -5395,6 +5396,9 @@ REX_HOOK_RAW(sub_825BC8F0) {
 // 9000 / 9100 scenes of every match and the title change stay the game's. Needs the option, not a week plan.
 namespace svr2011 {
 bool ExtraUniverseScenesOff(uint8_t* base) {
+  // SPECIAL REFEREE (15 Dec): never. TAG TEAM + referee had Evan Bourne run in as person 5; TORNADO TAG + referee crashed
+  // with the next person's record reset past the 6 (sub_8224CAB8; not seen in the act).
+  if (SpecialRefereeMatch()) return true;
   if (!REXCVAR_GET(extra_universe)) return false;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
