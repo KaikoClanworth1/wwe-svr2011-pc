@@ -35,6 +35,7 @@
 #include "arena_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "native/texture_packs.h"
+#include "match_types.h"
 #include "title_mods.h"
 #include "big_roster.h"
 #include "keyboard_typing.h"
@@ -5395,6 +5396,9 @@ REX_HOOK_RAW(sub_825BC8F0) {
 // 9000 / 9100 scenes of every match and the title change stay the game's. Needs the option, not a week plan.
 namespace svr2011 {
 bool ExtraUniverseScenesOff(uint8_t* base) {
+  // SPECIAL REFEREE (15 Dec): never - a scene's people join the match, and it holds 6. (An ally running in during the
+  // match is another way in, sub_822422A0: the rule's people count stops those, ShapeRule in match_types.cpp.)
+  if (SpecialRefereeMatch()) return true;
   if (!REXCVAR_GET(extra_universe)) return false;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
@@ -5936,6 +5940,7 @@ REX_HOOK_RAW(sub_825ABE98) {  // (row i's card)
   const int k = g_extra_any.load(std::memory_order_relaxed) ? ExtraShowOfRecord(base, record) : -1;
   if (k < 0 || !ExtraCardsOf(base, uint32_t(k))) {
     __imp__sub_825ABE98(ctx, base);
+    if (ctx.r3.u32) SpecialRefereeCard(base + ctx.r3.u32);  // (match_types.h)
     return;
   }
   // (a show with cards of ours: every row as ShowRows lists them - the game's, ours before its main event; inside
@@ -5947,6 +5952,7 @@ REX_HOOK_RAW(sub_825ABE98) {  // (row i's card)
   uint32_t at = i;
   if (t_page_scope > 0 && ExtraShowOfType(StockType(day)) == k) at = i < 8 ? uint32_t(PageWindow(rows.size())) * 8 + i : ~0u;
   ctx.r3.u64 = at < rows.size() ? rows[at] : 0;
+  if (ctx.r3.u32) SpecialRefereeCard(base + ctx.r3.u32);
 }
 
 // The MATCHES page's refill after LT / RT: the game's own filler (the 8 card copies, sub_824967A8), list builder

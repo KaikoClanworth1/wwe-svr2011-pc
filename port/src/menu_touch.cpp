@@ -29,6 +29,7 @@
 #include "graphics_page.h"
 #include "keyboard_typing.h"
 #include "menu_touch.h"
+#include "pad_icons.h"
 #include "native/native_renderer.h"
 #include "p2p.h"
 #include "script_input.h"
@@ -728,5 +729,7 @@ REX_HOOK_RAW(sub_823D4008) {
   RowMoveTick();
   SlotMoveTick();
   ShotAid();
+  const int bar = svr2011::BarRecordBegin(base, ctx.r3.u32, ctx.r4.u32);  // (pad_icons.h)
   __imp__sub_823D4008(ctx, base);
+  svr2011::BarRecordEnd(bar);
 }

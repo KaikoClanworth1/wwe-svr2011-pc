@@ -111,6 +111,17 @@ void DrawHudBanner(float dw, float dh, const std::string& big, const std::string
   Text(dl, g_title, ss, ImVec2(cx - st.x * 0.5f, a.y + 14.0f * g.s + bt.y), kGold, sub, alpha);
 }
 
+void DrawHudTag(float dw, float dh, float x, float y, const std::string& text, float alpha) {
+  const Area g = GameArea(dw, dh);
+  const float size = 25.0f * g.s, lean = 10.0f * g.s, pad = 12.0f * g.s;
+  const ImVec2 t = Size(g_title, size, text);
+  const float h = t.y + 8.0f * g.s;
+  const ImVec2 a(g.x + g.w * x + 6.0f * g.s, g.y + g.h * y - h * 0.5f), b(a.x + t.x + pad * 2, a.y + h);
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  Panel(dl, a, b, lean, g.s * 0.8f, alpha);
+  Text(dl, g_title, size, ImVec2(a.x + pad + lean * 0.5f, a.y + 4.0f * g.s), kGold, text, alpha);
+}
+
 HudRowHits DrawHudRow(float dw, float dh, float y, const std::string& label, const std::string& value,
                       const std::string& note, const std::string& legend) {
   const Area g = GameArea(dw, dh);

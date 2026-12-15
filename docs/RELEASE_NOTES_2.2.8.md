@@ -8,7 +8,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 
 ## 🆕 New
 - **Pick the same superstar more than once** - John Cena vs John Cena, or one superstar in two attires (exhibition and online; not in Universe, Road to WrestleMania or Story Designer). New option: Gameplay > same_superstar_twice (on).
-- **Special Guest Referee** - PLAY > TRIPLE THREAT has **SPECIAL REFEREE** (the third pick is the referee) and **SPECIAL REFEREE: YOU REFEREE** (you count the pins with A).
+- **Special Guest Referee** - PLAY has its own **SPECIAL REFEREE** section with **ONE ON ONE**, **TAG TEAM** and **TORNADO TAG**: the CPU referees as the superstar you pick, or choose **YOU REFEREE** and count the pins with A. A REFEREE tag marks the referee's panel on the select screen.
 - **Online:**
   - **Your opponent's mod entrance music and movie** now play on your side when you both have the same mod with the same files (before: silence and a wrong or blank movie).
   - **Backstage brawls** for Triple Threat, Fatal 4-Way, Tag Team Tornado and Handicap Tornado - pick the area in PORT RULES.
@@ -24,6 +24,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - Faster drawing on PC (D3D12 / D3D11): the graphics command thread uses about half the CPU it did.
 
 ## 🛠️ Fixes
+- **Character select:** the keyboard's picture no longer sits on top of a controller's. The bar shows the controllers that are connected; a keyboard player appears there once they take a side.
 - **Superstars walking in the air** on their way to the ring in converted arenas with a flat entrance stage, like the WWE 2K17 arena (potential fix).
 - **Crash loading a 6-person match** (Elimination Chamber) with big mod models, mostly on Android (potential fix).
 - **Universe: Money in the Bank cash-in crash** on a night with many matches (potential fix).

@@ -61,4 +61,9 @@ void SetPadIconsOwner(int user_index);
 // by everyone follow the last player to press something.
 void PadIconsInput(uint32_t user_index, const uint8_t* state);
 
+// A 2D record drawn (around sub_823D4008, hooked in menu_touch.cpp): on character select's bottom bar, the controller
+// whose picture it is. Begin's value goes to End.
+int BarRecordBegin(uint8_t* base, uint32_t layout, uint32_t record);
+void BarRecordEnd(int saved);
+
 }  // namespace svr2011
