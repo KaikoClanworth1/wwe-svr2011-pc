@@ -188,7 +188,8 @@ Left out: show intros (built around that game's movies), scenes with a choice, i
 **Tested in hidden runs on the PC**
 | what | result |
 |---|---|
-| 117 scenes in the list; pick, save, reload, play | works |
+| 117 scenes in the list; pick, save, reload, play | works (the list in its final layout: ATTACK has 5 pages, long names are narrowed to fit; picked and played) |
+| one scene from '13 and 2K14 | listed once; the hidden copy plays; with '13's uninstalled, 2K14's plays in its place |
 | visible prop (chair), one page, six people, role 7 | play, and the story goes on into its match |
 | missing scenes, also with six people and an uninstalled superstar: play and editor | no crash; a stand-in that fits the cast |
 | an old story with KNOCKED OUT and MONEY FOUND, mods on and off | opens and plays |
