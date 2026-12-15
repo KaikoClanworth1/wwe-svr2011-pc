@@ -35,7 +35,11 @@ namespace {
 constexpr auto kDevice = static_cast<rex::input::DeviceId>(0x53435254);  // 'SCRT'
 // Test aid: "connect" - a second, idle pad connects now (a controller nobody holds, joining late).
 constexpr auto kExtraDevice = static_cast<rex::input::DeviceId>(0x53435255);
-std::atomic<bool> g_extra_pad{false};
+std::atomic<uint32_t> g_extra_pads{0};  // (each "connect" one more)
+bool IsExtra(rex::input::DeviceId id) {
+  const uint32_t n = uint32_t(id) - uint32_t(kExtraDevice);
+  return n < g_extra_pads.load();
+}
 constexpr auto kPollInterval = std::chrono::milliseconds(100);
 
 uint16_t ParseButtons(const std::string& spec) {
@@ -151,9 +155,9 @@ void ScriptInputDriver::EnumerateDevices(std::vector<rex::input::DeviceInfo>& ou
   static const bool as_keyboard = std::getenv("SVR2011_TEST_SCRIPT_AS_KEYBOARD") != nullptr;
   if (as_keyboard) info.name = "Keyboard and Mouse", info.synthetic = true;
   out.push_back(info);
-  if (g_extra_pad.load()) {
+  for (uint32_t i = 0; i < g_extra_pads.load(); ++i) {
     rex::input::DeviceInfo extra;
-    extra.id = kExtraDevice;
+    extra.id = static_cast<rex::input::DeviceId>(uint32_t(kExtraDevice) + i);
     extra.name = "Test Pad";
     out.push_back(extra);
   }
@@ -199,7 +203,7 @@ void ScriptInputDriver::ParseLine(const std::string& line) {
         static_cast<uint8_t>(std::clamp(v, 0, 255));
     queue_.push_back(step);
   } else if (verb == "connect") {  // (test aid: an idle pad connects - applied as the line is read)
-    g_extra_pad = true;
+    g_extra_pads = std::min(g_extra_pads.load() + 1, 3u);
     REXLOG_INFO("script input: connect - an idle Test Pad connects");
   } else if (verb == "padtype") {  // (test aid: pad_types.h - applied as the line is read)
     int player = 0;
@@ -594,7 +598,7 @@ void ScriptStickOverride(bool on, int16_t x, int16_t y) {
 }
 
 X_RESULT ScriptInputDriver::GetDeviceState(rex::input::DeviceId id, X_INPUT_STATE* out_state) {
-  if (id == kExtraDevice && g_extra_pad.load()) {  // (the idle Test Pad: nothing pressed)
+  if (IsExtra(id)) {  // (the idle Test Pad: nothing pressed)
     if (out_state) std::memset(out_state, 0, sizeof(*out_state));
     return X_ERROR_SUCCESS;
   }
@@ -622,7 +626,7 @@ X_RESULT ScriptInputDriver::GetDeviceState(rex::input::DeviceId id, X_INPUT_STAT
 
 X_RESULT ScriptInputDriver::GetDeviceCapabilities(rex::input::DeviceId id, uint32_t,
                                                   X_INPUT_CAPABILITIES* out_caps) {
-  if (id != kDevice && !(id == kExtraDevice && g_extra_pad.load())) {
+  if (id != kDevice && !IsExtra(id)) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
   if (out_caps) {

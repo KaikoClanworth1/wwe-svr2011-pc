@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include <imgui.h>
@@ -41,6 +42,13 @@ int64_t NowMs() {
 std::atomic<int64_t> g_prompt_at{0};  // last world update a count waited on a player referee
 std::atomic<uint32_t> g_prompt_port{0}, g_prompt_mode{0};
 
+// The referee's panel on character select: when it last drew, its fade (0-1) and the select screen's layout (the
+// game's number, the rule's +52: 6 TRIPLE THREAT's, 9 FATAL-4-WAY's, 4 the CHAMPIONSHIP SCRAMBLE's, 11 the 2 on 3's).
+std::atomic<int64_t> g_mark_at{0};
+std::atomic<float> g_mark_alpha{0.0f};
+std::atomic<uint32_t> g_mark_layout{0};
+constexpr uint32_t kSelect = 0x82EDE630;  // (the select manager)
+
 std::string CountButton(uint32_t port) {
   switch (svr2011::PlayerPadType(port)) {
     case svr2011::PadType::kPlayStation: return "CROSS";
@@ -60,15 +68,38 @@ class RefereePrompt final : public rex::ui::ImGuiDialog {
 
  protected:
   void OnDraw(ImGuiIO& io) override {
+    if (NowMs() - g_mark_at.load() < 200) DrawMark(io);
     if (NowMs() - g_prompt_at.load() > 300 || !svr2011::MatchHudVisible()) return;
     svr2011::DrawHudPanel(io.DisplaySize.x, io.DisplaySize.y, CountButton(g_prompt_port.load()),
                           g_prompt_mode.load() == kModePin ? "COUNT THE PIN" : "COUNT HIM OUT");
+  }
+
+ private:
+  // REFEREE beside the name bar of the panel that picks him, in the game's 16:9 area.
+  void DrawMark(ImGuiIO& io) {
+    struct Place { uint32_t layout; float x, y; };  // (the bar's right end and its middle)
+    static constexpr Place kPlaces[] = {{6, 0.888f, 0.383f}, {9, 0.852f, 0.433f}, {4, 0.850f, 0.478f}, {11, 0.888f, 0.478f}};
+    for (const Place& p : kPlaces)
+      if (p.layout == g_mark_layout.load()) svr2011::DrawHudTag(io.DisplaySize.x, io.DisplaySize.y, p.x, p.y, "REFEREE", g_mark_alpha.load());
   }
 };
 
 }  // namespace
 
 namespace svr2011 {
+
+void SpecialRefereeSelectPanel(uint8_t* base, uint32_t panel) {
+  const int slot = SpecialRefereeSelectSlot(base);
+  if (slot < 0 || Rd32(base + panel + 256) != uint32_t(slot)) return;
+  const uint32_t screen = Rd32(base + panel + 244), mgr = Rd32(base + kSelect);
+  if (!screen || !mgr) return;
+  const uint32_t bits = Rd32(base + screen + 92);  // (the screen's fade, 0-255: the panels draw with it)
+  float fade;
+  std::memcpy(&fade, &bits, 4);
+  g_mark_layout = Rd32(base + mgr + Rd32(base + mgr + 13520) * 1352 + 1344);
+  g_mark_alpha = std::clamp(fade / 255.0f, 0.0f, 1.0f);
+  g_mark_at = NowMs();
+}
 
 void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer) { new RefereePrompt(drawer); }
 

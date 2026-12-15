@@ -90,6 +90,10 @@ void InstallSlobberKnockerOverlay(rex::ui::ImGuiDrawer* drawer);
 // while a pin or a count-out waits on a player refereeing.
 void SpecialRefereeUpdate(uint8_t* base);
 void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer);
+// The character select panel that picks the special referee (-1: not a SPECIAL REFEREE's select screen).
+int SpecialRefereeSelectSlot(uint8_t* base);
+// A character select panel about to draw (its cursor + 28, as sub_82467C18 gets it): the referee's gets a REFEREE mark.
+void SpecialRefereeSelectPanel(uint8_t* base, uint32_t panel);
 
 // GAUNTLET ELIMINATOR (gauntlet_eliminator.cpp): the match set up is one
 // (match_types.cpp), a new one starts, each world update while it runs,

@@ -39,7 +39,7 @@ MATCH_TYPES = [
     ("inferno_weapons", "Inferno: Weapons Inside", "INFERNO MATCH: chairs and other weapons lying in the ring."),
     ("online_first_blood", "Online First Blood", "ONLINE Player Match: FIRST BLOOD under EXTREME RULES MATCHES (one on one, 3-man)."),
     ("special_referee", "Special Referee",
-     "TRIPLE THREAT: SPECIAL REFEREE and SPECIAL REFEREE: YOU REFEREE - one on one with your third pick as the referee."),
+     "PLAY -> SPECIAL REFEREE: a match with a superstar of your choice as the referee - the CPU, or you (YOU REFEREE)."),
 ]
 
 

@@ -22,6 +22,7 @@
 
 #include "pad_icons.h"
 #include "mystery_opponent.h"
+#include "match_types.h"
 #include "menu_touch.h"
 
 #include <algorithm>
@@ -1125,14 +1126,11 @@ void QueueRecordObject(uint32_t record, Kind kind, bool owned) {
   ++g_queued;
 }
 
-// Character select's bottom bar draws its controller pictures in layers - the
-// outline for each player with a controller, then the filled one for each, in
-// player order: a picture's k-th draw in the bar is that player's (-1: none).
-int BarIconOwner(int k) {
-  for (uint32_t player = 0; player < kMaxPlayers; ++player)
-    if (PlayerPadType(player) != PadType::kNone && k-- == 0) return int(player);
-  return -1;
-}
+// Character select's bottom bar (layout -6616 -> +56; its records 256 bytes at *(layout+8)): controller i's outline is
+// record 814 + i, its filled picture - while it is parked in the bar, on no panel - record 832 + i. +160 a record's x,
+// +196 1 = hidden; sub_8244BA98 sets them each frame, sub_823D4008 draws one with everything in it.
+constexpr uint32_t kBarOutline = 814, kBarPad = 832;
+thread_local int t_bar_owner = -1;  // the controller whose record is being drawn (-1: none)
 
 // The player behind a character select slot: its setup record's controller
 // port (+56; -1 for COM) - mgr *0x82EDE630 + 120 + *(mgr+13520) * 1352 +
@@ -1235,19 +1233,13 @@ REX_HOOK_RAW(sub_826DE6B0) {
     // (the bottom bar's controller pictures: each its own player's - the
     // keyboard player's showed as an Xbox pad, the bar's player 1's)
     std::optional<OwnerScope> bar_owner;
-    if (record && t_in_bar && Readable(record) && VersionOf(Rd32(base + record + 80), kKeyboard)) {
-      auto it = std::find_if(t_bar_draws.begin(), t_bar_draws.end(), [&](const auto& d) { return d.first == record; });
-      if (it == t_bar_draws.end()) it = t_bar_draws.insert(t_bar_draws.end(), {record, 0});
-      const int k = it->second++;
-      const int owner = BarIconOwner(k);
-      if (owner >= 0) bar_owner.emplace(owner);
+    if (record && t_in_bar && t_bar_owner >= 0 && Readable(record) && VersionOf(Rd32(base + record + 80), kKeyboard)) {
+      bar_owner.emplace(t_bar_owner);
       if (debug) {
         static std::set<uint64_t> logged;
-        const uint64_t key = uint64_t(record) << 16 | uint64_t(k) << 8 | uint8_t(owner + 1) << 4 |
-                             uint8_t(PlayerPadType(uint32_t(std::max(owner, 0))));
-        if (logged.size() < 64 && logged.insert(key).second)
-          REXLOG_INFO("[svr2011] pad icons: bottom bar record {:08X} draw {} is player {}'s (type {})", record, k, owner + 1,
-                      int(PlayerPadType(uint32_t(std::max(owner, 0)))));
+        const int type = int(PlayerPadType(uint32_t(t_bar_owner)));
+        if (logged.size() < 64 && logged.insert(uint64_t(record) << 8 | uint64_t(t_bar_owner) << 4 | uint64_t(type)).second)
+          REXLOG_INFO("[svr2011] pad icons: bottom bar record {:08X} is player {}'s (type {})", record, t_bar_owner + 1, type);
       }
     }
     if (record) QueueRecordObject(record, t_owner >= 0 ? CurrentKind(false) : kXbox, t_owner >= 0);
@@ -1403,6 +1395,7 @@ REX_HOOK_RAW(sub_82467C18) {
   using namespace svr2011;
   MysterySelectFrame(base);  // (mystery_opponent.h)
   MenuTouchPanel(ctx, base, ctx.r3.u32 - 28);  // (menu_touch.h)
+  SpecialRefereeSelectPanel(base, ctx.r3.u32);  // (match_types.h)
   OwnerScope scope(g_enabled ? SlotPort(Rd32(base + ctx.r3.u32 + 256)) : -1);
   __imp__sub_82467C18(ctx, base);
 }
@@ -1415,9 +1408,55 @@ REX_HOOK_RAW(sub_8244D158) {
   using namespace svr2011;
   OwnerScope scope(g_enabled ? SlotPort(0) : -1);
   t_in_bar = g_enabled;
-  t_bar_draws.clear();
   __imp__sub_8244D158(ctx, base);
   t_in_bar = false;
+}
+
+// A 2D record drawn (layout, record): in the bottom bar, whose controller it is. (The game draws a parked picture more
+// than once: counting the draws gave player 2's first one player 1's pad - a keyboard on top of an Xbox pad, 15 Dec.)
+// Called around sub_823D4008, whose hook is in menu_touch.cpp.
+namespace svr2011 {
+int BarRecordBegin(uint8_t* base, uint32_t layout, uint32_t record) {
+  const int saved = t_bar_owner;
+  if (!t_in_bar) return saved;
+  const uint32_t index = (record - Rd32(base + layout + 8)) / 256;
+  if (index >= kBarOutline && index < kBarOutline + kMaxPlayers) t_bar_owner = int(index - kBarOutline);
+  else if (index >= kBarPad && index < kBarPad + kMaxPlayers) t_bar_owner = int(index - kBarPad);
+  return saved;
+}
+void BarRecordEnd(int saved) { t_bar_owner = saved; }
+}  // namespace svr2011
+
+// The bar's pictures placed for this frame. The keyboard (always a player of its own after the controllers) is left out
+// of it while a controller is connected and the keyboard holds no panel - its filled picture still parked; the others
+// close up. On a panel it shows there and, as every player's, its outline here.
+REX_EXTERN(__imp__sub_8244BA98);
+REX_HOOK_RAW(sub_8244BA98) {
+  using namespace svr2011;
+  __imp__sub_8244BA98(ctx, base);
+  if (!g_enabled) return;
+  const uint32_t ui = Rd32(base + 0x82EDE628), layout = Readable(ui) ? Rd32(base + ui + 56) : 0;
+  const uint32_t records = Readable(layout) ? Rd32(base + layout + 8) : 0;
+  if (!Readable(records)) return;
+  const auto hidden = [&](uint32_t record) { return base + records + record * 256 + 196; };
+  const auto shown = [&](uint32_t record) { return Rd32(hidden(record)) == 0; };
+  int keyboard = -1;
+  uint32_t pads = 0;
+  for (uint32_t i = 0; i < kMaxPlayers; ++i) {
+    if (!shown(kBarOutline + i)) continue;
+    if (PlayerPadType(i) == PadType::kKeyboard) keyboard = int(i);
+    else ++pads;
+  }
+  if (keyboard < 0 || !pads || !shown(kBarPad + keyboard)) return;
+  Wr32(hidden(kBarOutline + keyboard), 1), Wr32(hidden(kBarPad + keyboard), 1);
+  uint32_t at = 0;
+  for (uint32_t i = 0; i < kMaxPlayers; ++i) {
+    if (!shown(kBarOutline + i)) continue;
+    const float x = 64.0f * float(at++) - 32.0f * float(pads - 1);
+    uint32_t bits;
+    std::memcpy(&bits, &x, 4);
+    Wr32(base + records + (kBarOutline + i) * 256 + 160, bits), Wr32(base + records + (kBarPad + i) * 256 + 160, bits);
+  }
 }
 
 // D3DDevice_SetTexture(device, sampler, texture object), on the render
