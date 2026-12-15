@@ -458,7 +458,7 @@ REX_HOOK_RAW(sub_828BD5B8) {
 
 // One superstar twice on a side (same_superstar_twice, roster.cpp) wins a tag team title in Universe: he'd be saved as
 // both champions, and the show's own cards would book him beside himself from then on - the title stays where it is.
-// sub_825B7EB0(card) -> 1 the title changed hands: a card's winners (result 1 or 3) take its title.
+// sub_825B7EB0(card), a simulated match: a card's winners (result 1 or 3) take its title, -> 1 it changed hands.
 REX_EXTERN(__imp__sub_825B7EB0);
 REX_HOOK_RAW(sub_825B7EB0) {
   if (const uint32_t card = ctx.r3.u32; card && (base[card + 4] & 1)) {
@@ -477,6 +477,50 @@ REX_HOOK_RAW(sub_825B7EB0) {
           }
   }
   __imp__sub_825B7EB0(ctx, base);
+}
+
+// The same after a match that was played: the game's own route for a title (sub_8243D680, title_exhibition.cpp) and the
+// one for a title Universe hasn't got, staked in a Universe match (sub_825B1488). Both write the holders themselves.
+namespace {
+uint32_t HolderRaw(PPCContext& ctx, uint8_t* base, uint32_t title, uint32_t slot) {
+  const auto saved = ctx;
+  ctx.r3.u64 = title, ctx.r4.u64 = slot, ctx.r5.u64 = 0;
+  sub_828BD548(ctx, base);
+  const uint32_t id = ctx.r3.u32;
+  ctx = saved;
+  return id;
+}
+}  // namespace
+
+svr2011::TagChampions svr2011::TagChampionsBefore(PPCContext& ctx, uint8_t* base) {
+  TagChampions out;
+  auto add = [&](uint32_t t) { out.held.push_back({t, HolderRaw(ctx, base, t, 0), HolderRaw(ctx, base, t, 1)}); };
+  for (const uint32_t t : {2u, 3u, 12u}) add(t);
+  for (size_t k = 0; k < g_new.size(); ++k)
+    if (g_new[k].tag) add(uint32_t(kFirstNew + k));
+  return out;
+}
+
+void svr2011::TagChampionsAfter(const TagChampions& before, PPCContext& ctx, uint8_t* base) {
+  for (const auto& h : before.held) {
+    const uint32_t a = HolderRaw(ctx, base, h.title, 0), b = HolderRaw(ctx, base, h.title, 1);
+    if (a != b || a == kNoHolder || (h.a == a && h.b == b)) continue;
+    const auto saved = ctx;
+    for (uint32_t slot = 0; slot < 2; ++slot) {
+      ctx.r3.u64 = h.title, ctx.r4.u64 = slot ? h.b : h.a, ctx.r5.u64 = slot;
+      sub_828BD5B8(ctx, base);
+    }
+    ctx = saved;
+    REXLOG_INFO("[svr2011] same superstar twice: {} won tag title {} beside himself - its champions stay ({}, {})", a, h.title,
+                h.a, h.b);
+  }
+}
+
+REX_EXTERN(__imp__sub_825B1488);
+REX_HOOK_RAW(sub_825B1488) {
+  const auto champions = svr2011::TagChampionsBefore(ctx, base);
+  __imp__sub_825B1488(ctx, base);
+  svr2011::TagChampionsAfter(champions, ctx, base);
 }
 
 // The same for the tag title's two number one contenders: sub_825AD368(this, title, id, slot) stores one (the list at
