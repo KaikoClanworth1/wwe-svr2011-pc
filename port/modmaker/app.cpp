@@ -688,6 +688,7 @@ bool TestFixOn(const std::vector<Problem>& problems) {
   return true;
 }
 int FixesDone() { return g_fixes_done; }
+bool TestFixWaiting() { return !g_test_fix.empty(); }
 void FixChanged() { ++g_fixes_done; }
 
 // The mod folders threads_parts.py found no colour masks in, kept in <game>\Mods\.convert\threads_no_masks.txt (one
@@ -1324,9 +1325,41 @@ std::vector<EntranceInfo> PackEntrances(const fs::path& pack) {
     Bytes f;
     if (ReadFile(PathStr(pack / Wide(file)), f)) i.name = EvpName(f);
     i.from = PathStr(pack.filename());
+    i.pack = pack.wstring();
     out.push_back(std::move(i));
   }
   return out;
+}
+
+bool TakeEntrance(const fs::path& pack, int number, const fs::path& to) {
+  Bytes t;
+  if (number <= 0 || number >= 10000 || !ReadFile(PathStr(pack / L"pack.txt"), t)) return false;
+  std::string lines;
+  bool script = false;
+  std::istringstream in(std::string(t.begin(), t.end()));
+  for (std::string line; std::getline(in, line);) {
+    char pac[260], group[16], name[64], file[260];
+    if (std::sscanf(line.c_str(), "pacentry %259s %15s %63s %259[^\r\n]", pac, group, name, file) != 4) continue;
+    if (!*name || std::strspn(name, "0123456789") != std::strlen(name)) continue;
+    const std::string g = group;
+    const int n = std::atoi(name);
+    const bool evt = g.rfind("EVP", 0) == 0 || g.rfind("EVT", 0) == 0, pyro = g == "PCE6" || g == "LPE6";
+    if (!(evt && (n >= 10000 ? n % 1000 : n) == number) && !(pyro && n == number)) continue;
+    // (named by its entry, not as the pack had it: no other file of the mod's own pack is written over)
+    const std::string as = (evt ? "entrance/" : "pyro/") + g + "_" + name + ".bin";
+    std::string from = file;
+    while (!from.empty() && std::isspace(uint8_t(from.back()))) from.pop_back();
+    Bytes f;
+    std::error_code ec;
+    fs::create_directories((to / fs::u8path(as)).parent_path(), ec);
+    if (!ReadFile(PathStr(pack / Wide(from)), f) || !WriteFile(PathStr(to / fs::u8path(as)), f)) {
+      Log("entrance " + std::to_string(number) + " of " + PathStr(pack) + ": " + from + " couldn't be copied");
+      return false;
+    }
+    lines += std::string("pacentry ") + pac + " " + g + " " + name + " " + as + "\n";
+    script |= n == number && g.rfind("EVP", 0) == 0;
+  }
+  return script && WriteFile(PathStr(to / L"pack.txt"), Bytes(lines.begin(), lines.end()));
 }
 
 void ReloadEntrances() {
@@ -1358,8 +1391,22 @@ void ReloadEntrances() {
       for (const auto& e : fs::directory_iterator(fs::path(game) / L"Mods" / where, ec)) {
         if (!e.is_directory(ec) || fs::exists(e.path() / L"disabled", ec)) continue;
         const fs::path pack = std::wstring(where) == L"Moves" ? e.path() : e.path() / L"moves";
-        for (auto& i : PackEntrances(pack))
+        auto list = PackEntrances(pack);
+        std::string title, author;  // (whose the mod is: said before its entrance is copied into another)
+        Bytes man;
+        if (!list.empty() && ReadFile(PathStr(e.path() / L"manifest.txt"), man)) {
+          std::istringstream in(std::string(man.begin(), man.end()));
+          for (std::string l; std::getline(in, l);) {
+            while (!l.empty() && std::isspace(uint8_t(l.back()))) l.pop_back();
+            if (l.rfind("name=", 0) == 0) title = l.substr(5);
+            else if (l.rfind("author=", 0) == 0) author = l.substr(7);
+          }
+        }
+        for (auto& i : list) {
+          i.from = PathStr(e.path().filename());  // (a superstar mod's: the mod, not its "moves")
+          i.title = title, i.author = author;
           if (!IsVictoryNumber(i.number) && seen.insert(i.number).second) out.push_back(std::move(i));
+        }
       }
     std::sort(out.begin(), out.end(), [](const EntranceInfo& a, const EntranceInfo& b) { return a.number < b.number; });
     g_entrances_next = std::move(out);
@@ -2841,6 +2888,7 @@ std::wstring ProjectIn::Extract(const std::string& name) const {
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)))
     cache = fs::path(p) / L"SvR2011 Mod Maker" / L"projects" / dir.stem();
   if (p) CoTaskMemFree(p);
+  if (const wchar_t* own = _wgetenv(L"SVR2011_MM_PROJECTS"); own && *own) cache = fs::path(own) / dir.stem();  // (test runs)
   std::error_code ec;
   fs::create_directories(cache, ec);
   const fs::path out = cache / fs::u8path(name);
@@ -3733,6 +3781,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       auto put = [&](const std::string& who, const std::vector<Problem>& p) {
         for (const auto& x : p) text += who + (x.error ? " | MUST FIX | " : " | check | ") + x.text + (x.fix.empty() ? "" : " | " + x.fix) + "\n";
       };
+      while (!g_game.empty() && !EntrancesReady()) Sleep(20);  // (read in the background: the entrance checks need them)
       put("(set)", CheckInstalledSet());
       std::error_code ec;
       for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "CawParts", "Staff", "Shows"})
@@ -3784,6 +3833,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       const std::wstring v = argv[++i];
       const size_t c = v.rfind(L',');
       std::string text;
+      while (!g_game.empty() && !EntrancesReady()) Sleep(20);
       for (const auto& x : CheckSvrmod(v.substr(0, c))) text += std::string(x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
       if (text.empty()) text = "clean\n";
       if (c != std::wstring::npos) WriteFile(Utf8(v.substr(c + 1)), Bytes(text.begin(), text.end()));

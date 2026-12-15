@@ -165,6 +165,7 @@ int ErrorCount(const std::vector<Problem>& p);
 bool FixButtons(const Problem& p, bool accent_first = true);
 // Runs a fix and says so: "Done: <what>".
 void RunFix(const FixAction& f);
+bool TestFixWaiting();  // (--run-fix not pressed yet: --test-star-save waits for it)
 int FixesDone();
 // A fix that finished later (a tool it started): the pages check again, as after RunFix.
 void FixChanged();
@@ -264,13 +265,22 @@ const std::map<int, std::string>& MoveNames();
 struct EntranceInfo {
   int number = 0;
   std::string name;
-  std::string from;  // "" stock, else the pack folder's name
+  std::string from;   // "" stock, else the mod's folder name (a move pack's, or the superstar mod's that carries it)
+  std::wstring pack;  // "" stock, else the pack folder (the one with pack.txt)
+  std::string title, author;  // that mod's manifest name= ("" none: the folder's name) and author= ("" not said)
+  // whose it is, for the player: "Hulk Hogan" by X / "hulk_pack" (its author isn't named)
+  std::string Whose() const {
+    return "\"" + (title.empty() ? from : title) + "\" " + (author.empty() ? "(its author isn't named)" : "by " + author);
+  }
 };
 const std::vector<EntranceInfo>& Entrances();
 bool EntrancesReady();
 void ReloadEntrances();
 // A pack folder's entrances (its pack.txt pacentry EVP lines).
 std::vector<EntranceInfo> PackEntrances(const fs::path& pack);
+// One entrance out of a pack into a pack folder of its own (`to`): its script and timeline (EVPx / EVTx <n>), its
+// Create-An-Entrance parts (10000 + 1000k + n) and its pyro (prtcls.pac PCE6 / LPE6 <0nnn>). false: `to` is not usable.
+bool TakeEntrance(const fs::path& pack, int number, const fs::path& to);
 // The victory scenes a superstar can have (manifest victory=, docs/VICTORY_SCENES.md): the game's own singles ones
 // (pac\evt\Winning*.pac: 6000 + id for the superstars who have one, 7000-7107 the generic singles and divas ones)
 // and installed packs' EVP scripts numbered 6000-7999.

@@ -1581,6 +1581,21 @@ void SaveMod() {
   });
 }
 
+// --test-star-save: the mod written as Save as mod does, then quit; with --run-fix too, once that fix was pressed.
+void TestSaveOnceFixed() {
+  if (TestFixWaiting()) return OnUiThread([] { TestSaveOnceFixed(); });
+  Job j;
+  PrepareJob(j);
+  std::vector<ZipEntry> files;
+  auto write = [](std::vector<ZipEntry>& files) {
+    if (WriteFile(Utf8(g_test_save), ZipWrite(files))) Log("test: saved " + Utf8(g_test_save));
+    PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+  };
+  if (!BuildFiles(j, files)) PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+  else if (OwnModel(j.model) && j.threads.empty()) WithThreadsParts(j.id, std::move(files), write);  // (as Save as mod)
+  else write(files);
+}
+
 void Install(bool start) {
   if (start && GameRunning()) {
     Status("The game is running: close it first (mods load when it starts).");
@@ -3054,6 +3069,28 @@ void JoinPack(const fs::path& pack) {
   }
 }
 
+// An entrance another installed mod brings, copied into this mod: the project's own pack folder is never written to
+// (it may be the user's, or an installed mod's) - CombinePacks makes a merged copy.
+void TakeEntranceIn(const EntranceInfo& e) {
+  static int n = 0;
+  const fs::path to = fs::path(g_game) / L"Mods" / L".convert" / L"entrance_take" /
+                      (std::to_wstring(e.number) + L"_" + std::to_wstring(std::time(nullptr)) + L"_" + std::to_wstring(++n));
+  auto has = [&](const std::wstring& pack) {
+    const auto list = PackEntrances(pack);
+    return std::any_of(list.begin(), list.end(), [&](const EntranceInfo& x) { return x.number == e.number; });
+  };
+  std::wstring pack;
+  if (TakeEntrance(e.pack, e.number, to)) pack = simple_port::CombinePacks(g_star.pack, to.wstring());
+  if (pack.empty() || !has(pack)) {
+    // (after the fix button's own "Done" line)
+    OnUiThread([from = e.from] { Status("The entrance couldn't be copied out of " + from + " (see the log): share " + from + " with this mod."); });
+    return;
+  }
+  g_star.pack = pack;
+  Touch();
+  Log("entrance " + std::to_string(e.number) + " copied from " + e.from + " into the mod's moves (" + Utf8(pack) + ")");
+}
+
 // A ported superstar's own entrance, converted again from the disc in My game discs and carried in this mod (as
 // superstar_port.py does: entrance_port free-numbers, then convert; the pack joins the mod's moves).
 void PortEntrance() {
@@ -3419,10 +3456,27 @@ void Problems(std::vector<Problem>& p) {
   }
   tag(kStepMoves);
   if (EntrancesReady()) {  // entrances that aren't installed: no entrance plays
-    std::set<int> have;
-    for (const auto& e : Entrances()) have.insert(e.number);
+    std::set<int> have, own;
+    std::map<int, EntranceInfo> others;  // (the ones only another installed mod brings)
     if (!g_star.pack.empty())
-      for (const auto& e : PackEntrances(g_star.pack)) have.insert(e.number);
+      for (const auto& e : PackEntrances(g_star.pack)) have.insert(e.number), own.insert(e.number);
+    for (const auto& e : Entrances()) {
+      have.insert(e.number);
+      if (!e.pack.empty() && !own.count(e.number)) others[e.number] = e;
+    }
+    // (it plays on this PC, but a shared copy wouldn't have it - report 4b2c9d: mods shared with entrance=N alone)
+    std::set<int> told;
+    for (int a = 0; a < 4; ++a) {
+      const int n = a ? g_star.attire_entrance[a] : g_star.entrance;
+      const auto it = others.find(n);
+      if (n <= 0 || it == others.end() || !told.insert(n).second) continue;
+      const EntranceInfo e = it->second;
+      p.push_back(Warning((a ? who + "'s entrance in outfit " + std::to_string(a + 1) : who + "'s entrance") + " (" +
+                          std::to_string(n) + (e.name.empty() ? "" : ", " + e.name) + ") isn't in this mod: it comes from another "
+                          "installed mod, " + e.Whose() + ". Anyone you share this with won't see it unless they have that mod too.",
+                          "If it's someone else's work, ask or credit them before you share it.")
+                      .With("Put it in this mod (from " + e.Whose() + ")", [e] { TakeEntranceIn(e); }, "the entrance is copied into this mod"));
+    }
     const bool can_port = !g_star.source_game.empty() && g_star.source_entrance >= 0;
     if (g_star.entrance > 0 && !have.count(g_star.entrance)) {
       Problem pr = Warning(who + " has no entrance yet - in the game " + who + " would walk out with none." +
@@ -3693,18 +3747,7 @@ void Draw() {
     // test aid SVR2011_TEST_TITANTRON=<id>: one of the game's titantrons ("A game titantron...") before the test save
     if (const char* t = std::getenv("SVR2011_TEST_TITANTRON"); t && std::atoi(t) > 0)
       g_star.titantron = std::atoi(t), g_star.movie.clear(), Log("test: the game's titantron " + StockTronName(g_star.titantron));
-    if (!g_test_save.empty() && g_test_import.rfind("game:", 0) != 0) {  // (game: saves once the port is done)
-      Job j;
-      PrepareJob(j);
-      std::vector<ZipEntry> files;
-      auto write = [](std::vector<ZipEntry>& files) {
-        if (WriteFile(Utf8(g_test_save), ZipWrite(files))) Log("test: saved " + Utf8(g_test_save));
-        PostMessageW(g_wnd, WM_CLOSE, 0, 0);
-      };
-      if (!BuildFiles(j, files)) PostMessageW(g_wnd, WM_CLOSE, 0, 0);
-      else if (OwnModel(j.model) && j.threads.empty()) WithThreadsParts(j.id, std::move(files), write);  // (as Save as mod)
-      else write(files);
-    }
+    if (!g_test_save.empty() && g_test_import.rfind("game:", 0) != 0) TestSaveOnceFixed();  // (game: saves once the port is done)
   }
   if (g_star.simple) return SimpleDraw();
   {
