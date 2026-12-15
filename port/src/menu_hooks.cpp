@@ -9,6 +9,7 @@
 //  - choosing an entry opens the port's page instead of the game's screen
 //    (graphics_page.h, achievements_page.h) or closes the game.
 
+#include "cutscene_mods.h"
 #include "extra_universe.h"
 #include "frame_rate.h"
 #include "menu_hooks.h"
@@ -483,6 +484,10 @@ REX_HOOK_RAW(sub_82153EF8) {
     return;
   }
   if (const uint32_t s = svr2011::OnlineString(ctx.r4.u32)) {  // (online.h)
+    ctx.r3.u64 = s;
+    return;
+  }
+  if (const uint32_t s = svr2011::CutsceneString(ctx.r4.u32)) {  // (cutscene_mods.h: a mod's scene)
     ctx.r3.u64 = s;
     return;
   }

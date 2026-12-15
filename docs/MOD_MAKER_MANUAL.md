@@ -235,6 +235,44 @@ Moves, taunts and entrances from your other WWE games, in a few steps each:
 - **SvR 2010 moves:** chosen 2010 move ids ported into a move pack, opened on
   the Move pack tab.
 
+### Cutscenes tab
+
+Story Designer scenes from WWE '13, WWE 2K14 or WWE 2K15, for your own stories:
+
+1. Choose the game (its disc is set in My game discs) and press **List its
+   scenes**: 117 the game doesn't have yet, with the number of people, the
+   pages and what happens. The three games share these scenes, so one of them
+   is enough; a scene you already took from another game is marked.
+2. **Watch** plays one in the Full preview with stand-in bodies, a number over
+   each person's head and a button for each page. The first time it is
+   converted first (about 10 seconds).
+3. Tick the ones you want, **Add the ticked scenes**, give the mod a name, and
+   **Save** it as a `.svrmod` or **Install** it.
+4. In the game: Story Designer, and the scenes are in the category **MODDED**,
+   the first one. While a cutscene mod is on, FOUND's two scenes are shown in
+   ENCOUNTER.
+
+What isn't converted:
+
+- **voices and sounds**: you type the captions, as for the game's own scenes;
+- **the source's facial animation**: the faces come from this game's own
+  talking scenes;
+- **show intros** (they are built around that game's own movies), scenes in a
+  backstage room this game doesn't have, scenes with a choice, and scenes with
+  an object this game doesn't have.
+
+Good to know:
+
+- If you remove or switch off the mod, stories that use its scenes still open
+  and play, with one of the game's own scenes in that place. Put the mod back
+  and the scene is back.
+- A friend needs the same cutscene mod to see the scenes. A story that uses
+  them can't be shared on Community Creations.
+- **Version 2.2.7 and older crash** on a story that uses a modded scene. Play
+  those stories in 2.2.8 or newer only.
+- Copying your saves to another PC: take the whole `Saves` folder, with its
+  hidden `.universe` folder, which remembers the scene each story uses.
+
 ### Move pack tab
 
 Moves the game doesn't have, in a move pack: the motions (attacker, victim,

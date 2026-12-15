@@ -1062,6 +1062,38 @@ void CheckShow(const fs::path& dir, std::vector<Problem>& p) {
   }
 }
 
+// A cutscene mod (src/cutscene_mods.cpp): each scenes.txt line's script and tracks, as the game takes them.
+void CheckCutscenes(const fs::path& dir, std::vector<Problem>& p) {
+  Bytes t;
+  if (!ReadFile(PathStr(dir / "scenes.txt"), t)) {
+    p.push_back(Error("It has no scenes.txt: the game finds no scenes in it.").With(kOpen, OpenIt(dir)));
+    return;
+  }
+  const std::string s(t.begin(), t.end());
+  int scenes = 0, bad = 0;
+  std::string first;
+  for (size_t at = 0; at < s.size();) {
+    size_t e = s.find('\n', at);
+    if (e == std::string::npos) e = s.size();
+    const std::string l = s.substr(at, e - at);
+    at = e + 1;
+    if (l.rfind("scene\t", 0) != 0) continue;
+    ++scenes;
+    std::vector<std::string> f(1);
+    for (char c : l)
+      if (c == '\t') f.emplace_back();
+      else if (c != '\r') f.back() += c;
+    Bytes a, b;
+    const bool ok = f.size() >= 10 && ReadFile(PathStr(dir / fs::u8path(f[3])), a) && a.size() > 0x80 && !std::memcmp(a.data(), "0FOP", 4) &&
+                    ReadFile(PathStr(dir / fs::u8path(f[4])), b) && b.size() > 0x114 && !std::memcmp(b.data(), "YMKs", 4) && b.size() <= 3200000;
+    if (!ok && !bad++) first = f.size() >= 10 ? f[8] : "a line of scenes.txt";
+  }
+  if (!scenes) p.push_back(Error("Its scenes.txt lists no scenes.").With(kOpen, OpenIt(dir)));
+  else if (bad)
+    p.push_back(Warning(std::to_string(bad) + " of its " + std::to_string(scenes) + " scenes can't be used (" + first +
+                        "): a file is missing or damaged. The game leaves them out.").With(kOpen, OpenIt(dir)));
+}
+
 // A staff mod (the referee / ring announcer an arena brings - svrfmt/staff_limits.h): a role the game serves and a
 // body model no bigger than the role's own (the game leaves a bigger one out: it crashed the match load).
 void CheckStaff(const fs::path& dir, std::vector<Problem>& p) {
@@ -1261,6 +1293,7 @@ std::string KindOfType(const std::string& type) {
   if (t == "cawpart") return "CawParts";
   if (t == "staff") return "Staff";
   if (t == "show") return "Shows";
+  if (t == "cutscene") return "Cutscenes";
   return "";
 }
 
@@ -1280,6 +1313,7 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "Titles") CheckTitle(dir, p);
   else if (kind == "Staff") CheckStaff(dir, p);
   else if (kind == "Shows") CheckShow(dir, p);
+  else if (kind == "Cutscenes") CheckCutscenes(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {
       std::error_code ec;
