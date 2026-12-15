@@ -2338,7 +2338,19 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
   {
     std::ifstream old(overlay / "stamp.txt", std::ios::binary);
     std::string was((std::istreambuf_iterator<char>(old)), std::istreambuf_iterator<char>());
-    bool have = was == stamp + dlc_stamp();
+    // (the stamp holds the packs' full paths. On Windows the same folder can arrive spelled another way - the
+    // launcher's game folder as launcher.ini has it, a double-click on svr2011.exe as Explorer has it: other
+    // letter case or slashes read as "changed" and the packs were merged again, after a Preinstall too (15 Dec
+    // 2026). Compared without case and slash direction; what is written stays as it was, so stamps made
+    // before this still match. A junction or another drive letter is still another path.)
+    const auto same_stamp = [](std::string a, std::string b) {
+#if defined(_WIN32)
+      for (std::string* t : {&a, &b})
+        for (char& c : *t) c = c == '/' ? '\\' : (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+#endif
+      return a == b;
+    };
+    bool have = same_stamp(was, stamp + dlc_stamp());
     for (const auto& p : pacs) have &= fs::exists(overlay / PacPath(p), ec);
     for (size_t i = 0; i < gms.size(); ++i) have &= fs::exists(overlay / GimmickPacName(i), ec);
     have &= dlc_complete();

@@ -1955,10 +1955,22 @@ static void pre_start(void)
 }
 
 /* Tests: --preinstall <game folder> - the button without its window: the steps printed, 0 = finished. */
+/* (test aid SVR2011_TEST_PREINSTALL_CANCEL_MS=<ms>: Cancel that long after the start, as a click on the button) */
+static DWORD WINAPI pre_cancel_thread(LPVOID arg)
+{
+    Sleep((DWORD)(ULONG_PTR)arg);
+    InterlockedExchange(&s_pre_cancel, 1);
+    return 0;
+}
+
 int mods_preinstall(const WCHAR *game_dir)
 {
+    WCHAR ms[16];
     wcsncpy_s(s_game, MAX_PATH, game_dir ? game_dir : L"", _TRUNCATE);
     if (!s_game[0]) return PREINSTALL_NOSTART;
+    InterlockedExchange(&s_pre_cancel, 0);
+    if (GetEnvironmentVariableW(L"SVR2011_TEST_PREINSTALL_CANCEL_MS", ms, 16) && _wtoi(ms) > 0)
+        CloseHandle(CreateThread(NULL, 0, pre_cancel_thread, (LPVOID)(ULONG_PTR)_wtoi(ms), 0, NULL));
     return pre_run();
 }
 

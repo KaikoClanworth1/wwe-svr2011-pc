@@ -95,6 +95,7 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--name$' { $o.name = $v; $i++; continue }
         '^--keep$' { $o.keep = $true; continue }
         '^--keep-overlay$' { $o.keepoverlay = $true; continue }
+        '^--movies$' { $o.movies = $v; $i++; continue }  # (the tests' movies folder: one of the run's own)
         '^--keep-mods$' { $o.keepmods = $true; continue }  # (Mods as the last run left it, overlays and all; --mods is not copied)
         '^--keep-caw-index$' { $o.keepcaw = $true; continue }
         '^--arg$' { $o.args += $v; $i++; continue }
@@ -226,7 +227,7 @@ $env:SVR2011_INPUT_FILE = $inputFile
 $env:SVR2011_USER_DATA = $userdata
 $env:SVR2011_MUSIC = Join-Path $root "music"
 $env:SVR2011_AUDIO_MUTE = "1"  # (the game mutes even if its command line is lost: svr2011_app.cpp OnPreSetup)
-$env:SVR2011_MOVIES = Join-Path $root "movies"
+$env:SVR2011_MOVIES = if ($o.movies) { $o.movies } else { Join-Path $root "movies" }
 $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = "0"; $env:SDL_WINDOW_ACTIVATE_WHEN_RAISED = "0"
 $env:SVR2011_NATIVE_WINDOW_POS = "-2600,0"
 foreach ($v in "SVR2011_TEST_MATCH", "SVR2011_TEST_RULE", "SVR2011_NATIVE_SHADERS") { [Environment]::SetEnvironmentVariable($v, $null, "Process") }
