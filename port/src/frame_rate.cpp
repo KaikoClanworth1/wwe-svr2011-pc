@@ -2205,3 +2205,5 @@ REX_HOOK_RAW(sub_82167458) {
                 "{:08X} {:08X} - queued {}", k, lr, frame, extra ? ", extra update" : "", clock, a[0], a[1], a[2], a[3],
                 a[4], w ? G32(base, w + 160) : 0);
 }
+
+uint32_t svr2011::WorldFrame() { return g_job_frame.load(); }

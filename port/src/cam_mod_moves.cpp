@@ -27,6 +27,7 @@
 
 #include "cam_mod_moves.h"
 #include "crowd_fight.h"
+#include "frame_rate.h"
 #include "match_diag.h"
 #include "move_packs.h"
 #include "online_mods.h"
@@ -409,3 +410,48 @@ REX_HOOK_RAW(sub_822104F8) {
 namespace svr2011 {
 bool MotionInMatchBanks(uint8_t* base, uint16_t id) { return MotionInBanks(base, id); }
 }  // namespace svr2011
+
+// CREATE A MOVE-SET's superstar picked (sub_82B975E0(page), once an update): +1108 is its step - 0 slot 0's model let
+// go, 1 the pick's load, 2 its wait. The let-go is only queued (*(0x82E368CC) + 76 + 4 * slot; done once a frame,
+// sub_821DCEA8), and the load (sub_8257D850, sub_8257D3F8) passes over a slot whose model is there with the same id -
+// always so for a man after a man: the preview loads a stand-in, 19202 for men and 19222 for women (sub_82B966F8).
+// With two updates in a frame (under 60 fps) steps 0 and 1 ran in one: no load, then the model went, and step 2 waited
+// for good in an empty ring (reports 8428e2, 74e993). The load waits for the let-go now, two seconds at most (a let-go
+// that never comes leaves the model there: the game's own way is right then).
+// Test aid SVR2011_TEST_CAM_PICK_LOG=1: each step's start, and slot 0's changes; =stuck: as if the let-go
+// never came.
+REX_EXTERN(__imp__sub_82B975E0);
+REX_HOOK_RAW(sub_82B975E0) {
+  constexpr uint32_t kModels = 0x82E368CC;  // (+0 the slots' models, 128 bytes each: +24 id, +48 there; +76 let go)
+  constexpr int kMostHeld = 120;            // (updates: 60 a second)
+  static const char* aid = std::getenv("SVR2011_TEST_CAM_PICK_LOG");
+  static const bool log = aid != nullptr, stuck = aid && !std::strcmp(aid, "stuck");
+  static int held = 0;
+  const uint32_t page = ctx.r3.u32, step = Rd32(base, page + 1108);
+  const uint32_t models = Rd32(base, kModels);
+  const bool queued = models && (Rd32(base, models + 76) || (stuck && step == 1));
+  const auto line = [&](const char* when) {
+    const uint32_t slot0 = models ? Rd32(base, models) : 0;
+    REXLOG_INFO("[svr2011] cam pick: {} step {} frame {} ({} updates) slot 0 id {} there {} let go queued {}", when,
+                Rd32(base, page + 1108), svr2011::WorldFrame(), svr2011::WorldPassesThisFrame(),
+                slot0 ? int32_t(Rd32(base, slot0 + 24)) : 0, slot0 ? Rd32(base, slot0 + 48) : 0,
+                models ? Rd32(base, models + 76) : 0);
+  };
+  if (log) {
+    const uint32_t slot0 = models ? Rd32(base, models) : 0;
+    const uint32_t state = step * 4 + (slot0 && Rd32(base, slot0 + 48) ? 2 : 0) + queued;
+    static uint32_t last = ~0u;
+    if (state != last) line("before");
+    last = state;
+  }
+  if (step == 1 && queued && held < kMostHeld) {
+    if (!held++ && log) line("load held at");
+    return;
+  }
+  if (held) {
+    if (step == 1 && queued) REXLOG_WARN("[svr2011] cam pick: slot 0's model not let go after {} updates - loading anyway", held);
+    held = 0;
+  }
+  __imp__sub_82B975E0(ctx, base);
+  if (log && Rd32(base, page + 1108) != step) line("after");
+}
