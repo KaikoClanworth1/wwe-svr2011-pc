@@ -7,8 +7,13 @@
 Fixes marked "potential" couldn't be fully proven here, so please report it if the problem is still there.
 
 ## 🆕 New
-- **Pick the same superstar more than once** - John Cena vs John Cena, or one superstar in two attires (exhibition and online; not in Universe, Road to WrestleMania or Story Designer). New option: Gameplay > same_superstar_twice (on).
-- **Special Guest Referee** - PLAY has its own **SPECIAL REFEREE** section with **ONE ON ONE**, **TAG TEAM** and **TORNADO TAG**: the CPU referees as the superstar you pick, or choose **YOU REFEREE** and count the pins with A. A REFEREE tag marks the referee's panel on the select screen.
+- **Pick the same superstar more than once** - John Cena vs John Cena, or one superstar in two attires (exhibition, online, Universe and Story Designer; not in Road to WrestleMania or a Universe 30-man match). If two copies win a tag team title, the old champions keep it. Option: Gameplay > same_superstar_twice (on).
+- **Special Guest Referee** - PLAY has its own **SPECIAL REFEREE** section with **ONE ON ONE**, **TAG TEAM** and **TORNADO TAG**: the CPU referees as the superstar you pick, or choose **YOU REFEREE** and count the pins and count-outs with A (a pin holds until you count it). A REFEREE tag marks the referee's panel on the select screen. No story scenes in or after these matches.
+- **Cutscenes from WWE '13, 2K14 and 2K15 in Story Designer** - the Mod Maker's new **Cutscenes** tab (Moves & entrances) lists 117 scenes from your own game disc; watch them there, then save them as a mod or install them. In Story Designer they're in the game's own sections with the game in front, like "[WWE13] ASSAULT WITH CHAIR 1". The three games hold the same scenes, so one disc is enough. Captions only: the voices, sounds and facial animation aren't converted.
+  - If a scene's mod is missing, the story still loads and plays another scene in its place; the real one is back when you install the mod again.
+  - ⚠️ Stories with these scenes can't go to Community Creations, and **2.2.7.1 and older crash on them**.
+- **Preinstall (PC launcher, Mods tab)** - gets every mod that's on ready without starting the game, so the next start is faster. Cancel stops it safely, and mods that can't be prepared are listed with the reason.
+- **Loading bar at the start** - shows which mods are being prepared instead of a black screen. ⚠️ The first start after updating prepares your move packs again, once, so it can take longer.
 - **Online:**
   - **Your opponent's mod entrance music and movie** now play on your side when you both have the same mod with the same files (before: silence and a wrong or blank movie).
   - **Backstage brawls** for Triple Threat, Fatal 4-Way, Tag Team Tornado and Handicap Tornado - pick the area in PORT RULES.
@@ -20,11 +25,16 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Mods page** always shows how many superstar mod slots are used.
 - **Mod updates keep your in-game edits** - when a mod updates, the moves and the entrance are each kept if you edited them in game, or take the mod's new version if you didn't.
 - **Arena mods:** a **Far crowd** tick box in the Mod Maker for outdoor arenas.
+- **Mod Maker:** warns when an entrance, victory scene or move comes from another installed mod, names that mod and its author, and can copy the entrance or victory scene into yours. Before, players who downloaded the mod got a stock entrance without any warning.
 - **Problem reports** now list any game files that were changed or damaged.
 - Faster drawing on PC (D3D12 / D3D11): the graphics command thread uses about half the CPU it did.
 
 ## 🛠️ Fixes
-- **Character select:** the keyboard's picture no longer sits on top of a controller's. The bar shows the controllers that are connected; a keyboard player appears there once they take a side.
+- **Character select:** the keyboard's picture no longer sits on top of a controller's. Every connected controller has its own picture; a keyboard player appears there once they take a side.
+- **CREATE AN ENTRANCE: Created Superstars' attires** - the ATTIRE row offers all of a Created Superstar's attires, each with its own entrance (before: attire 1 only). Renaming the superstar drops the entrances of attires 2-4.
+- **Mod entrances mixed up** - a new mod could get an entrance number another mod asks for, so one superstar walked out like another. New installs are fixed; for mods you already have, use **Check entrance numbers** on the Mods page. It asks first: a mod it changes no longer matches other players' files online.
+- **Universe: crash at the start or when a Created Superstar is removed** while a Universe title has no champion.
+- **Android: Movie Maker files were 10 times too big** - it now makes the same compressed movies as the PC (potential fix). Make a movie again under the same name to shrink it.
 - **Superstars walking in the air** on their way to the ring in converted arenas with a flat entrance stage, like the WWE 2K17 arena (potential fix).
 - **Crash loading a 6-person match** (Elimination Chamber) with big mod models, mostly on Android (potential fix).
 - **Universe: Money in the Bank cash-in crash** on a night with many matches (potential fix).
