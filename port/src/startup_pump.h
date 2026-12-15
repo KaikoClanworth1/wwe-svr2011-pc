@@ -57,12 +57,29 @@ inline int64_t& NoteShownAt() {
   static int64_t at = 0;
   return at;
 }
+inline int64_t& NoteSetAt() {
+  static int64_t at = 0;
+  return at;
+}
+// Set by startup_bar.h: the loading bar is installed / has been drawn. It names the step itself, and the toast lay
+// right over that name (Fold, 15 Dec): so the note is only for a start without the bar.
+inline std::atomic<bool>& BarInstalled() {
+  static std::atomic<bool> installed{false};
+  return installed;
+}
+inline std::atomic<bool>& BarDrawn() {
+  static std::atomic<bool> drawn{false};
+  return drawn;
+}
 // (a long toast lasts 3.5 s: shown again every 3 s while the step runs, it stays up)
 inline void ShowNote(bool force) {
 #if defined(__ANDROID__)
   std::lock_guard lock(NoteMutex());
   if (Note().empty()) return;
   const int64_t now = NowMs();
+  if (BarDrawn()) return;
+  if (force) NoteSetAt() = now;
+  if (BarInstalled() && now - NoteSetAt() < 1500) return;  // (the bar comes within 0.7 s, else KeepWindowAlive asks again)
   if (!force && now - NoteShownAt() < 3000) return;
   NoteShownAt() = now;
   SDL_ShowAndroidToast(Note().c_str(), 1, -1, 0, 0);
