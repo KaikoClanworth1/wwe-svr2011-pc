@@ -173,8 +173,11 @@ inline void StartupItem(int done, std::string item = {}) {
 inline void StartupFailed(const std::string& name, const std::string& reason) {
   std::lock_guard lock(startup_detail::NoteMutex());
   StartupProgress& p = startup_detail::Progress();
+  const std::string line = name + ": " + reason;
+  // (once each: a step that runs several times - the Custom Movies scan - names the same file every time)
+  if (("\n" + p.failed + "\n").find("\n" + line + "\n") != std::string::npos) return;
   if (!p.failed.empty()) p.failed += '\n';
-  p.failed += name + ": " + reason;
+  p.failed += line;
   startup_detail::Changed();
 }
 // Cheap enough to call per file: pumps at most every 100 ms, only on the

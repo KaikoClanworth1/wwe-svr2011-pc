@@ -876,6 +876,7 @@ void Svr2011App::OnConfigureFonts(ImFontAtlas* atlas) {
   svr2011::SetUniverseWatchFonts(menu);
   svr2011::SetReportPageFonts(menu, title ? title : menu);
   svr2011::SetMatchHudFonts(menu, title ? title : menu);
+  svr2011::SetStartupBarFont(menu);  // (startup_bar.h)
 }
 
 void Svr2011App::OnPostLoadXexImage() {

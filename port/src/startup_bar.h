@@ -45,6 +45,11 @@ inline rex::ui::Presenter*& BarPresenter() {
   static rex::ui::Presenter* p = nullptr;
   return p;
 }
+// (the pages' fonts - Segoe UI Bold, the title's italic; null where the PC has none: ImGui's own)
+inline ImFont*& MenuFont() {
+  static ImFont* f = nullptr;
+  return f;
+}
 inline bool& Shown() {  // (drawn at least once: said in the log)
   static bool shown = false;
   return shown;
@@ -143,7 +148,7 @@ class StartupBar final : public rex::ui::ImGuiDialog {
     const float x0 = (w - gw) * 0.5f, y0 = (h - gh) * 0.5f;
     const float s = gh / 720.0f;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    ImFont* font = ImGui::GetFont();
+    ImFont* font = MenuFont() ? MenuFont() : ImGui::GetFont();
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), IM_COL32(0, 0, 0, 255));
 
     const float bw = gw * 0.56f, bh = 10.0f * s;
@@ -194,6 +199,9 @@ inline void Paint() {
   if (rex::ui::Presenter* presenter = BarPresenter()) presenter->PaintFromUIThread(true);
 }
 }  // namespace startup_bar_detail
+
+// The pages' menu font (svr2011_app.cpp OnConfigureFonts).
+inline void SetStartupBarFont(ImFont* menu) { startup_bar_detail::MenuFont() = menu; }
 
 // Before the start-up steps, on the UI thread. (The dialog stays for the process's life and draws nothing once
 // the report is empty.)
