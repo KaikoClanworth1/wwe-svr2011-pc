@@ -503,7 +503,7 @@ void MoveNoteTag(int slot) {
 struct PackMove {
   int id = 0, from = 0;
   std::string name, pack;
-  std::string other_mod;  // (another superstar mod's moves\ folder brings it: that mod's folder name)
+  fs::path mod;  // (the installed mod that brings it: a move pack, or a superstar mod with a moves\ folder; "" this mod)
 };
 const std::vector<PackMove>& PackMoves() {
   static std::vector<PackMove> v;
@@ -529,7 +529,7 @@ const std::vector<PackMove>& PackMoves() {
   for (size_t pi = 0; pi < packs.size(); ++pi) {
     const fs::path& dir = packs[pi].first;
     const std::string& label = packs[pi].second;
-    const std::string other = pi >= others_from ? Utf8(dir.parent_path().filename().wstring()) : std::string();
+    const fs::path mod = pi >= others_from ? dir.parent_path() : label == "this mod's pack" ? fs::path() : dir;
     Bytes t;
     if (!ReadFile(PathStr(dir / L"pack.txt"), t)) continue;
     std::map<int, PackMove> by;
@@ -545,7 +545,7 @@ const std::vector<PackMove>& PackMoves() {
       if (std::sscanf(line.c_str(), "%15s %d", word, &id) < 2 || id <= 0) continue;
       if (std::strcmp(word, "waze") && std::strcmp(word, "wazecopy") && std::strcmp(word, "wazename")) continue;  // (motions, records)
       PackMove& m = by[id];
-      m.id = id, m.pack = label, m.other_mod = other;
+      m.id = id, m.pack = label, m.mod = mod;
       if (!std::strcmp(word, "wazecopy") && std::sscanf(line.c_str(), "%*s %d %d", &id, &from) == 2) m.from = from;
       else if (!std::strcmp(word, "waze")) m.from = m.from ? m.from : id;
       else if (!std::strcmp(word, "wazename")) {
@@ -676,21 +676,18 @@ bool MoveUsable(int id, const std::wstring& pack) {
   return it != infos.end() && std::any_of(std::begin(it->second.bits), std::end(it->second.bits), [](uint8_t b) { return b != 0; });
 }
 
-// The superstar mod whose move pack alone brings `id` ("" when misc.pac, this mod's pack or Mods\Moves has it): the
-// move plays only while that mod stays installed (report eb850d).
-std::string OtherModFor(int id, const std::wstring& pack) {
-  if (PackMoveIds(pack).count(id)) return "";
+// The other installed mod (a move pack in Mods\Moves first, else a superstar mod with a moves\ folder) that alone brings
+// `id`: its folder, "" when misc.pac or this mod's pack has it. The move plays only where that mod is installed too
+// (reports eb850d, 4b2c9d).
+fs::path OtherModFor(int id, const std::wstring& pack) {
+  if (PackMoveIds(pack).count(id)) return {};
   const auto& infos = MoveInfos();
   if (const auto it = infos.find(id);
       it != infos.end() && std::any_of(std::begin(it->second.bits), std::end(it->second.bits), [](uint8_t b) { return b != 0; }))
-    return "";
-  std::string other;
+    return {};
   for (const PackMove& pm : PackMoves())
-    if (pm.id == id) {
-      if (pm.other_mod.empty()) return "";
-      if (other.empty()) other = pm.other_mod;
-    }
-  return other;
+    if (pm.id == id && !pm.mod.empty()) return pm.mod;
+  return {};
 }
 
 // Slot -> move id ("0xOFF=id" lines, a moves.txt) on top of `full`; a ported mod's "# same: / # similar:" notes too.
@@ -737,7 +734,7 @@ void TakeWholeMoveset(const std::vector<int>& full, const std::map<int, std::str
     }
     g_star.moveset[s] = full[size_t(s)], ++n;
     if (const auto it = notes.find(s); it != notes.end()) g_star.moveset_note[s] = it->second;
-    if (const std::string other = OtherModFor(full[size_t(s)], pack); !other.empty()) {
+    if (const std::string other = PathStr(OtherModFor(full[size_t(s)], pack).filename()); !other.empty()) {
       char b[32];
       std::snprintf(b, sizeof b, " 0x%03X=%d", s * 2, full[size_t(s)]);
       needs[other] += b;
@@ -1579,6 +1576,21 @@ void SaveMod() {
     if (OwnModel(j.model) && j.threads.empty()) WithThreadsParts(j.id, std::move(files), write);  // (made in the tab: kept)
     else write(files);
   });
+}
+
+// --test-star-save: the mod written as Save as mod does, then quit; with --run-fix too, once that fix was pressed.
+void TestSaveOnceFixed() {
+  if (TestFixWaiting()) return OnUiThread([] { TestSaveOnceFixed(); });
+  Job j;
+  PrepareJob(j);
+  std::vector<ZipEntry> files;
+  auto write = [](std::vector<ZipEntry>& files) {
+    if (WriteFile(Utf8(g_test_save), ZipWrite(files))) Log("test: saved " + Utf8(g_test_save));
+    PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+  };
+  if (!BuildFiles(j, files)) PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+  else if (OwnModel(j.model) && j.threads.empty()) WithThreadsParts(j.id, std::move(files), write);  // (as Save as mod)
+  else write(files);
 }
 
 void Install(bool start) {
@@ -3054,6 +3066,28 @@ void JoinPack(const fs::path& pack) {
   }
 }
 
+// An entrance another installed mod brings, copied into this mod: the project's own pack folder is never written to
+// (it may be the user's, or an installed mod's) - CombinePacks makes a merged copy.
+void TakeEntranceIn(const EntranceInfo& e) {
+  static int n = 0;
+  const fs::path to = fs::path(g_game) / L"Mods" / L".convert" / L"entrance_take" /
+                      (std::to_wstring(e.number) + L"_" + std::to_wstring(std::time(nullptr)) + L"_" + std::to_wstring(++n));
+  auto has = [&](const std::wstring& pack) {
+    const auto list = PackEntrances(pack);
+    return std::any_of(list.begin(), list.end(), [&](const EntranceInfo& x) { return x.number == e.number; });
+  };
+  std::wstring pack;
+  if (TakeEntrance(e.pack, e.number, to)) pack = simple_port::CombinePacks(g_star.pack, to.wstring());
+  if (pack.empty() || !has(pack)) {
+    // (after the fix button's own "Done" line)
+    OnUiThread([from = e.from, what = std::string(IsVictoryNumber(e.number) ? "victory scene" : "entrance")] { Status("The " + what + " couldn't be copied out of " + from + " (see the log): share " + from + " with this mod."); });
+    return;
+  }
+  g_star.pack = pack;
+  Touch();
+  Log((IsVictoryNumber(e.number) ? "victory scene " : "entrance ") + std::to_string(e.number) + " copied from " + e.from + " into the mod's moves (" + Utf8(pack) + ")");
+}
+
 // A ported superstar's own entrance, converted again from the disc in My game discs and carried in this mod (as
 // superstar_port.py does: entrance_port free-numbers, then convert; the pack joins the mod's moves).
 void PortEntrance() {
@@ -3419,10 +3453,35 @@ void Problems(std::vector<Problem>& p) {
   }
   tag(kStepMoves);
   if (EntrancesReady()) {  // entrances that aren't installed: no entrance plays
-    std::set<int> have;
-    for (const auto& e : Entrances()) have.insert(e.number);
+    std::set<int> have, own;
+    std::map<int, EntranceInfo> others;  // (the ones only another installed mod brings)
     if (!g_star.pack.empty())
-      for (const auto& e : PackEntrances(g_star.pack)) have.insert(e.number);
+      for (const auto& e : PackEntrances(g_star.pack)) have.insert(e.number), own.insert(e.number);
+    for (const auto& e : Entrances()) {
+      have.insert(e.number);
+      if (!e.pack.empty() && !own.count(e.number)) others[e.number] = e;
+    }
+    // (it plays on this PC, but a shared copy wouldn't have it - report 4b2c9d: mods shared with entrance=N alone)
+    std::set<int> told;
+    for (int a = 0; a < 4; ++a) {
+      const int n = a ? g_star.attire_entrance[a] : g_star.entrance;
+      const auto it = others.find(n);
+      if (n <= 0 || it == others.end() || !told.insert(n).second) continue;
+      const EntranceInfo e = it->second;
+      p.push_back(Warning((a ? who + "'s entrance in outfit " + std::to_string(a + 1) : who + "'s entrance") + " (" +
+                          std::to_string(n) + (e.name.empty() ? "" : ", " + e.name) + ") isn't in this mod: it comes from another "
+                          "installed mod, " + e.whose + ". Anyone you share this with won't see it unless they have that mod too. "
+                          "If it\'s someone else\'s work, ask or credit them first.")
+                      .With("Put it in this mod (from " + e.whose + ")", [e] { TakeEntranceIn(e); }, "the entrance is copied into this mod"));
+    }
+    if (g_star.victory > 0 && !own.count(g_star.victory))  // (victory=: the same)
+      for (const auto& v : Victories())
+        if (v.number == g_star.victory && !v.pack.empty())
+          p.push_back(Warning(who + "'s victory scene (" + std::to_string(v.number) + (v.name.empty() ? "" : ", " + v.name) +
+                              ") isn't in this mod: it comes from another installed mod, " + v.whose +
+                              ". Anyone you share this with won't see it unless they have that mod too. "
+                              "If it\'s someone else\'s work, ask or credit them first.")
+                          .With("Put it in this mod (from " + v.whose + ")", [v] { TakeEntranceIn(v); }, "the victory scene is copied into this mod"));
     const bool can_port = !g_star.source_game.empty() && g_star.source_entrance >= 0;
     if (g_star.entrance > 0 && !have.count(g_star.entrance)) {
       Problem pr = Warning(who + " has no entrance yet - in the game " + who + " would walk out with none." +
@@ -3487,14 +3546,18 @@ void Problems(std::vector<Problem>& p) {
                       }, "the style's moves are back in those slots"));
     }
   }
-  {  // (moves another superstar mod's pack brings: they play only while that mod is installed - report eb850d)
-    std::map<std::string, int> needs;
+  {  // (moves another installed mod brings: they play only where that mod is installed too - reports eb850d, 4b2c9d)
+    std::map<fs::path, int> needs;
     for (const auto& [slot, id] : g_star.moveset)
-      if (const std::string other = OtherModFor(id, g_star.pack); !other.empty()) ++needs[other];
-    for (const auto& [other, count] : needs)
-      p.push_back(Warning(std::to_string(count) + " move(s) in the moveset come from the move pack of another mod, " +
-                          other + ": they play only while " + other + " stays installed. Without it those slots do "
-                          "the base superstar's moves."));
+      if (const fs::path other = OtherModFor(id, g_star.pack); !other.empty()) ++needs[other];
+    for (const auto& [other, count] : needs) {
+      const bool one = count == 1;
+      p.push_back(Warning((one ? "1 of " + who + "'s moves isn't" : std::to_string(count) + " of " + who + "'s moves aren't") +
+                          " in this mod: " + (one ? "it comes" : "they come") + " from another installed mod, " + WhoseMod(other) +
+                          ". Anyone you share this with gets the base superstar's " + (one ? "move there" : "moves there") +
+                          " unless they have that mod too: share both. "
+                          "If it\'s someone else\'s work, ask or credit them first."));
+    }
   }
   tag(kStepMoves);
   auto clean = [](char* s) {  // letters and digits only, capitals (the announcer's clip names)
@@ -3693,18 +3756,7 @@ void Draw() {
     // test aid SVR2011_TEST_TITANTRON=<id>: one of the game's titantrons ("A game titantron...") before the test save
     if (const char* t = std::getenv("SVR2011_TEST_TITANTRON"); t && std::atoi(t) > 0)
       g_star.titantron = std::atoi(t), g_star.movie.clear(), Log("test: the game's titantron " + StockTronName(g_star.titantron));
-    if (!g_test_save.empty() && g_test_import.rfind("game:", 0) != 0) {  // (game: saves once the port is done)
-      Job j;
-      PrepareJob(j);
-      std::vector<ZipEntry> files;
-      auto write = [](std::vector<ZipEntry>& files) {
-        if (WriteFile(Utf8(g_test_save), ZipWrite(files))) Log("test: saved " + Utf8(g_test_save));
-        PostMessageW(g_wnd, WM_CLOSE, 0, 0);
-      };
-      if (!BuildFiles(j, files)) PostMessageW(g_wnd, WM_CLOSE, 0, 0);
-      else if (OwnModel(j.model) && j.threads.empty()) WithThreadsParts(j.id, std::move(files), write);  // (as Save as mod)
-      else write(files);
-    }
+    if (!g_test_save.empty() && g_test_import.rfind("game:", 0) != 0) TestSaveOnceFixed();  // (game: saves once the port is done)
   }
   if (g_star.simple) return SimpleDraw();
   {

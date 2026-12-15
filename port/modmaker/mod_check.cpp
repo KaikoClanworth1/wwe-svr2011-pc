@@ -608,12 +608,29 @@ void CheckSuperstar(const fs::path& dir, std::vector<Problem>& p) {
   auto entrance_check = [&](const std::string& key, const std::string& whose) {
     long n = 0;
     if (!IsInt(Trim(m.Get(key)), 1, 65535, &n) || n < 100 || !EntrancesReady()) return;
-    for (const auto& e : Entrances())
+    for (const auto& e : PackEntrances(dir / "moves"))
       if (e.number == n) return;
-    if (Exists(dir / "moves" / "pack.txt")) return;  // (its own pack may add it)
+    for (const auto& e : Entrances()) {
+      if (e.number != n) continue;
+      if (!e.pack.empty())  // (report 4b2c9d: it plays here, not where only this mod is)
+        p.push_back(Warning("The entrance of " + whose + " (" + std::to_string(n) + ") isn't in this mod: it comes from " + e.whose +
+                            ". It plays only while that mod is installed too - share both, or open this mod on the "
+                            "Superstar page and press Put it in this mod.").Note());
+      return;
+    }
     p.push_back(Warning(whose + " has no entrance installed: in the game " + who + " walks out with the fighting style's.")
                     .With("Leave it (the style's entrance)", Set(dir, key, "")).With(kOpen, OpenIt(dir)));
   };
+  if (long n = 0; IsInt(Trim(m.Get("victory")), 6000, 7999, &n)) {
+    auto has = [n](const std::vector<EntranceInfo>& list) {
+      return std::find_if(list.begin(), list.end(), [n](const EntranceInfo& e) { return e.number == n; });
+    };
+    const std::vector<EntranceInfo> own = PackEntrances(dir / "moves");
+    if (const auto it = has(Victories()); has(own) == own.end() && it != Victories().end() && !it->pack.empty())
+      p.push_back(Warning(who + "'s victory scene (" + std::to_string(n) + ") isn't in this mod: it comes from " + it->whose +
+                          ". It plays only while that mod is installed too - share both, or open this mod on the "
+                          "Superstar page and press Put it in this mod.").Note());
+  }
   entrance_check("entrance", who);
   for (int a = 1; a <= 4; ++a) {
     const std::string k = "attire" + std::to_string(a);

@@ -157,3 +157,8 @@ Created Superstars' attires (the row offers attire 1 only for ids under 100), a 
 - A per-attire number whose script is not installed gives no entrance (the game's fallback);
   the Mod Maker should only offer installed numbers (`entrance_port.py free-numbers` lists the
   used ones).
+- A number only another installed mod brings plays on the author's PC and nowhere else (report 4b2c9d).
+  The Mod Maker's Superstar page warns, naming that mod and its author, and "Put it in this mod" copies
+  that one entrance in (`TakeEntrance`: EVPx / EVTx N, parts 10000 + 1000k + N, pyro PCE6 / LPE6 0NNN).
+  A `victory=` scene gets the same (EVPA / EVTA N), and moves only another mod's pack brings a warning without
+  the button ("share both"). Not checked: the launcher's Discovery upload.
