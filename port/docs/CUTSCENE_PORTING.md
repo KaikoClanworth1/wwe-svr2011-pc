@@ -204,3 +204,25 @@ Left out: show intros (built around that game's movies), scenes with a choice, i
 
 **A trap for test stories:** a sample story's moment in `sas.pac` (SAS0) is laid out differently from a saved one: captions at +64 (12 of 260 bytes), the cast's role one byte
 earlier. A thirteenth caption overwrites the moment's choice record, and the scene then waits for a choice that never comes.
+
+## 10. Every game's generic scenes, compared by content (15 December 2026)
+
+The user asked for SvR 2010, WWE '12, 2K16, 2K17 and 2K18 too, "all scenes with 0 duplication". Files only. Compared: every person's joints and every camera, at seven points of every page
+(2010 against 2011: the track bytes; '12 against 2011: joint positions after conversion).
+
+| game | generic scenes | already in SvR 2011 | the same 117 | left out | new |
+|---|---|---|---|---|---|
+| SvR 2010 | 109 | 109 | - | 0 | **0** |
+| WWE '12 | 201 | 198 | - | 3 show intros (WCW) | **0** |
+| WWE '13 | 360 | 198 | 117 | 45: 20 with a choice, 18 show intros, 4 in a backstage room, 2 with a missing prop, 1 copy (4651 = 4009) | **117** |
+| 2K14, 2K15 | 369 each | 197 | 117 | 55: the same 20, 4 and 2, and 29 show intros | 0 |
+| 2K16, 2K17 | 93 each | 9 | 79 | 5 of the above | 0 |
+
+- **Same scene** means: the same people and pages, and on the tracks of equal length a typical joint within 3 degrees (3 cm against 2011). The real values are far from the limit: 2010 against 2011: 1,974 of 2,046
+  person and camera tracks are byte for byte equal; '12 against 2011: 0.8 cm typical, 2.1 cm the worst scene; '13 against 2K14: 0.01 degrees.
+- **Near misses, all taken as the same scene:** 2K16 / 2K17 have other arm movement for one person in 4109 2 ON 1, 4116 GUEST ATTACK and 4249 HELP FROM FRIENDS (4-10 degrees), and other cameras in 4123, 5002, 5202, 5401, 5630, 5631 and
+  5634. 5002 ATTACK THIRD PERSON 1 has one longer person track from 2K14 on. 4351 WHOSE CHAIR? (Ans1), 4066, 4121 and 4212 were re-cut on one page. 5415 DISPUTE WITH A GUEST 1 is 5401 with one person instead of two: both are offered.
+- **Story modes** aren't generic scenes (fixed people, voices, sets, one long take): about 367 in 2010, 197 in '12, 67 in '13, 71 in 2K14, 61 in 2K15, 74 in 2K16 (the Austin showcase).
+- 2K16 and 2K17 read with the present converter, so nothing there needs new format work. They aren't offered: they would add no scene.
+- **WWE 2K18** has no Xbox 360 version. Its files would need a reader of their own, and its scenes were not seen.
+- **What could still be had from '13:** the 20 scenes with a choice (five sets: the question and three answers), 2 scenes with a prop to port, 4 backstage ones with their room.
