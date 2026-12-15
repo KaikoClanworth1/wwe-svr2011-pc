@@ -151,7 +151,10 @@ music 160", the movie changed). Test aids: `SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<a
 
 Created Superstars (report 1f610c): ids 0-49 are the save slots; their profile is in their own record
 (save + 0x13F9C + id * 1724, +260), not in the roster's - `ProfileEntrance`. Deleted (his slot
-empty in the save being written: `ForgetDeletedCaws`), his blocks go. Not played in a match yet.
+empty in the save being written: `ForgetDeletedCaws`), his blocks go. In the editor his slot's key ends in 0
+(a match: 2), so `SuperstarKey` takes both, the 0 only for a filled save slot. Proven in hidden PC runs (15 Dec): the
+ATTIRE row, the save (attire 1's block byte for byte the same), matches in attire 1 and 2, an edit, a delete and a
+same-named one in the slot. Not run: ADVANCED CREATION's save for him, a phone.
 
 Not done: a "same as attire 1" choice (delete a record), sending the blocks in an online match's set-up,
 a run on Android.
