@@ -370,6 +370,47 @@ REX_HOOK_RAW(sub_8287FD08) {
   }
 }
 
+// The MUSIC and MOVIE lists open at the top, on CUSTOM MUSIC / CUSTOM MOVIES (user, 15 Dec), not on the entrance's own
+// song or movie. Three pages: sub_82876210 EASY's music, sub_82887C48 the movies of both editors, sub_82887F90
+// ADVANCED's music; each is made with the choice's row. Then, here, what the player's own move up to the first row does
+// and no more: the cursor (the list widget's, sub_8287C440) and the button help; EASY's music page also keeps the
+// cursor's row at +60 and takes the choice from there on A - on B it puts the first one back from +64. So nothing is
+// chosen or played until a button is pressed, and B leaves the entrance as it was.
+namespace {
+void OpenAtTop(PPCContext& ctx, uint8_t* base, uint32_t widget, uint32_t list) {
+  const uint32_t rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (!widget || !rows || Rd32(base, rows) != kSubListRow) return;
+  auto call = ctx;
+  call.r3.u64 = widget;
+  call.r4.u64 = 0;
+  sub_8287C440(call, base);
+  call.r3.u64 = 9;  // (the help for a row that opens a list; 16: a song or a movie)
+  sub_82721F88(call, base);
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_82876210);
+REX_HOOK_RAW(sub_82876210) {
+  const bool made = ctx.r4.u32 != 0;
+  __imp__sub_82876210(ctx, base);
+  const uint32_t page = ctx.r3.u32;
+  if (!made || !page) return;
+  const uint32_t list = Rd32(base, page + 68), rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (!rows || Rd32(base, rows) != kSubListRow) return;
+  OpenAtTop(ctx, base, Rd32(base, page + 72), list);
+  Wr32(base, page + 60, 0);
+}
+REX_EXTERN(__imp__sub_82887C48);
+REX_HOOK_RAW(sub_82887C48) {
+  __imp__sub_82887C48(ctx, base);
+  if (const uint32_t page = ctx.r3.u32) OpenAtTop(ctx, base, Rd32(base, page + 80), Rd32(base, page + 76));
+}
+REX_EXTERN(__imp__sub_82887F90);
+REX_HOOK_RAW(sub_82887F90) {
+  __imp__sub_82887F90(ctx, base);
+  if (const uint32_t page = ctx.r3.u32) OpenAtTop(ctx, base, Rd32(base, page + 80), Rd32(base, page + 76));
+}
+
 // An entrance's movie -> the CREATE AN ENTRANCE menus (B16). Two loaders put
 // a stored entrance into a menu's picks: sub_8287E960(slots, e) (the full
 // editor; slots = screen+4288, e = the entrance in the profile +0x1C4 layout,

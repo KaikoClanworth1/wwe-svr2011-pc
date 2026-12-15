@@ -15,7 +15,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
   - **Royal Rumble size** - 10, 15, 20, 25 or 30 men in PORT RULES.
 - **Edit Superstar** (PC launcher, Saves tab) - change a Created Superstar's name, short name, gender, weight class, the 7 attributes (1-100) and height. Your save is backed up first.
 - **Android: Movies & music tab** - add your own entrance songs from the phone; pick them in CREATE AN ENTRANCE > MUSIC > CUSTOM MUSIC.
-- **CREATE AN ENTRANCE: clearer names** - USER PLAYLIST is now **CUSTOM MUSIC** and USER MOVIES is now **CUSTOM MOVIES**, in all five languages. They are the first row of the music and movie lists in Easy and Advanced Creation; entrances you saved keep their song and movie.
+- **CREATE AN ENTRANCE: clearer names** - USER PLAYLIST is now **CUSTOM MUSIC** and USER MOVIES is now **CUSTOM MOVIES**, in all five languages. The music and movie lists now open on that row, in Easy and Advanced Creation; entrances you saved keep their song and movie.
 - **Higher frame rates (PC, D3D12, experimental, off by default)** - in-between frames for 120 / 180 / 240 fps shown (`native_frame_interp` in svr2011.toml). The game itself still runs at 60. The VSYNC row gets **ON (VARIABLE REFRESH)**.
 - **Mods page** always shows how many superstar mod slots are used.
 - **Mod updates keep your in-game edits** - when a mod updates, the moves and the entrance are each kept if you edited them in game, or take the mod's new version if you didn't.
