@@ -1152,10 +1152,11 @@ bool CcUploadModsRefused(PPCContext& ctx, uint8_t* base, uint32_t screen) {
     std::string head;
     for (uint32_t k = 0; data && k < 64; ++k) head += fmt::format("{:02X}", base[data + k]);
     REXLOG_INFO("online: CC upload kind {} - its data at {:08X}: {} (not checked for mods yet)", kind, data, head);
-    // (test aid SVR2011_TEST_CC_DUMP=<folder>: 16 KB of it to <folder>/cc_kind<kind>.bin - its layout)
     // (a story's scenes from Cutscenes mods: it would show a stand-in to a player without them - cutscene_mods.h)
-    if (kind == 2 && data)
-      for (const std::string& s : StoryModScenes(base + data, 7130260)) AddUse(uses, s);
+    // (the file itself: *(manager+4) - sub_824C5768's +84 is its info block)
+    if (const uint32_t file = kind == 2 ? Rd32(base, manager + 4) : 0)
+      for (const std::string& s : StoryModScenes(base + file, 7130260)) AddUse(uses, s);
+    // (test aid SVR2011_TEST_CC_DUMP=<folder>: 16 KB of it to <folder>/cc_kind<kind>.bin - its layout)
     if (const char* dir = std::getenv("SVR2011_TEST_CC_DUMP"); dir && *dir && data) {
       std::ofstream out(std::filesystem::path(dir) / fmt::format("cc_kind{}.bin", kind), std::ios::binary);
       out.write(reinterpret_cast<const char*>(base + data), 16384);
