@@ -232,7 +232,7 @@ void InstallMod() {
   Status("Installed: its scenes are in Story Designer under MODDED from the next game start (" + PathStr(dir) + ")." + InstallReport("Cutscenes", dir));
 }
 
-// --cutscene-test <file>: name= game= scenes=<n,n,..> watch=<n>[,<key>]; --test-cutscene-save <file.svrmod | install>.
+// --cutscene-test <file>: name= game= scenes=<n,n,..> (or from=<a converted folder>) watch=<n>[,<key>]; --test-cutscene-save <file.svrmod | install>.
 void RunTest() {
   Bytes spec;
   if (!ReadFile(Utf8(g_test_spec), spec) || Busy()) return;
@@ -243,6 +243,13 @@ void RunTest() {
     std::snprintf(g_m.name, sizeof g_m.name, "%s", Value(text, "name").c_str());
     for (int i = 0; i < 3; ++i)
       if (game == kGames[i]) g_game_pick = i;
+    if (const std::string from = Value(text, "from"); !from.empty()) {
+      for (Scene& s : ReadFolder(Wide(from))) Add(std::move(s));
+      g_note = std::to_string(g_m.scenes.size()) + " scenes read";
+      g_test_step = 2;
+      if (Value(text, "list") == "1") List(game);
+      return;
+    }
     List(game);
   } else if (g_test_step == 1) {
     Log("test: " + std::to_string(g_list.size()) + " scenes listed" + (g_list_error.empty() ? "" : ": " + g_list_error));

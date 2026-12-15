@@ -576,7 +576,8 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
         it = loaded.emplace(model, idx).first;
       }
       // (a title belt - evtobj 2002-2030, 2050-2052, 23xx, 25xx, 3xxx-5xxx: the champion's, from the belt models)
-      const bool belt = (model >= 2002 && model <= 2030) || (model >= 2050 && model <= 2052) || (model >= 2300 && model <= 2600) ||
+      // (a scene: only the ones its people carry as champions, 5002-5010 - another belt is the scene's own prop)
+      const bool belt = scene ? model >= 5002 && model <= 5010 : (model >= 2002 && model <= 2030) || (model >= 2050 && model <= 2052) || (model >= 2300 && model <= 2600) ||
                         (model >= 3000 && model < 6000);
       if (it->second >= 0) props.push_back({int(i), it->second, belt});
     }
@@ -1044,7 +1045,7 @@ void Apply(std::unique_ptr<Loaded> L) {
           if (float(x.frame) <= at_key) k = &x;
         if (!k->shown) continue;
         float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, p[3] = {k->pos[0], k->pos[1], k->pos[2]};
-        const char* bone = !all && holder < 0 ? nullptr : k->state == 4 ? "atama" : k->state == 1 || k->state == 12 ? "r_te" : k->state == 8 ? "l_te" : nullptr;
+        const char* bone = !all && holder < 0 ? nullptr : k->state == 4 ? "atama" : k->state == 1 || k->state == 188 ? "r_te" : k->state == 187 ? "l_te" : nullptr;
         if (all && k->state != 4 && k->state != 1) bone = nullptr;  // (an entrance: as before)
         if (bone) {
           float br[9], bt[3];
@@ -1407,7 +1408,7 @@ void Draw() {
       const std::string theme = audio_out::State() == 1 ? " - theme " + Clock(float(audio_out::Length() * 30)) :
                                 audio_out::State() == -1 ? " - no theme: " + audio_out::Error() :
                                 g_music_note.empty() ? std::string() : " - " + g_music_note;
-      if (Scene()) ImGui::TextDisabled("SvR 2011's own faces and no sound: the source's facial animation, voices and effects aren't converted.");
+      if (Scene()) ImGui::TextDisabled("SvR 2011's own faces and no sound: the source's facial animation, voices and sounds aren't converted.");
       else ImGui::TextDisabled("Entrance %d %s - from %s%s%s", L.number, L.name.c_str(), L.source.c_str(),
                           L.fingers ? ", with its finger tracks" : "", theme.c_str());
       if (!L.pyro.empty()) {
