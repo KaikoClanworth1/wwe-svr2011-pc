@@ -48,6 +48,7 @@
 // instead of sub_82595428). Unchanged entries are streamed from the original
 // files; changed ones are re-compressed (real BPE).
 #include "move_packs.h"
+#include "cutscene_mods.h"
 #include "no_mods.h"
 #include "superstar_mods.h"
 #include "startup_pump.h"
@@ -2084,13 +2085,14 @@ void SetModEntrances(const std::vector<Packs::EntryLine>& lines) {
       continue;
     const int n = std::atoi(l.name.c_str());
     scripts.insert(n);
-    if (n < 6000 && !ents.count(n)) per_dir[l.dir]++;
+    if (n < 6000 && !IsStoryScene(n) && !ents.count(n)) per_dir[l.dir]++;
   }
   for (const auto& l : lines) {
     if (l.group.rfind("EVP", 0) != 0 || l.name.empty() || l.name.find_first_not_of("0123456789") != std::string::npos)
       continue;
     const int n = std::atoi(l.name.c_str());
-    if (n >= 6000 || ents.count(n)) continue;  // (6000-9999: victory scenes, docs/VICTORY_SCENES.md; 10000+ parts)
+    // (6000-9999: victory scenes, docs/VICTORY_SCENES.md; 10000+ parts; 4000-4999: Story Designer's, cutscene_mods.h)
+    if (n >= 6000 || IsStoryScene(n) || ents.count(n)) continue;
     ModEntrance e;
     e.number = n;
     const std::string script = ScriptName(l.file);
@@ -2205,7 +2207,8 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
   // (title mods: their belt models, pacentry lines into evt\evtobj.pac - title_mods.h)
   std::vector<fs::path> roots = {game / "Mods" / "Superstars", game / "Mods" / "Moves",
                                  game / "Mods" / "SuperstarOverlay" / "attirepacks",
-                                 game / "Mods" / "SuperstarOverlay" / "stocklooks", game / "Mods" / "Titles"};
+                                 game / "Mods" / "SuperstarOverlay" / "stocklooks", game / "Mods" / "Titles",
+                                 game / "Mods" / "SuperstarOverlay" / "cutscenes"};  // (cutscene_mods.h: generated)
   // (test aid SVR2011_TEST_PACKS=<folder>: the packs from <folder>/Superstars/*/moves and <folder>/Moves/* only -
   // a big merge timed without the player's mods; the overlay is still Mods/PacOverlay)
   if (const char* v = std::getenv("SVR2011_TEST_PACKS"); v && *v) {

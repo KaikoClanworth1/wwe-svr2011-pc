@@ -56,6 +56,7 @@
 #include "arena_mods.h"
 #include "story_designer.h"
 #include "move_packs.h"
+#include "no_mods.h"
 #include "ring_rules.h"
 #include "caw_limits.h"
 #include "superstar_mods.h"
@@ -84,6 +85,7 @@
 #include "saves.h"
 #include "user_movies.h"
 #include "cae_mod_motions.h"
+#include "cutscene_mods.h"
 #include "cam_mod_moves.h"
 #include "big_roster.h"
 #include "text_guard.h"
@@ -1046,6 +1048,7 @@ void Svr2011App::OnPostLoadXexImage() {
   {
     std::filesystem::path movies = rex::filesystem::GetExecutableFolder() / "Custom Movies";
     if (std::string dir = Env("SVR2011_MOVIES"); !dir.empty()) movies = dir;
+    svr2011::InstallCutscenes(runtime()->memory());      // (Story Designer: mods' scenes, scenes that aren't there)
     svr2011::InstallCaeModMotions(runtime()->memory());  // (CREATE AN ENTRANCE's MODS rows)
     svr2011::InstallCamModMoves(runtime()->memory());    // (CREATE A MOVE-SET's MOD rows)
     svr2011::InstallTextGuard(runtime()->memory());      // (no byte of a name stalls the game's text walks)
@@ -1102,6 +1105,8 @@ void Svr2011App::OnPostLoadXexImage() {
     // (the installed DLC packages - dlc.cpp - whose own m / mpsp pacs get copies with the packs in the overlay)
     char title[16];
     std::snprintf(title, sizeof(title), "%08X", runtime()->kernel_state()->title_id());
+    // (the Cutscenes mods' scenes: their numbers and the pack the merge below takes)
+    svr2011::PrepareCutscenes(rex::filesystem::GetExecutableFolder(), g_saves, !svr2011::NoMods());
     svr2011::InstallMovePacks(runtime()->file_system(),  // (arenas branch: before the game mounts its pacs)
                               g_user_data / "0000000000000000" / title / "00000002");
   }

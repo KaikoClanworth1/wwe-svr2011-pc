@@ -130,6 +130,7 @@ set(SVR2011_SOURCES
     src/roster.cpp
     src/story_designer.cpp
     src/story_mods.cpp
+    src/cutscene_mods.cpp
     src/title_belts.cpp
     src/text_guard.cpp
     src/menu_touch.cpp
