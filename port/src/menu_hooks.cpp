@@ -137,7 +137,7 @@ constexpr PresetName kPresetNames[] = {
     {0x2057, "JUNKYARD DOG"}, {0x2058, "BOB ORTON JR."}, {0x2059, "EDDIE GUERRERO"}, {0x205A, "MICK FOLEY"},
     {0x205B, "RIC FLAIR"}, {0x205C, "VADER"}, {0x205D, "DOINK THE CLOWN"},
 };
-std::map<uint32_t, uint32_t> g_preset_text;  // string id -> guest string (English only)
+std::map<uint32_t, uint32_t> g_preset_text;  // string id -> guest string (the preset names: English only; kCustomNames)
 
 uint32_t Be32(const uint8_t* p) {
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
@@ -292,7 +292,47 @@ uint32_t ScriptMenuSelects(uint32_t* group, uint32_t* row) {
 
 }  // namespace svr2011
 
+// CREATE AN ENTRANCE's own music and movies: the game's USER PLAYLIST is CUSTOM MUSIC, its HIGHLIGHT REEL row (the
+// player's movies, then the saved reels) CUSTOM MOVIES - both the first row of their lists. By string id, as the
+// preset names: string.pac stays as it is. Short, the side lists cut a row at about 15 letters. A language that isn't
+// here (Japanese) keeps the game's own text.
+namespace {
+struct CustomNames {
+  uint32_t language;  // user_language
+  const char* music;
+  const char* movies;
+  const char* reel_notice;
+};
+const CustomNames kCustomNames[] = {
+    {1, "CUSTOM MUSIC", "CUSTOM MOVIES",
+     "CUSTOM MUSIC will be removed from created videos when uploaded to Online"},
+    {4, "MUSIQUE PERSO", "VID\xC3\x89OS PERSO",
+     "La MUSIQUE PERSO va \xC3\xAAtre retir\xC3\xA9" "e\ndes vid\xC3\xA9os cr\xC3\xA9\xC3\xA9" "es une fois partag\xC3\xA9" "es sur le Online"},
+    {3, "EIGENE MUSIK", "EIGENE VIDEOS",
+     "EIGENE MUSIK wird entfernt,\nwenn erstellte Videos in Online hochgeladen werden."},
+    {5, "MI M\xC3\x9ASICA", "MIS V\xC3\x8D" "DEOS",
+     "MI M\xC3\x9ASICA desaparecer\xC3\xA1 de los videos creados cuando se env\xC3\xAD" "e a Online"},
+    {6, "LA MIA MUSICA", "I MIEI VIDEO",
+     "LA MIA MUSICA sar\xC3\xA0 rimossa dai video creati non appena l'upload su Online sar\xC3\xA0 effettuato."},
+};
+// USER PLAYLIST: the music list's row and its songs' list (0x1F66), and the game's three other copies of the label
+constexpr uint32_t kUserPlaylistIds[] = {0x1F66, 0x2F16, 0x57E5, 0x5911};
+constexpr uint32_t kReelMusicNoticeId = 0xC599;  // "USER PLAYLIST music will be removed from created videos ..."
+
+const CustomNames* CustomNamesNow() {
+  const uint32_t language = rex::cvar::Query<uint32_t>("user_language");
+  for (const CustomNames& n : kCustomNames)
+    if (n.language == language) return &n;
+  return nullptr;
+}
+}  // namespace
+
 namespace svr2011 {
+
+const char* CustomMoviesName() {
+  const CustomNames* n = CustomNamesNow();
+  return n ? n->movies : kCustomNames[0].movies;
+}
 
 void InstallMenuHooks(rex::memory::Memory* memory) {
   // The labels in the game's language (user_language: the Xbox 360 language
@@ -343,6 +383,16 @@ void InstallMenuHooks(rex::memory::Memory* memory) {
         g_preset_text[pn.id] = t;
       }
     }
+  if (const CustomNames* names = CustomNamesNow()) {
+    const auto text = [&](const char* s) {
+      const uint32_t n = uint32_t(std::strlen(s) + 1), t = memory->SystemHeapAlloc(n);
+      if (t) std::memcpy(memory->TranslateVirtual<char*>(t), s, n);
+      return t;
+    };
+    if (const uint32_t t = text(names->music))
+      for (const uint32_t id : kUserPlaylistIds) g_preset_text[id] = t;
+    if (const uint32_t t = text(names->reel_notice)) g_preset_text[kReelMusicNoticeId] = t;
+  }
   const size_t n_graphics = std::strlen(l->graphics) + 1, n_exit = std::strlen(l->exit) + 1,
                n_ach = std::strlen(l->achievements) + 1, n_text = std::strlen(l->achievements_text) + 1,
                n_language = std::strlen(l->language_label) + 1, n_jukebox = std::strlen(l->jukebox) + 1,

@@ -19,7 +19,7 @@ This port was made with [Claude Code](https://claude.com/claude-code). Claude Co
 - **Graphics**: the native renderer, resolutions and anti-aliasing, and the in-game Graphics page.
 - **Sound and input**: the XAudio2 audio backend and controller support.
 - **Saves and DLC**: plain-file saves, backups, and installing DLC.
-- **Entrance music and movies**: USER PLAYLIST from the Music folder, USER MOVIES from the Custom Movies folder, and the launcher's Bink movie encoder.
+- **Entrance music and movies**: CUSTOM MUSIC from the Music folder, CUSTOM MOVIES from the Custom Movies folder, and the launcher's Bink movie encoder.
 - **Created superstars**: up to 10 HD logos, and the Paint Tool import and export.
 - **Launcher**: installing the game from the player's own disc image, settings, saves, DLC, Paint Tool and Movies.
 - **Tools and docs**: the build, packaging and test scripts, and the README and diagrams.

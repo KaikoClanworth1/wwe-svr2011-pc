@@ -11,7 +11,7 @@ It also adds:
 - **Sharp resolutions**: 720p (the console's), 900p, 1080p, 1440p and 4K, with anti-aliasing, VSync and a steady 60 fps, even in the heaviest entrances.
 - **Any screen shape**: on ultrawide monitors, the Steam Deck and foldable phones, matches and entrances fill the whole screen, with more of the arena in view and nothing stretched. Menus keep the original 16:9 picture.
 - **A launcher** that installs the game from your disc image, keeps it up to date, and manages settings, saves, DLC, logos and movies.
-- **Your own entrance music**: *Create An Entrance → Music → USER PLAYLIST* plays songs from a folder on your PC, as the Xbox 360 did from its hard drive.
+- **Your own entrance music**: *Create An Entrance → Music → CUSTOM MUSIC* plays songs from a folder on your PC, as the Xbox 360 did from its hard drive.
 - **Your own entrance movies**: turn any video into a titantron movie in the launcher and pick it in *Create An Entrance*.
 - **Up to 10 HD logos** on a created superstar, instead of the game's limit of 2.
 - **Paint Tool import and export**: put any image into the game's Paint Tool, or save its logos as PNGs.
@@ -42,7 +42,7 @@ It also adds:
     <td><img src="docs/screenshots/caw-logos-match.jpg" alt="Created superstar with extra logos in a match"><br><sub><b>A created superstar</b> wearing four HD logos, in a match</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/user-playlist.jpg" alt="USER PLAYLIST"><br><sub><b>USER PLAYLIST</b>: songs from your Music folder</sub></td>
+    <td><img src="docs/screenshots/user-playlist.jpg" alt="CUSTOM MUSIC"><br><sub><b>CUSTOM MUSIC</b>: songs from your Music folder</sub></td>
     <td><img src="docs/screenshots/graphics-page.jpg" alt="Graphics options in game"><br><sub><b>Graphics options</b> in <i>My WWE → Options</i></sub></td>
   </tr>
   <tr>
@@ -243,7 +243,7 @@ The in-game **Graphics** page has two tabs (**LB / RB**). **Display** holds the 
 
 ### Entrance music from your PC
 
-On the Xbox 360, *Create An Entrance → Finalize → Music → **USER PLAYLIST*** played songs from the console's hard drive. On PC, it plays them from the **`Music`** folder in the game folder. The launcher's **Settings → Open Music folder** button opens it.
+On the Xbox 360, *Create An Entrance → Finalize → Music → **USER PLAYLIST*** played songs from the console's hard drive. In the port this row is called **CUSTOM MUSIC**, at the top of the music list. On PC, it plays them from the **`Music`** folder in the game folder. The launcher's **Settings → Open Music folder** button opens it.
 
 ```
 Music\
@@ -259,7 +259,7 @@ Music\
 - The entrance remembers the song by name, so **don't rename a folder that an entrance uses**.
 - The song plays in the entrance and in the preview (**X**). The game's own music lowers while it plays, as on the console.
 
-<p align="center"><img src="docs/screenshots/user-playlist.jpg" alt="USER PLAYLIST in Create An Entrance" width="70%"></p>
+<p align="center"><img src="docs/screenshots/user-playlist.jpg" alt="Your songs in Create An Entrance" width="70%"></p>
 
 ### Custom entrance movies
 
@@ -271,13 +271,13 @@ The launcher's **Movies** tab turns any video Windows can play (`.mp4`, `.mov`, 
 2. Under **Bottom strip**, choose what the stage and ramp screens show: a picture or a video (**Browse…**), **Superstar…** to reuse a superstar's animated strip from the game's own movie (DLC superstars included), or **None (black)**.
 3. Choose how the video fits the big screen: **Fill the screen** (the default: the video covers the whole screen, cutting off a little at the edges if its shape differs), **Whole picture** (black bars if needed) or **Stretch**. Black bars that are already in the video (letterboxed or 4:3 videos) are found and cut off first.
 4. Pick a **Length**, give the movie a **Name**, and click **Make movie**. A 30-second movie takes a few seconds to make.
-5. In the game: *Create An Entrance → Finalize → **Movie** → **USER MOVIES***, like *Music → USER PLAYLIST*. It lists your movies by name (and any saved highlight reels after them). **X** previews one, **A** picks it.
+5. In the game: *Create An Entrance → Finalize → **Movie** → **CUSTOM MOVIES*** (at the top of the list), like *Music → CUSTOM MUSIC*. It lists your movies by name (and any saved highlight reels after them). **X** previews one, **A** picks it.
 
 The movies are saved in the **`Custom Movies`** folder in the game folder, in the same format and layout as the game's own titantron movies. Don't rename a movie that an entrance uses (`Custom Movies\ids.txt` remembers which number each one has).
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/user-movies-list.jpg" alt="USER MOVIES list"><br><sub><b>Movie → USER MOVIES</b> lists your movies</sub></td>
+    <td width="50%"><img src="docs/screenshots/user-movies-list.jpg" alt="CUSTOM MOVIES list"><br><sub><b>Movie → CUSTOM MOVIES</b> lists your movies</sub></td>
     <td width="50%"><img src="docs/screenshots/custom-movie-entrance.jpg" alt="Custom movie in an entrance"><br><sub>…and on the big screen during the entrance</sub></td>
   </tr>
 </table>

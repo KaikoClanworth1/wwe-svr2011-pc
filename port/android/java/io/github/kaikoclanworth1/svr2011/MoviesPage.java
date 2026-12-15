@@ -135,7 +135,7 @@ final class MoviesPage {
     View view() {
         LinearLayout c = a_.column();
         TextView about = a_.text("Make an entrance movie from your own video or picture. In the game: CREATE AN "
-            + "ENTRANCE → FINALIZE → MOVIE, after NONE.", 14, LauncherActivity.kDim);
+            + "ENTRANCE → FINALIZE → MOVIE → CUSTOM MOVIES.", 14, LauncherActivity.kDim);
         about.setPadding(a_.dp(4), a_.dp(6), a_.dp(4), a_.dp(4));
         c.addView(about);
 
@@ -381,7 +381,7 @@ final class MoviesPage {
                     p -> a_.runOnUiThread(() -> progress_.setProgress(p)), cancel_);
                 NoMedia.ensure(InstallActivity.gameFolder());  // (a first movie makes Custom Movies: out of the Gallery)
                 result[0] = "Made " + made.getName() + " (" + FileOps.human(made.length()) + "). In the game: CREATE AN "
-                    + "ENTRANCE → FINALIZE → MOVIE, after NONE.";
+                    + "ENTRANCE → FINALIZE → MOVIE → CUSTOM MOVIES.";
             } catch (Throwable e) {
                 result[0] = why(e, "The movie could not be made");
             }

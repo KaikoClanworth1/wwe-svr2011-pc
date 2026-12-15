@@ -8847,7 +8847,7 @@ static void mv_done(int ok)
         wcscpy_s(wcsrchr(other, L'.'), 5, s_mv_job.wrote_bik ? L".mp4" : L".bik");
         DeleteFileW(other);
         SendMessageW(ctl(ID_MV_PROGRESS), PBM_SETPOS, 100, 0);
-        mv_status(L"Made %s (%d s). In the game: CREATE AN ENTRANCE \x2192 FINALIZE \x2192 MOVIE, after NONE.",
+        mv_status(L"Made %s (%d s). In the game: CREATE AN ENTRANCE \x2192 FINALIZE \x2192 MOVIE \x2192 CUSTOM MOVIES.",
                   slash ? slash + 1 : s_mv_job.out, (s_mv_job.frames + 29) / 30);
     } else {
         SendMessageW(ctl(ID_MV_PROGRESS), PBM_SETPOS, 0, 0);
@@ -8979,7 +8979,7 @@ static void mv_setup(void)
     wc.lpszClassName = L"SvR2011MoviePreview";
     RegisterClassW(&wc);
     add(TAB_MOVIES, L"Static", L"Entrance movies of your own, in CREATE AN ENTRANCE \x2192 FINALIZE \x2192 MOVIE "
-                               L"\x2192 USER MOVIES. The video plays on the big screen, the strip on the stage and ramp.",
+                               L"\x2192 CUSTOM MOVIES. The video plays on the big screen, the strip on the stage and ramp.",
         SS_LEFT, X0, 50, 560, 40, 0);
     add(TAB_MOVIES, L"Static", L"Video", SS_LEFT, X0, 100, 100, 20, 0);
     add(TAB_MOVIES, L"Edit", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, X0 + 110, 96, 336, 24, ID_MV_VIDEO);
