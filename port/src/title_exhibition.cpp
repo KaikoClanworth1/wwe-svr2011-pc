@@ -14,6 +14,7 @@
 #include "generated/default/svr2011_init.h"
 #include "mystery_opponent.h"
 #include "p2p.h"
+#include "title_new.h"
 
 REX_EXTERN(__imp__sub_8245DD48);
 REX_EXTERN(__imp__sub_82463090);
@@ -130,7 +131,9 @@ REX_HOOK_RAW(sub_8243D680) {
     c = keep;
     return r;
   };
+  const auto champions = svr2011::TagChampionsBefore(ctx, base);
   __imp__sub_8243D680(ctx, base);
+  svr2011::TagChampionsAfter(champions, ctx, base);
   // MYSTERY OPPONENT off here too (after the holder fix-up in the game's call): a draw has no result step >= 1 in
   // replays.cpp, so the mode stayed on until the next set-up (c00163 follow-up).
   svr2011::MysteryOpponentMatchOver();
