@@ -392,25 +392,24 @@ struct SgrMode {
   uint32_t rule, like;                // the match played; the rule whose select screen has its picks
   uint32_t ref_slot;                  // the referee's slot (the wrestlers before it)
   uint8_t ref_place, ref_team;        // ... its start place and team in the rule's slots
-  uint8_t select_team;                // ... its team while the select screen runs (the 2 on 3 screen has two teams)
   bool ready, you_ready;              // offered (proven in a run); else only with SVR2011_TEST_SGR_ALL=1
 };
 const SgrMode kSgrModes[] = {
     {"ONE ON ONE", "One on one with a Superstar of your choice as the referee: he counts the pins and the count-outs.",
      "ONE ON ONE: YOU REFEREE", "Two Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
-     kSpecialRef, kTripleThreat, 2, 2, 2, 2, true, true},
+     kSpecialRef, kTripleThreat, 2, 2, 2, true, true},
     {"TAG TEAM", "Two on two with a Superstar of your choice as the referee.",
      "TAG TEAM: YOU REFEREE", "Two teams wrestle and you are the referee: press A to count a pin or a count-out.",
-     0x03, 0x13, 4, 2, 2, 1, false, false},
+     0x03, 0x13, 4, 2, 2, false, false},
     {"TORNADO TAG", "Two on two, all four in the ring, with a Superstar of your choice as the referee.",
      "TORNADO TAG: YOU REFEREE", "Two teams wrestle, all in the ring, and you are the referee: press A to count.",
-     0x04, 0x13, 4, 4, 2, 1, false, false},
+     0x04, 0x13, 4, 4, 2, false, false},
     {"TRIPLE THREAT", "Three Superstars, every one for himself, with a fourth as the referee.",
      "TRIPLE THREAT: YOU REFEREE", "Three Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
-     kTripleThreat, kFatal4Way, 3, 3, 3, 3, false, false},
+     kTripleThreat, kFatal4Way, 3, 3, 3, false, false},
     {"FATAL-4-WAY", "Four Superstars, every one for himself, with a fifth as the referee.",
      "FATAL-4-WAY: YOU REFEREE", "Four Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
-     kFatal4Way, 0x26, 4, 4, 4, 4, false, false},
+     kFatal4Way, 0x26, 4, 4, 4, false, false},
 };
 struct SgrRow {
   int mode;
@@ -1038,7 +1037,8 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
       const SgrMode& m = kSgrModes[g_sgr];
       rec[0] = 0, rec[1] = uint8_t(m.ref_slot + 1);  // (a big-endian u16)
       uint8_t* slot = rec + 2 + m.ref_slot * 3;
-      slot[0] = m.ref_place, slot[1] = m.select_team, slot[2] = 0;
+      // (his own team: a tag team's select screen gives a player's controller to the whole team)
+      slot[0] = m.ref_place, slot[1] = m.ref_team, slot[2] = 0;
       // (no managers: TAG TEAM keeps 2 places for them, +79 - with the referee 7 people in a set-up of 6, sub_827374A0
       // wrote past its records and never ended, 15 Dec)
       rec[79] = 0;
@@ -1859,11 +1859,16 @@ void SgrPeople(uint8_t* base, uint32_t match) {
   if (g_sgr_swapped_setup != g_setup_serial) {
     g_sgr_swapped_setup = g_setup_serial;
     uint8_t* with = nullptr;
-    if (!m.you_ready && player(ref)) {
+    static const bool all_sizes = std::getenv("SVR2011_TEST_SGR_ALL") != nullptr;
+    if (!m.you_ready && !all_sizes && player(ref)) {
       for (uint32_t i = 0; i < m.ref_slot && !with; ++i)
         if (!player(slot[i])) with = slot[i];
     }
     if (with) swap_places(with, ref);
+    // (a player who referees plays nobody else)
+    if (player(ref))
+      for (uint32_t i = 0; i < m.ref_slot; ++i)
+        if ((slot[i][-4] & 7) == (ref[-4] & 7)) slot[i][-8] = 1, slot[i][-4] = uint8_t((slot[i][-4] & ~7) | 6), slot[i][4] = 1;
   }
   const auto who = [&](const uint8_t* s) {
     return fmt::format("{} ({}, team {})", Rd32(s + 8) / 100,
