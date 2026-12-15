@@ -26,9 +26,11 @@ int entrance_clash_fix(const WCHAR *game, const WCHAR *incoming, const WCHAR *ds
    order they were installed (their folders' creation times), each against the ones before it - a number used with
    different files moves in the later mod (its pack, scripts and manifest; added to its .entrance_moves). Shared
    entrances (the same files) and numbers moved before are left alone - but for one given to a superstar mod while an
-   older mod asked for it without having it (report 4b2c9d): it moves on. A second run moves nothing. -> the numbers
+   older mod asked for it without having it (report 4b2c9d): it moves on, with strays only
+   (the button, not a start's own run: a moved mod differs from other players' online, and entrances the player saved
+   for others with its number don't follow). A second run moves nothing. -> the numbers
    moved; report: one line per move. */
-int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n);
+int entrance_clash_recheck(const WCHAR *game, int strays, WCHAR *report, size_t report_n);
 
 #ifdef __cplusplus
 }

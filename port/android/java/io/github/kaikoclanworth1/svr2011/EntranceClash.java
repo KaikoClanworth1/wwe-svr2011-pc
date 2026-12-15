@@ -428,7 +428,7 @@ final class EntranceClash {
     // record read; left out of the installed mods compared); mods: the Mods folder. -> one plain line per move
     // ("" none).
     static String fix(File mods, File incoming, File dest, String name) throws IOException {
-        return fixCore(incoming, dest, name, installedUses(mods, dest), -1, Integer.MAX_VALUE, false, new ArrayList<>());
+        return fixCore(incoming, dest, name, installedUses(mods, dest), -1, Integer.MAX_VALUE, false, false, new ArrayList<>());
     }
 
     // An installed superstar mod's number (u) that an earlier install moved it to (rec: its .entrance_moves) while an
@@ -446,7 +446,7 @@ final class EntranceClash {
 
     // The fix itself: incoming's numbers against uses - skip: a mod's own (its rank), below: only those of mods before
     // it clash. recheck: a mod already in place (incoming is its folder) - only its clashes move, its record is added to.
-    static String fixCore(File incoming, File dest, String name, List<Use> uses, int skip, int below, boolean recheck,
+    static String fixCore(File incoming, File dest, String name, List<Use> uses, int skip, int below, boolean recheck, boolean strays,
                           List<Move> mv) throws IOException {
         List<Pack> packs = modPacks(incoming);
         if (packs.isEmpty()) return "";
@@ -456,7 +456,7 @@ final class EntranceClash {
         List<Use> others = new ArrayList<>();
         for (Use x : uses) if (x.rank != skip) others.add(x);
         List<Move> rec = recheck ? new ArrayList<>() : readRecord(dest);   // (a recheck moves clashes only)
-        List<Move> was = recheck ? readRecord(incoming) : new ArrayList<>();
+        List<Move> was = recheck && strays ? readRecord(incoming) : new ArrayList<>();
         for (Use u : mine) {
             Use clash = null;
             for (Use x : others) if (x.rank < below && x.kind == u.kind && x.base == u.base && !x.claim && x.hash != u.hash) { clash = x; break; }
@@ -488,7 +488,7 @@ final class EntranceClash {
             if (m.clash == 5)
                 report.append('"').append(name).append("\" had ").append(what).append(' ').append(m.from).append(", which \"")
                     .append(m.other).append("\" asks for but doesn't have in its mod, so both played the same one - it now uses ")
-                    .append(m.to).append('.');
+                    .append(m.to).append(". If you picked it for someone else in CREATE AN ENTRANCE, pick it again.");
             else if (m.clash == 1 || m.clash == 4)
                 report.append('"').append(name).append("\" used ").append(what).append(' ').append(m.from).append(", which \"")
                     .append(m.other).append("\" already uses for a different ").append(what).append(" - it now uses ")
@@ -513,9 +513,11 @@ final class EntranceClash {
     // entrance_clash.c entrance_clash_recheck): in the order they were installed, each against the ones before it - a
     // number used with different files moves in the later mod (pack, scripts, manifest; added to its .entrance_moves).
     // Shared entrances (the same files) and numbers moved before are left alone - but for one given to a superstar mod
-    // while an older mod asked for it without having it (strayClaim): it moves on. A second run moves nothing.
+    // while an older mod asked for it without having it (strayClaim): it moves on, with strays only
+    // (the button, not a start's own run: a moved mod differs from other players' online, and entrances the player saved
+    // for others with its number don't follow). A second run moves nothing.
     // -> one plain line per move ("" none).
-    static String recheck(File mods) throws IOException {
+    static String recheck(File mods, boolean strays) throws IOException {
         List<File> folders = new ArrayList<>();
         File[] types = mods.listFiles();
         if (types == null) return "";
@@ -546,7 +548,7 @@ final class EntranceClash {
         StringBuilder report = new StringBuilder();
         for (int i = 0; i < folders.size(); i++) {
             boolean clash = false;
-            List<Move> was = readRecord(folders.get(i));
+            List<Move> was = strays ? readRecord(folders.get(i)) : new ArrayList<>();
             for (Use u : uses) {
                 if (u.rank != i || u.claim) continue;
                 if (strayClaim(folders.get(i), u, was, uses, i, i) != null) { clash = true; break; }
@@ -557,7 +559,7 @@ final class EntranceClash {
             if (!clash) continue;
             File f = folders.get(i);
             List<Move> mv = new ArrayList<>();
-            String one = fixCore(f, f, manifestName(f), uses, i, i, true, mv);
+            String one = fixCore(f, f, manifestName(f), uses, i, i, true, strays, mv);
             for (Use u : uses)   // (a moved script hashes as before: the move followed on)
                 if (u.rank == i)
                     for (Move m : mv)

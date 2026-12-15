@@ -60,8 +60,8 @@ typedef struct {
 } Use;
 
 /* Which installed numbers a fix weighs: skip - a mod's own (its rank); clash - only those of mods before it. */
-typedef struct { int skip, below; } Scope;
-static const Scope k_all = { -1, 0x7FFFFFFF };
+typedef struct { int skip, below, strays; } Scope;   /* (strays: stray_claim too) */
+static const Scope k_all = { -1, 0x7FFFFFFF, 0 };
 
 static unsigned long long fnv(const void *p, size_t n, unsigned long long h)
 {
@@ -598,7 +598,7 @@ static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, co
     if (!(mine = (Use *)calloc(MAX_MINE, sizeof(Use)))) { free_packs(packs, np); return 0; }
     add_uses(incoming, packs, np, mine, &nm, MAX_MINE);
     nrec = recheck ? 0 : read_record(dst, rec, MAX_MOVES);   /* (a recheck moves clashes only) */
-    nwas = recheck ? read_record(incoming, was, MAX_MOVES) : 0;
+    nwas = recheck && sc->strays ? read_record(incoming, was, MAX_MOVES) : 0;
     for (i = 0; i < nm && nmv < MAX_MOVES; i++) {
         const Use *u = &mine[i];
         int clash = -1, prev = 0, to = 0, stray = 0;
@@ -632,7 +632,7 @@ static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, co
         const WCHAR *what = mv[i].kind == K_VICTORY ? L"victory scene" : L"entrance";
         if (mv[i].clash == 5)
             swprintf_s(t, 600, L"\"%s\" had %s %d, which \"%s\" asks for but doesn't have in its mod, so both played the "
-                               L"same one - it now uses %d.", name, what, mv[i].from, mv[i].other, mv[i].to);
+                               L"same one - it now uses %d. If you picked it for someone else in CREATE AN ENTRANCE, pick it again.", name, what, mv[i].from, mv[i].other, mv[i].to);
         else if (mv[i].clash == 1 || mv[i].clash == 4)
             swprintf_s(t, 600, L"\"%s\" used %s %d, which \"%s\" already uses for a different %s - it now uses %d, so "
                                L"both play their own.%s", name, what, mv[i].from, mv[i].other, what, mv[i].to,
@@ -672,7 +672,7 @@ static int cmp_installed(const void *a, const void *b)
     return c ? c : _wcsicmp(x->dir, y->dir);
 }
 
-int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
+int entrance_clash_recheck(const WCHAR *game, int strays, WCHAR *report, size_t report_n)
 {
     WCHAR pat[MAX_PATH];
     WIN32_FIND_DATAW t, m;
@@ -733,9 +733,9 @@ int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
        a moved script hashes as before, so a move is followed on in uses). */
     for (i = 0; i < nmods; i++) {
         int clash = 0;
-        const Scope at = { i, i };
+        const Scope at = { i, i, strays };
         Move was[MAX_MOVES];
-        const int nwas = read_record(mods[i].dir, was, MAX_MOVES);
+        const int nwas = strays ? read_record(mods[i].dir, was, MAX_MOVES) : 0;
         for (k = 0; k < nu && !clash; k++) {
             if (uses[k].rank != i || uses[k].claim) continue;
             if (stray_claim(&at, mods[i].dir, &uses[k], was, nwas, uses, nu) >= 0) { clash = 1; break; }
@@ -744,7 +744,7 @@ int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
                     uses[j].hash != uses[k].hash) { clash = 1; break; }
         }
         if (clash) {
-            const Scope sc = { i, i };
+            const Scope sc = { i, i, strays };
             WCHAR name[128], one[2048];
             Move mv[MAX_MOVES];
             int n, q;

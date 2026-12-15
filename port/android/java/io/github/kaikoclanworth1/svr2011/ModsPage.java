@@ -434,16 +434,10 @@ final class ModsPage {
     // version with the check - mods installed before it). -> the moves ("" none), null: done before.
     static String entranceCheck(File mods, boolean once) {
         File mark = new File(mods, ".entrance_check");
-        if (once && mark.exists()) {   // ("1": made by a version before 2.2.8, with fewer rules - once more)
-            try (java.io.InputStream i = new java.io.FileInputStream(mark)) {
-                if (i.read() == '2') return null;
-            } catch (IOException unread) {
-                return null;
-            }
-        }
+        if (once && mark.exists()) return null;
         String rep = "";
         try {
-            rep = EntranceClash.recheck(mods);
+            rep = EntranceClash.recheck(mods, !once);
         } catch (IOException e) {
             android.util.Log.w("SvR2011", "mods: entrance numbers not checked: " + e.getMessage());
             return "";
@@ -458,7 +452,7 @@ final class ModsPage {
             }
         }
         try (OutputStream o = new FileOutputStream(mark)) {   // (the check made: a start doesn't repeat it)
-            o.write("2\r\n".getBytes(StandardCharsets.UTF_8));
+            o.write("1\r\n".getBytes(StandardCharsets.UTF_8));
         } catch (IOException ignored) {
         }
         return rep;

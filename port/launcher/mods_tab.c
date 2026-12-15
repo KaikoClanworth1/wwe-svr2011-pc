@@ -1960,15 +1960,11 @@ int mods_entrance_check(const WCHAR *game_dir, int once, WCHAR *report, size_t r
     if (report && report_n) report[0] = 0;
     if (!game_dir || !game_dir[0]) return 0;
     swprintf_s(mark, MAX_PATH, L"%s\\Mods\\.entrance_check", game_dir);
-    if (once && !_wfopen_s(&f, mark, L"rb") && f) {   /* ("1": made by a version before 2.2.8, with fewer rules - once more) */
-        const int v = fgetc(f);
-        fclose(f);
-        if (v == '2') return -1;
-    }
-    n = entrance_clash_recheck(game_dir, report, report_n);
+    if (once && GetFileAttributesW(mark) != INVALID_FILE_ATTRIBUTES) return -1;
+    n = entrance_clash_recheck(game_dir, !once, report, report_n);
     if (n > 0 && report && report[0]) install_log(game_dir, report);
     if (!_wfopen_s(&f, mark, L"wb") && f) {   /* (the check made: a start doesn't repeat it) */
-        fprintf(f, "2\r\n");
+        fprintf(f, "1\r\n");
         fclose(f);
     }
     return n;
