@@ -59,7 +59,8 @@ namespace {
 constexpr int kFirst = 4354, kLast = 4999;     // (the numbers the game's own scenes leave)
 constexpr uint32_t kStrings = 0xD000;          // our string ids: name, description per number (no table of the game has them)
 constexpr uint32_t kModded = 0xD5F0;           // (and the category's: name, description)
-constexpr uint32_t kMenu = 0x82EC4C88;         // -> Story Designer's data; +40 the story being edited / played
+constexpr uint32_t kMenu = 0x82EC4C88;         // -> Story Designer's menu data; +40 the story being edited (none while one plays)
+constexpr uint32_t kPlayer = 0x82EC4C84;       // -> the story being played: +3048 its moments, +3052 how many (sub_82629C20)
 constexpr uint32_t kStoryMoments = 21220, kMoment = 4056, kMoments = 500;
 constexpr uint32_t kFileMoments = 0x4E98;      // (the same moments in Saves\<NN>ScriptShow.sas, from the scene's number)
 constexpr size_t kMaxTracks = 3200000;         // (the game's largest story scene: 3.4 MB; Story Designer's: 2.9 MB)
@@ -294,17 +295,19 @@ const StandIn kStandIns[] = {{4203, {0}},          {4032, {0, 1}},       {4012, 
                              {4201, {0, 2, 3, 4}}, {4102, {0, 1, 2, 3, 4}}};
 
 // The moment's people: the story in memory (a moment: its type, then from +8 the scene's number, +5 how many people,
-// +16 8 bytes each: u16 id, attire, which of the script's people he plays).
+// +16 8 bytes each: u16 id, attire, FF, which of the script's people he plays; sas.pac's sample stories have that one a
+// byte earlier, until the game has read them).
 std::set<int> MomentPeople(uint8_t* base, int number) {
   std::set<int> out;
-  const uint32_t data = Be32(base + kMenu), story = data ? Be32(base + data + 40) : 0;
-  if (!story) return out;
-  for (uint32_t i = 0; i < kMoments; ++i) {
-    const uint8_t* m = base + story + kStoryMoments + i * kMoment;
+  const uint32_t data = Be32(base + kMenu), story = data ? Be32(base + data + 40) : 0, player = Be32(base + kPlayer);
+  uint32_t first = story ? story + kStoryMoments : 0, count = story ? kMoments : 0;
+  if (const uint32_t moments = player ? Be32(base + player + 3048) : 0) first = moments, count = std::min(Be32(base + player + 3052), kMoments);
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t* m = base + first + i * kMoment;
     if (m[0] != 1 || Be16(m + 8) != number) continue;
     const int n = std::min<int>(m[8 + 5], 6);
     std::set<int> a, b;
-    for (int k = 0; k < n; ++k) a.insert(m[8 + 16 + 8 * k + 3]), b.insert(m[8 + 16 + 8 * k + 4]);
+    for (int k = 0; k < n; ++k) a.insert(m[8 + 16 + 8 * k + 4]), b.insert(m[8 + 16 + 8 * k + 3]);
     static int told = 0;
     if (told++ < 6) {
       std::string hex;
