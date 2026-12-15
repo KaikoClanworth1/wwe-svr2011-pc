@@ -23,7 +23,7 @@
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/presenter.h>
-#include <rex/ui/window.h>
+#include <rex/system/interfaces/graphics.h>
 
 #include "startup_pump.h"
 
@@ -32,9 +32,9 @@ namespace svr2011 {
 namespace startup_bar_detail {
 constexpr int64_t kShowAfterMs = 700;
 
-inline rex::ui::Window*& BarWindow() {
-  static rex::ui::Window* w = nullptr;
-  return w;
+inline rex::ui::Presenter*& BarPresenter() {
+  static rex::ui::Presenter* p = nullptr;
+  return p;
 }
 inline bool& Shown() {  // (drawn at least once: said in the log)
   static bool shown = false;
@@ -67,7 +67,7 @@ class StartupBar final : public rex::ui::ImGuiDialog {
     const float bw = gw * 0.56f, bh = 10.0f * s;
     const float bx = x0 + (gw - bw) * 0.5f, by = y0 + gh * 0.80f;
     // the step ("Installing superstar mods"), the item under the bar ("12 of 40: Sabu")
-    const float title = 30.0f * s, small = 21.0f * s;
+    const float title = 30.0f * s, sub = 21.0f * s;  // (not "small": a Windows macro)
     const ImVec2 ts = font->CalcTextSizeA(title, FLT_MAX, 0.0f, p.step.c_str());
     dl->AddText(font, title, ImVec2(x0 + (gw - ts.x) * 0.5f, by - ts.y - 16.0f * s), IM_COL32(255, 255, 255, 255),
                 p.step.c_str());
@@ -84,32 +84,30 @@ class StartupBar final : public rex::ui::ImGuiDialog {
     if (!line.empty()) {
       // (a long name: cut to the bar's width, its start kept)
       std::string cut = line;
-      ImVec2 ls = font->CalcTextSizeA(small, FLT_MAX, 0.0f, line.c_str());
+      ImVec2 ls = font->CalcTextSizeA(sub, FLT_MAX, 0.0f, line.c_str());
       while (ls.x > bw && cut.size() > 8) {
         cut.pop_back();
         while (!cut.empty() && (uint8_t(cut.back()) & 0xC0) == 0x80) cut.pop_back();  // (whole UTF-8 letters)
         line = cut + "...";
-        ls = font->CalcTextSizeA(small, FLT_MAX, 0.0f, line.c_str());
+        ls = font->CalcTextSizeA(sub, FLT_MAX, 0.0f, line.c_str());
       }
-      dl->AddText(font, small, ImVec2(x0 + (gw - ls.x) * 0.5f, by + bh + 12.0f * s), IM_COL32(190, 190, 196, 255),
+      dl->AddText(font, sub, ImVec2(x0 + (gw - ls.x) * 0.5f, by + bh + 12.0f * s), IM_COL32(190, 190, 196, 255),
                   line.c_str());
     }
   }
 };
 
 inline void Paint() {
-  rex::ui::Window* w = BarWindow();
-  if (!w) return;
-  if (rex::ui::Presenter* presenter = w->presenter()) presenter->PaintFromUIThread(true);
+  if (rex::ui::Presenter* presenter = BarPresenter()) presenter->PaintFromUIThread(true);
 }
 }  // namespace startup_bar_detail
 
 // Before the start-up steps, on the UI thread. (The dialog stays for the process's life and draws nothing once
 // the report is empty.)
-inline void InstallStartupBar(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window) {
-  if (!drawer || !window || std::getenv("SVR2011_NO_STARTUP_BAR")) return;
+inline void InstallStartupBar(rex::ui::ImGuiDrawer* drawer, rex::ui::Presenter* presenter) {
+  if (!drawer || !presenter || std::getenv("SVR2011_NO_STARTUP_BAR")) return;
   new startup_bar_detail::StartupBar(drawer);
-  startup_bar_detail::BarWindow() = window;
+  startup_bar_detail::BarPresenter() = presenter;
   startup_detail::PaintHook() = &startup_bar_detail::Paint;
 }
 

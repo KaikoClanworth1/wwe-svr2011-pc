@@ -1016,7 +1016,8 @@ void Svr2011App::OnPostLoadXexImage() {
   if (svr2011::preinstall::On())
     svr2011::startup_detail::PaintHook() = &svr2011::preinstall::Tick;  // (no window: the Cancel watch instead)
   else
-    svr2011::InstallStartupBar(imgui_drawer(), window());  // (startup_bar.h)
+    svr2011::InstallStartupBar(imgui_drawer(),
+                               runtime()->graphics_system() ? runtime()->graphics_system()->presenter() : nullptr);  // (startup_bar.h)
   svr2011::StartupStep("Checking the game's files");
   svr2011::PatchGameFiles(rex::filesystem::GetExecutableFolder());
 
