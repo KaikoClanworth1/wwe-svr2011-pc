@@ -171,6 +171,8 @@ Steps 2-6 of the plan. The player's side is in `docs/MOD_MAKER_MANUAL.md` (Cutsc
 - **Numbers** are given on each PC (`Mods\Cutscenes\numbers.txt`, 4354-4999) and never written into a mod.
 - **The list:** each scene is in its own one of the game's 17 categories, after the game's scenes, sorted by name, with its game in front: `[WWE13] ASSAULT WITH
   CHAIR 1` (the user's choice, 15 December; the first build had a category MODDED in FOUND's place - the screen has 17 rows and no more). A scene of no known game is `[MOD]`.
+  A scene's section is the source menu's, except that the PRE-MATCH and POST-MATCH scenes where somebody is attacked are in ATTACK (`ATTACKS` in `cutscene_port.py`): ATTACK 58,
+  POST-MATCH 27, MID-MATCH 18, PRE-MATCH 13, ENCOUNTER 1.
   The three games hold the same scenes under the same numbers, so one installed from two of them is listed once, the first game's. The other keeps its number and files for
   the stories that use it, and either stands in for the other when only one is installed.
 - **A scene that isn't there** plays one of the game's own talking scenes, chosen by the moment's people; the story keeps its number. The cast is read from the story

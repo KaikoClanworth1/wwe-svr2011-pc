@@ -42,6 +42,14 @@ GAMES = {'wwe13': dict(name="WWE '13", disc_hint='5451087F', first=4400, banks=r
          'wwe2k15': dict(name='WWE 2K15', disc_hint='545408B6', first=4800, banks=r'(?i)universe0\d\.pac$')}
 CATEGORIES = ['ATTACK', 'BRANCHING', 'CAGE', 'COMMENTARY', 'DIVA', 'ENCOUNTER', 'FOUND', 'GM', 'INTERVIEW', 'MID-MATCH', 'OUTSIDE',
               'POST-MATCH', 'PRE-MATCH', 'PROMO', 'PROP', 'SHOW-INTRO', 'UNION']
+# The PRE-MATCH and POST-MATCH scenes where somebody is attacked go to ATTACK: players look for "[WWE13] ASSAULT WITH CHAIR 1"
+# there (user, 15 Dec 2026), the source has them by when they play. By number, the same for the three games (their own
+# fighting marks differ for some): WWE '13's fighting ones but 4168 ENTRANCE MESSAGE WARNING (two people are only distracted) and 5649
+# REBIRTH TAG TEAM 1 (stays beside 2), and 5624 RESCUED FROM DANGER 1 (a chair attack, not marked) with its 2 and 3.
+# MID-MATCH's stay: a story has them there.
+ATTACKS = {4123, *range(5000, 5006), 5007, *range(5009, 5017), 5019, 5020, *range(5209, 5213), 5608,               # PRE-MATCH
+           4125, 4165, 4166, 4167, 4281, 4284, *range(5600, 5604), 5609, 5614, 5616, *range(5618, 5623), 5624,    # POST-MATCH
+           *range(5628, 5635), 5645, 5646, 5647, 5655, 5656, 5657, 5658, 5661}
 RING = 1                               # (a menu row's places, +10: 1 the ring, 0x10 outside, 0x90 the APA office)
 MAX_PEOPLE = 6                         # (a moment's cast)
 MAX_PAGES = 8                          # (2011's own scenes: slots 0, 5 .. 35)
@@ -212,6 +220,8 @@ def scene_list(src, game, svrmod, game_pac):
         if why:
             ep.log('scene %d %s: left out (%s)' % (n, name or script, why))
             continue
+        if n in ATTACKS:
+            cat = CATEGORIES.index('ATTACK')
         f = bytearray(flags)
         f[0] = cat
         f[8] = 0x1F if f[8] else 0        # (2011's value for "more than the ring": its arenas are five)
