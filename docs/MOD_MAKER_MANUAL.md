@@ -248,9 +248,10 @@ Story Designer scenes from WWE '13, WWE 2K14 or WWE 2K15, for your own stories:
    converted first (about 10 seconds).
 3. Tick the ones you want, **Add the ticked scenes**, give the mod a name, and
    **Save** it as a `.svrmod` or **Install** it.
-4. In the game: Story Designer, and the scenes are in the category **MODDED**,
-   the first one. While a cutscene mod is on, FOUND's two scenes are shown in
-   ENCOUNTER.
+4. In the game: Story Designer. Each scene is in the section it belongs to
+   (ATTACK, PRE-MATCH, PROP ...), after the game's own scenes, with its game in
+   front: `[WWE13] ASSAULT WITH CHAIR 1`. A scene you have from two games is
+   listed once.
 
 What isn't converted:
 
