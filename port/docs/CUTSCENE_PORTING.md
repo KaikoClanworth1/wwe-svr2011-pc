@@ -67,7 +67,7 @@ Run offline with the current tools, unchanged (`tools/wwe13_entrance.py convert`
   (the largest stock scene: 2.9 MB). 8 + 2 of them use a prop 2011 lacks.
 - **Accuracy:** 24 random Story Designer scenes both games ship, 343 body and camera tracks of the same length. Bodies: median 0.9 cm
   from Yuke's 2011 version, 90% within 1.2 cm; floor position median 0.0 cm. Cameras were not measured here. 46 tracks were
-  re-cut by Yuke's between the games and not compared. Three branching / commentary scenes stand elsewhere (0.3 m and 2.7 m off:
+  re-cut by Yuke's between the games and not compared. Two scenes (4338, 4040) stand elsewhere (0.3 m and 2.7 m off:
   another desk or spot). [D]
 - **Story-mode scenes:** 3 each from WWE '12, 2K14 and 2K15 converted. SvR 2010: 49 of Season0's 81 did; the rest stop in the
   script reader (a longer script tail, [L]) and need a fix.
