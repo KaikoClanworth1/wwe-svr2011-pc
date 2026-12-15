@@ -392,8 +392,52 @@ REX_HOOK_RAW(sub_828BD530) {
   __imp__sub_828BD530(ctx, base);
 }
 
+// A superstar is removed (sub_8257B268(id): a Created Superstar whose save is gone or changed, sub_82722FD0): the game
+// goes over Universe's singles titles and writes to each holder's record without looking whether there is one. A title
+// nobody holds (512), or held by a mod superstar's id that isn't installed, has none: it read address 0x11 and the game
+// closed (report b38631). Such a title is passed over: the caller gets an empty record whose +17 is 0, its own "nothing
+// to do". The title isn't changed, and nothing further down the function reads these titles' holders.
+constexpr uint32_t kRemoveHolderLr = 0x8257B3A8, kRemoveRecordLr = 0x8257B3AC;  // (back from its two calls)
+int g_remove_title = -1;  // (the title it asks about; the game's thread only)
+
+REX_EXTERN(__imp__sub_828B6948);
+REX_HOOK_RAW(sub_828B6948) {
+  const uint32_t id = ctx.r3.u32;
+  const bool removing = uint32_t(ctx.lr) == kRemoveRecordLr;
+  __imp__sub_828B6948(ctx, base);
+  if (!removing || ctx.r3.u32) return;
+  REXLOG_WARN("[svr2011] titles: a superstar is removed - title {}'s holder {} has no record{}, passed over", g_remove_title, id,
+              id == kNoHolder ? " (nobody holds it)" : "");
+  // (under the stack: the caller reads +17 at once and calls nothing before that)
+  ctx.r3.u64 = ctx.r1.u32 - 64;
+  std::memset(base + ctx.r3.u32, 0, 32);
+}
+
+// The same function's tag team part: it looks for a team for the tag titles, counts a team's members wherever they are in
+// its five places, then reads the records of places 0 and 1 (brand: sub_828B8038(id, 1)). A mod superstar no longer
+// installed leaves nobody (512) in its place (per-mod saves' stand-in, superstar_mods.cpp RefStub), so a team of three or
+// more can have a gap there. Such a person gets 7, the answer sub_828B8038 itself has for "none": the team isn't taken.
+REX_EXTERN(__imp__sub_828B8038);
+REX_HOOK_RAW(sub_828B8038) {
+  const uint32_t lr = uint32_t(ctx.lr);
+  if (lr == 0x8257B448 || lr == 0x8257B458 || lr == 0x8257B51C || lr == 0x8257B52C) {
+    auto look = ctx;
+    __imp__sub_828B6948(look, base);
+    if (!look.r3.u32) {
+      static uint32_t told = 0;  // (up to 70 teams, twice)
+      if (told++ < 20)
+        REXLOG_WARN("[svr2011] titles: a superstar is removed - a tag team's member {} has no record, the team passed over",
+                    ctx.r3.u32);
+      ctx.r3.u64 = 7;
+      return;
+    }
+  }
+  __imp__sub_828B8038(ctx, base);
+}
+
 // A holder: (title, slot 0/1, check in play).
 REX_HOOK_RAW(sub_828BD548) {
+  if (uint32_t(ctx.lr) == kRemoveHolderLr) g_remove_title = ctx.r3.s32;
   if (const NewTitle* t = Row(ctx.r3.s32)) {
     ctx.r3.u64 = t->holder[ctx.r4.u32 & 1];
     return;
