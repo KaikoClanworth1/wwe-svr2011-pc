@@ -134,7 +134,7 @@ final class MusicPage {
     void build(LinearLayout c) {
         LinearLayout card = a_.card(c, "Entrance music");
         TextView about = a_.text("Your own songs for entrances. In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → "
-            + "USER PLAYLIST. They play in the menus' jukebox too (MY MUSIC). mp3, m4a, aac, wav, flac or ogg.",
+            + "CUSTOM MUSIC. They play in the menus' jukebox too (MY MUSIC). mp3, m4a, aac, wav, flac or ogg.",
             14, LauncherActivity.kDim);
         card.addView(about);
         Button add = a_.button("Add songs…", LauncherActivity.kRed);
@@ -191,7 +191,7 @@ final class MusicPage {
             StringBuilder m = new StringBuilder();
             if (!done.isEmpty())
                 m.append("Added ").append(done.size() == 1 ? done.get(0) : done.size() + " songs")
-                 .append(". In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → USER PLAYLIST.");
+                 .append(". In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → CUSTOM MUSIC.");
             for (String f : failed) m.append(m.length() > 0 ? " " : "").append("Not added: ").append(f).append('.');
             a_.status(m.toString());
             android.util.Log.i("SvR2011", "music: added " + done + ", not added " + failed);

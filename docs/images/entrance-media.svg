@@ -15,7 +15,7 @@
   <line x1="268" y1="72" x2="318" y2="72" stroke="#8a93aa" stroke-width="3" marker-end="url(#arr)"/>
   <g transform="translate(326 28)">
     <rect width="604" height="88" rx="10" fill="#16192a"/>
-    <text x="20" y="36" font-size="15" font-weight="600" fill="#ffffff">CREATE AN ENTRANCE → FINALIZE → MUSIC → USER PLAYLIST</text>
+    <text x="20" y="36" font-size="15" font-weight="600" fill="#ffffff">CREATE AN ENTRANCE → FINALIZE → MUSIC → CUSTOM MUSIC</text>
     <text x="20" y="62" font-size="13" fill="#b9c0d6">Each folder is a song you can pick; it plays in the entrance and the preview.</text>
   </g>
   <!-- movie row -->
@@ -29,7 +29,7 @@
   <line x1="268" y1="188" x2="318" y2="188" stroke="#8a93aa" stroke-width="3" marker-end="url(#arr)"/>
   <g transform="translate(326 144)">
     <rect width="604" height="88" rx="10" fill="#16192a"/>
-    <text x="20" y="36" font-size="15" font-weight="600" fill="#ffffff">CREATE AN ENTRANCE → FINALIZE → MOVIE → your movie, after NONE</text>
+    <text x="20" y="36" font-size="15" font-weight="600" fill="#ffffff">CREATE AN ENTRANCE → FINALIZE → MOVIE → CUSTOM MOVIES</text>
     <text x="20" y="62" font-size="13" fill="#b9c0d6">It plays on the arena's big screen; a strip of your choice goes on the stage and ramp.</text>
   </g>
 </svg>
