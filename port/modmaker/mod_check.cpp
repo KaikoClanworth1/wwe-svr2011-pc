@@ -608,9 +608,16 @@ void CheckSuperstar(const fs::path& dir, std::vector<Problem>& p) {
   auto entrance_check = [&](const std::string& key, const std::string& whose) {
     long n = 0;
     if (!IsInt(Trim(m.Get(key)), 1, 65535, &n) || n < 100 || !EntrancesReady()) return;
-    for (const auto& e : Entrances())
+    for (const auto& e : PackEntrances(dir / "moves"))
       if (e.number == n) return;
-    if (Exists(dir / "moves" / "pack.txt")) return;  // (its own pack may add it)
+    for (const auto& e : Entrances()) {
+      if (e.number != n) continue;
+      if (!e.pack.empty())  // (report 4b2c9d: it plays here, not where only this mod is)
+        p.push_back(Warning("The entrance of " + whose + " (" + std::to_string(n) + ") isn't in this mod: it comes from " + e.Whose() +
+                            ". It plays only while that mod is installed too - share both, or open this mod on the "
+                            "Superstar page and press Put it in this mod.").Note());
+      return;
+    }
     p.push_back(Warning(whose + " has no entrance installed: in the game " + who + " walks out with the fighting style's.")
                     .With("Leave it (the style's entrance)", Set(dir, key, "")).With(kOpen, OpenIt(dir)));
   };
