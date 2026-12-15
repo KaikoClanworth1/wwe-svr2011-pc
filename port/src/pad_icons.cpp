@@ -1431,6 +1431,7 @@ void BarRecordEnd(int saved) { t_bar_owner = saved; }
 // of it while a controller is connected and the keyboard holds no panel - its filled picture still parked; the others
 // close up. On a panel it shows there and, as every player's, its outline here.
 REX_EXTERN(__imp__sub_8244BA98);
+REX_EXTERN(sub_82706F90);  // (a picture's motion from its start: *(layout + 224) + its record's +76 * 112)
 REX_HOOK_RAW(sub_8244BA98) {
   using namespace svr2011;
   __imp__sub_8244BA98(ctx, base);
@@ -1447,7 +1448,21 @@ REX_HOOK_RAW(sub_8244BA98) {
     if (PlayerPadType(i) == PadType::kKeyboard) keyboard = int(i);
     else ++pads;
   }
-  if (keyboard < 0 || !pads || !shown(kBarPad + keyboard)) return;
+  // (a filled picture keeps the place it started at: the game starts them again when the number of controllers
+  // changes - sub_82706F90 - and the keyboard coming into the bar or leaving it moves them too)
+  static bool was_out = false;
+  const bool out = keyboard >= 0 && pads && shown(kBarPad + keyboard);
+  if (out != was_out) {
+    was_out = out;
+    const auto saved = ctx;
+    for (uint32_t i = 0; i < kMaxPlayers; ++i) {
+      if (!shown(kBarPad + i)) continue;
+      ctx.r3.u64 = Rd32(base + layout + 224) + Rd32(base + records + (kBarPad + i) * 256 + 76) * 112;
+      sub_82706F90(ctx, base);
+    }
+    ctx = saved;
+  }
+  if (!out) return;
   Wr32(hidden(kBarOutline + keyboard), 1), Wr32(hidden(kBarPad + keyboard), 1);
   uint32_t at = 0;
   for (uint32_t i = 0; i < kMaxPlayers; ++i) {

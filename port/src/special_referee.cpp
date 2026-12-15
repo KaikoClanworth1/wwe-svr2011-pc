@@ -78,7 +78,7 @@ class RefereePrompt final : public rex::ui::ImGuiDialog {
   // REFEREE beside the name bar of the panel that picks him, in the game's 16:9 area.
   void DrawMark(ImGuiIO& io) {
     struct Place { uint32_t layout; float x, y; };  // (the bar's right end and its middle)
-    static constexpr Place kPlaces[] = {{6, 0.888f, 0.383f}, {9, 0.852f, 0.433f}, {4, 0.850f, 0.478f}, {11, 0.888f, 0.478f}};
+    static constexpr Place kPlaces[] = {{6, 0.888f, 0.383f}, {9, 0.852f, 0.433f}, {4, 0.850f, 0.478f}, {11, 0.852f, 0.478f}};
     for (const Place& p : kPlaces)
       if (p.layout == g_mark_layout.load()) svr2011::DrawHudTag(io.DisplaySize.x, io.DisplaySize.y, p.x, p.y, "REFEREE", g_mark_alpha.load());
   }
