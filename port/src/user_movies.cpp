@@ -11,6 +11,7 @@
 #include "cae_steps.h"
 
 #include "hd_movies.h"
+#include "menu_hooks.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -246,12 +247,12 @@ void InstallUserMovies(rex::memory::Memory* memory, const std::filesystem::path&
 // HIGHLIGHT REEL) opens a sub-list: the list right after the movie list,
 // which sub_8287CFB0 fills with the 20 highlight reel slots; picking one
 // keeps 254 in the movie list and the pick in the sub-list (like MUSIC ->
-// USER PLAYLIST). That row becomes USER MOVIES and its sub-list holds the
+// CUSTOM MUSIC). That row becomes CUSTOM MOVIES and its sub-list holds the
 // user movies, then the saved highlight reels. The entrance then plays the
 // picked id (sub_828B52D8 below).
 
 // The movie list (sub_8287DFD0(list, r4, table, category, base)): the 254
-// row is named USER MOVIES.
+// row is named CUSTOM MOVIES (in the game's language: menu_hooks.cpp).
 REX_EXTERN(__imp__sub_8287DFD0);
 REX_HOOK_RAW(sub_8287DFD0) {
   const uint32_t list = ctx.r3.u32, table = ctx.r5.u32, category = ctx.r6.u32;
@@ -286,7 +287,7 @@ REX_HOOK_RAW(sub_8287DFD0) {
     const uint32_t row = rows_at + i * kListItemSize;
     if (Rd32(base, row) != kSubListRow) continue;
     std::lock_guard lock(g_mutex);
-    if (const uint32_t s = Text("USER MOVIES")) Wr32(base, row + 12, s);  // {value, flags, unlock, text}
+    if (const uint32_t s = Text(svr2011::CustomMoviesName())) Wr32(base, row + 12, s);  // {value, flags, unlock, text}
     break;
   }
 }
