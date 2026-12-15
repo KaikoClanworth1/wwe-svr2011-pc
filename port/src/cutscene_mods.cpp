@@ -361,6 +361,13 @@ bool Exists(PPCContext& ctx, uint8_t* base, uint32_t path) {
   return yes;
 }
 
+// At most n bytes of a name, never half a character.
+std::string Cut(const std::string& s, size_t n) {
+  if (s.size() <= n) return s;
+  while (n && (uint8_t(s[n]) & 0xC0) == 0x80) --n;
+  return s.substr(0, n);
+}
+
 uint32_t Text(const std::string& s) {
   const uint32_t at = g_memory ? g_memory->SystemHeapAlloc(uint32_t(s.size() + 1)) : 0;
   if (at) std::memcpy(g_memory->TranslateVirtual<char*>(at), s.c_str(), s.size() + 1);
@@ -584,7 +591,7 @@ uint32_t CutsceneString(uint32_t id) {
   }
   const auto s = g_scenes.find(kFirst + int(id - kStrings) / 2);
   if (s == g_scenes.end()) return 0;
-  const std::string mod = s->second.mod.substr(0, 28);
+  const std::string mod = Cut(s->second.mod, 28);
   if (id % 2) {  // (the description: whose scene it is first - the list can be long)
     const std::string game = s->second.key.substr(0, s->second.key.find('/'));
     const std::string from = game == "wwe13" ? "WWE '13" : game == "wwe2k14" ? "WWE 2K14" : game == "wwe2k15" ? "WWE 2K15" : "";
@@ -592,7 +599,7 @@ uint32_t CutsceneString(uint32_t id) {
   }
   int same = 0;
   for (const auto& [n, x] : g_scenes) same += x.name == s->second.name;
-  return g_text[id] = Text(s->second.name + (same > 1 ? " - " + mod.substr(0, 18) : ""));
+  return g_text[id] = Text(s->second.name + (same > 1 ? " - " + Cut(mod, 18) : ""));
 }
 
 std::string CutsceneKeyOf(int number) {

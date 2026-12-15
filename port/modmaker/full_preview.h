@@ -21,6 +21,9 @@ struct Request {
   std::string title;          // the window's subtitle (the superstar's name)
   float height = 0;           // a mod's height= (a factor of the superstar's size; 0 = none)
   int start_part = 0;         // the part it starts playing at (0 the first; 4 the walk to the ring)
+  // A Story Designer scene (docs/CUTSCENE_PORTING.md) in place of an entrance: its script and tracks, a converted
+  // mod's files. Every person in it is drawn, all with `model`'s body, numbered as Story Designer casts them.
+  std::wstring scene_evp, scene_evt;
 };
 
 void Open(const Request& r);
