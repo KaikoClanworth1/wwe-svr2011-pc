@@ -380,25 +380,11 @@ void TeamNumbersRow() {
 char g_template_find[48] = "";
 
 // A free 2011 move record for a converted move (moves_port --id): a WAZE record with no motion in any m.pac bank and
-// not used by an installed move pack - the one with the move's name first; 0 = let the converter pick.
+// not used by an installed mod - move packs and superstar mods, switched-off ones too (report 841485: only Mods\Moves
+// was read, and ports landed on Mankind's and Sting's ids) - the one with the move's name first; 0 = let the converter
+// pick.
 int FreeMoveRecord(const std::string& name) {
-  std::set<int> taken;
-  std::error_code ec;
-  for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Moves", ec)) {
-    Bytes t;
-    if (!e.is_directory(ec) || !svrfmt::ReadFile(Utf8((e.path() / L"pack.txt").wstring()), t)) continue;
-    const std::string s(t.begin(), t.end());
-    for (size_t at = 0; at < s.size();) {
-      size_t nl = s.find('\n', at);
-      if (nl == std::string::npos) nl = s.size();
-      char word[16] = "";
-      int id = 0;
-      if (std::sscanf(s.substr(at, nl - at).c_str(), "%15s %d", word, &id) == 2 &&
-          (!std::strcmp(word, "waze") || !std::strcmp(word, "wazecopy") || !std::strcmp(word, "wazename")))
-        taken.insert(id);
-      at = nl + 1;
-    }
-  }
+  const auto taken = move_check::InstalledIds();
   int first = 0;
   for (const auto& [id, m] : MoveInfos()) {
     if (anims_page::AnyMotion(id) || taken.count(id)) continue;

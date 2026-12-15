@@ -43,6 +43,14 @@ struct Info {
 // Move `id` of the pack in `pack` (a folder with pack.txt), with the game folder's m.pac / misc.pac for what the
 // pack leaves to the game (its follow-ups, a record it doesn't carry).
 Info Inspect(const std::filesystem::path& pack, int id);
+// The move ids the installed mods' packs use (Mods\Moves and the superstar mods' moves folders, switched-off mods
+// too): id -> who. The game takes one record an id - the last pack's, superstar mods after move packs.
+struct IdUser {
+  std::filesystem::path mod;  // the mod's folder
+  bool superstar = false, off = false;
+  std::vector<std::string> rows;  // its record and motion lines for the id, sorted
+};
+std::map<int, std::vector<IdUser>> InstalledIds();
 // Its plain-text report (for a bug report: what it is, its tracks, the check).
 std::string Report(const Info& info);
 // The Moves / Installed pages' panel: the inspector and the check, collapsed, with Export report.
