@@ -127,6 +127,7 @@ final class MoviesPage {
     MoviesPage(LauncherActivity a) {
         a_ = a;
         MovieMaker.ctx = a.getApplicationContext();
+        MovieMaker.sweep(folder(), MovieMaker.ctx.getCacheDir(), System.currentTimeMillis());
     }
 
     static File folder() { return new File(InstallActivity.gameFolder(), "Custom Movies"); }
@@ -358,13 +359,13 @@ final class MoviesPage {
             a_.status("Give the movie a name.");
             return;
         }
-        File out = new File(folder(), name + ".bik");
-        Runnable go = () -> run(out);
-        if (out.exists()) a_.confirm(out.getName() + " is already there. Replace it?", "Replace", go);
+        Runnable go = () -> run(name);
+        if (new File(folder(), name + ".mp4").exists() || new File(folder(), name + ".bik").exists())
+            a_.confirm(name + " is already there. Replace it?", "Replace", go);
         else go.run();
     }
 
-    void run(File out) {
+    void run(String name) {
         busy_ = true;
         cancel_.set(false);
         progress_.setProgress(0);
@@ -373,13 +374,13 @@ final class MoviesPage {
         String v = video_, s = strip_;
         int fit = fit(), max = maxSeconds();
         final String[] result = new String[1];
-        a_.status("Making " + out.getName() + "…");
+        a_.status("Making " + name + "…");
         a_.background(() -> {
             try {
-                int n = MovieMaker.make(v, s, fit, max, out,
+                File made = MovieMaker.make(v, s, fit, max, folder(), name,
                     p -> a_.runOnUiThread(() -> progress_.setProgress(p)), cancel_);
                 NoMedia.ensure(InstallActivity.gameFolder());  // (a first movie makes Custom Movies: out of the Gallery)
-                result[0] = "Made " + out.getName() + " (" + (n / MovieMaker.FPS) + " s). In the game: CREATE AN "
+                result[0] = "Made " + made.getName() + " (" + FileOps.human(made.length()) + "). In the game: CREATE AN "
                     + "ENTRANCE → FINALIZE → MOVIE, after NONE.";
             } catch (Throwable e) {
                 result[0] = why(e, "The movie could not be made");
@@ -393,9 +394,17 @@ final class MoviesPage {
         });
     }
 
+    // The movie's file with the other ending.
+    static File other(File m, String ext) {
+        String n = m.getName();
+        return new File(m.getParentFile(), n.substring(0, n.lastIndexOf('.')) + ext);
+    }
+
     void refresh() {
         list_.removeAllViews();
-        File[] movies = folder().listFiles((d, n) -> n.toLowerCase().endsWith(".bik"));
+        // (<name>.mp4 and / or <name>.bik - the .bik beside an .mp4 is its stub or fallback: one row)
+        File[] movies = folder().listFiles((d, n) -> n.toLowerCase().endsWith(".mp4")
+            || (n.toLowerCase().endsWith(".bik") && !other(new File(d, n), ".mp4").exists()));
         if (movies == null || movies.length == 0) {
             TextView none = a_.text("None yet.", 15, LauncherActivity.kDim);
             none.setPadding(0, a_.dp(14), 0, a_.dp(14));
@@ -408,7 +417,10 @@ final class MoviesPage {
             del.setTextSize(13);
             del.setMinHeight(a_.dp(40));
             del.setOnClickListener(v -> a_.confirm("Delete " + m.getName() + "?", "Delete", () -> {
-                a_.status(m.delete() ? "Deleted " + m.getName() + "." : "Could not delete " + m.getName() + ".");
+                File stub = other(m, ".bik");
+                boolean gone = m.delete();
+                if (gone && !stub.equals(m)) stub.delete();
+                a_.status(gone ? "Deleted " + m.getName() + "." : "Could not delete " + m.getName() + ".");
                 refresh();
             }));
             a_.row(list_, m.getName(), FileOps.human(m.length()), del);

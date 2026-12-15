@@ -2,8 +2,8 @@
 // launcher's movie_maker.c composition in Java (the big screen on top, the
 // strip below; black borders found and cut off; box-filtered scaling), with
 // pictures from Android (videos: MediaMetadataRetriever, images:
-// BitmapFactory) or Bink movies (MovieTools), and the PC launcher's Bink
-// encoder (MovieTools) writing the frames.
+// BitmapFactory) or Bink movies (MovieTools). Written as an .mp4 (Mp4Writer),
+// or with the PC launcher's Bink encoder (MovieTools) where the phone can't.
 
 package io.github.kaikoclanworth1.svr2011;
 
@@ -36,7 +36,9 @@ final class MovieMaker {
         // Bink
         long bink;
         int by;
+        boolean laidOut;  // a 320 x 320 video: the game's layout
         byte[] binkFrame;
+        File temp;  // (the cache's copy of a picked .bik)
 
         void close() {
             if (mmr != null) {
@@ -50,6 +52,8 @@ final class MovieMaker {
                 MovieTools.binkClose(bink);
                 bink = 0;
             }
+            if (temp != null) temp.delete();
+            temp = null;
         }
     }
 
@@ -98,12 +102,26 @@ final class MovieMaker {
     // Opens a picture ("" or null: black). Throws with a message the player can read.
     static Pic open(String path, int part) throws Exception {
         Pic p = new Pic();
+        try {
+            return open(p, path, part);
+        } catch (Throwable e) {
+            p.close();
+            throw e;
+        }
+    }
+
+    private static Pic open(Pic p, String path, int part) throws Exception {
         if (path == null || path.isEmpty()) return p;
         if (!isContent(path) && !new File(path).isFile()) throw new Exception("Can't find " + path);
         if (isBink(path) && isContent(path)) {
             // (the Bink reader opens files: a copy in the cache)
-            File copy = new File(ctx.getCacheDir(), "movie_" + (part == PART_TOP ? "top" : "strip") + ".bik");
-            FileOps.copyIn(ctx.getContentResolver(), android.net.Uri.parse(path), copy);
+            File copy = File.createTempFile("movie_", ".bik", ctx.getCacheDir());  // (close() deletes it)
+            p.temp = copy;
+            try {
+                FileOps.copyIn(ctx.getContentResolver(), android.net.Uri.parse(path), copy);
+            } finally {
+                new File(copy.getPath() + ".part").delete();  // (a copy that failed half way)
+            }
             path = copy.getPath();
         }
         if (isBink(path)) {
@@ -158,12 +176,18 @@ final class MovieMaker {
             }
             p.w = first.getWidth();
             p.h = first.getHeight();
+            if (p.w == W && p.h == H) {  // (a movie made here before: its own part, as a .bik's)
+                p.laidOut = true;
+                p.by = part == PART_BOTTOM ? TOP_H : 0;
+                p.h = part == PART_BOTTOM ? BOT_H : TOP_H;
+                if (part == PART_TOP) p.par = (16.0 / 9.0) * TOP_H / W;
+            }
             p.bgra = new byte[p.w * p.h * 4];
             first.recycle();
             p.kind = 2;
         }
         // A superstar's strip is used as it is; anything else loses its black bars.
-        if (p.kind == 3 && part == PART_BOTTOM) {
+        if ((p.kind == 3 || p.laidOut) && part == PART_BOTTOM) {
             p.cw = p.w;
             p.ch = p.h;
         } else {
@@ -215,7 +239,13 @@ final class MovieMaker {
         if (index == p.current) return;
         Bitmap b = frame(p, index);
         if (b == null) return;
-        if (b.getWidth() == p.w && b.getHeight() == p.h) toBgra(b, p.bgra);
+        if (p.laidOut && b.getWidth() == W && b.getHeight() == H) {
+            Bitmap own = Bitmap.createBitmap(b, 0, p.by, W, p.h);
+            toBgra(own, p.bgra);
+            own.recycle();
+        } else if (b.getWidth() == p.w && b.getHeight() == p.h) {
+            toBgra(b, p.bgra);
+        }
         b.recycle();
         p.current = index;
     }
@@ -421,21 +451,71 @@ final class MovieMaker {
         }
     }
 
-    // Writes `out` (through out.part). Returns the frames written; throws with a readable message.
-    static int make(String video, String bottom, int fit, int maxSeconds, File out, Progress progress,
-                    java.util.concurrent.atomic.AtomicBoolean cancel) throws Exception {
+    // Writes the movie `name` into `folder` (through <file>.part): <name>.mp4 (Mp4Writer), or <name>.bik - ten times
+    // the size, it plays everywhere - where the phone can't make one. Returns the file; throws with a readable message.
+    static File make(String video, String bottom, int fit, int maxSeconds, File folder, String name, Progress progress,
+                     java.util.concurrent.atomic.AtomicBoolean cancel) throws Exception {
+        File mp4 = new File(folder, name + ".mp4"), bik = new File(folder, name + ".bik");
         Pic top = open(video, PART_TOP), bot = null;
-        long writer = 0;
-        File part = new File(out.getPath() + ".part");
         try {
             if (top.kind == 0) throw new Exception("Choose the video.");
             bot = open(bottom, PART_BOTTOM);
             long length = (top.kind == 2 || top.kind == 3) && top.duration > 0 ? top.duration : 10_000_000L;
             if (maxSeconds > 0 && length > maxSeconds * 1_000_000L) length = maxSeconds * 1_000_000L;
             int n = (int) Math.max(1, (length * FPS + 999_999) / 1_000_000);
-            out.getParentFile().mkdirs();
-            writer = MovieTools.writerOpen(part.getPath(), n);
-            if (writer == 0) throw new Exception("Could not create the movie file.");
+            folder.mkdirs();
+            File made = mp4, part = new File(mp4.getPath() + ".part");
+            try {
+                try {
+                    writeMp4(top, bot, fit, n, part, progress, cancel);
+                } catch (Mp4Writer.Failed e) {
+                    android.util.Log.w("svr2011", "movie maker: " + e.getMessage() + " - a .bik instead", e.getCause());
+                    part.delete();
+                    made = bik;
+                    part = new File(bik.getPath() + ".part");
+                    writeBik(top, bot, fit, n, part, progress, cancel);
+                }
+                top.close();  // (the video may be the movie being replaced: made again)
+                bot.close();
+                if (!part.renameTo(made) && !(made.delete() && part.renameTo(made))) {
+                    throw new Exception("Could not save the movie file.");
+                }
+            } finally {
+                part.delete();
+            }
+            // (the replaced movie's other half: an older .bik beside the new .mp4 is its fallback or the game's stub,
+            // which the game makes again; an older .mp4 beside a new .bik would win)
+            (made == mp4 ? bik : mp4).delete();
+            return made;
+        } finally {
+            top.close();
+            if (bot != null) bot.close();
+        }
+    }
+
+    static void writeMp4(Pic top, Pic bot, int fit, int n, File part, Progress progress,
+                         java.util.concurrent.atomic.AtomicBoolean cancel) throws Exception {
+        Mp4Writer writer = new Mp4Writer(part, W, H, FPS);
+        try {
+            byte[] frame = new byte[W * H * 4];
+            for (int i = 0; i < n; i++) {
+                if (cancel.get()) throw new Exception("Stopped.");
+                compose(top, bot, fit, (long) i * 1_000_000L / FPS, frame);
+                writer.frame(frame, i);
+                progress.at((i + 1) * 100 / n);
+            }
+            writer.finish(n);
+        } finally {
+            writer.close();
+        }
+        if (!Mp4Writer.check(part, W, H, n, FPS)) throw new Mp4Writer.Failed("the .mp4 doesn't read back", null);
+    }
+
+    static void writeBik(Pic top, Pic bot, int fit, int n, File part, Progress progress,
+                         java.util.concurrent.atomic.AtomicBoolean cancel) throws Exception {
+        long writer = MovieTools.writerOpen(part.getPath(), n);
+        if (writer == 0) throw new Exception("Could not create the movie file.");
+        try {
             byte[] frame = new byte[W * H * 4];
             for (int i = 0; i < n; i++) {
                 if (cancel.get()) throw new Exception("Stopped.");
@@ -448,15 +528,23 @@ final class MovieMaker {
             boolean ok = MovieTools.writerClose(writer, true);
             writer = 0;
             if (!ok) throw new Exception("Could not write the movie (storage full?).");
-            top.close();
-            if (out.exists() && !out.delete()) throw new Exception("Could not replace " + out.getName() + ".");
-            if (!part.renameTo(out)) throw new Exception("Could not save the movie file.");
-            return n;
         } finally {
             if (writer != 0) MovieTools.writerClose(writer, false);
-            part.delete();
-            top.close();
-            if (bot != null) bot.close();
         }
+    }
+
+    // Half-made movies of a run the phone ended (the app swiped away, the battery): the maker's .part files and its
+    // copies of picked .bik movies, if nothing has written to them for an hour (a running one does all the time).
+    static int sweep(File folder, File cache, long now) {
+        int gone = 0;
+        File[] a = folder.listFiles((d, n) -> n.endsWith(".mp4.part") || n.endsWith(".bik.part"));
+        File[] b = cache.listFiles((d, n) -> n.startsWith("movie_") && n.contains(".bik"));
+        for (File[] files : new File[][] {a, b}) {
+            if (files == null) continue;
+            for (File f : files) {
+                if (now - f.lastModified() > 3_600_000L && f.delete()) gone++;
+            }
+        }
+        return gone;
     }
 }
