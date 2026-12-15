@@ -3124,7 +3124,8 @@ REX_HOOK_RAW(sub_828C3318) {
 // never does and the next thing is the menu's load. That's logged with what the mod asks for.
 // (test aid: SVR2011_TEST_CAE_BACKOUT=1 - a scene asked for doesn't count, so leaving the editor logs the line)
 namespace {
-std::atomic<uint32_t> g_cae_picked{0};
+constexpr uint32_t kNoPick = ~0u;  // (0 is a superstar: the Created Superstar in save slot 0)
+std::atomic<uint32_t> g_cae_picked{kNoPick};
 std::atomic<int64_t> g_cae_picked_at{0};
 }  // namespace
 namespace svr2011 {
@@ -3134,11 +3135,11 @@ void CaePicked(uint32_t id) {
 }
 void CaeSceneAsked() {
   static const bool test = std::getenv("SVR2011_TEST_CAE_BACKOUT") != nullptr;
-  if (!test) g_cae_picked = 0;
+  if (!test) g_cae_picked = kNoPick;
 }
 void CaeMenuLoads() {
-  const uint32_t id = g_cae_picked.exchange(0);
-  if (!id) return;
+  const uint32_t id = g_cae_picked.exchange(kNoPick);
+  if (id == kNoPick) return;
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
                                                     std::chrono::steady_clock::duration(g_cae_picked_at.load())).count();
   const Mod* m = ModOf(id);
@@ -4152,7 +4153,30 @@ struct AttireBlocks {
 
 fs::path AttireBlocksFile() { return g_save_file.empty() ? fs::path() : g_save_file.parent_path() / ".entrances" / "attires.bin"; }
 
+// A Created Superstar (ids 0-49: his save slot): his record in the live save (sub_8257A450: save + 0x13F9C + id *
+// 1724; +34 set: there is one), nullptr for anyone else. +260: his profile (sub_8257BB48), +0x54C: his attires, a
+// byte each (original, 1-3; the same as the .cas's in 56 of 56 saved ones).
+constexpr uint32_t kSavePtr = 0x82E407B4, kCawRecords = 0x13F9C, kCawRecord = 1724, kCawIds = 50;
+constexpr uint32_t kCawName = 34, kCawProfile = 260, kCawAttires = 0x54C;
+uint8_t* CawRecord(uint32_t id) {
+  if (id >= kCawIds || !g_memory) return nullptr;
+  uint8_t* base = g_memory->virtual_membase();
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save) return nullptr;
+  uint8_t* r = base + save + kCawRecords + id * kCawRecord;
+  return r[kCawName] ? r : nullptr;
+}
+
+// The slot's key is a superstar's: id * 100 + attire digit * 10 + 2. A Created Superstar alone in a scene - CREATE AN
+// ENTRANCE's editor - has 0 as the last digit (2 in a match); an empty slot is 51200.
+bool SuperstarKey(uint32_t key) { return key % 10 == 2 || (key % 10 == 0 && CawRecord(key / 100)); }
+
+// Whose attires these are. A Created Superstar: his slot and name - another one made in the slot later has none of them.
 std::string AttireWho(uint32_t id) {
+  if (const uint8_t* r = CawRecord(id)) {
+    const char* name = reinterpret_cast<const char*>(r + kCawName);
+    return "caw:" + std::to_string(id) + ":" + std::string(name, strnlen(name, 68));
+  }
   if (const Mod* m = ModOf(id)) return "mod:" + m->folder;
   return "id:" + std::to_string(id);
 }
@@ -4268,7 +4292,7 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
   const uint32_t table = Rd32(base + kSlotTable);
   for (uint32_t idx = 0; table && idx < 16; ++idx) {  // (each superstar's own block, as the game copied it: the save's)
     const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
-    if (key % 10 == 2) {
+    if (SuperstarKey(key)) {
       const uint8_t* s = base + mgr + 36 + idx * 280;
       g_attire_profile_blocks[key / 100].assign(s, s + kAttireBlock);
     }
@@ -4276,7 +4300,7 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
   if (g_attire_blocks.blocks.empty()) return;
   for (uint32_t idx = 0; table && idx < 16; ++idx) {
     const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
-    if (key % 10 != 2) continue;  // (an empty slot: 51200, kind 0)
+    if (!SuperstarKey(key)) continue;
     const Mod* m = ModOf(key / 100);
     if (m && m->temp) continue;  // (a session's mod for this run)
     const uint32_t attire = key / 10 % 10 + 1;
@@ -4302,6 +4326,7 @@ uint8_t* g_attire_watch_base = nullptr;
 std::mutex g_attire_watch_mu;
 
 uint8_t* ProfileEntrance(uint8_t* base, uint32_t id) {
+  if (uint8_t* r = CawRecord(id)) return r + kCawProfile + kEntrance;  // (no roster index: his profile is in his record)
   const uint32_t i = svr2011::RosterIndex(base, id);
   return i < 512 ? base + svr2011::RosterEntry(kProfiles, kProfileSize, i) + kEntrance : nullptr;
 }
@@ -4319,7 +4344,7 @@ void WatchAttireSave(uint8_t* base, uint32_t id, uint32_t attire) {
 namespace svr2011 {
 void AttireSaveWatch() {
   std::lock_guard<std::mutex> lock(g_attire_watch_mu);
-  if (!g_attire_watch.id || !g_attire_watch_base) return;
+  if (!g_attire_watch.attire || !g_attire_watch_base) return;
   if (!CaeAttireChosen(g_attire_watch.id) || CaeAttireChosen(g_attire_watch.id) == 1) {  // (the choice ended)
     g_attire_watch = {};
     return;
@@ -4336,6 +4361,31 @@ void AttireSaveWatch() {
               "attire 1's stays ({})", g_attire_watch.id, g_attire_watch.attire, edit, kept ? "" : " - NOT written",
               BlockText(e + 4));
 }
+
+// The save about to be written (sub_827235D8): a Created Superstar's slot that is empty in it is one the player deleted -
+// its attires' entrances go too, so one made in the slot later, of the same name too, starts without them. An edit or
+// an overwrite leaves the slot filled.
+void ForgetDeletedCaws(const uint8_t* base) {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save) return;
+  LoadAttireBlocks();
+  std::string gone;
+  for (auto it = g_attire_blocks.blocks.begin(); it != g_attire_blocks.blocks.end();) {
+    unsigned id = 0;
+    if (std::sscanf(it->first.first.c_str(), "caw:%u:", &id) == 1 && id < kCawIds &&
+        !base[save + kCawRecords + id * kCawRecord + kCawName]) {
+      gone += (gone.empty() ? "" : ", ") + it->first.first + " attire " + std::to_string(it->first.second);
+      it = g_attire_blocks.blocks.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (gone.empty()) return;
+  const bool kept = SaveAttireBlocks();
+  REXLOG_INFO("[svr2011] attire entrances: deleted Created Superstar(s) - their attires' entrances removed ({}){}", gone,
+              kept ? "" : " - NOT written");
+}
 }  // namespace svr2011
 REX_EXTERN(__imp__sub_82755FB8);
 REX_HOOK_RAW(sub_82755FB8) {
@@ -4346,11 +4396,11 @@ REX_HOOK_RAW(sub_82755FB8) {
   // so the layer below gives it that attire's own block and SAVE keeps the edit for it; a match ends the choice)
   if (const uint32_t table = Rd32(base + kSlotTable)) {
     const uint32_t at0 = table + kSlotsAt + kSlotKey, key0 = Rd32(base + at0);
-    const bool alone = Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey) % 10 != 2;
-    if (key0 % 10 == 2 && alone) {
+    const bool alone = !SuperstarKey(Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey));
+    if (SuperstarKey(key0) && alone) {
       if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1) {
         if (key0 / 10 % 10 != a - 1) {
-          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
+          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + key0 % 10);
           REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
         }
         WatchAttireSave(base, key0 / 100, a);
@@ -4366,7 +4416,7 @@ REX_HOOK_RAW(sub_82755FB8) {
   for (uint32_t idx = 0; idx < 16; ++idx) {
     const uint32_t key = table ? Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey) : 0;
     const uint8_t* s = base + mgr + 36 + idx * 280;
-    if (key % 10 == 2)
+    if (SuperstarKey(key))
       REXLOG_INFO("[svr2011] attire entrances: slot {} key {} (id {} attire {} kind {}): {}", idx, key, key / 100,
                   key / 10 % 10 + 1, key % 10, BlockText(s));
   }
@@ -4660,10 +4710,17 @@ REX_HOOK_RAW(sub_8245E6B8) {
   if (!screen) return;
   g_cae_popup_screen = screen;
   g_cae_popup_at = std::chrono::steady_clock::now().time_since_epoch().count();
-  // (the attire row under it: the superstar's own attires - a mod's, else the game's and DLC pacs', plus attire mods')
-  if (const uint32_t id = g_cae_picked.load(); id && !svr2011::P2POnlineMode()) {
+  // (the attire row under it: the superstar's own attires - a mod's, a Created Superstar's, else the game's and DLC
+  // pacs', plus attire mods'. Report 1f610c: a Created Superstar's were looked for in a pac and only attire 1 showed)
+  if (const uint32_t id = g_cae_picked.load(); id != kNoPick && !svr2011::P2POnlineMode()) {
     const Mod* m = ModOf(id);
-    uint32_t mask = m ? (1u << std::clamp<uint32_t>(m->attires, 1, 4)) - 1 : OwnAttires(id);
+    uint32_t mask = 0;
+    if (const uint8_t* r = m ? nullptr : CawRecord(id)) {
+      for (uint32_t a = 0; a < 4; ++a)
+        if (r[kCawAttires + a]) mask |= 1u << a;
+    } else {
+      mask = m ? (1u << std::clamp<uint32_t>(m->attires, 1, 4)) - 1 : OwnAttires(id);
+    }
     for (uint32_t a = 0; a < 4; ++a)
       if (AttireModOf(id, a)) mask |= 1u << a;
     svr2011::CaeAttirePopup(id, mask | 1);
@@ -4700,7 +4757,7 @@ REX_HOOK_RAW(sub_828714E8) {
     REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
                 key / 100, key / 10 % 10 + 1, BlockText(base + out));
   const uint32_t id = key / 100, attire = key / 10 % 10 + 1;
-  if (key % 10 != 2 || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
+  if (!SuperstarKey(key) || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
   const Mod* m = ModOf(id);
   if (m && m->temp) return;
   LoadAttireBlocks();

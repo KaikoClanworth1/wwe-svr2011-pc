@@ -1961,7 +1961,7 @@ int mods_entrance_check(const WCHAR *game_dir, int once, WCHAR *report, size_t r
     if (!game_dir || !game_dir[0]) return 0;
     swprintf_s(mark, MAX_PATH, L"%s\\Mods\\.entrance_check", game_dir);
     if (once && GetFileAttributesW(mark) != INVALID_FILE_ATTRIBUTES) return -1;
-    n = entrance_clash_recheck(game_dir, report, report_n);
+    n = entrance_clash_recheck(game_dir, !once, report, report_n);
     if (n > 0 && report && report[0]) install_log(game_dir, report);
     if (!_wfopen_s(&f, mark, L"wb") && f) {   /* (the check made: a start doesn't repeat it) */
         fprintf(f, "1\r\n");
@@ -1974,8 +1974,15 @@ int mods_entrance_check(const WCHAR *game_dir, int once, WCHAR *report, size_t r
 static void entrance_check(void)
 {
     static WCHAR rep[8192];
-    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    const int n = mods_entrance_check(s_game, 0, rep, 8192);
+    HCURSOR old;
+    int n;
+    if (MessageBoxW(s_wnd, L"This looks for installed mods that use one entrance number for different entrances, and moves the "
+                           L"later-installed one to a free number.\n\nA mod that is moved no longer matches other players' files "
+                           L"online, and this can't be undone. An entrance you picked for someone else in CREATE AN ENTRANCE may "
+                           L"need picking again.\n\nCheck now?", L"Check entrance numbers", MB_OKCANCEL | MB_ICONQUESTION) != IDOK)
+        return;
+    old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    n = mods_entrance_check(s_game, 0, rep, 8192);
     SetCursor(old);
     if (n <= 0) {
         status(L"Entrance numbers checked: no two mods use one number for different entrances.");
