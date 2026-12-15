@@ -149,7 +149,7 @@ THE ANIMAL UNLEASHED (its first moments use these scenes). Story Designer -> LIS
 | **5206 in place of 4062** | **plays**: Batista, Jericho and Big Show in the ring, bodies, fingers of all three, camera cuts and captions |
 | **4400, a number the game never had** | **plays**: Orton and Cena, with captions. It is not in the scene menu; PLAY doesn't need it there |
 | the story after them | goes on: the stock Batista promo played as it should |
-| **4777, a number with no script** | **the game crashes** (reading a bad address, guest lr 826BB8DC) about 3 s after the show starts loading, after it has looked in every group. With only that moment put back to its own scene, the same story played: the missing script is the cause |
+| **4777, a number with no script** | **the game crashes** (reading a bad address, guest lr 826BB8DC) about 5 s after the show starts loading, once it has looked for the script in every group; seen once. With only that moment put back to its own scene, the same story played: the missing script is the cause |
 
 Notes:
 - The belt props each person carries stayed hidden, as in stock scenes when nobody is champion. A scene with a visible prop wasn't tried.
