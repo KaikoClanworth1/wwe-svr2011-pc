@@ -183,6 +183,7 @@ it installs one (`launcher/mods_tab.c install_file`; Android
 | `Background` | `Mods\Backgrounds\<id>` | at least one `*.dds` | `src/backgrounds_page.cpp` |
 | `media` | `Mods\Media\<id>` | nothing | `src/media_mods.cpp`, `hd_movies.cpp` |
 | `matchtype` | `Mods\MatchTypes\<id>` | nothing | `src/match_types.cpp` (switches only, see 3.9) |
+| `cutscene` | `Mods\Cutscenes\<id>` | `scenes.txt` | `src/cutscene_mods.cpp` (see 3.12) |
 | `title` | `Mods\Titles\<id>` | `title=` key | `src/title_mods.cpp` (see `port/docs/TITLE_MODS.md`) |
 
 Any other type is refused with "this version installs ...".
@@ -425,6 +426,32 @@ These are folders in `Texture Packs\`. Any file whose name ends with
 `_<hash16>` (or is `<hash16>`), `.png` or `.dds`, replaces the texture with
 that XXH3 content hash of its untiled top level, at any resolution
 (`src/native/texture_packs.h`). They are a renderer feature, not a mod type.
+
+### 3.12 type=cutscene
+
+Story Designer scenes (`src/cutscene_mods.cpp`, `port/docs/CUTSCENE_PORTING.md`),
+written by the Mod Maker's Cutscenes tab or `tools\cutscene_port.py`:
+
+- `manifest.txt`: `type=cutscene`, `id=`, `name=`, `author=`, `version=`;
+- `scenes.txt`: UTF-8, one line a scene, tabs between, `#` for a comment:
+
+  `scene <key> <wanted number> <evp> <evt> <category> <people> <flags> <name> <description>`
+
+  | field | meaning |
+  |---|---|
+  | key | `<game>/<number there>`, the scene's identity |
+  | wanted number | 4354-4999; used when it's free |
+  | evp, evt | the script (EVP) and the track bank (YMKs), paths in the mod |
+  | category | 0-16, the source's category (the game lists every modded scene in MODDED) |
+  | people | the cast's roles, commas between |
+  | flags | the 12 flag bytes of a menu row, 24 hex digits, or `-` |
+
+- `scenes\*.evp`, `scenes\*.evt`.
+
+The number is given on each PC and kept in `Mods\Cutscenes\numbers.txt`; it is
+never written into a mod, so two mods can't overwrite each other's scenes.
+Two mods with the same key share one copy if the files are identical. Cutscene
+mods are not part of the online mod set.
 
 ---
 
