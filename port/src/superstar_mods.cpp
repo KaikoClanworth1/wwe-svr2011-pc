@@ -6309,6 +6309,10 @@ REX_EXTERN(__imp__sub_825B7B40);
 // no check of its own) and a new team (sub_825ACFF8).
 REX_HOOK_RAW(sub_825B7B40) {
   const uint32_t a = ctx.r3.u32, b = ctx.r4.u32;
+  if (a == b) {  // (one superstar twice on a side - same_superstar_twice: no team with himself)
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (ModOf(a) || ModOf(b)) {  // (its own code looks ids up in the disc list: a mod's answered here)
     bool ok = UniversePlace(ctx, base, a) != -1 && UniversePlace(ctx, base, b) != -1;
     if (ok) {  // (its team rules, as its own code has them: this answer once skipped them, and after each match
