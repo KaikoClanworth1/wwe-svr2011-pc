@@ -69,14 +69,22 @@ static void DrawNotice(ImGuiIO& io) {
   ImGui::End();
 }
 
-// "Preparing graphics": the native renderer building the known pipelines
+// "Compiling shaders" (the user's words for it, 15 Dec 2026; was "Preparing graphics"): the native renderer building the known pipelines
 // ahead, at the bottom right while in the menus (hidden in matches, where it
 // waits).
 static void DrawPipelineProgress(ImGuiIO& io) {
 #ifndef SVR2011_D3D_TRACE
   uint32_t done = 0, total = 0;
   bool paused = false;
-  if (!native::PreparingPipelines(&done, &total, &paused) || paused || !total) return;
+  // (not for a build that is over in a moment - 0.2 s with a warm driver cache: it only flashed)
+  static std::chrono::steady_clock::time_point since;
+  if (!native::PreparingPipelines(&done, &total, &paused) || !total) {
+    since = {};
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (since == std::chrono::steady_clock::time_point{}) since = now;
+  if (paused || now - since < std::chrono::milliseconds(700)) return;
   const float pad = 16.0f;
   ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - pad, io.DisplaySize.y - pad), ImGuiCond_Always,
                           ImVec2(1.0f, 1.0f));
@@ -86,7 +94,7 @@ static void DrawPipelineProgress(ImGuiIO& io) {
                                  ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
   if (ImGui::Begin("##svr2011_pipelines", nullptr, flags)) {
     ImGui::SetWindowFontScale(1.2f);
-    ImGui::TextUnformatted("Preparing graphics");
+    ImGui::TextUnformatted("Compiling shaders");
     char label[32];
     std::snprintf(label, sizeof(label), "%u / %u", done, total);
     ImGui::ProgressBar(float(done) / float(total), ImVec2(240.0f, 0.0f), label);

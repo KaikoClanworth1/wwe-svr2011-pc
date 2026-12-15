@@ -45,6 +45,13 @@ void mods_updates_changed(void);
 /* The Shrink movies button without its window (tests: --mods-shrink <game folder>): every superstar / media
    mod's .bik movie (not the bundled mods') and Custom Movies' .bik -> .mp4; the result on the status line. */
 int mods_shrink(const WCHAR *game_dir);
+/* Preinstall (preinstall.h): the mods that are on prepared by the game's install-only run. mods_set_running: asked
+   before it starts (not while a game runs). mods_preinstall_busy: Play waits while it runs. mods_preinstall: the
+   button without its window (tests: --preinstall <game folder>), a PREINSTALL_ value. */
+void mods_set_running(int (*running)(void));
+int mods_preinstall_busy(void);
+void mods_preinstall_stop(DWORD ms);   /* (the launcher closing: Cancel, and a wait of up to ms) */
+int mods_preinstall(const WCHAR *game_dir);
 /* The Level music button without its window (tests: --mods-level <game folder>): the mods' themes (a gain the
    author left out) and the Music folder's songs at the Mod Maker's -24 LUFS (music_level.h); the dB per song printed. */
 int mods_level(const WCHAR *game_dir);
