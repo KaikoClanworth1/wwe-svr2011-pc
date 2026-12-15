@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include "frame_rate.h"
+#include "touch_controls.h"
 #include "util.h"
 
 namespace {
@@ -89,7 +90,10 @@ void DrawHudPanel(float dw, float dh, const std::string& left, const std::string
   const ImVec2 lt = Size(g_title, size, left), rt = Size(g_title, size, right);
   const float pad_x = 26.0f * g.s, pad_y = 7.0f * g.s, lean = 12.0f * g.s;
   const float w = lt.x + gap + rt.x + pad_x * 2, h = std::max(lt.y, rt.y) + pad_y * 2;
-  const ImVec2 a(g.x + (g.w - w) * 0.5f, g.y + g.h * 0.03f), b(a.x + w, a.y + h);
+  // (touch controls: BACK and START are drawn over it at the top of a match - the "A" of YOU REFEREE's prompt couldn't
+  // be read, Fold 15 Dec - so it goes below them)
+  const float x = g.x + (g.w - w) * 0.5f, top = TouchControlsClearTop(x, x + w + lean, g.y + g.h * 0.03f, h);
+  const ImVec2 a(x, top), b(a.x + w, a.y + h);
   Panel(dl, a, b, lean, g.s, 1.0f);
   Text(dl, g_title, size, ImVec2(a.x + pad_x + lean * 0.5f, a.y + pad_y), kGold, left);
   Text(dl, g_title, size, ImVec2(a.x + pad_x + lean * 0.5f + lt.x + gap, a.y + pad_y), kWhite, right);
