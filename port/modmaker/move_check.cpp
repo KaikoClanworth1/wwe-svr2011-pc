@@ -110,7 +110,47 @@ int BankLastId(const std::string& pac, const std::string& where) {
   return out = int(e[2] | e[3] << 8);
 }
 
+// A pack line's move id (waze / wazecopy / wazename <id>, motion <pac> <where> <id>), 0: another kind of line.
+int LineId(const std::string& line) {
+  std::istringstream w(line);
+  std::string kind, pac, where;
+  int id = 0;
+  w >> kind;
+  if (kind == "motion") w >> pac >> where >> id;
+  else if (kind == "waze" || kind == "wazecopy" || kind == "wazename") w >> id;
+  return w ? id : 0;
+}
+
+// The mod a pack folder belongs to (a superstar mod's pack is its "moves" folder).
+fs::path ModOfPack(const fs::path& pack) {
+  const fs::path p = pack.has_filename() ? pack : pack.parent_path();
+  return Lower(Utf8(p.filename().wstring())) == "moves" ? p.parent_path() : p;
+}
+
 }  // namespace
+
+std::map<int, std::vector<IdUser>> InstalledIds() {
+  std::map<int, std::vector<IdUser>> out;
+  for (const wchar_t* root : {L"Moves", L"Superstars"}) {
+    const bool star = std::wstring(root) == L"Superstars";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / root, ec)) {
+      std::error_code fe;
+      Bytes t;
+      if (!e.is_directory(fe) || !ReadFile(PathStr((star ? e.path() / L"moves" : e.path()) / L"pack.txt"), t)) continue;
+      std::map<int, std::vector<std::string>> rows;
+      std::istringstream in(std::string(t.begin(), t.end()));
+      for (std::string line; std::getline(in, line);)
+        if (const int id = LineId(line = Trim(line)); id > 0) rows[id].push_back(line);
+      const bool off = fs::exists(e.path() / L"disabled", fe);
+      for (auto& [id, r] : rows) {
+        std::sort(r.begin(), r.end());
+        out[id].push_back({e.path(), star, off, std::move(r)});
+      }
+    }
+  }
+  return out;
+}
 
 Info Inspect(const fs::path& pack, int id) {
   Info info;
@@ -124,8 +164,10 @@ Info Inspect(const fs::path& pack, int id) {
   std::string line, bits;
   int copy_of = 0;
   const std::string id_s = std::to_string(id);
+  std::vector<std::string> rows;  // (its record and motion lines: the same ones in another mod are a copy of this move)
   while (std::getline(in, line)) {
     line = Trim(line);
+    if (LineId(line) == id) rows.push_back(line);
     std::istringstream w(line);
     std::string kind;
     w >> kind;
@@ -245,6 +287,17 @@ Info Inspect(const fs::path& pack, int id) {
   // ---- the check: what the game needs to play it
   auto err = [&](const std::string& what, const std::string& fix) { info.findings.push_back({true, what, fix}); };
   auto warn = [&](const std::string& what, const std::string& fix) { info.findings.push_back({false, what, fix}); };
+  // (another installed mod on the same id: the game has one record an id, so one of the two plays as the other -
+  // report 841485, a ported dive on an id of the player's Mankind mod. Not this mod itself, nor a copy of the move)
+  std::sort(rows.begin(), rows.end());
+  const fs::path mod = ModOfPack(pack);
+  if (const auto all = InstalledIds(); all.count(id))
+    for (const IdUser& u : all.at(id)) {
+      if (u.rows == rows || Lower(Utf8(u.mod.filename().wstring())) == Lower(Utf8(mod.filename().wstring()))) continue;
+      warn("Move id " + id_s + " is also used by the " + (u.superstar ? "superstar" : "move") + " mod " + WhoseMod(u.mod) +
+               (u.off ? " (switched off now)" : "") + ": with both on, the game uses only one of them for this id.",
+           "Port the move again (it then gets a free id) and pick it in the moveset again, or keep only one of the two mods on.");
+    }
   bool any_body = false;
   for (const Track& tr : info.tracks) any_body |= tr.y <= 1;
   if (!any_body) err("The move has no body motion (no y 0 / y 1 track) in the pack.", "Port it again; a move needs at least the attacker's track (y 0).");
