@@ -1,6 +1,6 @@
 # Cutscenes from other games in Story Designer - research and plan
 
-15 December 2026. Research only: nothing is built and no game was run. From player suggestion 20261214-220240-bae6bd.
+15 December 2026. Research, then the first proof in the game (section 8). No game or tool code is changed. From player suggestion 20261214-220240-bae6bd.
 Tags: **[D]** checked on the game files, **[C]** read in the game's code, **[L]** likely, **[?]** open.
 
 ## 1. The short answer
@@ -25,21 +25,22 @@ Tags: **[D]** checked on the game files, **[C]** read in the game's code, **[L]*
 | stock stories | `sas.pac` `SAS0-5/0000-0003` | per language [D] |
 | the player's story | `Saves\NNScriptShow.sas` | 500 moments of 4056 bytes |
 
-- **A moment names its scene by plain number**: u16 at +0 (4025 = PROMO: TAUNT). +16: six people. From +68: the
-  captions the player types, 260 bytes each. There is no recorded speech. [D]
+- **A moment names its scene by plain number**: u16 at +0 (4025 = PROMO: TAUNT). +5 how many people, +8 / +12 the first and
+  last page to play. +16: six people of 8 bytes: superstar id, then **which of the script's people he plays** (+3). +64: 12
+  captions of 260 bytes: page, type (1 a person of the scene, 3 a commentator), who, 0, text. There is no recorded speech. [D]
 - **A scene's pages** are the script's slots 0, 5, 10 ... (answers use 10-12, 20-22, 30-32): up to 8, about one per
   caption. Up to 5 people in a stock scene; the moment has room for 6. [D]
 - **Location mask** (entry +10): 01 ring, 08 GM's office, 10 outside / car park, 80 restaurant, 7F anywhere. [L]
 - **Track bank:** y0 body, y1 face, y2 / y3 hands per person; the camera; the props. Median 0.47 MB unpacked,
   largest 2.87 MB (Road to WrestleMania's: 3.44 MB). [D]
 
-**New scenes can be added, not only replaced** (from code and data; not run):
+**New scenes can be added, not only replaced** (seen in the game: section 8):
 - The game looks a script up by number in every EVP group (already used by ported entrances and victory scenes). [C]
 - It treats a scene number from **4000 to 4999** as Story Designer's (`sub_82761530`). Numbers 4354-4999 are free, 646 of
   them. [C]
 - The menu parser (`sub_82646660`) takes its counts from the data; only the **17 categories are fixed**. New scenes go into
   existing categories. [C]
-- Open [?]: whether the list screen itself has a row limit; how many captions a new scene offers; special cases for
+- Open [?]: whether the list screen itself has a row limit; how the scene editor treats a scene that isn't in the menu; special cases for
   certain scene numbers elsewhere in the code.
 
 ## 3. The other games
@@ -80,11 +81,11 @@ Run offline with the current tools, unchanged (`tools/wwe13_entrance.py convert`
 | ropes, turnbuckles | done |
 | props | done where 2011 has the prop (see above). Missing ones can be added as entrance props are now |
 | cars and bikes | done for the known models |
-| people | the converter puts generic bodies in; Story Designer puts the player's cast there [L: the first test shows it] |
-| who stands where | the cast fills the script's people slots: 2011's scenes use 0-6, and 20 Universe scenes also use 7 (the manager). Those need moving to a free slot (small, [?] how the game maps its six cast places to slots) |
-| fingers | only the first person's: **extend to all** (small) |
+| people | the converter puts generic bodies in; Story Designer puts the player's cast there [seen, section 8] |
+| who stands where | the cast fills the script's people slots: 2011's scenes use 0-6, and 20 Universe scenes also use 7 (the manager). The moment names the script's person itself, so they may work as they are [L] |
+| fingers | only the first person's: **extending it to all is one line**, done for the proof and right in the game |
 | faces | a stock 2011 face loop stands in; no lip movement matched to the scene. The source's face rig is **not** converted (large, skip at first) |
-| lights / effects | an entrance's lights stand in: wrong for a scene. **Use the nearest stock scene's, or none** (small) |
+| lights / effects | an entrance's lights stand in: wrong for a scene. **Use the nearest stock scene's, or none** (small; none were used in the proof, and the ring looked right) |
 | sound effects | unmapped events are dropped. Needs a table of ids (medium) |
 | speech | none needed: Story Designer uses typed captions. Story-mode scenes lose their voices |
 | pages | Story Designer and Universe scenes already come in pages. **Story-mode scenes are one long take**: they need cutting into pages at the camera cuts (medium, [?]) |
@@ -110,11 +111,11 @@ timeline (`modmaker/full_preview.cpp`). Victory scenes are the same thing as a c
   stop two players from meeting.
 - **Into the game:** the existing overlay (`pacentry`) puts scripts in a copy of `RSC3.pac`. The menu rows are added to
   `SASE/DATA` as the game reads it, so several mods can't overwrite each other's list. Names through the port's own strings.
-- **How many fit:** 646 free numbers; about 400 in RSC3's table, more over the four pacs. Only the playing scene is in memory, so
-  the count costs disk space (0.2-3 MB a scene unpacked). Cap a scene at the largest stock size until a bigger one is proven.
+- **How many fit:** 646 free numbers; about 400 in RSC3's table, more over the four pacs. A show loads all its scenes' scripts (30-110 KB each) at once but
+  the tracks of one scene at a time, so the count costs disk space (0.2-3 MB a scene unpacked). Cap a scene at the largest stock size until a bigger one is proven.
 - **Numbers are given per PC**, as mod superstar ids are: two mods can't clash.
-- **Mod removed:** today a story with an unknown number would ask for a script that isn't there; what the game then does is not
-  known [?]. So extend `story_mods.cpp`: note each moment's mod scene beside the save, put a stock stand-in (same number of
+- **Mod removed:** today a story with an unknown number **crashes the game while the show loads** (section 8). This has to be fixed
+  before any release of the feature. Extend `story_mods.cpp`: note each moment's mod scene beside the save, put a stock stand-in (same number of
   people and location) when the mod is gone, and the scene back when it returns. The caption text stays.
 - **Online:** matches don't play these scenes. Sharing a story through Community Creations is the risk: story uploads are **not
   checked for mods today**. Refuse a story with a mod scene, with the existing "uses mods" message.
@@ -124,9 +125,9 @@ timeline (`modmaker/full_preview.cpp`). Victory scenes are the same thing as a c
 
 | step | what | cost | risk |
 |---|---|---|---|
-| **1. First proof** | below | small, no game code; one game slot | the result decides the rest |
+| **1. First proof** | section 8 | **done** | it plays; a missing scene crashes |
 | 2. New numbers and menu rows | a scene as its own number in the menu, named, next to the stock ones; row limit, captions | medium (game code) | medium: list screen not read yet |
-| 3. Missing scenes | the stand-in notes; the upload refusal | small to medium | low |
+| 3. Missing scenes | the crash stopped in the game itself (a stock scene in its place), then the stand-in notes and the upload refusal | small to medium | low; **must ship with step 2** |
 | 4. Converter | `cutscene_port.py` (list / convert): '13 Story Designer + Universe; fingers for all, lights, missing props, sounds | medium | low: 1 cm already |
 | 5. Viewer | Full preview for scenes: everyone drawn with a stand-in body, pages | medium | low to medium |
 | 6. Mod Maker page + `type=cutscene` | pick a disc, browse, watch, tick, build; launchers install it; manual and format docs | medium | low |
@@ -135,16 +136,27 @@ timeline (`modmaker/full_preview.cpp`). Victory scenes are the same thing as a c
 
 Steps 1-6 make a complete feature. 7 and 8 are worth deciding later.
 
-### The first proof
+## 8. The first proof (15 December 2026)
 
-**Not a WWE '12 or SvR 2010 Story Designer scene**: 2011 has those, so a success would look the same as the stock game.
+Three hidden, muted runs of the 2.2.8 candidate (f203a2c7) in `svrtest\game2`, no code changes. A move pack put three things into the overlay:
+'13's 5206 "Skirmish 2" in place of 2011's 4062, '13's 5200 "Hegemony" as the new number 4400, and an edited copy of the sample story
+THE ANIMAL UNLEASHED (its first moments use these scenes). Story Designer -> LIST -> PLAY.
 
-Use **WWE '13's Universe scene 5206 "Skirmish 2"**: three people in the ring, new to 2011, only the belts every
-scene carries. It has the same people slots (0, 1, 2), the same four pages and the same three props as 2011's 4062
-"PRE-MATCH: RESPECT", so a difference on screen can only be the scene itself.
-1. A test pack puts it in place of 4062 (`pacentry evt\RSC0.pac EVPU / EVTU 4062`). No game code changes.
-2. On a copied story whose moment uses that scene, play it hidden: shots per page show the cast, the camera and the captions.
-3. In the same run, a second moment patched to a **new number (4400)** shows whether the game plays a number that isn't in its menu, and
-   a third patched to a number with **no script** shows what a removed mod would do.
+![The proof](cutscene_proof.jpg)
 
-That answers the three biggest open questions in one game slot.
+| tried | result |
+|---|---|
+| **5206 in place of 4062** | **plays**: Batista, Jericho and Big Show in the ring, bodies, fingers of all three, camera cuts and captions |
+| **4400, a number the game never had** | **plays**: Orton and Cena, with captions. It is not in the scene menu; PLAY doesn't need it there |
+| the story after them | goes on: the stock Batista promo played as it should |
+| **4777, a number with no script** | **the game crashes** (reading a bad address, guest lr 826BB8DC) about 3 s after the show starts loading, after it has looked in every group. With only that moment put back to its own scene, the same story played: the missing script is the cause |
+
+Notes:
+- The belt props each person carries stayed hidden, as in stock scenes when nobody is champion. A scene with a visible prop wasn't tried.
+- In 5200 the camera cuts to a close view of the titantron for a moment. The camera keys are the source's own; whether WWE '13 shows
+  the same there isn't known.
+- Seen in stills, about two a second, not as video. Faces use the stand-in track and looked neutral; not judged closely.
+- **No side-by-side with the WWE '13 original**: it would need the real game or an emulator.
+- Not tried: opening such a moment in the scene editor, saving the story, backstage scenes, Android, Switch.
+
+Kit: `E:\SvR2011 Work\cutscene` (build.py, the pack, shots).
