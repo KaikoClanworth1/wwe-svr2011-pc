@@ -62,6 +62,9 @@ void SetTouchControlsFont(ImFont* font);
 // touch controls on that half - 0 when none are there (the performance
 // overlay: fps_overlay.cpp). UI thread.
 float TouchControlsSideInset(bool right, float top, float bottom);
+// Where a panel x0..x1, `height` tall, meant for `top`, has to start to be clear of the visible touch controls it would
+// lie on (`top` itself when none do): below BACK and START, which a match has at the top centre. UI thread.
+float TouchControlsClearTop(float x0, float x1, float top, float height);
 
 // True while the editor or the controls sheet is open (the game then sees
 // an idle controller).

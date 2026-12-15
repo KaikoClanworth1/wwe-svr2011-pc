@@ -1245,6 +1245,22 @@ float TouchControlsSideInset(bool right, float top, float bottom) {
   return inset > 0 ? inset + 4.0f : 0.0f;
 }
 
+float TouchControlsClearTop(float x0, float x1, float top, float height) {
+  if (!Visible() || g_editor.load() || g_help.load() || g_w <= 0) return top;
+  const float first = top;
+  for (bool moved = true; moved;) {  // (each step goes below one more control: it ends)
+    moved = false;
+    for (const Control& c : Current()) {
+      if (!c.visible || !Shown(c)) continue;
+      const ImVec2 p = Centre(c), h = Half(c);
+      if (p.x + h.x <= x0 || p.x - h.x >= x1 || p.y + h.y <= top || p.y - h.y >= top + height) continue;
+      top = p.y + h.y + 4.0f;
+      moved = true;
+    }
+  }
+  return top <= g_h * 0.4f ? top : first;  // (a layout of the player's own with no room there: where it was)
+}
+
 bool TouchControlsHoldInput() { return g_editor.load() || g_help.load(); }
 
 void TouchGameInMatch(bool in_match) {
