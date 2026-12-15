@@ -13,7 +13,7 @@ Every match the game can play is a **rule record**. There are 119 (ids 0x00-0x76
 | **Royal Rumble 15-man and 25-man** | 0x15, 0x17 | menu rows only | high: the rumble-size code handles 10/15/20/25/30 |
 | **Battle Royal "over the top rope"**: 4-man and 6-man | 0x24, 0x25 | menu rows only | high: own rule flag and code check |
 | **Gauntlet, 5 people** | 0x58 | menu row | medium: used by story code too |
-| **Special Referee** | 0x53 | menu row + character select for the referee slot | low-medium: untested |
+| **Special Referee** | 0x53 | built (2.2.8): PLAY > SPECIAL REFEREE, see "SPECIAL REFEREE as built" at the end | played: one on one, CPU and player referee |
 | **Lumberjack** | 0x55 | menu row + checks of what story code sets up | low: looks Road to WrestleMania only |
 | Single/tag **with manager** | 0x01, 0x02, 0x05, 0x06, 0x2C, 0x2D | menu rows + character select for manager slots | low: overlaps the "managers playable" work |
 
@@ -631,3 +631,11 @@ The live rules are the first 64 bytes of the match struct at 0x82E3DE00 (built b
 - MATCH CREATOR rows (saved record): +15 DQ -> live +27, +16 rope breaks -> +3, +17 ring out / count-out -> +4/+5.
 - The rule record (100 bytes) +8: 2 where everyone is legal (triple threat, fatal-4-way, tornado 0x0F, 2 on 2 Extreme Rules 0x4E), 0 in tag rules - and 0 in the tornado 6-man 0x0B too: tag against tornado is in the option record (0x08 vs 0x0B, 0x03 vs 0x09: +13 0 -> 0x80, +29 0 -> 1, +37 0 -> 0x81). B11's +8 alone left 6-MAN WEAPONS EVERYWHERE a tag match (2.1.5 report).
 - 6-MAN WEAPONS EVERYWHERE now (26 Oct): a free-for-all - rule 0x08 shaped like the 6-man battle royal 0x23 (ShapeRule, as the 6-man backstage rows; restored after), DQ off, count-outs off, out of the ring allowed; floor weapons on the camera side at z 45 (at z 54-55 they lay against the barrier, and a wrestler picking one up froze, B11). Proof: runs/proof_six_we (trail before/after: the four partners stood on the apron, 7010/7011; now all six in the ring).
+
+## SPECIAL REFEREE as built (December 2026)
+
+- **Menu**: the cut CHAMPIONSHIP SCRAMBLE record of PLAY (label 0xA038, group 2, node 0x10) carries the section; its rows are a new group at the table's end (`kSgrModes`, match_types.cpp). Sizes not proven yet show only with `SVR2011_TEST_SGR_ALL=1`.
+- **Rules**: one on one is the game's own 0x53. Other sizes play their usual rule with one more person, kind 1. Every referee skips the normal one: `sub_828BAD18` leaves him out whenever a filled slot has kind 1.
+- **Six people at most.** `sub_827374A0` (the set-up) has 6 records; TAG TEAM's rule keeps 2 manager places (+79), so with a referee it wrote past them and never ended: +79 is 0 there. The in-match person records (`sub_8224CAB8`) are 6 too, while a run-in takes the first free place of 9 (`sub_822F6018`, up to two at once). The game lets allies run in (`sub_82241978` -> `sub_822422A0`) only while the option record's people count (+34) plus the scenes' people is 4 or less: the referee must be counted there. Story scenes add people too, so a SPECIAL REFEREE match has none (`ExtraUniverseScenesOff`).
+- **Select screens** by the rule's +52: 6 TRIPLE THREAT (panel 0 middle, 1 left, 2 right), 9 FATAL-4-WAY, 4 CHAMPIONSHIP SCRAMBLE, 11 the 2 on 3. `sub_82451EF8` puts player 1 on panel 0; YOU REFEREE moves it to the referee's panel. Whoever's controller is on that panel referees.
+- **A player referee counts with A**, one number a press.

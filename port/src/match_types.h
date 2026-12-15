@@ -90,8 +90,8 @@ void InstallSlobberKnockerOverlay(rex::ui::ImGuiDrawer* drawer);
 // while a pin or a count-out waits on a player refereeing.
 void SpecialRefereeUpdate(uint8_t* base);
 void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer);
-// The match set up is a SPECIAL REFEREE one (extra_universe.cpp: no story scenes, so nobody runs in - a match holds 6
-// people, and a run-in past them overwrites the game's memory).
+// The match set up is a SPECIAL REFEREE one (extra_universe.cpp: no story scenes - the people they bring would join a match
+// that holds 6).
 bool SpecialRefereeMatch();
 // The character select panel that picks the special referee (-1: not a SPECIAL REFEREE's select screen).
 int SpecialRefereeSelectSlot(uint8_t* base);

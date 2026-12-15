@@ -5396,8 +5396,8 @@ REX_HOOK_RAW(sub_825BC8F0) {
 // 9000 / 9100 scenes of every match and the title change stay the game's. Needs the option, not a week plan.
 namespace svr2011 {
 bool ExtraUniverseScenesOff(uint8_t* base) {
-  // SPECIAL REFEREE (15 Dec): never. TAG TEAM + referee had Evan Bourne run in as person 5; TORNADO TAG + referee crashed
-  // with the next person's record reset past the 6 (sub_8224CAB8; not seen in the act).
+  // SPECIAL REFEREE (15 Dec): never - a scene's people join the match, and it holds 6. (An ally running in during the
+  // match is another way in, sub_822422A0: the rule's people count stops those, ShapeRule in match_types.cpp.)
   if (SpecialRefereeMatch()) return true;
   if (!REXCVAR_GET(extra_universe)) return false;
   std::lock_guard lock(g_mutex);

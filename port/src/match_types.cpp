@@ -1042,6 +1042,10 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
       // (no managers: TAG TEAM keeps 2 places for them, +79 - with the referee 7 people in a set-up of 6, sub_827374A0
       // wrote past its records and never ended, 15 Dec)
       rec[79] = 0;
+      // (the people the option record tells the match: with more than 4 no ally runs in, sub_82241978. The rule's own
+      // count without the referee let two in, persons 5 and 6 - and a match's records hold 6 people: the second one's,
+      // reset by sub_8224CAB8, overwrites the game's memory)
+      rec2[34] = uint8_t(m.ref_slot + 1);
       std::memcpy(rec + 20, from + 20, 4);
     }
     // Slobber Knocker: the 2 waiting opponents (people 2-3, kind 3) as manager
