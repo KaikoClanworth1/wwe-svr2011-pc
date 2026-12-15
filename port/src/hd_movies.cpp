@@ -55,6 +55,7 @@
 #include <rex/thread.h>
 
 #include "generated/default/svr2011_init.h"
+#include "startup_pump.h"
 #include "user_movies.h"
 #include "util.h"
 
@@ -984,6 +985,7 @@ bool PrepareHdMovie(const fs::path& movies, const std::string& file, const fs::p
   if (BinkSize(stub) != m.size || fs::last_write_time(stub, ec) < fs::last_write_time(mp4, ec)) {
     if (!WriteStub(stub, m.size, frames)) {
       REXLOG_WARN("[svr2011] hd movies: can't write {}", stub.string());
+      svr2011::StartupFailed(file, "its movie could not be prepared (the Custom Movies folder can't be written)");
       return false;
     }
   }

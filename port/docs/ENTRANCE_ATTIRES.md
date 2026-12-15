@@ -119,7 +119,8 @@ set; empty slots hold key 51200 (kind 0). After it (superstar_mods.cpp):
 Both write whole values from their sources, so the 3 copies give the same result.
 
 **Where the blocks live.** `<saves>\.entrances\attires.bin`: "SVRATTE1", then records {u8 length,
-who ("id:297", or "mod:<folder>" - a mod's id moves), u8 attire 1-4, 280 bytes}. The save itself is
+who ("id:297", "mod:<folder>" - a mod's id moves - or "caw:<slot>:<name>", a Created Superstar: one
+made in the slot later, or a new name, starts without them), u8 attire 1-4, 280 bytes}. The save itself is
 never changed.
 
 **The editor.** CREATE AN ENTRANCE's select is its own screen (no attire step; its states don't go
@@ -130,7 +131,8 @@ and the game's own 3-row popup as group 27 (10). While the popup is up, the set 
 26 draws a copy of ours: its 7 sprites in their index order on group 27's geometry, plus group 27's
 third bar, highlight (hidden) and text, "< ATTIRE n >" (`CaeAttireSprites`); the game's array goes
 back when it closes. LEFT / RIGHT (read where the game reads player 1's pad: cae_attire.cpp) go through
-the superstar's own attires (`OwnAttires`, a mod's, attire mods'). A takes EASY or ADVANCED with it.
+the superstar's own attires (`OwnAttires`, a mod's, attire mods'; a Created Superstar's: the 4 bytes at
+his save record +0x54C, one per attire - as the .cas's in 56 of 56 saved ones). A takes EASY or ADVANCED with it.
 At the editor's load (`sub_82755FB8`, slot 0 the only superstar) the slot wears that attire, so S
 already holds the attire's own block and the preview wears its model.
 
@@ -147,8 +149,15 @@ music 160", the movie changed). Test aids: `SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<a
 [:<music>[:<movie>]]` (`:0`: only the attire), `SVR2011_TEST_ATTIRE_LOG`, `SVR2011_TEST_CAE_SPRITES=<file>`
 (the popup's layouts and groups), `SVR2011_TEST_STRING_LOG=popup`.
 
+Created Superstars (report 1f610c): ids 0-49 are the save slots; their profile is in their own record
+(save + 0x13F9C + id * 1724, +260), not in the roster's - `ProfileEntrance`. Deleted (his slot
+empty in the save being written: `ForgetDeletedCaws`), his blocks go. In the editor his slot's key ends in 0
+(a match: 2), so `SuperstarKey` takes both, the 0 only for a filled save slot. Proven in hidden PC runs (15 Dec): the
+ATTIRE row, the save (attire 1's block byte for byte the same), matches in attire 1 and 2, an edit, a delete and a
+same-named one in the slot. Not run: ADVANCED CREATION's save for him, a phone.
+
 Not done: a "same as attire 1" choice (delete a record), sending the blocks in an online match's set-up,
-Created Superstars' attires (the row offers attire 1 only for ids under 100), a run on Android.
+a run on Android.
 
 ## 6. Open
 

@@ -1233,6 +1233,7 @@ bool BuildMotionFile(const fs::path& src, const fs::path& dst, const std::string
         for (uint16_t id : ids) list += (list.empty() ? "" : " ") + std::to_string(id);
         REXLOG_WARN("[svr2011] move packs: {} {} kept within the {} MB file cache - {}'s moves left out: {}", pac,
                     type_name, cap >> 20, pack, list);
+        svr2011::StartupFailed(pack, "some of its moves are left out - the game's motion file is full (" + pac + ")");
       }
     }
     total += type_added;
@@ -1637,6 +1638,7 @@ bool MergeDlcCopy(const DlcCopy& c, const Packs& p) {
   }
   if (!ok || entries == 0) {
     if (!ok) REXLOG_WARN("[svr2011] move packs: DLC {}: merging failed - the package's own plays", c.file.string());
+    if (!ok) svr2011::StartupFailed("Move packs", "could not be merged into the DLC file " + c.file.filename().string() + " - it plays without them");
     fs::remove(c.copy, ec);
     return false;
   }
@@ -1919,6 +1921,7 @@ struct MergeLock {
         fs::remove_all(dir, ec);
         continue;
       }
+      if (t == 0) svr2011::StartupStep("Waiting for another game that is preparing the mods");
       if (t == 0)
         REXLOG_INFO("[svr2011] move packs: another game is merging ({}) - waiting",
                     owner ? "process " + std::to_string(owner) : std::string("no owner yet"));
@@ -2259,7 +2262,11 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
     packs = Packs{};
     stamp = std::string(kFormat) + "\n";
     std::map<std::pair<std::string, std::string>, std::set<uint16_t>> pack_ids;
+    int at = 0;
+    if (data) svr2011::StartupStep("Reading move packs", int(dirs.size()));  // (startup_pump.h: the loading bar)
     for (const auto& d : dirs) {
+      // (a mod's own moves\ folder: the mod's name; a pack with a manifest: its name=; else the folder's)
+      if (data) svr2011::StartupItem(++at, ManifestName(d.filename() == "moves" ? d.parent_path() : d));
       std::set<uint16_t> before;
       for (const auto& [id, b] : packs.waze) before.insert(id);
       for (const auto& [id, n] : packs.names) before.insert(id);
@@ -2334,7 +2341,19 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
   {
     std::ifstream old(overlay / "stamp.txt", std::ios::binary);
     std::string was((std::istreambuf_iterator<char>(old)), std::istreambuf_iterator<char>());
-    bool have = was == stamp + dlc_stamp();
+    // (the stamp holds the packs' full paths. On Windows the same folder can arrive spelled another way - the
+    // launcher's game folder as launcher.ini has it, a double-click on svr2011.exe as Explorer has it: other
+    // letter case or slashes read as "changed" and the packs were merged again, after a Preinstall too (15 Dec
+    // 2026). Compared without case and slash direction; what is written stays as it was, so stamps made
+    // before this still match. A junction or another drive letter is still another path.)
+    const auto same_stamp = [](std::string a, std::string b) {
+#if defined(_WIN32)
+      for (std::string* t : {&a, &b})
+        for (char& c : *t) c = c == '/' ? '\\' : (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+#endif
+      return a == b;
+    };
+    bool have = same_stamp(was, stamp + dlc_stamp());
     for (const auto& p : pacs) have &= fs::exists(overlay / PacPath(p), ec);
     for (size_t i = 0; i < gms.size(); ++i) have &= fs::exists(overlay / GimmickPacName(i), ec);
     have &= dlc_complete();
@@ -2424,10 +2443,14 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
     std::lock_guard lock(g_motionless_mutex);
     g_left_out.clear();
   }
+  svr2011::StartupStep("Merging move packs", int(packs.motions.size()));
+  int pac_at = 0;
   for (const auto& [pac, entries] : packs.motions) {
     svr2011::KeepWindowAlive();
+    svr2011::StartupItem(++pac_at, pac);
     ok = ok && BuildMotionPac(game, overlay, Lower(pac), entries);
   }
+  svr2011::StartupStep("Merging move packs");  // (the tables and entrances after the pacs: no count)
   {  // (the moves whose body motion a bank left out: g_motionless, and left_out.txt for the starts that don't merge)
     std::string list;
     std::lock_guard lock(g_motionless_mutex);
@@ -2486,6 +2509,7 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
   ok = ok && WriteList(game, overlay, "plist360.h", pacs, extra) && WriteList(game, overlay, "plist360_4x3.h", pacs, extra);
   if (!ok) {
     REXLOG_WARN("[svr2011] move packs: merging failed - the game plays without them");
+    svr2011::StartupFailed("Move packs", "could not be merged - the game plays without them (the log says which file)");
     LoadMoveTables(game);
     return;
   }

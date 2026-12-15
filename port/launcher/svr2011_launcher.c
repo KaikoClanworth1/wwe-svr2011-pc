@@ -3129,6 +3129,10 @@ static void play_with(int no_mods)
                     WINDOW_TITLE, MB_OK | MB_ICONWARNING);
         return;
     }
+    if (mods_preinstall_busy()) {   /* (its install-only run holds the mods' files) */
+        set_text(ID_PLAY_STATUS, L"Preinstall is still preparing the mods (Mods tab). Play when it has finished.");
+        return;
+    }
     if (s_settings_dirty)
         settings_save();
     {  /* two attire mods on one attire: the newer moves to a free one (mods_tab.c) */
@@ -5480,6 +5484,7 @@ static void build_ui(void)
     week_build(s_wnd, add, TAB_WEEK, ID_WEEK_BASE, X0, week_back);
     discover_set_ini(s_launcher_ini);
     discover_set_running(any_game_running);   /* (asked before an update from Discovery replaces a mod) */
+    mods_set_running(any_game_running);       /* (Preinstall: not while a game holds the files) */
     /* Setup: what's needed, found or missing; the Mod Maker's tools (setup_tab.c) */
     setup_build(s_wnd, add, TAB_SETUP, TAB_TOOLS, ID_SETUP_BASE, setup_go_install);
 
@@ -10708,6 +10713,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (r == IDYES)
                 settings_save();
         }
+        mods_preinstall_stop(4000);   /* (a Preinstall still running: cancelled as by its button, not left hidden) */
         save_launcher_ini();
         DestroyWindow(w);
         return 0;
@@ -11354,6 +11360,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         ok = mods_install(argv[2], argv[3]);
         LocalFree(argv);
         return ok ? 0 : 1;
+    }
+    /* Tests: --preinstall <game folder> - the Mods tab's Preinstall (the steps printed; 0 = finished). */
+    if (argv && argc >= 3 && !wcscmp(argv[1], L"--preinstall")) {
+        int r;
+        console_setup();
+        r = mods_preinstall(argv[2]);
+        LocalFree(argv);
+        return r;
     }
     /* Tests: --mods-shrink <game folder> - the Mods tab's Shrink movies (the result printed). */
     if (argv && argc >= 3 && !wcscmp(argv[1], L"--mods-shrink")) {
