@@ -1190,6 +1190,7 @@ void TestView(const std::wstring& spec) {
 }
 
 std::wstring g_test_model;  // (--full-preview-model: a model pac in place of the superstar's own)
+void TestKey(float key) { g_test_key = key; }
 void TestModel(const std::wstring& pac) { g_test_model = pac; }
 void TestOpen(int entrance, int star, float key, bool camera) {
   g_test_pending = true, g_test_entrance = entrance, g_test_star = star, g_test_key = key, g_test_camera = camera;

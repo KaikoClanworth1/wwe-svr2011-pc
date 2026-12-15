@@ -224,7 +224,7 @@ static int maker_present(void);
 static void scan(void)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes" };
     int t;
     s_nmods = 0;
     s_installed_dirty = 1;
@@ -402,7 +402,7 @@ int mods_find_installed(const WCHAR *game_dir, const WCHAR *name, const WCHAR *a
                         WCHAR *version, size_t version_n)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes" };
     int k, found = 0;
     if (!game_dir || !game_dir[0] || !name || !name[0]) return 0;
     if (s_installed_dirty || _wcsicmp(s_known_game, game_dir) || !s_known) {
@@ -1016,6 +1016,7 @@ static const WCHAR *kind_folder(const WCHAR *type)
         {L"superstar", L"Superstars"}, {L"arena", L"Arenas"}, {L"backstage", L"Backstage"}, {L"signs", L"Signs"},
         {L"media", L"Media"}, {L"matchtype", L"MatchTypes"}, {L"background", L"Backgrounds"}, {L"attire", L"Attires"},
         {L"moves", L"Moves"}, {L"title", L"Titles"}, {L"cawpart", L"CawParts"}, {L"staff", L"Staff"}, {L"show", L"Shows"},
+        {L"cutscene", L"Cutscenes"},
     };
     int i;
     for (i = 0; i < (int)(sizeof k / sizeof *k); ++i)
@@ -2125,9 +2126,20 @@ static int install_file(const WCHAR *zip)
         const int caw_part = !_wcsicmp(m.type, L"cawpart");  /* Create A Superstar parts (Mods/CawParts) */
         const int staff = !_wcsicmp(m.type, L"staff");  /* an arena's referee / ring announcer (Mods/Staff) */
         const int show = !_wcsicmp(m.type, L"show");  /* a Universe show (Mods/Shows: manifest + its pictures) */
+        const int cutscene = !_wcsicmp(m.type, L"cutscene");  /* Story Designer scenes (Mods/Cutscenes: scenes.txt + scenes) */
         WCHAR need1[MAX_PATH], need2[MAX_PATH];
         if (signs || media || match_type || title || caw_part || staff || show) {
             wcsncpy_s(kind, 32, signs ? L"Signs" : media ? L"Media" : title ? L"Titles" : caw_part ? L"CawParts" : staff ? L"Staff" : show ? L"Shows" : L"MatchTypes", _TRUNCATE);
+            goto place;
+        }
+        if (cutscene) {
+            swprintf_s(need1, MAX_PATH, L"%s\\scenes.txt", tmp);
+            if (!exists(need1)) {
+                status(L"That cutscene mod is incomplete (it needs scenes.txt).");
+                remove_tree(tmp, 0);
+                return 0;
+            }
+            wcsncpy_s(kind, 32, L"Cutscenes", _TRUNCATE);
             goto place;
         }
         if (background) {  /* main menu pictures: picture.dds or a pack's *.dds (1024 x 512 DXT5) */
@@ -2270,6 +2282,8 @@ place:
                                                     L"picture the next time it starts."
                        : !wcscmp(kind, L"Shows") ? L"Installed \"%s\". WWE Universe can put it on a day of the week "
                                                    L"from the next game start."
+                       : !wcscmp(kind, L"Cutscenes") ? L"Installed \"%s\". Its scenes are in Story Designer under MODDED "
+                                                       L"from the next game start."
                        : !wcscmp(kind, L"Staff") ? L"Installed \"%s\". Pick it as an arena's referee or ring announcer "
                                                    L"on the Mod Maker's Arena page."
                        : !wcscmp(kind, L"CawParts") ? L"Installed \"%s\". The part is in Create A Superstar's lists the "

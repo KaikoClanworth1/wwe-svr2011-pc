@@ -454,7 +454,7 @@ std::string ModDoctor(const std::wstring& game) {
   };
   put("(set)", CheckInstalledSet());
   std::error_code ec;
-  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes"})
+  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes"})
     for (const auto& e : fs::directory_iterator(fs::path(game) / L"Mods" / kind, ec))
       if (e.is_directory(ec) && e.path().filename().wstring()[0] != L'.')
         put(std::string(kind) + "/" + Utf8(e.path().filename().wstring()), CheckModFolder(kind, e.path()));
@@ -483,7 +483,7 @@ void GameFiles(const fs::path& game, const std::function<void(std::string, const
     add("game/logs/" + PathStr(p.filename()), ReadTail(p, kSmallCap));
   for (const auto& [t, p] : newest(game / L"UserData" / L"crashes", L"crash_", L".txt", 3))
     add("game/crashes/" + PathStr(p.filename()), ReadTail(p, kSmallCap));
-  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes"})
+  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes"})
     for (const auto& e : fs::directory_iterator(game / L"Mods" / kind, ec)) {
       if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
       const std::string at = std::string("game/mods/") + kind + "/" + Utf8(e.path().filename().wstring()) + "/";
