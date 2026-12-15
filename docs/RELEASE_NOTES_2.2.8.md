@@ -42,6 +42,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Royal Rumble:** the same superstar could enter twice by chance (your own picks can still repeat); move packs past the game's memory limit for a Rumble's move banks (potential fix).
 - **Commentary names missing** with ENTRANCE OFF on the VS screen (potential fix).
 - **Community Creations:** with more than 220 downloaded and mod superstars, the superstar list for a downloaded move-set now keeps your newest mods (the oldest give way; the log names them). Before, the newest ones were missing (potential fix).
+- **Mod Maker: a ported move could turn into another mod's move or not start** - it could get a number one of your superstar mods already uses. New ports get a free one, and the move check now names the other mod. Moves ported before may need porting again (potential fix).
 - **Mod Maker:** importing a whole moveset now keeps moves that come from another installed mod's move pack, and DLC moves count as playable (potential fix).
 - **Mod updates replaced your in-game moveset and entrance edits** (2.2.7 / 2.2.7.1).
 - **Android: Discovery list froze** while it loaded (potential fix).
