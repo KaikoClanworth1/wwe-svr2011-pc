@@ -36,6 +36,7 @@
 
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
+#include "startup_pump.h"
 
 namespace {
 
@@ -141,6 +142,7 @@ void Refresh() {
       ec.clear();
       if (!usable || std::filesystem::exists(to, ec) || (std::filesystem::rename(p, to, ec), ec)) {
         REXLOG_WARN("user movies: skipping {} (use plain letters in the name)", Utf8(p.filename()));
+        svr2011::StartupFailed(Utf8(p.filename()), "the game can't open this movie's name - rename it with plain letters");
         ec.clear();
         continue;
       }

@@ -23,6 +23,8 @@
 #         ok=false past it. The result's game_end says whether the game then quit by itself or was stopped)
 #         --keep-caw-index (Mods\SuperstarOverlay as the last run left it: CAW parts' index, a removed part mod)
 #         --keep-overlay (Mods\PacOverlay as the last run left it: a start that finds the overlay up to date)
+#         --keep-mods (the whole Mods folder as the last run left it - mods and every overlay; --mods is ignored:
+#         the start after a stopped one)
 #
 # Each run: refuses when the player's game runs or 4 test games already do (any chat); refreshes the private
 # game folder runs\svrtest\game (the exe + DLLs copied; pac's own files private copies - the game patches some at
@@ -93,6 +95,8 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--name$' { $o.name = $v; $i++; continue }
         '^--keep$' { $o.keep = $true; continue }
         '^--keep-overlay$' { $o.keepoverlay = $true; continue }
+        '^--movies$' { $o.movies = $v; $i++; continue }  # (the tests' movies folder: one of the run's own)
+        '^--keep-mods$' { $o.keepmods = $true; continue }  # (Mods as the last run left it, overlays and all; --mods is not copied)
         '^--keep-caw-index$' { $o.keepcaw = $true; continue }
         '^--arg$' { $o.args += $v; $i++; continue }
         '^--wait$' { if ($v -notmatch '^\d+$' -or [int]$v -lt 1) { throw "svrtest: --wait <seconds> (a whole number, 1 or more)" }; $o.wait = [int]$v; $i++; continue }
@@ -170,8 +174,8 @@ foreach ($f in $exeName, "rexruntime.dll", "rexgpu-xenos.dll", "rexffmpeg.dll", 
 }
 # its Mods: only --mods (a mod folder is placed by its manifest's type)
 $kinds = @{ superstar = "Superstars"; attire = "Attires"; arena = "Arenas"; moves = "Moves"; backstage = "Backstage"; signs = "Signs"; media = "Media"; backgrounds = "Backgrounds"; matchtype = "MatchTypes"; weapon = "Weapons"; title = "Titles"; cawpart = "CawParts"; show = "Shows"; staff = "Staff"; cutscene = "Cutscenes" }
-Get-ChildItem (Join-Path $game "Mods") -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ".convert" -and -not ($o.keepoverlay -and $_.Name -eq "PacOverlay") -and -not ($o.keepcaw -and $_.Name -eq "SuperstarOverlay") } | Remove-Item -Recurse -Force
-if ($o.mods -and $o.mods -ne "none") {
+if (-not $o.keepmods) { Get-ChildItem (Join-Path $game "Mods") -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ".convert" -and -not ($o.keepoverlay -and $_.Name -eq "PacOverlay") -and -not ($o.keepcaw -and $_.Name -eq "SuperstarOverlay") } | Remove-Item -Recurse -Force }
+if ($o.mods -and $o.mods -ne "none" -and -not $o.keepmods) {
     foreach ($m in $o.mods -split ',') {
         $man = Join-Path $m "manifest.txt"
         if (-not (Test-Path $man)) { throw "svrtest: --mods $m has no manifest.txt" }
@@ -223,7 +227,7 @@ $env:SVR2011_INPUT_FILE = $inputFile
 $env:SVR2011_USER_DATA = $userdata
 $env:SVR2011_MUSIC = Join-Path $root "music"
 $env:SVR2011_AUDIO_MUTE = "1"  # (the game mutes even if its command line is lost: svr2011_app.cpp OnPreSetup)
-$env:SVR2011_MOVIES = Join-Path $root "movies"
+$env:SVR2011_MOVIES = if ($o.movies) { $o.movies } else { Join-Path $root "movies" }
 $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = "0"; $env:SDL_WINDOW_ACTIVATE_WHEN_RAISED = "0"
 $env:SVR2011_NATIVE_WINDOW_POS = "-2600,0"
 foreach ($v in "SVR2011_TEST_MATCH", "SVR2011_TEST_RULE", "SVR2011_NATIVE_SHADERS") { [Environment]::SetEnvironmentVariable($v, $null, "Process") }

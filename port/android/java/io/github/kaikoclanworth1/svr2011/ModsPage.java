@@ -97,7 +97,15 @@ final class ModsPage {
         entrances.setOnClickListener(v -> {
             if (!InstallActivity.installed()) a_.status("Install the game first.");
             else if (GameActivity.running) a_.status("Close the game first.");
-            else entranceCheckRun(a_, false);
+            else new android.app.AlertDialog.Builder(a_, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Check entrance numbers")
+                .setMessage("This looks for installed mods that use one entrance number for different entrances, and moves the "
+                    + "later-installed one to a free number.\n\nA mod that is moved no longer matches other players' files "
+                    + "online, and this can't be undone. An entrance you picked for someone else in CREATE AN ENTRANCE may "
+                    + "need picking again.")
+                .setPositiveButton("Check", (d, w) -> entranceCheckRun(a_, false))
+                .setNegativeButton("Cancel", null)
+                .show();
         });
         c.addView(entrances, a_.fullWidth(8));
         installed_ = a_.card(c, "Installed mods");
@@ -442,7 +450,7 @@ final class ModsPage {
         if (once && mark.exists()) return null;
         String rep = "";
         try {
-            rep = EntranceClash.recheck(mods);
+            rep = EntranceClash.recheck(mods, !once);
         } catch (IOException e) {
             android.util.Log.w("SvR2011", "mods: entrance numbers not checked: " + e.getMessage());
             return "";

@@ -24,4 +24,8 @@ bool UsesCopies();
 std::filesystem::path Serve(const std::filesystem::path& source, const std::filesystem::path& cache_dir,
                             std::function<void()> ready);
 
+// The copies asked for and not made yet (the one being made included): an install-only run waits for them
+// (preinstall.h), a normal start doesn't - the game plays the originals meanwhile.
+size_t Pending();
+
 }  // namespace svr2011::crowd

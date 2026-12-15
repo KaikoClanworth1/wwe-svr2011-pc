@@ -48,6 +48,7 @@
 
 #include "generated/default/svr2011_init.h"
 #include "move_packs.h"
+#include "startup_pump.h"
 
 namespace fs = std::filesystem;
 using svrfmt::Bytes;
@@ -204,7 +205,11 @@ std::string FileMark(const fs::path& f) {
   std::error_code ec;
   const auto size = fs::file_size(f, ec);
   const auto t = fs::last_write_time(f, ec);
-  return f.string() + " " + std::to_string(ec ? 0 : size) + " " + std::to_string(ec ? 0 : (long long)(t.time_since_epoch().count()));
+  std::string name = f.string();
+#ifdef _WIN32  // (the same folder can come spelled another way: the launcher's start, a double-click)
+  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+#endif
+  return name + " " + std::to_string(ec ? 0 : size) + " " + std::to_string(ec ? 0 : (long long)(t.time_since_epoch().count()));
 }
 bool SameFile(const fs::path& a, const fs::path& b) {
   std::error_code ec;
@@ -250,9 +255,12 @@ void MakePack(const fs::path& out) {
   fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
   std::string pack = "# the Cutscenes mods' scenes (made by the game at its start)\n";
-  int count = 0;
+  int count = 0, step = 0;
+  svr2011::StartupStep("Preparing cutscenes", int(g_scenes.size()));
   for (auto it = g_scenes.begin(); it != g_scenes.end();) {
     const auto& [n, s] = *it;
+    svr2011::StartupItem(++step, s.name);
+    svr2011::KeepWindowAlive();
     Bytes p;
     const std::string id = std::to_string(n);
     bool ok = svrfmt::ReadFile((s.dir / fs::u8path(s.evp)).string(), p) && p.size() > 0x40;
@@ -267,6 +275,7 @@ void MakePack(const fs::path& out) {
     }
     if (!ok) {
       REXLOG_WARN("[svr2011] cutscenes: {} ({}) could not be written: left out", s.name, s.dir.filename().string());
+      svr2011::StartupFailed(s.name, "the cutscene could not be copied (is the disk full?) - left out");
       it = g_scenes.erase(it);
       continue;
     }
@@ -526,11 +535,13 @@ void PrepareCutscenes(const fs::path& game, const fs::path& saves, bool load_sce
     std::vector<Scene> s;
     if (!ReadScenes(d, s) || s.empty()) {
       REXLOG_WARN("[svr2011] cutscenes: {}: no scenes in it (scenes.txt)", d.filename().string());
+      svr2011::StartupFailed(d.filename().string(), "this cutscene mod has no scenes in it - install it again");
       continue;
     }
     for (Scene& x : s) {
       if (std::string why; !Usable(x, why)) {
         REXLOG_WARN("[svr2011] cutscenes: {}: {} left out - {}", d.filename().string(), x.name, why);
+        svr2011::StartupFailed(x.name, "this cutscene's files are missing or damaged - left out; install " + x.mod + " again");
         continue;
       }
       found.push_back(std::move(x));
@@ -568,6 +579,9 @@ void PrepareCutscenes(const fs::path& game, const fs::path& saves, bool load_sce
     g_scenes[s.number] = s;
   }
   if (left_out) REXLOG_WARN("[svr2011] cutscenes: {} scene(s) left out: Story Designer has room for {}", left_out, kLast - kFirst + 1);
+  if (left_out)
+    svr2011::StartupFailed("Cutscenes", std::to_string(left_out) + " left out: Story Designer has room for " + std::to_string(kLast - kFirst + 1) +
+                                            " modded cutscenes - switch a cutscene mod off");
   SaveNumbers();
   MakePack(game / "Mods" / "SuperstarOverlay" / "cutscenes");
   if (!g_scenes.empty()) REXLOG_INFO("[svr2011] cutscenes: {} scenes from {} mod(s)", g_scenes.size(), dirs.size());
@@ -598,7 +612,12 @@ uint32_t CutsceneString(uint32_t id) {
   if (id % 2) {  // (the description: whose scene it is first - the list can be long)
     const std::string game = s->second.key.substr(0, s->second.key.find('/'));
     const std::string from = game == "wwe13" ? "WWE '13" : game == "wwe2k14" ? "WWE 2K14" : game == "wwe2k15" ? "WWE 2K15" : "";
-    return g_text[id] = Text(mod + (from.empty() || mod.find(from) != std::string::npos ? "" : " (" + from + ")") + ":  " + s->second.text);
+    const auto plain = [](std::string t) {  // ("WWE 13 cutscenes" says WWE '13 too)
+      t.erase(std::remove(t.begin(), t.end(), '\''), t.end());
+      return t;
+    };
+    return g_text[id] =
+               Text(mod + (from.empty() || plain(mod).find(plain(from)) != std::string::npos ? "" : " (" + from + ")") + ":  " + s->second.text);
   }
   int same = 0;
   for (const auto& [n, x] : g_scenes) same += x.name == s->second.name;
