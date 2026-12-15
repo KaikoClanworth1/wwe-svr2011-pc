@@ -50,8 +50,8 @@ uint32_t MainMenuRow();  // (menu_hooks.cpp: the main menu's last choice - 0 PLA
 REXCVAR_DEFINE_BOOL(mixed_gender_matches, true, "Gameplay",
                     "Divas and male superstars may be picked for the same match");
 REXCVAR_DEFINE_BOOL(same_superstar_twice, true, "Gameplay",
-                    "One superstar may be picked more than once in a match (John Cena vs John Cena) - not in Universe, "
-                    "Road to WrestleMania or Story Designer matches");
+                    "One superstar may be picked more than once in a match (John Cena vs John Cena), also in Universe "
+                    "and the Story Designer - not in Road to WrestleMania or a Universe 30-man match");
 
 REX_EXTERN(__imp__sub_827336A0);
 REX_HOOK_RAW(sub_827336A0) {
@@ -203,15 +203,24 @@ REX_HOOK_RAW(sub_82804C00) {
 // (picked) is set. The engine plays one superstar in two slots - his own attire each, entrances, tags, the result
 // (mirror runs: Cena vs Cena, a Cena & Cena tag, a mod twice). With same_superstar_twice (always online, where both
 // games must judge alike) the other picks of this one have +80 cleared while the game's code runs and put back after:
-// its other checks - gender, the match type's class, tag teams - stay. Not in Universe, Road to WrestleMania or the
-// CREATE MODES' Story Designer (their records and rivalries are per superstar), and not in the Royal Rumble's entrant
-// editor (+13680: its own lists - slobber_knocker.cpp keeps the random fill from repeating; the 6 picks may).
+// its other checks - gender, the match type's class, tag teams - stay. Not in Road to WrestleMania, and not in the
+// Royal Rumble's entrant editor (+13680: its own lists - slobber_knocker.cpp keeps the random fill from repeating; the 6 picks may).
+// Universe too (user, 15 Dec): the matches the player sets up - its own cards are booked elsewhere (the job behind
+// sub_825B3738, never this check). What its after-match code does with him twice: results are kept per slot
+// (sub_825AE520), the pair table has no pair of one superstar with himself (sub_825AD850: -1) - and the three places
+// that would store him twice are guarded: the tag title's two holders and its two contenders (title_new.cpp), a team
+// of his own (sub_825B7B40, superstar_mods.cpp). Its 30-man matches keep the game's check (the entrant list is the
+// game's fill). The Story Designer's lists don't ask this check: they offer everyone for each place.
 namespace svr2011 {
 bool SameTwiceAllowed() {
   if (P2POnlineMode()) return true;
   if (!REXCVAR_GET(same_superstar_twice)) return false;
-  const uint32_t row = MainMenuRow();
-  return row != 1 && row != 2 && row != 3;
+  return MainMenuRow() != 2;
+}
+
+bool SameTwiceAllowed(uint32_t rule) {
+  const bool thirty = (rule >= 20 && rule <= 24) || rule == 86;  // (sub_828B3E88)
+  return SameTwiceAllowed() && (P2POnlineMode() || !thirty || MainMenuRow() != 1);
 }
 }  // namespace svr2011
 
@@ -239,7 +248,7 @@ REX_HOOK_RAW(sub_82734CA0) {
   // (the other picks of this one: +80 cleared for the game's code, put back after)
   uint32_t cleared[32];
   uint32_t n_cleared = 0;
-  if (ch && slot < 32 && !Rd32(base + match + 13680) && svr2011::SameTwiceAllowed()) {
+  if (ch && slot < 32 && !Rd32(base + match + 13680) && svr2011::SameTwiceAllowed(Rd32(base + rec))) {
     const uint32_t n = std::min<uint32_t>(Rd32(base + rec + 88) + Rd32(base + rec + 92), 32);
     for (uint32_t k = 0; k < n; ++k) {
       if (k == slot) continue;

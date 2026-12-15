@@ -412,6 +412,52 @@ REX_HOOK_RAW(sub_828BD5B8) {
   __imp__sub_828BD5B8(ctx, base);
 }
 
+// One superstar twice on a side (same_superstar_twice, roster.cpp) wins a tag team title in Universe: he'd be saved as
+// both champions, and the show's own cards would book him beside himself from then on - the title stays where it is.
+// sub_825B7EB0(card) -> 1 the title changed hands: a card's winners (result 1 or 3) take its title.
+REX_EXTERN(__imp__sub_825B7EB0);
+REX_HOOK_RAW(sub_825B7EB0) {
+  if (const uint32_t card = ctx.r3.u32; card && (base[card + 4] & 1)) {
+    const uint32_t title = base[card + 1];
+    const NewTitle* own = Row(title);
+    const uint32_t people = std::min<uint32_t>(base[card + 2], 6);
+    auto id = [&](uint32_t s) { return uint32_t(base[card + 16 + s * 12]) << 8 | base[card + 17 + s * 12]; };
+    auto won = [&](uint32_t s) { return base[card + 21 + s * 12] == 1 || base[card + 21 + s * 12] == 3; };
+    if (title == 2 || title == 3 || title == 12 || (own && own->tag))
+      for (uint32_t i = 0; i < people; ++i)
+        for (uint32_t j = i + 1; j < people; ++j)
+          if (id(i) == id(j) && id(i) != kNoHolder && won(i) && won(j)) {
+            REXLOG_INFO("[svr2011] same superstar twice: {} won tag title {} beside himself - its champions stay", id(i), title);
+            ctx.r3.u64 = 0;
+            return;
+          }
+  }
+  __imp__sub_825B7EB0(ctx, base);
+}
+
+// The same for the tag title's two number one contenders: sub_825AD368(this, title, id, slot) stores one (the list at
+// P + 20776). Both the same: none, as each month starts - the game picks them itself then.
+REX_EXTERN(__imp__sub_825AD368);
+REX_HOOK_RAW(sub_825AD368) {
+  const auto in = ctx;
+  __imp__sub_825AD368(ctx, base);
+  if (in.r6.u32 != 1 || in.r5.u32 == kNoHolder) return;
+  const uint8_t* at = base + in.r3.u32 + 4;  // (P)
+  const uint32_t list = (uint32_t(at[0]) << 24 | uint32_t(at[1]) << 16 | uint32_t(at[2]) << 8 | at[3]) + 20776;
+  const auto saved = ctx;
+  auto row = [&](uint32_t slot) {
+    ctx = saved;
+    ctx.r3.u64 = list, ctx.r4 = in.r4, ctx.r5.u64 = slot;
+    sub_825B6BE0(ctx, base);
+    return ctx.r3.u32;
+  };
+  const uint32_t a = row(0), b = row(1);
+  ctx = saved;
+  if (!a || !b || a == b || std::memcmp(base + a, base + b, 2) != 0) return;
+  base[a] = base[b] = uint8_t(kNoHolder >> 8), base[a + 1] = base[b + 1] = uint8_t(kNoHolder);
+  REXLOG_INFO("[svr2011] same superstar twice: {} would be both contenders for title {} - none set", in.r5.u32, in.r4.u32);
+}
+
 // A title's holders back to its defaults.
 REX_HOOK_RAW(sub_828BD6C8) {
   if (NewTitle* t = Row(ctx.r3.s32)) {
