@@ -4167,6 +4167,10 @@ uint8_t* CawRecord(uint32_t id) {
   return r[kCawName] ? r : nullptr;
 }
 
+// The slot's key is a superstar's: id * 100 + attire digit * 10 + 2. A Created Superstar alone in a scene - CREATE AN
+// ENTRANCE's editor - has 0 as the last digit (2 in a match); an empty slot is 51200.
+bool SuperstarKey(uint32_t key) { return key % 10 == 2 || (key % 10 == 0 && CawRecord(key / 100)); }
+
 // Whose attires these are. A Created Superstar: his slot and name - another one made in the slot later has none of them.
 std::string AttireWho(uint32_t id) {
   if (const uint8_t* r = CawRecord(id)) {
@@ -4288,7 +4292,7 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
   const uint32_t table = Rd32(base + kSlotTable);
   for (uint32_t idx = 0; table && idx < 16; ++idx) {  // (each superstar's own block, as the game copied it: the save's)
     const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
-    if (key % 10 == 2) {
+    if (SuperstarKey(key)) {
       const uint8_t* s = base + mgr + 36 + idx * 280;
       g_attire_profile_blocks[key / 100].assign(s, s + kAttireBlock);
     }
@@ -4296,7 +4300,7 @@ void AttireEntrances(uint8_t* base, uint32_t mgr) {
   if (g_attire_blocks.blocks.empty()) return;
   for (uint32_t idx = 0; table && idx < 16; ++idx) {
     const uint32_t key = Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey);
-    if (key % 10 != 2) continue;  // (an empty slot: 51200, kind 0)
+    if (!SuperstarKey(key)) continue;
     const Mod* m = ModOf(key / 100);
     if (m && m->temp) continue;  // (a session's mod for this run)
     const uint32_t attire = key / 10 % 10 + 1;
@@ -4392,11 +4396,11 @@ REX_HOOK_RAW(sub_82755FB8) {
   // so the layer below gives it that attire's own block and SAVE keeps the edit for it; a match ends the choice)
   if (const uint32_t table = Rd32(base + kSlotTable)) {
     const uint32_t at0 = table + kSlotsAt + kSlotKey, key0 = Rd32(base + at0);
-    const bool alone = Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey) % 10 != 2;
-    if (key0 % 10 == 2 && alone) {
+    const bool alone = !SuperstarKey(Rd32(base + table + kSlotsAt + kSlotSize + kSlotKey));
+    if (SuperstarKey(key0) && alone) {
       if (const uint32_t a = svr2011::CaeAttireChosen(key0 / 100); a > 1) {
         if (key0 / 10 % 10 != a - 1) {
-          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + 2);
+          Wr32(base + at0, key0 / 100 * 100 + (a - 1) * 10 + key0 % 10);
           REXLOG_INFO("[svr2011] cae attire: superstar {} wears attire {} in the editor", key0 / 100, a);
         }
         WatchAttireSave(base, key0 / 100, a);
@@ -4412,7 +4416,7 @@ REX_HOOK_RAW(sub_82755FB8) {
   for (uint32_t idx = 0; idx < 16; ++idx) {
     const uint32_t key = table ? Rd32(base + table + kSlotsAt + idx * kSlotSize + kSlotKey) : 0;
     const uint8_t* s = base + mgr + 36 + idx * 280;
-    if (key % 10 == 2)
+    if (SuperstarKey(key))
       REXLOG_INFO("[svr2011] attire entrances: slot {} key {} (id {} attire {} kind {}): {}", idx, key, key / 100,
                   key / 10 % 10 + 1, key % 10, BlockText(s));
   }
@@ -4753,7 +4757,7 @@ REX_HOOK_RAW(sub_828714E8) {
     REXLOG_INFO("[svr2011] attire entrances: cae {:08X} built its block (slot 0 key {}: id {} attire {}): {}", cae, key,
                 key / 100, key / 10 % 10 + 1, BlockText(base + out));
   const uint32_t id = key / 100, attire = key / 10 % 10 + 1;
-  if (key % 10 != 2 || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
+  if (!SuperstarKey(key) || attire < 2 || attire > 4 || svr2011::P2POnlineMode()) return;
   const Mod* m = ModOf(id);
   if (m && m->temp) return;
   LoadAttireBlocks();
