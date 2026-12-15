@@ -89,7 +89,8 @@ inline void StartupNote(std::string text) {
 }
 
 // ---- The start-up's progress report (one report, three readers: the log, the loading bar over the still black
-// window - startup_bar.h - and, in an install-only run, lines on stdout for the launcher's Preinstall view).
+// window - startup_bar.h - and, in an install-only run, lines in a progress file the launcher's Preinstall view
+// follows - preinstall.h).
 // A step says its name and, where it really loops, how many items it has; each item says its number and name. No
 // percentages are made up: a step without a count has none. Called on the startup thread; read from any.
 struct StartupProgress {
@@ -176,13 +177,6 @@ inline void StartupFailed(const std::string& name, const std::string& reason) {
   p.failed += name + ": " + reason;
   startup_detail::Changed();
 }
-// A stop asked for from outside (the launcher's Cancel in an install-only run): steps look between two items and
-// leave at a point where what is on disk is whole. (Set by the app's watcher; never by a kill.)
-inline std::atomic<bool>& StartupCancelAsked() {
-  static std::atomic<bool> asked{false};
-  return asked;
-}
-
 // Cheap enough to call per file: pumps at most every 100 ms, only on the
 // startup thread.
 inline void KeepWindowAlive() {

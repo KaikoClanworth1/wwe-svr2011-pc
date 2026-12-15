@@ -1233,6 +1233,7 @@ bool BuildMotionFile(const fs::path& src, const fs::path& dst, const std::string
         for (uint16_t id : ids) list += (list.empty() ? "" : " ") + std::to_string(id);
         REXLOG_WARN("[svr2011] move packs: {} {} kept within the {} MB file cache - {}'s moves left out: {}", pac,
                     type_name, cap >> 20, pack, list);
+        svr2011::StartupFailed(pack, "some of its moves are left out - the game's motion file is full (" + pac + ")");
       }
     }
     total += type_added;
@@ -1637,6 +1638,7 @@ bool MergeDlcCopy(const DlcCopy& c, const Packs& p) {
   }
   if (!ok || entries == 0) {
     if (!ok) REXLOG_WARN("[svr2011] move packs: DLC {}: merging failed - the package's own plays", c.file.string());
+    if (!ok) svr2011::StartupFailed("Move packs", "could not be merged into the DLC file " + c.file.filename().string() + " - it plays without them");
     fs::remove(c.copy, ec);
     return false;
   }
@@ -1919,6 +1921,7 @@ struct MergeLock {
         fs::remove_all(dir, ec);
         continue;
       }
+      if (t == 0) svr2011::StartupStep("Waiting for another game that is preparing the mods");
       if (t == 0)
         REXLOG_INFO("[svr2011] move packs: another game is merging ({}) - waiting",
                     owner ? "process " + std::to_string(owner) : std::string("no owner yet"));
@@ -2506,6 +2509,7 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
   ok = ok && WriteList(game, overlay, "plist360.h", pacs, extra) && WriteList(game, overlay, "plist360_4x3.h", pacs, extra);
   if (!ok) {
     REXLOG_WARN("[svr2011] move packs: merging failed - the game plays without them");
+    svr2011::StartupFailed("Move packs", "could not be merged - the game plays without them (the log says which file)");
     LoadMoveTables(game);
     return;
   }

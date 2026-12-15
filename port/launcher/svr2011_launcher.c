@@ -10713,6 +10713,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (r == IDYES)
                 settings_save();
         }
+        mods_preinstall_stop(4000);   /* (a Preinstall still running: cancelled as by its button, not left hidden) */
         save_launcher_ini();
         DestroyWindow(w);
         return 0;

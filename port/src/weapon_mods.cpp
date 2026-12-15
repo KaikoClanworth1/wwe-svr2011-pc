@@ -32,6 +32,7 @@
 #include "no_mods.h"
 #include "../modmaker/svrfmt/jboy.h"
 #include "../modmaker/svrfmt/pac.h"
+#include "startup_pump.h"
 
 namespace {
 
@@ -109,6 +110,7 @@ svrfmt::Bytes AddRecords(const svrfmt::Bytes& table, std::vector<svr2011::Weapon
       if (int(r[0] | r[1] << 8) == m.like * 10) like = &r;
     if (!like) {
       REXLOG_WARN("[svr2011] weapon mods: {} - like={} is no weapon of the game: left out", m.folder, m.like);
+      svr2011::StartupFailed(m.folder, "its manifest names a weapon the game doesn't have (like=) - left out");
       m.id = 0;
       continue;
     }
@@ -309,6 +311,7 @@ void LoadWeaponMods() {
     }
     if (m.like <= 0) {
       REXLOG_WARN("[svr2011] weapon mods: {} has no like=<a stock weapon> in its manifest: left out", m.folder);
+      svr2011::StartupFailed(m.folder, "its manifest names no weapon to build on (like=) - left out");
       continue;
     }
     auto it = ids.find(m.folder);
@@ -322,6 +325,7 @@ void LoadWeaponMods() {
       while (id <= kLastId && taken(id)) ++id;
       if (id > kLastId) {
         REXLOG_WARN("[svr2011] weapon mods: no weapon id left for {} (ids {}-{})", m.folder, kFirstId, kLastId);
+        svr2011::StartupFailed(m.folder, "no weapon slot left - switch another weapon mod off");
         continue;
       }
       ids[m.folder] = id, ids_changed = true;
@@ -349,6 +353,7 @@ void LoadWeaponMods() {
     svrfmt::Bytes p;
     if (!svrfmt::ReadFile((dir / m.folder / "weapon.pac").string(), p) || !svrfmt::IsPach(svrfmt::Unpack(p))) {
       REXLOG_WARN("[svr2011] weapon mods: {} - weapon.pac is no weapon pack (a PACH): left out", m.folder);
+      svr2011::StartupFailed(m.folder, "its weapon file (weapon.pac) is not a weapon - left out");
       m.id = 0;
       continue;
     }

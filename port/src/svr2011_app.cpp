@@ -124,6 +124,7 @@
 #include "universe_edit.h"
 #include "universe_mods.h"
 #include "universe_welcome.h"
+#include "crowd_off.h"
 #include "util.h"
 #if defined(_WIN32)
 #include "xaudio2_audio.h"
@@ -1161,7 +1162,22 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::KeepWindowAlive();
   // The frame rate: 30 / 60 / 120 / 144 / 240 at the game's speed (frame_rate.h).
   // (after the runtime's memory fault handler: faults it doesn't take are placed in the log, never retried forever)
-  if (svr2011::preinstall::On()) svr2011::preinstall::Finish();  // (ends the process here: no guest code runs)
+  if (svr2011::preinstall::On()) {
+    // (the arena crowd copies - arena_crowd off / medium / quarter - are made by a worker a normal start doesn't wait
+    // for: the game plays the originals meanwhile. An install-only run waits, or "ready" would not be true and
+    // the next start would still make them. Cancel is seen at each beat.)
+    if (const size_t all = svr2011::crowd::Pending()) {
+      svr2011::StartupStep("Preparing arena crowds", int(all));
+      size_t shown = 0;
+      for (size_t left; (left = svr2011::crowd::Pending()) > 0;) {
+        const size_t at = std::min(all, all - std::min(all, left) + 1);
+        if (at != shown) svr2011::StartupItem(int(shown = at));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        svr2011::KeepWindowAlive();
+      }
+    }
+    svr2011::preinstall::Finish();  // (ends the process here: no guest code runs)
+  }
   svr2011::StartupStep("");  // (the mods are prepared)
   svr2011::InstallGuestFaultLog();
   svr2011::InstallFrameRate(runtime()->memory());

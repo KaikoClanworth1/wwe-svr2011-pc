@@ -1317,6 +1317,7 @@ void LoadMods() {
     }
     if (m.base < 100 || m.base > 321) {
       REXLOG_WARN("[svr2011] superstar mods: {} has no base= character (100-321)", m.folder);
+      svr2011::StartupFailed(m.name, "its manifest names no superstar to build on (base=) - left out");
       continue;
     }
     if (!m.voice.empty() && !fs::exists(m.voice, ec)) m.voice.clear();
@@ -1375,6 +1376,7 @@ void LoadMods() {
     if (!m.slot) {
       REXLOG_WARN("[svr2011] superstar mods: only {} fit, {} left out (switch another mod off to make room)",
                   std::size(kPool), m.folder);
+      svr2011::StartupFailed(m.name, "no superstar slot left - switch another superstar mod off to make room");
       if (!temp) left_out.push_back(m.folder);
       continue;
     }
@@ -1382,12 +1384,14 @@ void LoadMods() {
         svr2011::BigRosterGiveIndex(g_memory->virtual_membase(), m.slot, m.base) >= svr2011::kMaxIndices) {
       REXLOG_WARN("[svr2011] superstar mods: big roster - no table entry left for {} (id {}) - left out", m.folder,
                   m.slot);
+      svr2011::StartupFailed(m.name, "no roster place left - switch another superstar mod off to make room");
       if (!temp) left_out.push_back(m.folder);
       continue;
     }
     m.key = key_of(m.folder, temp);
     if (!m.key) {
       REXLOG_WARN("[svr2011] superstar mods: no key left for {} ({} at most) - left out", m.folder, kLastKey - kFirstKey + 1);
+      svr2011::StartupFailed(m.name, "no mod number left - remove a superstar mod you no longer use");
       if (!temp) left_out.push_back(m.folder);
       continue;
     }
@@ -1416,6 +1420,7 @@ void LoadMods() {
       svrfmt::Bytes ch;
       if (!svrfmt::ReadFile((f / "ch.pac").string(), ch)) {
         REXLOG_WARN("[svr2011] superstar mods: {}: ch.pac is not a character model pac (EPK8 with EMD models)", m.folder);
+        svr2011::StartupFailed(m.name, "its model file (ch.pac) can't be read - left out");
         continue;
       }
       std::string notes;
@@ -1423,12 +1428,14 @@ void LoadMods() {
         REXLOG_WARN("[svr2011] superstar mods: {}: model over the match's 768 KB per-wrestler budget ({} pages "
                     "at most):{} - left out, it would crash the match load (tools/model_budget.py)",
                     m.folder, svr2011::ModelPageLimit(), notes);
+        svr2011::StartupFailed(m.name, "its model is too big for a match - left out");
         left_out.push_back(m.folder);
         continue;
       }
       if (!notes.empty()) REXLOG_INFO("[svr2011] superstar mods: {}: model:{}", m.folder, notes);
       if (!RenameModel(ch, m.key, -1, 0, drop) || !svrfmt::WriteFile((ov / nm).string(), ch)) {
         REXLOG_WARN("[svr2011] superstar mods: {}: ch.pac is not a character model pac (EPK8 with EMD models)", m.folder);
+        svr2011::StartupFailed(m.name, "its model file (ch.pac) is not a superstar model, or its copy can't be written - left out");
         continue;
       }
       MarkCurrent(ov / nm, {f / "ch.pac", f / "manifest.txt"});

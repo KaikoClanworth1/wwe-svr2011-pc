@@ -226,6 +226,11 @@ fs::path Serve(const fs::path& source, const fs::path& cache_dir, std::function<
   return source;
 }
 
+size_t Pending() {
+  std::lock_guard lock(g_mutex);
+  return g_queued.size();
+}
+
 }  // namespace svr2011::crowd
 
 // The crowd's people drawn: sub_82180BE0 (from the stage's draw, sub_82181320) makes, on the logic thread, each of

@@ -50,6 +50,7 @@ int mods_shrink(const WCHAR *game_dir);
    button without its window (tests: --preinstall <game folder>), a PREINSTALL_ value. */
 void mods_set_running(int (*running)(void));
 int mods_preinstall_busy(void);
+void mods_preinstall_stop(DWORD ms);   /* (the launcher closing: Cancel, and a wait of up to ms) */
 int mods_preinstall(const WCHAR *game_dir);
 /* The Level music button without its window (tests: --mods-level <game folder>): the mods' themes (a gain the
    author left out) and the Music folder's songs at the Mod Maker's -24 LUFS (music_level.h); the dB per song printed. */

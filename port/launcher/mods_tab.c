@@ -1954,6 +1954,24 @@ static void pre_start(void)
     CloseHandle(CreateThread(NULL, 0, pre_thread, NULL, 0, NULL));
 }
 
+/* The launcher is closing while Preinstall runs: cancelled as by the button (the run would go on hidden, and a game
+   started by hand then would prepare the same files beside it), and waited for up to `ms` - messages read
+   meanwhile: the worker's last status line is a message to this thread. */
+void mods_preinstall_stop(DWORD ms)
+{
+    const DWORD t0 = GetTickCount();
+    if (!s_pre_busy) return;
+    InterlockedExchange(&s_pre_cancel, 1);
+    while (s_pre_busy && GetTickCount() - t0 < ms) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        Sleep(20);
+    }
+}
+
 /* Tests: --preinstall <game folder> - the button without its window: the steps printed, 0 = finished. */
 /* (test aid SVR2011_TEST_PREINSTALL_CANCEL_MS=<ms>: Cancel that long after the start, as a click on the button) */
 static DWORD WINAPI pre_cancel_thread(LPVOID arg)
