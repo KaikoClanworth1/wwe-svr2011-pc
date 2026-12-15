@@ -375,7 +375,8 @@ REX_HOOK_RAW(sub_8287FD08) {
 // ADVANCED's music; each is made with the choice's row. Then, here, what the player's own move up to the first row does
 // and no more: the cursor (the list widget's, sub_8287C440) and the button help; EASY's music page also keeps the
 // cursor's row at +60 and takes the choice from there on A - on B it puts the first one back from +64. So nothing is
-// chosen or played until a button is pressed, and B leaves the entrance as it was.
+// chosen or played until a button is pressed, and B leaves the entrance as it was. With no songs CUSTOM MUSIC is
+// disabled too, but A on it shows the notice that says where to add them: that list opens there all the same.
 namespace {
 void OpenAtTop(PPCContext& ctx, uint8_t* base, uint32_t widget, uint32_t list) {
   const uint32_t rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
@@ -403,7 +404,11 @@ REX_HOOK_RAW(sub_82876210) {
 REX_EXTERN(__imp__sub_82887C48);
 REX_HOOK_RAW(sub_82887C48) {
   __imp__sub_82887C48(ctx, base);
-  if (const uint32_t page = ctx.r3.u32) OpenAtTop(ctx, base, Rd32(base, page + 80), Rd32(base, page + 76));
+  const uint32_t page = ctx.r3.u32;
+  if (!page) return;
+  // (no movies and no saved reels: the game has the row disabled, flags bit 0 - the list opens on the entrance's movie)
+  const uint32_t list = Rd32(base, page + 76), rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (rows && !(Rd32(base, rows + 4) & 1)) OpenAtTop(ctx, base, Rd32(base, page + 80), list);
 }
 REX_EXTERN(__imp__sub_82887F90);
 REX_HOOK_RAW(sub_82887F90) {
