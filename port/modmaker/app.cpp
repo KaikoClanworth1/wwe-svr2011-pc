@@ -1331,6 +1331,20 @@ std::vector<EntranceInfo> PackEntrances(const fs::path& pack) {
   return out;
 }
 
+std::string WhoseMod(const fs::path& mod) {
+  std::string title = PathStr(mod.filename()), author;
+  Bytes man;
+  if (ReadFile(PathStr(mod / L"manifest.txt"), man)) {
+    std::istringstream in(std::string(man.begin(), man.end()));
+    for (std::string l; std::getline(in, l);) {
+      while (!l.empty() && std::isspace(uint8_t(l.back()))) l.pop_back();
+      if (l.rfind("name=", 0) == 0 && l.size() > 5) title = l.substr(5);
+      else if (l.rfind("author=", 0) == 0) author = l.substr(7);
+    }
+  }
+  return "\"" + title + "\" " + (author.empty() ? "(its author isn't named)" : "by " + author);
+}
+
 bool TakeEntrance(const fs::path& pack, int number, const fs::path& to) {
   Bytes t;
   if (number <= 0 || number >= 10000 || !ReadFile(PathStr(pack / L"pack.txt"), t)) return false;
@@ -1392,19 +1406,10 @@ void ReloadEntrances() {
         if (!e.is_directory(ec) || fs::exists(e.path() / L"disabled", ec)) continue;
         const fs::path pack = std::wstring(where) == L"Moves" ? e.path() : e.path() / L"moves";
         auto list = PackEntrances(pack);
-        std::string title, author;  // (whose the mod is: said before its entrance is copied into another)
-        Bytes man;
-        if (!list.empty() && ReadFile(PathStr(e.path() / L"manifest.txt"), man)) {
-          std::istringstream in(std::string(man.begin(), man.end()));
-          for (std::string l; std::getline(in, l);) {
-            while (!l.empty() && std::isspace(uint8_t(l.back()))) l.pop_back();
-            if (l.rfind("name=", 0) == 0) title = l.substr(5);
-            else if (l.rfind("author=", 0) == 0) author = l.substr(7);
-          }
-        }
+        const std::string whose = list.empty() ? "" : WhoseMod(e.path());  // (said before it is copied into another mod)
         for (auto& i : list) {
           i.from = PathStr(e.path().filename());  // (a superstar mod's: the mod, not its "moves")
-          i.title = title, i.author = author;
+          i.whose = whose;
           if (!IsVictoryNumber(i.number) && seen.insert(i.number).second) out.push_back(std::move(i));
         }
       }
@@ -1459,7 +1464,10 @@ const std::vector<EntranceInfo>& Victories() {
     for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / where, ec)) {
       if (!e.is_directory(ec) || fs::exists(e.path() / L"disabled", ec)) continue;
       for (auto& i : PackEntrances(std::wstring(where) == L"Moves" ? e.path() : e.path() / L"moves"))
-        if (IsVictoryNumber(i.number) && seen.insert(i.number).second) v.push_back(std::move(i));
+        if (IsVictoryNumber(i.number) && seen.insert(i.number).second) {
+          i.from = PathStr(e.path().filename()), i.whose = WhoseMod(e.path());  // (the mod, not its "moves")
+          v.push_back(std::move(i));
+        }
     }
   std::sort(v.begin(), v.end(), [](const EntranceInfo& a, const EntranceInfo& b) { return a.number < b.number; });
   return v;

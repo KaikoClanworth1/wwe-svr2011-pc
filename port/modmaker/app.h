@@ -267,12 +267,11 @@ struct EntranceInfo {
   std::string name;
   std::string from;   // "" stock, else the mod's folder name (a move pack's, or the superstar mod's that carries it)
   std::wstring pack;  // "" stock, else the pack folder (the one with pack.txt)
-  std::string title, author;  // that mod's manifest name= ("" none: the folder's name) and author= ("" not said)
-  // whose it is, for the player: "Hulk Hogan" by X / "hulk_pack" (its author isn't named)
-  std::string Whose() const {
-    return "\"" + (title.empty() ? from : title) + "\" " + (author.empty() ? "(its author isn't named)" : "by " + author);
-  }
+  std::string whose;  // "" stock, else WhoseMod of that mod
 };
+// Whose an installed mod's folder is, for the player: "Hulk Hogan" by X (its manifest's name= and author=; the folder's
+// name without one, "(its author isn't named)").
+std::string WhoseMod(const fs::path& mod);
 const std::vector<EntranceInfo>& Entrances();
 bool EntrancesReady();
 void ReloadEntrances();
