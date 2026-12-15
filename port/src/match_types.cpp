@@ -1045,7 +1045,8 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
       // (the people the option record tells the match: with more than 4 no ally runs in, sub_82241978. The rule's own
       // count without the referee let two in, persons 5 and 6 - and a match's records hold 6 people: the second one's,
       // reset by sub_8224CAB8, overwrites the game's memory)
-      rec2[34] = uint8_t(m.ref_slot + 1);
+      // (test aid: SVR2011_TEST_SGR_UNCOUNTED=1 - the rule's own count, the fault again)
+      if (!std::getenv("SVR2011_TEST_SGR_UNCOUNTED")) rec2[34] = uint8_t(m.ref_slot + 1);
       std::memcpy(rec + 20, from + 20, 4);
     }
     // Slobber Knocker: the 2 waiting opponents (people 2-3, kind 3) as manager
@@ -2609,6 +2610,7 @@ Attack g_attacks[6];
 constexpr uint32_t kAttackMotions[] = {120, 8030, 10901};
 }  // namespace
 
+REX_EXTERN(sub_82242A00);  // (an ally runs in for this wrestler, if the match allows it)
 REX_EXTERN(__imp__sub_82216C58);
 REX_HOOK_RAW(sub_82216C58) {
   const uint32_t control = ctx.r3.u32, fighter = Rd32(base + control + 32), input = Rd32(base + control + 36);
@@ -3140,6 +3142,17 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
   svr2011::MatchBoxUpdate(ctx, base);      // (the match's black box: match_box.h)
   svr2011::MatchRecordUpdate(ctx, base);   // (match recordings: match_record.h)
   if (g_sgr >= 0 && base[0x82E3DE00] == kSgrModes[g_sgr].rule) svr2011::SpecialRefereeUpdate(base);  // (the player referee's prompt)
+  // Test aid: SVR2011_TEST_ALLIES=1 - from 10 s into a match the game is asked each second whether an ally runs in for
+  // a wrestler (sub_82242A00, its own question with its own conditions), instead of at its own moments.
+  if (static const bool allies = std::getenv("SVR2011_TEST_ALLIES") != nullptr; allies)
+    if (const uint32_t clock = Rd32(base + 0x82E3CD0C); clock > 600 && clock % 60 == 0)
+      for (uint32_t i = 0; i < 4; ++i)
+        if (const uint32_t c = Rd32(base + 0x82E3CC50 + i * 4)) {
+          const auto saved = ctx;
+          ctx.r3.u64 = c;
+          sub_82242A00(ctx, base);
+          ctx = saved;
+        }
   // (the CPU stall net: the referee - person 6 - counting someone out, motion 191)
   if (const uint32_t ref = Rd32(base + kChars + 6 * 4); ref && Rd32(base + ref + 212) == kRefCounting)
     g_count_seen = Rd32(base + 0x82E3CD0C) + 1;
