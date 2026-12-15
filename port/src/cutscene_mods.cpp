@@ -624,6 +624,30 @@ uint32_t CutsceneString(uint32_t id) {
   return g_text[id] = Text(s->second.name + (same > 1 ? " - " + Cut(mod, 18) : ""));
 }
 
+// Story Designer shows a scene's picture, /RSCP/<number> of menuHD.pac; a mod's scene has none (a black box). One of
+// the game's: a fight for a fighting scene, else the stand-in's with as many people.
+uint32_t ScenePictureMissing(const char* name) {
+  const char* n = name && *name == '/' ? name + 1 : name;
+  if (!n || !g_memory || std::strncmp(n, "RSCP/", 5) || std::strlen(n) != 9) return 0;
+  const int number = std::atoi(n + 5);
+  if (number < kFirst || number > kLast) return 0;
+  std::lock_guard lock(g_mutex);
+  static std::map<std::string, uint32_t> names;
+  if (const auto it = names.find(name); it != names.end()) return it->second;
+  int picture = 4032, people = 2;
+  if (const auto it = g_numbers.find(number); it != g_numbers.end() && !it->second.people.empty())
+    people = int(Split(it->second.people, ',').size());
+  const auto s = g_scenes.find(number);
+  if (s != g_scenes.end() && s->second.flags[1]) picture = 4105;
+  else
+    for (const StandIn& x : kStandIns)
+      if (int(x.people.size()) == std::min(people, 5)) { picture = x.number; break; }
+  std::string other(name);
+  other.replace(other.size() - 4, 4, std::to_string(picture));
+  REXLOG_DEBUG("[svr2011] cutscenes: picture {} -> {}", name, other);
+  return names[name] = Text(other);
+}
+
 std::string CutsceneKeyOf(int number) {
   std::lock_guard lock(g_mutex);
   const auto it = g_numbers.find(number);

@@ -1124,12 +1124,9 @@ void Svr2011App::OnPostLoadXexImage() {
     // (the installed DLC packages - dlc.cpp - whose own m / mpsp pacs get copies with the packs in the overlay)
     char title[16];
     std::snprintf(title, sizeof(title), "%08X", runtime()->kernel_state()->title_id());
-<<<<<<< HEAD
     // (the Cutscenes mods' scenes: their numbers and the pack the merge below takes)
     svr2011::PrepareCutscenes(rex::filesystem::GetExecutableFolder(), g_saves, !svr2011::NoMods());
-=======
     svr2011::StartupStep("Preparing move packs");
->>>>>>> main
     svr2011::InstallMovePacks(runtime()->file_system(),  // (arenas branch: before the game mounts its pacs)
                               g_user_data / "0000000000000000" / title / "00000002");
   }

@@ -26,6 +26,10 @@ inline bool IsStoryScene(int n) { return n >= 4000 && n <= 4999; }
 // The text of one of our string ids (a scene's name or description), 0 for any other.
 uint32_t CutsceneString(uint32_t id);
 
+// For a file no pac has (superstar_mods.cpp's lookup): the name of one of the game's scene pictures when it is a modded
+// scene's (/RSCP/<number>), else 0.
+uint32_t ScenePictureMissing(const char* name);
+
 // The key of the scene a mod has or had under `number` ("" - none known here), and the number of a key (given now when
 // it has none yet; 0: no number left).
 std::string CutsceneKeyOf(int number);
