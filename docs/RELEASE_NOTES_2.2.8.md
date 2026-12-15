@@ -31,6 +31,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 
 ## 🛠️ Fixes
 - **Character select:** the keyboard's picture no longer sits on top of a controller's. Every connected controller has its own picture; a keyboard player appears there once they take a side.
+- **CREATE A MOVE-SET froze after picking a superstar** on phones and slower PCs running below 60 fps, mostly with a man picked first (potential fix).
 - **CREATE AN ENTRANCE: Created Superstars' attires** - the ATTIRE row offers all of a Created Superstar's attires, each with its own entrance (before: attire 1 only). Renaming the superstar drops the entrances of attires 2-4.
 - **Mod entrances mixed up** - a new mod could get an entrance number another mod asks for, so one superstar walked out like another. New installs are fixed; for mods you already have, use **Check entrance numbers** on the Mods page. It asks first: a mod it changes no longer matches other players' files online.
 - **Universe: crash at the start or when a Created Superstar is removed** while a Universe title has no champion.
