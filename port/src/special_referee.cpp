@@ -98,7 +98,11 @@ void SpecialRefereeSelectPanel(uint8_t* base, uint32_t panel) {
   std::memcpy(&fade, &bits, 4);
   g_mark_layout = Rd32(base + mgr + Rd32(base + mgr + 13520) * 1352 + 1344);
   g_mark_alpha = std::clamp(fade / 255.0f, 0.0f, 1.0f);
-  g_mark_at = NowMs();
+  static int64_t last = 0;  // (once a visit: hidden test games have no overlay in their shots)
+  const int64_t now = NowMs();
+  if (now - last > 1000) REXLOG_INFO("special referee: REFEREE mark by panel {} (layout {}, fade {:.2f})", slot, g_mark_layout.load(), g_mark_alpha.load());
+  last = now;
+  g_mark_at = now;
 }
 
 void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer) { new RefereePrompt(drawer); }

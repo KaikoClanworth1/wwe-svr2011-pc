@@ -1039,6 +1039,9 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
       rec[0] = 0, rec[1] = uint8_t(m.ref_slot + 1);  // (a big-endian u16)
       uint8_t* slot = rec + 2 + m.ref_slot * 3;
       slot[0] = m.ref_place, slot[1] = m.select_team, slot[2] = 0;
+      // (no managers: TAG TEAM keeps 2 places for them, +79 - with the referee 7 people in a set-up of 6, sub_827374A0
+      // wrote past its records and never ended, 15 Dec)
+      rec[79] = 0;
       std::memcpy(rec + 20, from + 20, 4);
     }
     // Slobber Knocker: the 2 waiting opponents (people 2-3, kind 3) as manager

@@ -113,7 +113,7 @@ void DrawHudBanner(float dw, float dh, const std::string& big, const std::string
 
 void DrawHudTag(float dw, float dh, float x, float y, const std::string& text, float alpha) {
   const Area g = GameArea(dw, dh);
-  const float size = 19.0f * g.s, lean = 8.0f * g.s, pad = 11.0f * g.s;
+  const float size = 25.0f * g.s, lean = 10.0f * g.s, pad = 12.0f * g.s;
   const ImVec2 t = Size(g_title, size, text);
   const float h = t.y + 8.0f * g.s;
   const ImVec2 a(g.x + g.w * x + 6.0f * g.s, g.y + g.h * y - h * 0.5f), b(a.x + t.x + pad * 2, a.y + h);
