@@ -13,7 +13,7 @@ Every match the game can play is a **rule record**. There are 119 (ids 0x00-0x76
 | **Royal Rumble 15-man and 25-man** | 0x15, 0x17 | menu rows only | high: the rumble-size code handles 10/15/20/25/30 |
 | **Battle Royal "over the top rope"**: 4-man and 6-man | 0x24, 0x25 | menu rows only | high: own rule flag and code check |
 | **Gauntlet, 5 people** | 0x58 | menu row | medium: used by story code too |
-| **Special Referee** | 0x53 | built (2.2.8): PLAY > SPECIAL REFEREE, see "SPECIAL REFEREE as built" at the end | played: one on one, CPU and player referee |
+| **Special Referee** | 0x53 | built (2.2.8): PLAY > SPECIAL REFEREE, see "SPECIAL REFEREE as built" at the end | played: one on one and tag team, CPU and player referee |
 | **Lumberjack** | 0x55 | menu row + checks of what story code sets up | low: looks Road to WrestleMania only |
 | Single/tag **with manager** | 0x01, 0x02, 0x05, 0x06, 0x2C, 0x2D | menu rows + character select for manager slots | low: overlaps the "managers playable" work |
 
