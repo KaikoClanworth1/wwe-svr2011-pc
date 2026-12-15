@@ -206,6 +206,11 @@ inline void SetStartupBarFont(ImFont* menu) { startup_bar_detail::MenuFont() = m
 // Before the start-up steps, on the UI thread. (The dialog stays for the process's life and draws nothing once
 // the report is empty.)
 inline void InstallStartupBar(rex::ui::ImGuiDrawer* drawer, rex::ui::Presenter* presenter) {
+#if defined(__SWITCH__)
+  // (a paint before the game's first frame has never run on a console: its start stays as it was)
+  (void)drawer, (void)presenter;
+  return;
+#endif
   if (!drawer || !presenter || std::getenv("SVR2011_NO_STARTUP_BAR")) return;
   new startup_bar_detail::StartupBar(drawer);
   startup_bar_detail::BarPresenter() = presenter;
