@@ -5940,6 +5940,7 @@ REX_HOOK_RAW(sub_825ABE98) {  // (row i's card)
   const int k = g_extra_any.load(std::memory_order_relaxed) ? ExtraShowOfRecord(base, record) : -1;
   if (k < 0 || !ExtraCardsOf(base, uint32_t(k))) {
     __imp__sub_825ABE98(ctx, base);
+    if (ctx.r3.u32) SpecialRefereeCard(base + ctx.r3.u32);  // (match_types.h)
     return;
   }
   // (a show with cards of ours: every row as ShowRows lists them - the game's, ours before its main event; inside
@@ -5951,6 +5952,7 @@ REX_HOOK_RAW(sub_825ABE98) {  // (row i's card)
   uint32_t at = i;
   if (t_page_scope > 0 && ExtraShowOfType(StockType(day)) == k) at = i < 8 ? uint32_t(PageWindow(rows.size())) * 8 + i : ~0u;
   ctx.r3.u64 = at < rows.size() ? rows[at] : 0;
+  if (ctx.r3.u32) SpecialRefereeCard(base + ctx.r3.u32);
 }
 
 // The MATCHES page's refill after LT / RT: the game's own filler (the 8 card copies, sub_824967A8), list builder

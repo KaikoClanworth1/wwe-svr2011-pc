@@ -4909,6 +4909,20 @@ REX_HOOK_RAW(sub_82451EF8) {
 
 namespace svr2011 {
 bool SpecialRefereeMatch() { return g_sgr >= 0; }
+
+// The card of a played match lists its wrestlers; the count (+2) is the rule's, the referee in it. The match list then
+// took his empty place for one more name on the left side, and WON / LOST landed on the wrong names ("LOST" on Randy
+// Orton, who had won). +0 the rule, +3 2 = finished, people from +16, 12 bytes each, id 0x200 none.
+void SpecialRefereeCard(uint8_t* card) {
+  if (card[3] != 2) return;
+  for (const SgrMode& m : kSgrModes) {
+    if (card[0] != m.rule || card[2] != m.ref_slot + 1) continue;
+    uint32_t listed = 0;
+    for (uint32_t i = 0; i < 6; ++i) listed += Rd16(card + 16 + i * 12) != 0x200;
+    if (listed == m.ref_slot) card[2] = uint8_t(listed);
+    return;
+  }
+}
 int SpecialRefereeSelectSlot(uint8_t* base) {
   if (g_sgr < 0 || SgrNativeSelect()) return -1;
   // (the set-up on the screen is this mode's: the select record's first word is its rule)

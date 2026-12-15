@@ -93,6 +93,8 @@ void InstallSpecialRefereeOverlay(rex::ui::ImGuiDrawer* drawer);
 // The match set up is a SPECIAL REFEREE one (extra_universe.cpp: no story scenes - the people they bring would join a match
 // that holds 6).
 bool SpecialRefereeMatch();
+// A Universe card (88 bytes) as the game reads it: a finished SPECIAL REFEREE match's counts only the people it lists.
+void SpecialRefereeCard(uint8_t* card);
 // The character select panel that picks the special referee (-1: not a SPECIAL REFEREE's select screen).
 int SpecialRefereeSelectSlot(uint8_t* base);
 // A character select panel about to draw (its cursor + 28, as sub_82467C18 gets it): the referee's gets a REFEREE mark.
