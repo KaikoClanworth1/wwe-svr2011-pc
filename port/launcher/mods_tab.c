@@ -1866,6 +1866,12 @@ static void pre_show(void *ctx, const WCHAR *step, const WCHAR *item, int done, 
 {
     WCHAR t[600];
     (void)ctx;
+    {   /* (test aid SVR2011_TEST_PREINSTALL_CANCEL_AT=<text>: Cancel when a step with that text is at its 3rd item) */
+        static WCHAR at[80];
+        static int read;
+        if (!read) { read = 1; GetEnvironmentVariableW(L"SVR2011_TEST_PREINSTALL_CANCEL_AT", at, 80); }
+        if (at[0] && done >= 3 && wcsstr(step, at)) InterlockedExchange(&s_pre_cancel, 1);
+    }
     if (total > 0 && item[0]) swprintf_s(t, 600, L"Preinstall: %s\n%d of %d: %s", step, done, total, item);
     else if (total > 0) swprintf_s(t, 600, L"Preinstall: %s\n%d of %d", step, done, total);
     else if (item[0]) swprintf_s(t, 600, L"Preinstall: %s\n%s", step, item);
