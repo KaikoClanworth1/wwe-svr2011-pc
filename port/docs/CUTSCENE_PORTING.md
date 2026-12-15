@@ -1,6 +1,7 @@
-# Cutscenes from other games in Story Designer - research and plan
+# Cutscenes from other games in Story Designer
 
-15 December 2026. Research, then the first proof in the game (section 8). No game or tool code is changed. From player suggestion 20261214-220240-bae6bd.
+15 December 2026. Sections 1-8: the research, the plan and the first proof, as written before anything was built. **Section 9: what was built for 2.2.8
+and what was tested.** From player suggestion 20261214-220240-bae6bd.
 Tags: **[D]** checked on the game files, **[C]** read in the game's code, **[L]** likely, **[?]** open.
 
 ## 1. The short answer
@@ -160,3 +161,42 @@ Notes:
 - Not tried: opening such a moment in the scene editor, saving the story, backstage scenes, Android, Switch.
 
 Kit: `E:\SvR2011 Work\cutscene` (build.py, the pack, shots).
+
+## 9. What was built (2.2.8)
+
+Steps 2-6 of the plan. The player's side is in `docs/MOD_MAKER_MANUAL.md` (Cutscenes tab), the file format in `docs/SVRMOD_FORMAT.md` 3.12.
+
+**In the game** (`src/cutscene_mods.cpp`, with `story_mods.cpp`, `move_packs.cpp`, `superstar_mods.cpp`, `title_new.cpp`, `online.cpp`)
+- The scenes of every `Mods\Cutscenes\<id>` go into one generated pack, `Mods\SuperstarOverlay\cutscenes\all`, which the move pack merge takes. `made.txt`
+  says what it was made from; it is deleted first and written last, so a start stopped at any moment makes the pack again.
+- **Numbers** are given on each PC (`Mods\Cutscenes\numbers.txt`, 4354-4999) and never written into a mod.
+- **MODDED** is the first category. The category screen has 17 rows and no more, and the game finds SHOW-INTRO by its place, so FOUND's two scenes are shown in
+  ENCOUNTER while a cutscene mod is on. Without one the game's own list is untouched.
+- **A scene that isn't there** plays one of the game's own talking scenes, chosen by the moment's people; the story keeps its number. The cast is read from the story
+  being edited (`*82EC4C88` +40) or played (`*82EC4C84`, its moments at +3048, how many at +3052). In memory a cast entry is u16 id, attire, FF, role.
+- **Stories** remember their scenes' keys beside the saves (`Saves\.universe\story_scenes.txt`). A key with another number here is put right at the start.
+- A caption whose speaker isn't installed has no name and a blank picture (it crashed at 0x11).
+- A modded scene has no picture of its own in the moment list: it gets one of the game's (`/RSCP/<number>` of `menuHD.pac`).
+- Community Creations refuses a story that uses modded scenes.
+
+**Converter** (`tools/cutscene_port.py`): 117 scenes each in WWE '13, 2K14 and 2K15, the same ones. All 117 of '13 were converted: people, pages and track lengths equal the source's.
+Left out: show intros (built around that game's movies), scenes with a choice, in a backstage room, or with a prop 2011 doesn't have. Not converted: voices, sounds, the source's facial animation.
+
+**Tested in hidden runs on the PC**
+| what | result |
+|---|---|
+| MODDED with 117 scenes; pick, save, reload, play | works |
+| visible prop (chair), one page, six people, role 7 | play, and the story goes on into its match |
+| missing scenes, also with six people and an uninstalled superstar: play and editor | no crash; a stand-in that fits the cast |
+| an old story with KNOCKED OUT and MONEY FOUND, mods on and off | opens and plays |
+| Mod Maker file, launcher install, saved story | plays |
+| numbers.txt lost; another number; two mods with one scene | put right; one copy, or two named entries |
+| start-up stopped at five points | the next start makes the same files |
+| a story saved again while its mod is missing | the file and its notes stay the same |
+| Community Creations (private test server) | a story with modded scenes, installed or not, is refused; one without them uploads |
+| 117 scenes: first start / later starts | about 6 s more, once / no extra |
+
+Not tested: 2K14's and 2K15's scenes in full (the same ones as '13's), a phone, the Switch, how each of the 117 looks in the game, and a side-by-side with WWE '13 itself.
+
+**A trap for test stories:** a sample story's moment in `sas.pac` (SAS0) is laid out differently from a saved one: captions at +64 (12 of 260 bytes), the cast's role one byte
+earlier. A thirteenth caption overwrites the moment's choice record, and the scene then waits for a choice that never comes.
