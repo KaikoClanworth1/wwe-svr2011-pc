@@ -14,7 +14,8 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
   - **Backstage brawls** for Triple Threat, Fatal 4-Way, Tag Team Tornado and Handicap Tornado - pick the area in PORT RULES.
   - **Royal Rumble size** - 10, 15, 20, 25 or 30 men in PORT RULES.
 - **Edit Superstar** (PC launcher, Saves tab) - change a Created Superstar's name, short name, gender, weight class, the 7 attributes (1-100) and height. Your save is backed up first.
-- **Android: Movies & music tab** - add your own entrance songs from the phone; pick them in CREATE AN ENTRANCE > MUSIC > USER PLAYLIST.
+- **Android: Movies & music tab** - add your own entrance songs from the phone; pick them in CREATE AN ENTRANCE > MUSIC > CUSTOM MUSIC.
+- **CREATE AN ENTRANCE: clearer names** - USER PLAYLIST is now **CUSTOM MUSIC** and USER MOVIES is now **CUSTOM MOVIES**, in all five languages. The music and movie lists now open on that row, in Easy and Advanced Creation; entrances you saved keep their song and movie.
 - **Higher frame rates (PC, D3D12, experimental, off by default)** - in-between frames for 120 / 180 / 240 fps shown (`native_frame_interp` in svr2011.toml). The game itself still runs at 60. The VSYNC row gets **ON (VARIABLE REFRESH)**.
 - **Mods page** always shows how many superstar mod slots are used.
 - **Mod updates keep your in-game edits** - when a mod updates, the moves and the entrance are each kept if you edited them in game, or take the mod's new version if you didn't.
@@ -35,7 +36,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Android: Discovery list froze** while it loaded (potential fix).
 - **REPORT A PROBLEM** now shows the text you type.
 - **Switch:** the Road to WrestleMania (Streak) backstage brawl gave a mod superstar the wrong controller.
-- The USER PLAYLIST notice now says where to add songs on each platform.
+- The CUSTOM MUSIC notice now says where to add songs on each platform.
 
 ☕ Enjoying the port? **Support me (optional, everything stays free):** https://www.patreon.com/c/KaikoClanworth · https://ko-fi.com/kaikoclanworth · https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2
 

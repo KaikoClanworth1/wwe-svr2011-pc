@@ -11,6 +11,7 @@
 #include "cae_steps.h"
 
 #include "hd_movies.h"
+#include "menu_hooks.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -248,12 +249,12 @@ void InstallUserMovies(rex::memory::Memory* memory, const std::filesystem::path&
 // HIGHLIGHT REEL) opens a sub-list: the list right after the movie list,
 // which sub_8287CFB0 fills with the 20 highlight reel slots; picking one
 // keeps 254 in the movie list and the pick in the sub-list (like MUSIC ->
-// USER PLAYLIST). That row becomes USER MOVIES and its sub-list holds the
+// CUSTOM MUSIC). That row becomes CUSTOM MOVIES and its sub-list holds the
 // user movies, then the saved highlight reels. The entrance then plays the
 // picked id (sub_828B52D8 below).
 
 // The movie list (sub_8287DFD0(list, r4, table, category, base)): the 254
-// row is named USER MOVIES.
+// row is named CUSTOM MOVIES (in the game's language: menu_hooks.cpp).
 REX_EXTERN(__imp__sub_8287DFD0);
 REX_HOOK_RAW(sub_8287DFD0) {
   const uint32_t list = ctx.r3.u32, table = ctx.r5.u32, category = ctx.r6.u32;
@@ -288,7 +289,7 @@ REX_HOOK_RAW(sub_8287DFD0) {
     const uint32_t row = rows_at + i * kListItemSize;
     if (Rd32(base, row) != kSubListRow) continue;
     std::lock_guard lock(g_mutex);
-    if (const uint32_t s = Text("USER MOVIES")) Wr32(base, row + 12, s);  // {value, flags, unlock, text}
+    if (const uint32_t s = Text(svr2011::CustomMoviesName())) Wr32(base, row + 12, s);  // {value, flags, unlock, text}
     break;
   }
 }
@@ -369,6 +370,52 @@ REX_HOOK_RAW(sub_8287FD08) {
     call.r6.u64 = 0;
     sub_8272C228(call, base);
   }
+}
+
+// The MUSIC and MOVIE lists open at the top, on CUSTOM MUSIC / CUSTOM MOVIES (user, 15 Dec), not on the entrance's own
+// song or movie. Three pages: sub_82876210 EASY's music, sub_82887C48 the movies of both editors, sub_82887F90
+// ADVANCED's music; each is made with the choice's row. Then, here, what the player's own move up to the first row does
+// and no more: the cursor (the list widget's, sub_8287C440) and the button help; EASY's music page also keeps the
+// cursor's row at +60 and takes the choice from there on A - on B it puts the first one back from +64. So nothing is
+// chosen or played until a button is pressed, and B leaves the entrance as it was. With no songs CUSTOM MUSIC is
+// disabled too, but A on it shows the notice that says where to add them: that list opens there all the same.
+namespace {
+void OpenAtTop(PPCContext& ctx, uint8_t* base, uint32_t widget, uint32_t list) {
+  const uint32_t rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (!widget || !rows || Rd32(base, rows) != kSubListRow) return;
+  auto call = ctx;
+  call.r3.u64 = widget;
+  call.r4.u64 = 0;
+  sub_8287C440(call, base);
+  call.r3.u64 = 9;  // (the help for a row that opens a list; 16: a song or a movie)
+  sub_82721F88(call, base);
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_82876210);
+REX_HOOK_RAW(sub_82876210) {
+  const bool made = ctx.r4.u32 != 0;
+  __imp__sub_82876210(ctx, base);
+  const uint32_t page = ctx.r3.u32;
+  if (!made || !page) return;
+  const uint32_t list = Rd32(base, page + 68), rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (!rows || Rd32(base, rows) != kSubListRow) return;
+  OpenAtTop(ctx, base, Rd32(base, page + 72), list);
+  Wr32(base, page + 60, 0);
+}
+REX_EXTERN(__imp__sub_82887C48);
+REX_HOOK_RAW(sub_82887C48) {
+  __imp__sub_82887C48(ctx, base);
+  const uint32_t page = ctx.r3.u32;
+  if (!page) return;
+  // (no movies and no saved reels: the game has the row disabled, flags bit 0 - the list opens on the entrance's movie)
+  const uint32_t list = Rd32(base, page + 76), rows = list && Rd32(base, list) ? Rd32(base, list + 8) : 0;
+  if (rows && !(Rd32(base, rows + 4) & 1)) OpenAtTop(ctx, base, Rd32(base, page + 80), list);
+}
+REX_EXTERN(__imp__sub_82887F90);
+REX_HOOK_RAW(sub_82887F90) {
+  __imp__sub_82887F90(ctx, base);
+  if (const uint32_t page = ctx.r3.u32) OpenAtTop(ctx, base, Rd32(base, page + 80), Rd32(base, page + 76));
 }
 
 // An entrance's movie -> the CREATE AN ENTRANCE menus (B16). Two loaders put

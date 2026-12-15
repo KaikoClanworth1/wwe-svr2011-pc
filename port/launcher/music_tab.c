@@ -134,10 +134,10 @@ static void fill(void)
     if (!s_game[0] || GetFileAttributesW(s_game) == INVALID_FILE_ATTRIBUTES) {
         status(L"Install the game first (Install tab).");
     } else if (!s_n) {
-        status(L"No music yet. Add songs, then in the game: Create An Entrance \x2192 MUSIC \x2192 USER PLAYLIST.");
+        status(L"No music yet. Add songs, then in the game: Create An Entrance \x2192 MUSIC \x2192 CUSTOM MUSIC.");
     } else {
         WCHAR m[256];
-        swprintf_s(m, 256, L"%d playlist%s. In the game: Create An Entrance \x2192 MUSIC \x2192 USER PLAYLIST.", s_n,
+        swprintf_s(m, 256, L"%d playlist%s. In the game: Create An Entrance \x2192 MUSIC \x2192 CUSTOM MUSIC.", s_n,
                    s_n == 1 ? L"" : L"s");
         status(m);
     }
@@ -177,7 +177,7 @@ int music_add_files(const WCHAR *game_dir, const WCHAR *const *files, int n)
         swprintf_s(m, 256, L"Added %d song%s; %d not added (the game plays .mp3, .wma, .m4a, .aac and .wav).", done,
                    done == 1 ? L"" : L"s", skipped);
     else
-        swprintf_s(m, 256, L"Added %d song%s. In the game: Create An Entrance \x2192 MUSIC \x2192 USER PLAYLIST.", done,
+        swprintf_s(m, 256, L"Added %d song%s. In the game: Create An Entrance \x2192 MUSIC \x2192 CUSTOM MUSIC.", done,
                    done == 1 ? L"" : L"s");
     status(m);
     return done;
@@ -325,7 +325,7 @@ void music_build(HWND wnd, mods_add_fn add, int tab, int id_base)
     ReleaseDC(wnd, dc);
     add(tab, L"Static",
         L"Your own entrance music. Each song is a playlist of its own; a folder of songs is one playlist. In the game: "
-        L"Create An Entrance \x2192 MUSIC \x2192 USER PLAYLIST.",
+        L"Create An Entrance \x2192 MUSIC \x2192 CUSTOM MUSIC.",
         SS_LEFT, 28, 10, 560, 40, 0);
     add(tab, L"Button", L"Songs", BS_GROUPBOX, 28, 60, 560, 380, 0);
     s_list = add(tab, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 42, 96, 532, 280,
