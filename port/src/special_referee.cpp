@@ -131,7 +131,8 @@ void SpecialRefereeUpdate(uint8_t* base) {
   const uint32_t judge = Rd32(base + kJudge);
   if (!ref || !judge) return;
   const uint32_t port = Rd32(base + ref + kPort), mode = Rd32(base + judge + 92);
-  if (port >= kMaxPlayers || PlayerPadType(port) == PadType::kNone) return;  // (the CPU referees)
+  // (the CPU referees: port 6. Player 1 without a pad type plays by touch - the prompt shows for him too)
+  if (port >= kMaxPlayers || (port != 0 && PlayerPadType(port) == PadType::kNone)) return;
   if (mode != kModePin && mode != kModeCountOut) return;
   g_prompt_port = port, g_prompt_mode = mode;
   g_prompt_at = NowMs();
