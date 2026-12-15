@@ -10,10 +10,9 @@
 // looks a row up (sub_82646360), such a number gets a calm stock scene with the moment's people in it and 8 pages. The
 // story keeps its number: with the mod back it plays as before. This needs no cutscene mod.
 //
-// Their rows are in a category of their own, MODDED, the first one. The category screen has 17 rows and no more
-// (sub_82688B20's sprites 217-233; the list object has room for 17), so while a mod's scene is there FOUND, the smallest,
-// gives its place up and its two scenes are shown in ENCOUNTER. SHOW-INTRO stays the 16th: the game tests for that place
-// (sub_826560A8, row +0 == 15). A moment finds its row by the scene's number, whatever category it is in.
+// Their rows are in the game's own 17 categories, after its scenes, sorted by name, the source game in front: "[WWE13]
+// ASSAULT WITH CHAIR 1" (user, 15 Dec). WWE '13, 2K14 and 2K15 hold the same scenes under the same numbers: one installed
+// from two of them is listed once, the first game's; the other keeps its number and files, for the stories that use it.
 //
 // 2. Mods\Cutscenes\<id>\ (type=cutscene): scenes.txt, a line a scene, tabs between:
 //    scene <key> <wanted number> <evp file> <evt file> <category 0-16> <people: 0,1,2> <flags: 24 hex digits or -> <name> <description>
@@ -40,7 +39,6 @@
 #include <string>
 #include <vector>
 
-#include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/memory.h>
@@ -59,13 +57,12 @@ namespace {
 
 constexpr int kFirst = 4354, kLast = 4999;     // (the numbers the game's own scenes leave)
 constexpr uint32_t kStrings = 0xD000;          // our string ids: name, description per number (no table of the game has them)
-constexpr uint32_t kModded = 0xD5F0;           // (and the category's: name, description)
 constexpr uint32_t kMenu = 0x82EC4C88;         // -> Story Designer's menu data; +40 the story being edited (none while one plays)
 constexpr uint32_t kPlayer = 0x82EC4C84;       // -> the story being played: +3048 its moments, +3052 how many (sub_82629C20)
 constexpr uint32_t kStoryMoments = 21220, kMoment = 4056, kMoments = 500;
 constexpr uint32_t kFileMoments = 0x4E98;      // (the same moments in Saves\<NN>ScriptShow.sas, from the scene's number)
 constexpr size_t kMaxTracks = 3200000;         // (the game's largest story scene: 3.4 MB; Story Designer's: 2.9 MB)
-constexpr int kCategories = 17, kEncounter = 5, kFound = 6;
+constexpr int kCategories = 17, kBranching = 1, kEncounter = 5, kShowIntro = 15;
 
 rex::memory::Memory* g_memory = nullptr;
 
@@ -332,7 +329,39 @@ std::set<int> MomentPeople(uint8_t* base, int number) {
   }
   return out;
 }
+// The same scene from another of the three games, installed (0 none): one earlier in kGames, or any when `number` itself
+// isn't there.
+struct Game {
+  const char *key, *prefix;
+};
+constexpr Game kGames[] = {{"wwe13", "[WWE13]"}, {"wwe2k14", "[2K14]"}, {"wwe2k15", "[2K15]"}};
+int GameOf(const std::string& key) {
+  for (int i = 0; i < 3; ++i)
+    if (key.compare(0, std::strlen(kGames[i].key) + 1, std::string(kGames[i].key) + "/") == 0) return i;
+  return -1;
+}
+int Twin(int number) {
+  const auto it = g_numbers.find(number);
+  const int game = it == g_numbers.end() ? -1 : GameOf(it->second.key);
+  if (game < 0) return 0;
+  const std::string scene = it->second.key.substr(it->second.key.find('/'));
+  const bool here = g_scenes.count(number) != 0;
+  for (int i = 0; i < (here ? game : 3); ++i) {
+    const auto n = i == game ? g_by_key.end() : g_by_key.find(kGames[i].key + scene);
+    if (n != g_by_key.end() && g_scenes.count(n->second) && svr2011::EntranceScriptExists(n->second)) return n->second;
+  }
+  return 0;
+}
+std::string Label(const Scene& s) {
+  const int game = GameOf(s.key);
+  return std::string(game < 0 ? "[MOD]" : kGames[game].prefix) + " " + s.name;
+}
+
 int StandInFor(uint8_t* base, int number) {
+  {
+    std::lock_guard lock(g_mutex);
+    if (const int twin = Twin(number)) return twin;
+  }
   std::set<int> people = MomentPeople(base, number);
   if (people.empty()) {
     std::lock_guard lock(g_mutex);
@@ -429,8 +458,7 @@ REX_HOOK_RAW(sub_82646360) {
 
 // sub_82646660(menu + 64, table, size): the scene list as read from sas.pac (little-endian still): u32 categories, each
 // {u16 index, u16 scenes, u32 name, u32 description} and its 24-byte rows {u8 its category's index, 11 flags, u16 number,
-// u16 unlock (FFFF none), u32 name, u32 description}. With mods' scenes: MODDED, the game's 0-5 (FOUND's rows with
-// ENCOUNTER's), the game's 7-16 in their places.
+// u16 unlock (FFFF none), u32 name, u32 description}. The mods' scenes follow the game's in each.
 REX_EXTERN(__imp__sub_82646660);
 REX_HOOK_RAW(sub_82646660) {
   const uint32_t from = ctx.r4.u32, size = ctx.r5.u32, object = ctx.r3.u32;
@@ -438,7 +466,7 @@ REX_HOOK_RAW(sub_82646660) {
     std::lock_guard lock(g_mutex);
     std::vector<const Scene*> mine;
     for (const auto& [n, s] : g_scenes)
-      if (svr2011::EntranceScriptExists(n)) mine.push_back(&s);  // (the merge took it)
+      if (svr2011::EntranceScriptExists(n) && !Twin(n)) mine.push_back(&s);  // (the merge took it)
     struct Category {
       uint8_t text[8];
       Bytes rows;
@@ -456,23 +484,22 @@ REX_HOOK_RAW(sub_82646660) {
       game.push_back(std::move(c));
       at += 12 + rows;
     }
-    if (!ok && !mine.empty()) REXLOG_WARN("[svr2011] cutscenes: the scene list isn't as expected - no MODDED category");
+    if (!ok && !mine.empty()) REXLOG_WARN("[svr2011] cutscenes: the scene list isn't as expected - the mods' scenes aren't in it");
     if (ok && !mine.empty() && g_memory) {
       std::sort(mine.begin(), mine.end(), [](const Scene* a, const Scene* b) { return a->name != b->name ? a->name < b->name : a->number < b->number; });
+      int added[kCategories] = {};
       const auto le = [](uint8_t* p, uint32_t v) { for (int k = 0; k < 4; ++k) p[k] = uint8_t(v >> 8 * k); };
-      Category modded;
-      le(modded.text, kModded), le(modded.text + 4, kModded + 1);
       for (const Scene* s : mine) {
+        // (BRANCHING's need the game's answer table, SHOW-INTRO's are the empty arena: no mod's scene can be one)
+        const int in = s->category == kBranching || s->category == kShowIntro ? kEncounter : s->category;
         uint8_t r[24] = {};
         std::memcpy(r, s->flags, 12);
         r[12] = uint8_t(s->number), r[13] = uint8_t(s->number >> 8), r[14] = r[15] = 0xFF;
         const uint32_t id = kStrings + uint32_t(s->number - kFirst) * 2;
         le(r + 16, id), le(r + 20, id + 1);
-        modded.rows.insert(modded.rows.end(), r, r + 24);
+        game[size_t(in)].rows.insert(game[size_t(in)].rows.end(), r, r + 24);
+        ++added[in];
       }
-      game[kEncounter].rows.insert(game[kEncounter].rows.end(), game[kFound].rows.begin(), game[kFound].rows.end());
-      game.erase(game.begin() + kFound);
-      game.insert(game.begin(), std::move(modded));
       Bytes out(4);
       le(out.data(), uint32_t(kCategories));
       for (size_t i = 0; i < game.size(); ++i) {
@@ -490,7 +517,12 @@ REX_HOOK_RAW(sub_82646660) {
         std::memcpy(base + mem, out.data(), out.size());
         ctx.r4.u64 = mem, ctx.r5.u64 = uint32_t(out.size());
         static bool told = false;
-        if (!told) REXLOG_INFO("[svr2011] cutscenes: Story Designer's MODDED category: {} scenes", mine.size());
+        if (!told) {
+          std::string per;
+          for (int i = 0; i < kCategories; ++i) per += (i ? " " : "") + std::to_string(added[i]);
+          REXLOG_INFO("[svr2011] cutscenes: {} scenes added to Story Designer's list (by category: {}); {} more are the same scene "
+                      "from another game", mine.size(), per, g_scenes.size() - mine.size());
+        }
         told = true;
       }
     }
@@ -588,40 +620,17 @@ void PrepareCutscenes(const fs::path& game, const fs::path& saves, bool load_sce
 }
 
 uint32_t CutsceneString(uint32_t id) {
-  if (id < kStrings || id > kModded + 1) return 0;
+  if (id < kStrings || id > kStrings + uint32_t(kLast - kFirst) * 2 + 1) return 0;
   std::lock_guard lock(g_mutex);
   if (auto it = g_text.find(id); it != g_text.end()) return it->second;
-  if (id >= kModded) {
-    struct Words {
-      uint32_t language;
-      const char *name, *text;
-    };
-    static const Words kWords[] = {
-        {3, "GEMODDET", "Szenen aus deinen Zwischensequenz-Mods."},
-        {4, "MODD\xC3\x89" "ES", "Sc\xC3\xA8nes ajout\xC3\xA9" "es par vos mods de cin\xC3\xA9matiques."},
-        {5, "MODIFICADAS", "Escenas a\xC3\xB1" "adidas por tus mods de escenas."},
-        {6, "MODIFICATE", "Scene aggiunte dalle tue mod di filmati."},
-        {1, "MODDED", "Scenes added by your cutscene mods."}};
-    const uint32_t language = rex::cvar::Query<uint32_t>("user_language");
-    const Words* w = std::find_if(std::begin(kWords), std::end(kWords) - 1, [&](const Words& x) { return x.language == language; });
-    return g_text[id] = Text(id == kModded ? w->name : w->text);
-  }
   const auto s = g_scenes.find(kFirst + int(id - kStrings) / 2);
   if (s == g_scenes.end()) return 0;
   const std::string mod = Cut(s->second.mod, 28);
-  if (id % 2) {  // (the description: whose scene it is first - the list can be long)
-    const std::string game = s->second.key.substr(0, s->second.key.find('/'));
-    const std::string from = game == "wwe13" ? "WWE '13" : game == "wwe2k14" ? "WWE 2K14" : game == "wwe2k15" ? "WWE 2K15" : "";
-    const auto plain = [](std::string t) {  // ("WWE 13 cutscenes" says WWE '13 too)
-      t.erase(std::remove(t.begin(), t.end(), '\''), t.end());
-      return t;
-    };
-    return g_text[id] =
-               Text(mod + (from.empty() || plain(mod).find(plain(from)) != std::string::npos ? "" : " (" + from + ")") + ":  " + s->second.text);
-  }
+  if (id % 2) return g_text[id] = Text(mod + ":  " + s->second.text);  // (the description: whose scene it is first)
+  const std::string label = Label(s->second);
   int same = 0;
-  for (const auto& [n, x] : g_scenes) same += x.name == s->second.name;
-  return g_text[id] = Text(s->second.name + (same > 1 ? " - " + Cut(mod, 18) : ""));
+  for (const auto& [n, x] : g_scenes) same += !Twin(n) && Label(x) == label;
+  return g_text[id] = Text(label + (same > 1 ? " - " + Cut(mod, 18) : ""));
 }
 
 // Story Designer shows a scene's picture, /RSCP/<number> of menuHD.pac; a mod's scene has none (a black box). One of

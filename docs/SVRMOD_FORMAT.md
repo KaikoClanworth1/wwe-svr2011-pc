@@ -442,11 +442,16 @@ written by the Mod Maker's Cutscenes tab or `tools\cutscene_port.py`:
   | key | `<game>/<number there>`, the scene's identity |
   | wanted number | 4354-4999; used when it's free |
   | evp, evt | the script (EVP) and the track bank (YMKs), paths in the mod |
-  | category | 0-16, the source's category (the game lists every modded scene in MODDED) |
+  | category | 0-16, the section of Story Designer's list it goes to, in the list's order (1 BRANCHING and 15 SHOW-INTRO go to 5 ENCOUNTER) |
   | people | the cast's roles, commas between |
   | flags | the 12 flag bytes of a menu row, 24 hex digits, or `-` |
 
 - `scenes\*.evp`, `scenes\*.evt`.
+
+In the list a scene's name gets its game in front, from the key: `[WWE13]`
+(`wwe13/`), `[2K14]` (`wwe2k14/`), `[2K15]` (`wwe2k15/`), `[MOD]` for any other.
+Those three games hold the same scenes under the same numbers: one installed
+from two of them is listed once, the first game's.
 
 The number is given on each PC and kept in `Mods\Cutscenes\numbers.txt`; it is
 never written into a mod, so two mods can't overwrite each other's scenes.

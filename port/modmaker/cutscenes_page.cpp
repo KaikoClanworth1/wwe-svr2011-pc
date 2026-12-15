@@ -1,7 +1,7 @@
 // Cutscenes page (the game: src/cutscene_mods.cpp; docs/CUTSCENE_PORTING.md): Story Designer scenes from the player's
 // other WWE games (tools/cutscene_port.py: WWE '13, 2K14, 2K15), watched in the Full preview and put into one mod:
 // manifest.txt (type=cutscene), scenes.txt and scenes\*.evp / *.evt. It installs into <game>\Mods\Cutscenes\<id>; in the
-// game the scenes are in Story Designer's MODDED category.
+// game each scene is in its own section of Story Designer's list, its game's name in front.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -229,7 +229,7 @@ void InstallMod() {
     Status("Not installed: " + why);
     return;
   }
-  Status("Installed: its scenes are in Story Designer under MODDED from the next game start (" + PathStr(dir) + ")." + InstallReport("Cutscenes", dir));
+  Status("Installed: its scenes are in Story Designer's own sections from the next game start, with their game in front (" + PathStr(dir) + ")." + InstallReport("Cutscenes", dir));
 }
 
 // --cutscene-test <file>: name= game= scenes=<n,n,..> (or from=<a converted folder>) watch=<n>[,<key>]; --test-cutscene-save <file.svrmod | install>.
@@ -282,8 +282,8 @@ void RunTest() {
 
 void Draw() {
   if (!g_test_spec.empty() && g_test_step < 3 && !Busy()) RunTest();
-  Heading("Cutscenes", "Scenes for Story Designer from your WWE '13, 2K14 or 2K15 disc. In the game they're under MODDED, the first "
-                       "category.");
+  Heading("Cutscenes", "Scenes for Story Designer from your WWE '13, 2K14 or 2K15 disc. In the game each is in its own section (ATTACK, "
+                       "PRE-MATCH ...) after the game's scenes, as [WWE13], [2K14] or [2K15] and its name.");
   std::vector<Problem> problems;
   Problems(problems);
   ImGui::BeginChild("cut_body", ImVec2(0, -48 * g_scale), false);
