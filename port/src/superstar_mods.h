@@ -101,6 +101,8 @@ bool CaePopupRecent(uint32_t* screen, double secs);
 // Once a pad read (frame_rate.cpp): CREATE AN ENTRANCE's save of attire 2-4 caught in the profile and moved to
 // attires.bin (per-attire entrances), the profile keeping attire 1's entrance.
 void AttireSaveWatch();
+// The save about to be written: the entrances per attire of Created Superstars no longer in it are removed.
+void ForgetDeletedCaws(const uint8_t* base);
 // Test aid SVR2011_TEST_CAE_SPRITES=<file>: the EASY / ADVANCED popup's sprite groups written once (frame_rate.cpp).
 void CaePopupSpriteDump(uint8_t* base);
 // Once a pad read (frame_rate.cpp): while CREATE AN ENTRANCE's popup is up, it is drawn as the game's 3-row popup

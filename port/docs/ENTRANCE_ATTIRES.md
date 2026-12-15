@@ -150,7 +150,8 @@ music 160", the movie changed). Test aids: `SVR2011_TEST_ATTIRE_ENTRANCE=<id>:<a
 (the popup's layouts and groups), `SVR2011_TEST_STRING_LOG=popup`.
 
 Created Superstars (report 1f610c): ids 0-49 are the save slots; their profile is in their own record
-(save + 0x13F9C + id * 1724, +260), not in the roster's - `ProfileEntrance`. Not played in a match yet.
+(save + 0x13F9C + id * 1724, +260), not in the roster's - `ProfileEntrance`. Deleted (his slot
+empty in the save being written: `ForgetDeletedCaws`), his blocks go. Not played in a match yet.
 
 Not done: a "same as attire 1" choice (delete a record), sending the blocks in an online match's set-up,
 a run on Android.

@@ -4357,6 +4357,31 @@ void AttireSaveWatch() {
               "attire 1's stays ({})", g_attire_watch.id, g_attire_watch.attire, edit, kept ? "" : " - NOT written",
               BlockText(e + 4));
 }
+
+// The save about to be written (sub_827235D8): a Created Superstar's slot that is empty in it is one the player deleted -
+// its attires' entrances go too, so one made in the slot later, of the same name too, starts without them. An edit or
+// an overwrite leaves the slot filled.
+void ForgetDeletedCaws(const uint8_t* base) {
+  std::lock_guard<std::mutex> lock(g_attire_watch_mu);
+  const uint32_t save = Rd32(base + kSavePtr);
+  if (!save) return;
+  LoadAttireBlocks();
+  std::string gone;
+  for (auto it = g_attire_blocks.blocks.begin(); it != g_attire_blocks.blocks.end();) {
+    unsigned id = 0;
+    if (std::sscanf(it->first.first.c_str(), "caw:%u:", &id) == 1 && id < kCawIds &&
+        !base[save + kCawRecords + id * kCawRecord + kCawName]) {
+      gone += (gone.empty() ? "" : ", ") + it->first.first + " attire " + std::to_string(it->first.second);
+      it = g_attire_blocks.blocks.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (gone.empty()) return;
+  const bool kept = SaveAttireBlocks();
+  REXLOG_INFO("[svr2011] attire entrances: deleted Created Superstar(s) - their attires' entrances removed ({}){}", gone,
+              kept ? "" : " - NOT written");
+}
 }  // namespace svr2011
 REX_EXTERN(__imp__sub_82755FB8);
 REX_HOOK_RAW(sub_82755FB8) {
