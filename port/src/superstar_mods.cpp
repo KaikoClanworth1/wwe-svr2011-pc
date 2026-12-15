@@ -1191,8 +1191,11 @@ void LoadMods() {
     }
     return 0;
   };
+  svr2011::StartupStep("Installing superstar mods", int(sources.size()));  // (startup_pump.h: the loading bar)
+  int source_at = 0;
   for (const auto& [f, temp] : sources) {
     svr2011::KeepWindowAlive();  // (startup_pump.h)
+    svr2011::StartupItem(++source_at, f.filename().string());
     const fs::path& ov = temp ? online_overlay : overlay;
     const std::string guest = temp ? "smods:\\online\\" : "smods:\\";
     Mod m;
@@ -1216,7 +1219,10 @@ void LoadMods() {
       while (std::fgets(line, sizeof line, t)) {
         std::string l = line;
         while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-        if (l.rfind("name=", 0) == 0) m.name = l.substr(5);
+        if (l.rfind("name=", 0) == 0) {
+          m.name = l.substr(5);
+          svr2011::StartupItem(source_at, m.name);  // (the mod's own name, not its folder's)
+        }
         if (l.rfind("short=", 0) == 0) m.short_name = l.substr(6);
         if (l.rfind("base=", 0) == 0) m.base = uint32_t(std::atoi(l.c_str() + 5));
         if (l.rfind("song=", 0) == 0) song = l.substr(5);

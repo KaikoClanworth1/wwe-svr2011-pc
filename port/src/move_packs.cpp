@@ -2259,7 +2259,11 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
     packs = Packs{};
     stamp = std::string(kFormat) + "\n";
     std::map<std::pair<std::string, std::string>, std::set<uint16_t>> pack_ids;
+    int at = 0;
+    if (data) svr2011::StartupStep("Reading move packs", int(dirs.size()));  // (startup_pump.h: the loading bar)
     for (const auto& d : dirs) {
+      // (a mod's own moves\ folder: the mod's name; a pack with a manifest: its name=; else the folder's)
+      if (data) svr2011::StartupItem(++at, ManifestName(d.filename() == "moves" ? d.parent_path() : d));
       std::set<uint16_t> before;
       for (const auto& [id, b] : packs.waze) before.insert(id);
       for (const auto& [id, n] : packs.names) before.insert(id);
@@ -2424,10 +2428,14 @@ void InstallMovePacks(rex::filesystem::VirtualFileSystem* vfs, const fs::path& d
     std::lock_guard lock(g_motionless_mutex);
     g_left_out.clear();
   }
+  svr2011::StartupStep("Merging move packs", int(packs.motions.size()));
+  int pac_at = 0;
   for (const auto& [pac, entries] : packs.motions) {
     svr2011::KeepWindowAlive();
+    svr2011::StartupItem(++pac_at, pac);
     ok = ok && BuildMotionPac(game, overlay, Lower(pac), entries);
   }
+  svr2011::StartupStep("Merging move packs");  // (the tables and entrances after the pacs: no count)
   {  // (the moves whose body motion a bank left out: g_motionless, and left_out.txt for the starts that don't merge)
     std::string list;
     std::lock_guard lock(g_motionless_mutex);

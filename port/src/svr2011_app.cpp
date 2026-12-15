@@ -112,6 +112,8 @@
 #include <mutex>
 #include <spdlog/sinks/base_sink.h>
 #include "online_overlay.h"
+#include "preinstall.h"
+#include "startup_bar.h"
 #include "startup_pump.h"
 #include "leaderboards.h"
 #include "online_mods.h"
@@ -1003,6 +1005,19 @@ void Svr2011App::OnPostLoadXexImage() {
   }
 
   // The port's text and menu changes to the installed disc files (once).
+  // (the steps from here to the guest's start report what they do: startup_pump.h - the loading bar, Preinstall)
+  svr2011::StartupThread() = std::this_thread::get_id();
+  svr2011::startup_detail::ProgressSink() = [](const svr2011::StartupProgress& p) {
+    // (the log: each step, and each item of a counted step)
+    if (!p.step.empty()) REXLOG_INFO("[svr2011] start-up: {}", svr2011::StartupProgressText(p));
+    svr2011::preinstall::Report(p);  // (an install-only run: the launcher's progress view)
+  };
+  svr2011::preinstall::Begin();  // (SVR2011_PREINSTALL: preinstall.h)
+  if (svr2011::preinstall::On())
+    svr2011::startup_detail::PaintHook() = &svr2011::preinstall::Tick;  // (no window: the Cancel watch instead)
+  else
+    svr2011::InstallStartupBar(imgui_drawer(), window());  // (startup_bar.h)
+  svr2011::StartupStep("Checking the game's files");
   svr2011::PatchGameFiles(rex::filesystem::GetExecutableFolder());
 
   // The saves folder chosen in the settings (saves_folder; the launcher's
@@ -1055,6 +1070,7 @@ void Svr2011App::OnPostLoadXexImage() {
     // (HD movies' stubs, hd_movies.h: the folder made before the mount - the
     // device knows the folders it found then)
     std::filesystem::create_directories(movies / ".hd", ec);
+    svr2011::StartupStep("Preparing movies");
     svr2011::CopySuperstarMovies(movies);  // (and the HD movies' stubs)
     if (std::string t = Env("SVR2011_TEST_MOVIE"); t.size() > 4 && t.substr(t.size() - 4) == ".mp4")
       svr2011::PrepareHdMovie(movies, "hdtest.bik", t);  // (tests: user_movies.cpp)  // (arenas branch: superstar_mods.h)
@@ -1102,12 +1118,14 @@ void Svr2011App::OnPostLoadXexImage() {
     // (the installed DLC packages - dlc.cpp - whose own m / mpsp pacs get copies with the packs in the overlay)
     char title[16];
     std::snprintf(title, sizeof(title), "%08X", runtime()->kernel_state()->title_id());
+    svr2011::StartupStep("Preparing move packs");
     svr2011::InstallMovePacks(runtime()->file_system(),  // (arenas branch: before the game mounts its pacs)
                               g_user_data / "0000000000000000" / title / "00000002");
   }
   // Weapon mods: new weapons in the game's weapon tables (weapon_mods.h) - before the arena mods: backstage rows name
   // them in load_weapons= / weapons=.
   svr2011::SetWeaponModsMemory(runtime()->memory());
+  svr2011::StartupStep("Installing weapon and arena mods");
   svr2011::LoadWeaponMods();
   svr2011::KeepWindowAlive();
   svr2011::InstallArenaMods(runtime()->memory(), runtime()->file_system());
@@ -1118,6 +1136,7 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::InstallCawLimits(runtime()->memory());  // (the CAW editor's part heap fallback: caw_limits.h)
   svr2011::InstallJukebox(runtime()->memory());  // MY WWE -> JUKEBOX (jukebox.h)
   // Superstar mods: new characters in the free DLC slots (superstar_mods.h).
+  svr2011::StartupStep("Installing superstar mods");
   svr2011::InstallMediaMods(runtime()->memory());  // (arenas branch: before the superstar mods mount its pac)
   svr2011::InstallVsStyles(runtime()->memory());   // (the same: its overlay pac)
   svr2011::InstallCawParts(runtime()->memory());   // (the same: CAW parts from mods, caw_parts.h)
@@ -1141,6 +1160,8 @@ void Svr2011App::OnPostLoadXexImage() {
   svr2011::KeepWindowAlive();
   // The frame rate: 30 / 60 / 120 / 144 / 240 at the game's speed (frame_rate.h).
   // (after the runtime's memory fault handler: faults it doesn't take are placed in the log, never retried forever)
+  if (svr2011::preinstall::On()) svr2011::preinstall::Finish();  // (ends the process here: no guest code runs)
+  svr2011::StartupStep("");  // (the mods are prepared)
   svr2011::InstallGuestFaultLog();
   svr2011::InstallFrameRate(runtime()->memory());
   svr2011::InstallPerfSettings();  // (perf_hooks.h)
