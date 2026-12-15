@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <map>
 #include <set>
@@ -59,6 +60,16 @@ struct GameFile {
 const GameFile kFiles[] = {
 #include "../launcher/game_files_crc.inc"
 };
+
+// string.pac as the port rewrites it: CREATE AN ENTRANCE's music notice says where the songs go on each platform
+// (dlc.cpp SVR_MUSIC_*), so there is one finished file for each. The list above has the PC's (4F33E5FA); these are
+// Android's and the Switch's (2.2.8's first APK called its own file modified and turned online off: Fold, 15 Dec).
+// A folder can come from another platform, so each one takes all three. A changed kStringPatches needs new numbers.
+constexpr uint32_t kStringsAndroid = 0x563B0667u, kStringsSwitch = 0xBD7E59B3u;
+bool PortedCrc(const GameFile& g, uint32_t crc) {
+  if (g.crc_ported && crc == g.crc_ported) return true;
+  return (crc == kStringsAndroid || crc == kStringsSwitch) && std::wcscmp(g.path, L"pac\\string.pac") == 0;
+}
 
 // Files a game folder may lack (as the launcher): the disc's system update and dashboard art.
 bool Optional(const std::wstring& p) { return p.rfind(L"$SystemUpdate\\", 0) == 0 || p == L"nxeart"; }
@@ -176,7 +187,7 @@ void Check(fs::path game, fs::path user_data) {
       ++read;
     }
     now[rel] = c;
-    if (size != g.size || (c.crc != g.crc && (!g.crc_ported || c.crc != g.crc_ported))) {
+    if (size != g.size || (c.crc != g.crc && !PortedCrc(g, c.crc))) {
       if (!bad++) first_bad = rel;
       // (a size that differs: its CRC isn't read - the check never reads such a file)
       differ.push_back(rel + "\t" + std::to_string(size) + " bytes" + (size != g.size ? "" : ", CRC " + hex(c.crc)) +
