@@ -403,7 +403,7 @@ const SgrMode kSgrModes[] = {
      0x03, 0x13, 4, 2, 2, true, true},
     {"TORNADO TAG", "Two on two, all four in the ring, with a Superstar of your choice as the referee.",
      "TORNADO TAG: YOU REFEREE", "Two teams wrestle, all in the ring, and you are the referee: press A to count.",
-     0x04, 0x13, 4, 4, 2, false, false},
+     0x04, 0x13, 4, 4, 2, true, true},
     {"TRIPLE THREAT", "Three Superstars, every one for himself, with a fourth as the referee.",
      "TRIPLE THREAT: YOU REFEREE", "Three Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
      kTripleThreat, kFatal4Way, 3, 3, 3, false, false},

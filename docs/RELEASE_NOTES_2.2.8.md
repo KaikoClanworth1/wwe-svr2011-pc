@@ -8,7 +8,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 
 ## 🆕 New
 - **Pick the same superstar more than once** - John Cena vs John Cena, or one superstar in two attires (exhibition and online; not in Universe, Road to WrestleMania or Story Designer). New option: Gameplay > same_superstar_twice (on).
-- **Special Guest Referee** - PLAY has its own **SPECIAL REFEREE** section with **ONE ON ONE** and **TAG TEAM**: the CPU referees as the superstar you pick, or choose **YOU REFEREE** and count the pins with A. A REFEREE tag marks the referee's panel on the select screen.
+- **Special Guest Referee** - PLAY has its own **SPECIAL REFEREE** section with **ONE ON ONE**, **TAG TEAM** and **TORNADO TAG**: the CPU referees as the superstar you pick, or choose **YOU REFEREE** and count the pins with A. A REFEREE tag marks the referee's panel on the select screen.
 - **Online:**
   - **Your opponent's mod entrance music and movie** now play on your side when you both have the same mod with the same files (before: silence and a wrong or blank movie).
   - **Backstage brawls** for Triple Threat, Fatal 4-Way, Tag Team Tornado and Handicap Tornado - pick the area in PORT RULES.
