@@ -418,6 +418,40 @@ REX_HOOK_RAW(sub_82887F90) {
   if (const uint32_t page = ctx.r3.u32) OpenAtTop(ctx, base, Rd32(base, page + 80), Rd32(base, page + 76));
 }
 
+// CUSTOM MUSIC's songs (one page for both editors, sub_8288A1F8): A with no song under the cursor does nothing (user,
+// 15 Dec). The game takes the empty row as the choice: with no songs A, A, A on the list above put CUSTOM MUSIC with no
+// name in the place of the entrance's song. r3 = the page's button part (page + 28), +1624 the list widget. An empty row
+// is what the game draws empty (sub_8288A3D0): on the last page (sub_8286EE78) and past the count (sub_8286EEC0; alone
+// it can't tell, it is 0 too until a long list is all read), or with no name (sub_8286F3B0, UTF-16).
+REX_EXTERN(__imp__sub_8288A068);
+REX_HOOK_RAW(sub_8288A068) {
+  constexpr uint32_t kSongs = 0x82EDE8F4;  // (-> the game's song list reader)
+  const uint32_t songs = Rd32(base, kSongs), widget = Rd32(base, ctx.r3.u32 + 1624);
+  if (songs && widget) {
+    auto call = ctx;
+    call.r3.u64 = widget;
+    sub_828803F8(call, base);
+    const uint32_t row = call.r3.u32;
+    call.r3.u64 = songs;
+    call.r4.u64 = row;
+    sub_8286EE78(call, base);
+    const bool last_page = call.r3.u32 != 0;
+    call.r3.u64 = songs;
+    sub_8286EEC0(call, base);
+    bool song = !last_page || row < call.r3.u32;
+    call.r3.u64 = songs;
+    call.r4.u64 = row;
+    sub_8286F3B0(call, base);
+    const uint32_t name = call.r3.u32;
+    if (!name || !(base[name] | base[name + 1])) song = false;
+    if (!song) {
+      REXLOG_INFO("user music: A on an empty song row ({}) - the entrance keeps its song", row);
+      return;
+    }
+  }
+  __imp__sub_8288A068(ctx, base);
+}
+
 // An entrance's movie -> the CREATE AN ENTRANCE menus (B16). Two loaders put
 // a stored entrance into a menu's picks: sub_8287E960(slots, e) (the full
 // editor; slots = screen+4288, e = the entrance in the profile +0x1C4 layout,
