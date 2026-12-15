@@ -145,6 +145,15 @@ void CaeModRows(PPCContext& ctx, uint8_t* base, uint32_t list, uint32_t category
         if (IndexOf(base, list, value) < 0 && !EntranceScriptExists(int(value))) continue;
       } else {
         if (TeamKind(n) != kind) continue;
+        // (a mod shared without its entrance: the row played a game entrance - report 4b2c9d. Below 100: the DLC's)
+        if (n >= 100 && !EntranceScriptExists(n)) {
+          static std::set<std::pair<std::string, int>> told;
+          std::lock_guard lock(g_mutex);
+          if (told.insert({m.name, n}).second)
+            REXLOG_INFO("[svr2011] cae mods: {} asks for entrance {}, which neither the game nor an installed mod has: no "
+                        "row for it", m.name, n);
+          continue;
+        }
         value = uint32_t(n);
       }
       const std::string label = "MOD: " + m.name;

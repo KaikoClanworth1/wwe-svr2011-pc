@@ -66,10 +66,12 @@ final class EntranceClash {
         long hash;
         int rank;   // (the check of installed mods: its mod's place in the install order)
         File owner;
+        boolean claim;   // the mod's manifest asks for the number, its pack hasn't it (addClaims)
     }
 
     static final class Move {
-        int kind, from, to, clash;   // clash: 1 a new number, 2 kept for a clash, 3 kept, 4 its old number taken since
+        int kind, from, to, clash;   // clash: 1 a new number, 2 kept for a clash, 3 kept, 4 its old number taken since,
+                                     // 5 another mod asked for the number it was given
         String other = "";
     }
 
@@ -186,7 +188,7 @@ final class EntranceClash {
                 if (l.kind < 0) continue;
                 Use u = null;
                 for (Use x : uses)
-                    if (x.kind == l.kind && x.base == l.base && x.owner.equals(folder)) { u = x; break; }
+                    if (x.kind == l.kind && x.base == l.base && !x.claim && x.owner.equals(folder)) { u = x; break; }
                 if (u == null) {
                     u = new Use();
                     u.kind = l.kind;
@@ -196,6 +198,39 @@ final class EntranceClash {
                 }
                 u.hash += lineHash(p, l);   // (a sum: the lines' order doesn't matter)
             }
+    }
+
+    // The kind of number a manifest key picks (entrance / attire1..4_entrance / victory), -1: none.
+    static int manifestKind(String k) {
+        return k.equals("entrance") || k.matches("attire[1-4]_entrance") ? kEntrance : k.equals("victory") ? kVictory : -1;
+    }
+
+    // Adds the numbers a folder's manifest asks for that are neither the game's nor in its own pack (uses from `own`
+    // on): a mod shared without its entrance. Given to another mod as free, they made the first walk out to the
+    // second's entrance (report 4b2c9d: FINN BALOR asks for 127, Becky Lynch '26 was moved to it).
+    static void addClaims(File folder, List<Use> uses, int own) {
+        byte[] d = read(new File(folder, "manifest.txt"));
+        if (d == null) return;
+        for (String s : new String(d, StandardCharsets.UTF_8).split("\n")) {
+            int eq = s.indexOf('=');
+            int kind = eq < 0 ? -1 : manifestKind(s.substring(0, eq)), v;
+            if (kind < 0) continue;
+            try {
+                v = Integer.parseInt(s.substring(eq + 1).trim());
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (v < 100 || stock(kind, v)) continue;
+            boolean have = false;
+            for (int i = own; i < uses.size() && !have; i++) have = uses.get(i).kind == kind && uses.get(i).base == v;
+            if (have) continue;
+            Use u = new Use();
+            u.kind = kind;
+            u.base = v;
+            u.claim = true;
+            u.owner = folder;
+            uses.add(u);
+        }
     }
 
     static String manifestName(File folder) {
@@ -223,9 +258,15 @@ final class EntranceClash {
 
     static boolean taken(int kind, int n, List<Use> uses, List<Use> mine, List<Move> mv) {
         if (stock(kind, n)) return true;
-        for (Use u : uses) if (u.kind == kind && u.base == n) return true;
+        for (Use u : uses) if (u.kind == kind && u.base == n && !u.claim) return true;
         for (Use u : mine) if (u.kind == kind && u.base == n) return true;
         for (Move m : mv) if (m.kind == kind && m.to == n) return true;
+        return false;
+    }
+
+    // (a number another mod asks for without having it counts too: it would walk out to this one's entrance)
+    static boolean claimed(int kind, int n, List<Use> uses) {
+        for (Use u : uses) if (u.claim && u.kind == kind && u.base == n) return true;
         return false;
     }
 
@@ -233,7 +274,7 @@ final class EntranceClash {
         int[] r = rangeOf(kind, base);
         for (int n = r[0]; n <= r[1]; n++) {
             if (kind == kEntrance && r[0] == 100 && n >= 700 && n <= 799) continue;
-            if (!taken(kind, n, uses, mine, mv)) return n;
+            if (!taken(kind, n, uses, mine, mv) && !claimed(kind, n, uses)) return n;
         }
         return 0;
     }
@@ -301,7 +342,7 @@ final class EntranceClash {
             int eq = s.indexOf('=');
             if (eq < 0) continue;
             String k = s.substring(0, eq);
-            int kind = k.equals("entrance") || k.matches("attire[1-4]_entrance") ? kEntrance : k.equals("victory") ? kVictory : -1;
+            int kind = manifestKind(k);
             if (kind < 0) continue;
             boolean cr = s.endsWith("\r");
             int v;
@@ -341,7 +382,8 @@ final class EntranceClash {
         return out;
     }
 
-    // Every installed mod folder with a pack (Mods/<type>/<mod>), `dest` and switched-off ones left out.
+    // Every installed mod folder's numbers (Mods/<type>/<mod>: its pack's, its manifest's), `dest` and switched-off
+    // ones left out.
     static List<Use> installedUses(File mods, File dest) {
         List<Use> uses = new ArrayList<>();
         File[] types = mods.listFiles();
@@ -353,8 +395,10 @@ final class EntranceClash {
             for (File m : ms) {
                 if (!m.isDirectory() || m.getName().startsWith(".") || new File(m, "disabled").exists()) continue;
                 if (dest != null && m.getAbsoluteFile().equals(dest.getAbsoluteFile())) continue;
+                int own = uses.size();
                 List<Pack> packs = modPacks(m);
                 if (!packs.isEmpty()) addUses(m, packs, uses);
+                addClaims(m, uses, own);
             }
         }
         return uses;
@@ -387,6 +431,19 @@ final class EntranceClash {
         return fixCore(incoming, dest, name, installedUses(mods, dest), -1, Integer.MAX_VALUE, false, new ArrayList<>());
     }
 
+    // An installed superstar mod's number (u) that an earlier install moved it to (rec: its .entrance_moves) while an
+    // older mod's manifest asked for it without having it: the older mod plays this one's entrance. -> that mod's use.
+    static Use strayClaim(File folder, Use u, List<Move> rec, List<Use> uses, int skip, int below) {
+        File kind = folder.getAbsoluteFile().getParentFile();
+        if (kind == null || !kind.getName().equals("Superstars")) return null;   // (a move pack's entrance is there to be asked for)
+        boolean moved = false;
+        for (Move r : rec) if (r.kind == u.kind && r.to == u.base) moved = true;
+        if (!moved) return null;
+        for (Use x : uses)
+            if (x.claim && x.rank != skip && x.rank < below && x.kind == u.kind && x.base == u.base) return x;
+        return null;
+    }
+
     // The fix itself: incoming's numbers against uses - skip: a mod's own (its rank), below: only those of mods before
     // it clash. recheck: a mod already in place (incoming is its folder) - only its clashes move, its record is added to.
     static String fixCore(File incoming, File dest, String name, List<Use> uses, int skip, int below, boolean recheck,
@@ -399,9 +456,12 @@ final class EntranceClash {
         List<Use> others = new ArrayList<>();
         for (Use x : uses) if (x.rank != skip) others.add(x);
         List<Move> rec = recheck ? new ArrayList<>() : readRecord(dest);   // (a recheck moves clashes only)
+        List<Move> was = recheck ? readRecord(incoming) : new ArrayList<>();
         for (Use u : mine) {
             Use clash = null;
-            for (Use x : others) if (x.rank < below && x.kind == u.kind && x.base == u.base && x.hash != u.hash) { clash = x; break; }
+            for (Use x : others) if (x.rank < below && x.kind == u.kind && x.base == u.base && !x.claim && x.hash != u.hash) { clash = x; break; }
+            Use stray = clash == null && !was.isEmpty() ? strayClaim(incoming, u, was, others, skip, below) : null;
+            if (stray != null) clash = stray;
             int prev = 0, to = 0;
             for (Move r : rec) if (r.kind == u.kind && r.from == u.base) prev = r.to;
             if (prev != 0 && prev != u.base && !taken(u.kind, prev, others, mine, mv)) to = prev;
@@ -413,6 +473,7 @@ final class EntranceClash {
             m.to = to;
             m.clash = clash != null ? (to == prev ? 2 : 1) : 3;
             if (prev != 0 && to != prev) m.clash = 4;
+            if (stray != null) m.clash = 5;
             if (clash != null) m.other = manifestName(clash.owner);
             mv.add(m);
         }
@@ -424,7 +485,11 @@ final class EntranceClash {
         for (Move m : mv) {
             String what = m.kind == kVictory ? "victory scene" : "entrance";
             if (report.length() > 0) report.append('\n');
-            if (m.clash == 1 || m.clash == 4)
+            if (m.clash == 5)
+                report.append('"').append(name).append("\" had ").append(what).append(' ').append(m.from).append(", which \"")
+                    .append(m.other).append("\" asks for but doesn't have in its mod, so both played the same one - it now uses ")
+                    .append(m.to).append('.');
+            else if (m.clash == 1 || m.clash == 4)
                 report.append('"').append(name).append("\" used ").append(what).append(' ').append(m.from).append(", which \"")
                     .append(m.other).append("\" already uses for a different ").append(what).append(" - it now uses ")
                     .append(m.to).append(", so both play their own.").append(m.clash == 4 ? " (Its earlier number was taken since.)" : "");
@@ -447,7 +512,8 @@ final class EntranceClash {
     // The mods already installed checked with the same rules (mods installed before the fix, report 85741e;
     // entrance_clash.c entrance_clash_recheck): in the order they were installed, each against the ones before it - a
     // number used with different files moves in the later mod (pack, scripts, manifest; added to its .entrance_moves).
-    // Shared entrances (the same files) and numbers moved before are left alone; a second run moves nothing.
+    // Shared entrances (the same files) and numbers moved before are left alone - but for one given to a superstar mod
+    // while an older mod asked for it without having it (strayClaim): it moves on. A second run moves nothing.
     // -> one plain line per move ("" none).
     static String recheck(File mods) throws IOException {
         List<File> folders = new ArrayList<>();
@@ -459,7 +525,8 @@ final class EntranceClash {
             if (ms == null) continue;
             for (File m : ms)
                 if (m.isDirectory() && !m.getName().startsWith(".") && !new File(m, "disabled").exists()
-                        && (new File(m, "pack.txt").isFile() || new File(m, "moves/pack.txt").isFile()))
+                        && (new File(m, "pack.txt").isFile() || new File(m, "moves/pack.txt").isFile()
+                            || new File(m, "manifest.txt").isFile()))
                     folders.add(m);
         }
         final java.util.Map<File, Long> at = new java.util.HashMap<>();
@@ -473,15 +540,18 @@ final class EntranceClash {
             List<Pack> packs = modPacks(folders.get(i));
             int from = uses.size();
             addUses(folders.get(i), packs, uses);
+            addClaims(folders.get(i), uses, from);
             for (int k = from; k < uses.size(); k++) uses.get(k).rank = i;
         }
         StringBuilder report = new StringBuilder();
         for (int i = 0; i < folders.size(); i++) {
             boolean clash = false;
+            List<Move> was = readRecord(folders.get(i));
             for (Use u : uses) {
-                if (u.rank != i) continue;
+                if (u.rank != i || u.claim) continue;
+                if (strayClaim(folders.get(i), u, was, uses, i, i) != null) { clash = true; break; }
                 for (Use x : uses)
-                    if (x.rank < i && x.kind == u.kind && x.base == u.base && x.hash != u.hash) { clash = true; break; }
+                    if (x.rank < i && !x.claim && x.kind == u.kind && x.base == u.base && x.hash != u.hash) { clash = true; break; }
                 if (clash) break;
             }
             if (!clash) continue;

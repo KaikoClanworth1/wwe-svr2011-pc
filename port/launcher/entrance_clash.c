@@ -55,6 +55,7 @@ typedef struct {
     int kind, base;
     unsigned long long hash;
     int rank;                /* (the check of installed mods: its mod's place in the install order) */
+    int claim;               /* the mod's manifest asks for the number, its pack hasn't it (add_claims) */
     WCHAR owner[MAX_PATH];   /* the mod folder */
 } Use;
 
@@ -231,18 +232,69 @@ static void add_uses(const WCHAR *folder, Pack *packs, int np, Use *uses, int *n
             const Line *l = &packs[i].lines[j];
             if (l->kind < 0) continue;
             for (k = 0; k < *nu; k++)
-                if (uses[k].kind == l->kind && uses[k].base == l->base && !_wcsicmp(uses[k].owner, folder)) break;
+                if (uses[k].kind == l->kind && uses[k].base == l->base && !uses[k].claim && !_wcsicmp(uses[k].owner, folder)) break;
             if (k == *nu) {
                 if (*nu >= cap) continue;
                 uses[k].kind = l->kind;
                 uses[k].base = l->base;
                 uses[k].hash = 0;
                 uses[k].rank = 0;
+                uses[k].claim = 0;
                 wcscpy_s(uses[k].owner, MAX_PATH, folder);
                 (*nu)++;
             }
             uses[k].hash += line_hash(&packs[i], l);   /* (a sum: the lines' order doesn't matter) */
         }
+}
+
+static int stock(int kind, int n)
+{
+    const unsigned short *t = kind == K_ENTRANCE ? k_stock_entrances : k_stock_victories;
+    const size_t c = kind == K_ENTRANCE ? sizeof k_stock_entrances / sizeof *k_stock_entrances
+                                        : sizeof k_stock_victories / sizeof *k_stock_victories;
+    size_t i;
+    for (i = 0; i < c; i++) if (t[i] == n) return 1;
+    return 0;
+}
+
+/* The kind of number a manifest line picks (entrance= / attire1..4_entrance= / victory=), -1: none; *v the number. */
+static int manifest_number(const char *line, int *v)
+{
+    const char *eq = strchr(line, '=');
+    const size_t kl = eq ? (size_t)(eq - line) : 0;
+    if (!eq) return -1;
+    *v = atoi(eq + 1);
+    if ((kl == 8 && !strncmp(line, "entrance", 8)) ||
+        (kl == 15 && !strncmp(line, "attire", 6) && line[6] >= '1' && line[6] <= '4' && !strncmp(line + 7, "_entrance", 8)))
+        return K_ENTRANCE;
+    return kl == 7 && !strncmp(line, "victory", 7) ? K_VICTORY : -1;
+}
+
+/* Adds the numbers a folder's manifest asks for that are neither the game's nor in its own pack (uses from `own` on):
+   a mod shared without its entrance. Given to another mod as free, they made the first walk out to the second's
+   entrance (report 4b2c9d: FINN BALOR asks for 127, Becky Lynch '26 was moved to it). */
+static void add_claims(const WCHAR *folder, Use *uses, int *nu, int cap, int own)
+{
+    WCHAR path[MAX_PATH];
+    char line[512];
+    FILE *f;
+    swprintf_s(path, MAX_PATH, L"%s\\manifest.txt", folder);
+    if (_wfopen_s(&f, path, L"rb") || !f) return;
+    while (fgets(line, sizeof line, f) && *nu < cap) {
+        int v = 0, k;
+        const int kind = manifest_number(line, &v);
+        if (kind < 0 || v < 100 || stock(kind, v)) continue;
+        for (k = own; k < *nu; k++)
+            if (uses[k].kind == kind && uses[k].base == v && !_wcsicmp(uses[k].owner, folder)) break;
+        if (k < *nu) continue;
+        ZeroMemory(&uses[k], sizeof uses[k]);
+        uses[k].kind = kind;
+        uses[k].base = v;
+        uses[k].claim = 1;
+        wcscpy_s(uses[k].owner, MAX_PATH, folder);
+        (*nu)++;
+    }
+    fclose(f);
 }
 
 static void manifest_name(const WCHAR *folder, WCHAR *out, size_t n)
@@ -263,16 +315,6 @@ static void manifest_name(const WCHAR *folder, WCHAR *out, size_t n)
     fclose(f);
 }
 
-static int stock(int kind, int n)
-{
-    const unsigned short *t = kind == K_ENTRANCE ? k_stock_entrances : k_stock_victories;
-    const size_t c = kind == K_ENTRANCE ? sizeof k_stock_entrances / sizeof *k_stock_entrances
-                                        : sizeof k_stock_victories / sizeof *k_stock_victories;
-    size_t i;
-    for (i = 0; i < c; i++) if (t[i] == n) return 1;
-    return 0;
-}
-
 /* The number's range: entrances by kind (tag 700-769, trio 770-799, singles 100-999 outside them), victory
    scenes 6300-6999 (past the superstars' own 6000 + id). */
 static void range_of(int kind, int base, int *lo, int *hi)
@@ -285,13 +327,22 @@ static void range_of(int kind, int base, int *lo, int *hi)
 
 typedef struct { int kind, from, to, clash; WCHAR other[128]; } Move;
 
+/* (a number another mod asks for without having it counts: it would walk out to this one's entrance) */
+static int free_taken(const Scope *sc, int kind, int n, const Use *uses, int nu)
+{
+    int i;
+    for (i = 0; i < nu; i++)
+        if (uses[i].claim && uses[i].kind == kind && uses[i].base == n && uses[i].rank != sc->skip) return 1;
+    return 0;
+}
+
 static int taken(const Scope *sc, int kind, int n, const Use *uses, int nu, const Use *mine, int nm, const Move *mv,
                  int nmv, int self)
 {
     int i;
     if (stock(kind, n)) return 1;
     for (i = 0; i < nu; i++)
-        if (uses[i].kind == kind && uses[i].base == n && uses[i].rank != sc->skip) return 1;
+        if (uses[i].kind == kind && uses[i].base == n && uses[i].rank != sc->skip && !uses[i].claim) return 1;
     for (i = 0; i < nm; i++) if (mine[i].kind == kind && mine[i].base == n && n != self) return 1;
     for (i = 0; i < nmv; i++) if (mv[i].kind == kind && mv[i].to == n) return 1;
     return 0;
@@ -304,7 +355,7 @@ static int free_number(const Scope *sc, int kind, int base, const Use *uses, int
     range_of(kind, base, &lo, &hi);
     for (n = lo; n <= hi; n++) {
         if (kind == K_ENTRANCE && lo == 100 && n >= 700 && n <= 799) continue;
-        if (!taken(sc, kind, n, uses, nu, mine, nm, mv, nmv, -1)) return n;
+        if (!taken(sc, kind, n, uses, nu, mine, nm, mv, nmv, -1) && !free_taken(sc, kind, n, uses, nu)) return n;
     }
     return 0;
 }
@@ -411,14 +462,9 @@ static void move_in_manifest(const WCHAR *folder, const Move *mv, int nmv)
             char *eq = strchr(line, '=');
             if (eq) {
                 const size_t kl = (size_t)(eq - line);
-                int kind = -1, i;
-                if ((kl == 8 && !strncmp(line, "entrance", 8)) ||
-                    (kl == 15 && !strncmp(line, "attire", 6) && line[6] >= '1' && line[6] <= '4' && !strncmp(line + 7, "_entrance", 8)))
-                    kind = K_ENTRANCE;
-                else if (kl == 7 && !strncmp(line, "victory", 7))
-                    kind = K_VICTORY;
+                int i, v = 0;
+                const int kind = manifest_number(line, &v);
                 if (kind >= 0) {
-                    const int v = atoi(eq + 1);
                     for (i = 0; i < nmv; i++)
                         if (mv[i].kind == kind && mv[i].from == v) {
                             const int cr = len && line[len - 1] == '\r';
@@ -465,7 +511,7 @@ static int read_record(const WCHAR *dst, Move *rec, int max)
     return k;
 }
 
-/* Every installed mod folder with a pack (Mods\<type>\<mod>), dst and disabled ones left out. */
+/* Every installed mod folder's numbers (Mods\<type>\<mod>: its pack's, its manifest's), dst and disabled ones left out. */
 static void installed_uses(const WCHAR *game, const WCHAR *dst, Use *uses, int *nu)
 {
     WCHAR pat[MAX_PATH];
@@ -485,6 +531,7 @@ static void installed_uses(const WCHAR *game, const WCHAR *dst, Use *uses, int *
             WCHAR folder[MAX_PATH], off[MAX_PATH];
             Pack packs[2];
             int np;
+            const int own = *nu;
             if (!(m.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || m.cFileName[0] == L'.') continue;
             swprintf_s(folder, MAX_PATH, L"%s\\%s", tdir, m.cFileName);
             swprintf_s(off, MAX_PATH, L"%s\\disabled", folder);
@@ -493,6 +540,7 @@ static void installed_uses(const WCHAR *game, const WCHAR *dst, Use *uses, int *
                 add_uses(folder, packs, np, uses, nu, MAX_USES);
                 free_packs(packs, np);
             }
+            add_claims(folder, uses, nu, MAX_USES, own);
         } while (FindNextFileW(hm, &m));
         FindClose(hm);
     } while (FindNextFileW(ht, &t));
@@ -521,6 +569,20 @@ static void write_record(const WCHAR *folder, const Move *mv, int nmv, int merge
     fclose(f);
 }
 
+/* An installed superstar mod's number (u) that an earlier install moved it to (rec: its .entrance_moves) while an older
+   mod's manifest asked for it without having it: the older mod plays this one's entrance. -> that mod's use, -1. */
+static int stray_claim(const Scope *sc, const WCHAR *folder, const Use *u, const Move *rec, int nrec, const Use *uses, int nu)
+{
+    int i, j;
+    if (!wcsstr(folder, L"\\Superstars\\")) return -1;   /* (a move pack's entrance is there for a superstar to ask for) */
+    for (i = 0; i < nrec; i++) if (rec[i].kind == u->kind && rec[i].to == u->base) break;
+    if (i == nrec) return -1;
+    for (j = 0; j < nu; j++)
+        if (uses[j].claim && uses[j].rank != sc->skip && uses[j].rank < sc->below && uses[j].kind == u->kind &&
+            uses[j].base == u->base) return j;
+    return -1;
+}
+
 /* The fix itself: incoming's numbers against uses (sc: which count). recheck: a mod already in place (incoming is
    its folder) - only its clashes move, its record is added to. -> the moves (out), their count. */
 static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, const WCHAR *name, const Use *uses,
@@ -529,18 +591,21 @@ static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, co
     Pack packs[2];
     Use *mine;
     int nm = 0, np, i, j, nmv = 0, nrec;
-    Move *mv = out, rec[MAX_MOVES];
+    Move *mv = out, rec[MAX_MOVES], was[MAX_MOVES];
+    int nwas;
     if (report && report_n) report[0] = 0;
     if (!incoming || (np = mod_packs(incoming, packs)) == 0) return 0;
     if (!(mine = (Use *)calloc(MAX_MINE, sizeof(Use)))) { free_packs(packs, np); return 0; }
     add_uses(incoming, packs, np, mine, &nm, MAX_MINE);
     nrec = recheck ? 0 : read_record(dst, rec, MAX_MOVES);   /* (a recheck moves clashes only) */
+    nwas = recheck ? read_record(incoming, was, MAX_MOVES) : 0;
     for (i = 0; i < nm && nmv < MAX_MOVES; i++) {
         const Use *u = &mine[i];
-        int clash = -1, prev = 0, to = 0;
+        int clash = -1, prev = 0, to = 0, stray = 0;
         for (j = 0; j < nu; j++)
             if (uses[j].rank != sc->skip && uses[j].rank < sc->below && uses[j].kind == u->kind &&
-                uses[j].base == u->base && uses[j].hash != u->hash) { clash = j; break; }
+                uses[j].base == u->base && !uses[j].claim && uses[j].hash != u->hash) { clash = j; break; }
+        if (clash < 0 && nwas && (j = stray_claim(sc, incoming, u, was, nwas, uses, nu)) >= 0) clash = j, stray = 1;
         for (j = 0; j < nrec; j++)
             if (rec[j].kind == u->kind && rec[j].from == u->base) prev = rec[j].to;
         if (prev && prev != u->base && !taken(sc, u->kind, prev, uses, nu, mine, nm, mv, nmv, -1))
@@ -554,6 +619,7 @@ static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, co
         mv[nmv].to = to;
         mv[nmv].clash = clash >= 0 ? (to == prev ? 2 : 1) : 3;   /* (1 new number, 2 kept for a clash, 3 kept) */
         if (prev && to != prev) mv[nmv].clash = 4;                 /* (its old number was taken since) */
+        if (stray) mv[nmv].clash = 5;                              /* (another mod asked for the number it was given) */
         if (clash >= 0) manifest_name(uses[clash].owner, mv[nmv].other, 128);
         nmv++;
     }
@@ -564,7 +630,10 @@ static int fix_core(const Scope *sc, const WCHAR *incoming, const WCHAR *dst, co
     for (i = 0; i < nmv && report; i++) {
         WCHAR t[600];
         const WCHAR *what = mv[i].kind == K_VICTORY ? L"victory scene" : L"entrance";
-        if (mv[i].clash == 1 || mv[i].clash == 4)
+        if (mv[i].clash == 5)
+            swprintf_s(t, 600, L"\"%s\" had %s %d, which \"%s\" asks for but doesn't have in its mod, so both played the "
+                               L"same one - it now uses %d.", name, what, mv[i].from, mv[i].other, mv[i].to);
+        else if (mv[i].clash == 1 || mv[i].clash == 4)
             swprintf_s(t, 600, L"\"%s\" used %s %d, which \"%s\" already uses for a different %s - it now uses %d, so "
                                L"both play their own.%s", name, what, mv[i].from, mv[i].other, what, mv[i].to,
                        mv[i].clash == 4 ? L" (Its earlier number was taken since.)" : L"");
@@ -616,7 +685,7 @@ int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
     mods = (Installed *)calloc(MAX_MODS, sizeof(Installed));
     uses = (Use *)calloc(MAX_USES, sizeof(Use));
     if (!mods || !uses) { free(mods); free(uses); return 0; }
-    /* The installed mods with a pack (as installed_uses: disabled ones left out), by the time their folder was made:
+    /* The installed mods with a pack or a manifest (as installed_uses: disabled ones left out), by the time their folder was made:
        an install (or an update) puts a fresh folder in place, so that's the order they were installed in. */
     swprintf_s(pat, MAX_PATH, L"%s\\Mods\\*", game);
     if ((ht = FindFirstFileW(pat, &t)) != INVALID_HANDLE_VALUE) {
@@ -629,15 +698,17 @@ int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
             swprintf_s(pat, MAX_PATH, L"%s\\*", tdir);
             if ((hm = FindFirstFileW(pat, &m)) == INVALID_HANDLE_VALUE) continue;
             do {
-                WCHAR folder[MAX_PATH], off[MAX_PATH], p1[MAX_PATH], p2[MAX_PATH];
+                WCHAR folder[MAX_PATH], off[MAX_PATH], p1[MAX_PATH], p2[MAX_PATH], p3[MAX_PATH];
                 if (!(m.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || m.cFileName[0] == L'.' || nmods >= MAX_MODS)
                     continue;
                 swprintf_s(folder, MAX_PATH, L"%s\\%s", tdir, m.cFileName);
                 swprintf_s(off, MAX_PATH, L"%s\\disabled", folder);
                 swprintf_s(p1, MAX_PATH, L"%s\\pack.txt", folder);
                 swprintf_s(p2, MAX_PATH, L"%s\\moves\\pack.txt", folder);
+                swprintf_s(p3, MAX_PATH, L"%s\\manifest.txt", folder);
                 if (GetFileAttributesW(off) != INVALID_FILE_ATTRIBUTES ||
-                    (GetFileAttributesW(p1) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(p2) == INVALID_FILE_ATTRIBUTES))
+                    (GetFileAttributesW(p1) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(p2) == INVALID_FILE_ATTRIBUTES &&
+                     GetFileAttributesW(p3) == INVALID_FILE_ATTRIBUTES))
                     continue;
                 wcscpy_s(mods[nmods].dir, MAX_PATH, folder);
                 mods[nmods].made = m.ftCreationTime;
@@ -651,19 +722,25 @@ int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n)
     for (i = 0; i < nmods; i++) {
         Pack packs[2];
         const int from = nu, np = mod_packs(mods[i].dir, packs);
-        if (np <= 0) continue;
-        add_uses(mods[i].dir, packs, np, uses, &nu, MAX_USES);
-        free_packs(packs, np);
+        if (np > 0) {
+            add_uses(mods[i].dir, packs, np, uses, &nu, MAX_USES);
+            free_packs(packs, np);
+        }
+        add_claims(mods[i].dir, uses, &nu, MAX_USES, from);
         for (k = from; k < nu; k++) uses[k].rank = i;
     }
     /* Each mod against the ones installed before it: a number they use with different files moves (the later mod's;
        a moved script hashes as before, so a move is followed on in uses). */
     for (i = 0; i < nmods; i++) {
         int clash = 0;
+        const Scope at = { i, i };
+        Move was[MAX_MOVES];
+        const int nwas = read_record(mods[i].dir, was, MAX_MOVES);
         for (k = 0; k < nu && !clash; k++) {
-            if (uses[k].rank != i) continue;
+            if (uses[k].rank != i || uses[k].claim) continue;
+            if (stray_claim(&at, mods[i].dir, &uses[k], was, nwas, uses, nu) >= 0) { clash = 1; break; }
             for (j = 0; j < nu; j++)
-                if (uses[j].rank < i && uses[j].kind == uses[k].kind && uses[j].base == uses[k].base &&
+                if (uses[j].rank < i && !uses[j].claim && uses[j].kind == uses[k].kind && uses[j].base == uses[k].base &&
                     uses[j].hash != uses[k].hash) { clash = 1; break; }
         }
         if (clash) {

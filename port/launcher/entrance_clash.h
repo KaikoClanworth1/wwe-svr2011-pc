@@ -5,7 +5,8 @@
    adding the same number with different files: one superstar played the other's. Before a mod is put in place
    its clashing numbers move to free ones (the pack's lines, the scripts' own number, the manifest), recorded in
    the mod folder's .entrance_moves: an update keeps the number it was moved to while that is free. The same files
-   under one number (a shared entrance) and the game's own numbers are left alone. */
+   under one number (a shared entrance) and the game's own numbers are left alone. A number another mod's manifest
+   asks for without having it (a mod shared without its entrance) isn't given out as free either. */
 #pragma once
 
 #include <windows.h>
@@ -24,7 +25,8 @@ int entrance_clash_fix(const WCHAR *game, const WCHAR *incoming, const WCHAR *ds
 /* The mods already installed checked with the same rules (mods installed before the fix, report 85741e): in the
    order they were installed (their folders' creation times), each against the ones before it - a number used with
    different files moves in the later mod (its pack, scripts and manifest; added to its .entrance_moves). Shared
-   entrances (the same files) and numbers moved before are left alone; a second run moves nothing. -> the numbers
+   entrances (the same files) and numbers moved before are left alone - but for one given to a superstar mod while an
+   older mod asked for it without having it (report 4b2c9d): it moves on. A second run moves nothing. -> the numbers
    moved; report: one line per move. */
 int entrance_clash_recheck(const WCHAR *game, WCHAR *report, size_t report_n);
 
