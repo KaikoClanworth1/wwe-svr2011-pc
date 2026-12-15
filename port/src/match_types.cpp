@@ -2611,6 +2611,22 @@ constexpr uint32_t kAttackMotions[] = {120, 8030, 10901};
 }  // namespace
 
 REX_EXTERN(sub_82242A00);  // (an ally runs in for this wrestler, if the match allows it)
+// Allies sent into the match: sub_822F6018(task, one, two) - each +0 the superstar (512 none), +4 the team, +16 the
+// person he becomes (written here: the first free of 9 - a match's records hold 6).
+REX_EXTERN(__imp__sub_822F6018);
+REX_HOOK_RAW(sub_822F6018) {
+  const uint32_t one = ctx.r4.u32, two = ctx.r5.u32;
+  // Test aid: SVR2011_TEST_ALLIES=2 - always two, as when both sides have a friend (John Morrison the second)
+  if (static const bool pair = [] { const char* v = std::getenv("SVR2011_TEST_ALLIES"); return v && std::atoi(v) == 2; }(); pair)
+    if (Rd32(base + one) != 512 && Rd32(base + two) == 512) Wr32(base + two, 175), Wr32(base + two + 4, Rd32(base + one + 4) ? 0 : 1);
+  std::string who;
+  for (uint32_t a : {one, two})
+    if (Rd32(base + a) != 512) who += fmt::format("{}superstar {}", who.empty() ? "" : " and ", Rd32(base + a));
+  REXLOG_INFO("match types: {} run(s) in (match clock {})", who, Rd32(base + 0x82E3CD0C));
+  __imp__sub_822F6018(ctx, base);
+  REXLOG_INFO("match types: run-in - person {}{}", Rd32(base + one + 16),
+              Rd32(base + two) != 512 ? fmt::format(" and person {}", Rd32(base + two + 16)) : std::string());
+}
 REX_EXTERN(__imp__sub_82216C58);
 REX_HOOK_RAW(sub_82216C58) {
   const uint32_t control = ctx.r3.u32, fighter = Rd32(base + control + 32), input = Rd32(base + control + 36);
