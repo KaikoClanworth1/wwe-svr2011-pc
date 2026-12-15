@@ -129,6 +129,16 @@ def menu_rows(src, svrmod):
     return {}
 
 
+def own_categories(rows):
+    """the rows with SvR 2011's category numbers: the later games have one more, ENTRANCE (their Create an Entrance's) -
+    the last in '13 and 2K15, in FOUND's place in 2K14. KNOCKED OUT (4219, in all of them) is in FOUND."""
+    found = CATEGORIES.index('FOUND')
+    if rows.get(4219, (found,))[0] != found + 1:
+        return rows
+    place = lambda c: c if c < found else len(CATEGORIES) if c == found else c - 1
+    return {n: (place(r[0]),) + r[1:] for n, r in rows.items()}
+
+
 _banks = {}
 
 
@@ -173,7 +183,7 @@ def scene_list(src, game, svrmod, game_pac):
     evp, evz = read_banks(src, game, svrmod)
     have = set(stock_scenes(game_pac))
     _, props11 = W.stock_2011(game_pac)
-    rows = menu_rows(src, svrmod)
+    rows = own_categories(menu_rows(src, svrmod))
     out = []
     new = [n for n in sorted(evp) if n in evz and n not in have and (4000 <= n < 5000 or 5000 <= n < 6000)]
     for place, n in enumerate(new):
@@ -203,6 +213,7 @@ def scene_list(src, game, svrmod, game_pac):
             ep.log('scene %d %s: left out (%s)' % (n, name or script, why))
             continue
         f = bytearray(flags)
+        f[0] = cat
         f[8] = 0x1F if f[8] else 0        # (2011's value for "more than the ring": its arenas are five)
         f[10], f[11] = RING, 1
         out.append(dict(number=n, key='%s/%d' % (game, n), wanted=GAMES[game]['first'] + place, category=cat,
