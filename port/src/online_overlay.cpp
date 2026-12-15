@@ -172,6 +172,8 @@ class OverlayTouch final : public rex::ui::WindowInputListener {
     if (w <= 0 || h <= 0) return;
     const float x = e.x() / w, y = e.y() / h;
     std::lock_guard lock(g_tap_mutex);
+    // (a finger down before the page opened is the on-screen pad's: its button has to come up there - report_page.cpp)
+    if (e.action() != A::kDown && !g_downs.count(e.pointer_id())) return;
     if (e.action() == A::kDown) {
       g_downs[e.pointer_id()] = {x, y};
     } else if (e.action() == A::kUp) {
