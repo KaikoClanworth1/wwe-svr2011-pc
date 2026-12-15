@@ -21,6 +21,9 @@ struct Request {
   std::string title;          // the window's subtitle (the superstar's name)
   float height = 0;           // a mod's height= (a factor of the superstar's size; 0 = none)
   int start_part = 0;         // the part it starts playing at (0 the first; 4 the walk to the ring)
+  // A Story Designer scene (docs/CUTSCENE_PORTING.md) in place of an entrance: its script and tracks, a converted
+  // mod's files. Every person in it is drawn, all with `model`'s body, numbered as Story Designer casts them.
+  std::wstring scene_evp, scene_evt;
 };
 
 void Open(const Request& r);
@@ -31,6 +34,7 @@ void Draw();
 // Test aid --full-preview <entrance>,<star>[,<key>[,<camera 0/1>]]: opens with that superstar's model;
 // with a key, paused there (for --shot).
 void TestOpen(int entrance, int star, float key, bool camera);
+void TestKey(float key);  // (the next load: paused at that key)
 void TestModel(const std::wstring& pac);  // (--full-preview-model <pac>: that model instead)
 // Test aid --full-preview-song <file>: the theme the test opens with (else the profile's).
 void TestSong(const std::wstring& file);

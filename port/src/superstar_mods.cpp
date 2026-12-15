@@ -90,6 +90,7 @@
 #include "media_mods.h"
 #include "vs_styles.h"
 #include "caw_parts.h"
+#include "cutscene_mods.h"
 #include "music.h"
 #include "hd_movies.h"
 #include "user_movies.h"
@@ -3373,6 +3374,15 @@ REX_HOOK_RAW(sub_826B87B0) {
     // (a part a saved CAW names that no pac has - its mod gone, or another machine's: that category's first)
     if (!ctx.r3.u32 && uint32_t(asked.lr) != 0x826A17FC)
       if (const uint32_t alias = svr2011::CawPartsMissing(reinterpret_cast<const char*>(base + asked.r4.u32))) {
+        const auto lr = ctx.lr;
+        ctx = asked;
+        ctx.lr = lr;
+        ctx.r4.u64 = alias;
+        __imp__sub_826B87B0(ctx, base);
+      }
+    // (a modded cutscene's picture in Story Designer's lists: cutscene_mods.h)
+    if (!ctx.r3.u32)
+      if (const uint32_t alias = svr2011::ScenePictureMissing(reinterpret_cast<const char*>(base + asked.r4.u32))) {
         const auto lr = ctx.lr;
         ctx = asked;
         ctx.lr = lr;

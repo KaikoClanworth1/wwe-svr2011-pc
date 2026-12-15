@@ -173,7 +173,7 @@ foreach ($f in $exeName, "rexruntime.dll", "rexgpu-xenos.dll", "rexffmpeg.dll", 
     }
 }
 # its Mods: only --mods (a mod folder is placed by its manifest's type)
-$kinds = @{ superstar = "Superstars"; attire = "Attires"; arena = "Arenas"; moves = "Moves"; backstage = "Backstage"; signs = "Signs"; media = "Media"; backgrounds = "Backgrounds"; matchtype = "MatchTypes"; weapon = "Weapons"; title = "Titles"; cawpart = "CawParts"; show = "Shows"; staff = "Staff" }
+$kinds = @{ superstar = "Superstars"; attire = "Attires"; arena = "Arenas"; moves = "Moves"; backstage = "Backstage"; signs = "Signs"; media = "Media"; backgrounds = "Backgrounds"; matchtype = "MatchTypes"; weapon = "Weapons"; title = "Titles"; cawpart = "CawParts"; show = "Shows"; staff = "Staff"; cutscene = "Cutscenes" }
 if (-not $o.keepmods) { Get-ChildItem (Join-Path $game "Mods") -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne ".convert" -and -not ($o.keepoverlay -and $_.Name -eq "PacOverlay") -and -not ($o.keepcaw -and $_.Name -eq "SuperstarOverlay") } | Remove-Item -Recurse -Force }
 if ($o.mods -and $o.mods -ne "none" -and -not $o.keepmods) {
     foreach ($m in $o.mods -split ',') {

@@ -82,6 +82,7 @@ GAMES = {'wwe13': dict(name="WWE '13", files=r'(?i)entrance(\d\d|_dlc\d\d)\.pac$
          'wwe2k15': dict(name='WWE 2K15', files=r'(?i)entrance(\d\d|_dlc\d\d[a-z]?)\.pac$', ik=True, slot788=True),
          'wwe2k16': dict(name='WWE 2K16', files=r'^\d{5}(_dlc\d+)?\.pac$', ik=True, slot788=True, per_file=True),
          'wwe2k17': dict(name='WWE 2K17', files=r'^\d{5}\.pac$', ik=True, slot788=True, per_file=True)}
+BELTS = set(range(5002, 5011))          # (the title belts people carry: shown by the game, not by the scene)
 XMAGIC = b'\x0f\xf5\x12\xed'
 # slot words (u32 index in the 212-byte slot) holding positions in cm: 2011 = WWE '13 / 10
 POS_WORDS = {'char': [w + j * 6 + d for j in range(5) for d in range(3) for w in (4,)],
@@ -597,6 +598,22 @@ def map_event(cid, typ, d, okind, frame0):
     return None
 
 
+# Story Designer scenes only (cutscene_port.py): what 2011 has at the same frame of the same track, from the 198 scenes
+# WWE '13 and 2011 both ship (15 Dec 2026: 94-100 % of each; the entrances' converter keeps dropping them)
+SCENE_EVENTS = {('char', 180, 1): (114, 1), ('char', 217, 1): (120, 1), ('char', 218, 1): (121, 1), ('char', 219, 1): (148, 1),
+                ('camera', 193, 3): (129, 2), ('camera', 195, 3): (132, 2), ('camera', 210, 0): (169, 0),
+                ('prop', 220, 2): (188, 0), ('prop', 161, 1): (188, 0)}
+
+
+def scene_event(cid, typ, d, okind):
+    """-> [2011 event bytes] or None"""
+    if (okind, cid, typ) not in SCENE_EVENTS:
+        return None
+    op, n = SCENE_EVENTS[okind, cid, typ]
+    b = bytes([op]) + bytes(d[:n])
+    return [b + bytes(max(0, S.T11[op] - len(b)))]
+
+
 def convert_events(evs, okind, nframes, rep):
     """YAT2 events -> {2011 frame: [event bytes]}"""
     out = collections.defaultdict(list)
@@ -613,6 +630,8 @@ def convert_events(evs, okind, nframes, rep):
                 done40 = True
                 continue
             r = map_event(c['id'], c['type'], d, okind, e['frame'] == 0)
+            if r is None and rep.get('scene'):
+                r = scene_event(c['id'], c['type'], d, okind)
             if r is None:
                 rep['dropped_events'][(okind, c['id'], c['type'])] += 1
                 continue
@@ -881,11 +900,17 @@ def vehicle_track(m, nf, model, park_off=False, ground=None):
 
 # ============================================================================ convert
 
-def convert(evp13, evz13, number, game_pac=None, name=None, bind='rest', progress=None, game='wwe13'):
-    """-> (evp bytes, evt bytes, report dict)"""
+def convert(evp13, evz13, number, game_pac=None, name=None, bind='rest', progress=None, game='wwe13', scene=None):
+    """-> (evp bytes, evt bytes, report dict). scene: a Story Designer scene, not an entrance (cutscene_port.py) - the
+    2011 banks [(number, bank)] its people's faces come from: every person's fingers, the props' own poses, no music
+    tail, no entrance lights (2011's own scenes have neither)"""
     stock, props11 = stock_2011(game_pac)
     rep = dict(notes=[], warnings=[], dropped=[], dropped_events=collections.Counter())
+    if scene is not None:
+        rep['scene'] = scene
     e, src_num, nm = convert_evp(evp13, number, stock, props11, name, rep)
+    if scene is not None:
+        e['f18'], e['tail'] = 0, None
     return convert_tracks(e, evz13, src_num, nm, stock, rep, bind, progress, ik=GAMES[game]['ik'], own_lights=game in OWN_GLOBAL_GAMES)
 
 
@@ -977,7 +1002,8 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
     ents = []
     todo = [(i, leaves[i]) for i in sorted(leaves) if i < len(e['objs']) and blocks(leaves[i])]
     ent = next((i for i, o in enumerate(e['objs']) if kind(o) == 'char'), None)
-    if ent in leaves and {x for x, y, _ in blocks(leaves[ent]) if y == 0} == {0}:
+    scene = rep.get('scene')
+    if scene is None and ent in leaves and {x for x, y, _ in blocks(leaves[ent]) if y == 0} == {0}:
         rep['warnings'].append('one-take entrance: the whole entrance is in segment 0, which 2011 plays as the '
                                'hidden intro (the entrant will not show); use another game\'s cut of it (2K16)')
     nwork = sum(len(blocks(l)) for _, l in todo) or 1
@@ -997,7 +1023,7 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                         rep['notes'].append('segment %d: the vehicle rides up to %.1f units off the floor (a raised '
                                             'stage): it and its rider moved onto 2011\'s floor (cameras as they are)' % (x, max(map(abs, g)) / 100))
     # no vehicle to go by: a raised source stage from the entrant's own heights (2K14's slope entrances)
-    slope = not ground and ent in leaves and raised_stage(leaves[ent], RT)
+    slope = scene is None and not ground and ent in leaves and raised_stage(leaves[ent], RT)
     if slope:
         rep['notes'].append('raised source stage (its entrant %.1f units up on the stage): the characters moved onto '
                             '2011\'s floor-level stage and ramp by where they stand (cameras as they are)' % (SLOPE_HEIGHT / 100))
@@ -1024,7 +1050,7 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                 elif slope:
                     keys = [((r[0], r[1] + slope_shift(r[2]), r[2]), a) for r, a in keys]
                 data = WR.body_track(keys, evs)
-                if i == ent:   # (the Biped finger bones -> 2011's y2 / y3 finger tracks: finger_retarget.py)
+                if i == ent or scene is not None:   # (the Biped finger bones -> 2011's y2 / y3 finger tracks: finger_retarget.py)
                     for yy, hd in FR.finger_tracks(m, nf, FT).items():
                         ents.append(dict(y=yy, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=hd, share=False,
                                          tail_off=None))
@@ -1046,6 +1072,12 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                                     'steering)' % (i, x, y, o['model'], nf))
             elif k == 'prop':
                 don = prop_donor(stock, o['model'])
+                if scene is not None and o['model'] not in BELTS:   # (its own pose first: a chair lies where this scene puts it)
+                    held = any(c['id'] in (164, 166, 167) for ev_ in block_events(leaf, off) for c in ev_['commands'])
+                    data = prop_pose_track(m, nf, evs, held=held)
+                    if data is not None:
+                        ents.append(dict(y=y, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=data, share=False, tail_off=None))
+                        continue
                 if don:
                     data, nf = don[0], don[1]
                     if not is_static(m):
@@ -1071,14 +1103,14 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
     # before (report a1b6b1): 2011's own face for the same superstar, else its General Entrance's
     same = src_num if src_num in stock and evp_name(stock[src_num][0]).lower().replace(' ', '') == \
         (nm or '').lower().replace(' ', '') else None
-    banks = [(n, stock[n][1]) for n in (same, FACE.DEFAULT_DONOR) if n in stock]
+    banks = scene if scene is not None else [(n, stock[n][1]) for n in (same, FACE.DEFAULT_DONOR) if n in stock]
     for i, o in enumerate(e['objs']):
         segs = {z['x']: z['frames'] for z in ents if z['id'] == 25000 + i and z['y'] == 0}
         if kind(o) == 'char' and segs:
             ents += FACE.face_entries(segs, i, banks, rep, label='object %d: ' % i)
     # ---- global objects: a stock donor's tracks
     for i, o in enumerate(e['objs']):
-        if kind(o) != 'global':
+        if kind(o) != 'global' or scene is not None:
             continue
         mine = own_global(leaves[i], i) if own_lights and i in leaves else []
         if mine:
@@ -1100,13 +1132,14 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
         for x in dents:
             ents.append(dict(y=x['y'], x=x['x'], id=25000 + i, frames=x['frames'], rt=S.RT_2011, data=x['data'],
                              share=False, tail_off=None))
-    place_extras(e, {z['id'] - 25000 for z in ents}, stock, rep)
+    place_extras(e, {z['id'] - 25000 for z in ents}, stock if scene is None else None, rep)
     ents.sort(key=lambda z: ymks.key_of(z['id'], z['x'], z['y']))
     bank = ymks.Bank(b'YMKs' + struct.pack('<I', 0x100) + bytes(8) + S.T11, ents)
     bank.lead = b''
     evt = ymks.write_bank(bank)
     rep['dropped'] += ['events %s: %d' % ('/'.join(str(v) for v in key), n) for key, n in sorted(rep['dropped_events'].items(), key=str)]
     del rep['dropped_events']
+    rep.pop('scene', None)
     return S.build_evp(e), evt, rep
 
 

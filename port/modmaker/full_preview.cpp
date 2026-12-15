@@ -63,6 +63,7 @@ namespace full_preview {
 namespace {
 
 constexpr int kSlots[5] = {0, 5, 10, 15, 20};
+constexpr int kScenePages = 8;  // (a Story Designer scene: slots 0, 5 .. 35, a caption each)
 constexpr int kIdShift = 25000;
 constexpr float kRootUnit = 0.01f;
 
@@ -84,6 +85,7 @@ struct PropKey {
 };
 struct PropTrack {
   int prop = -1;  // char_preview's index
+  int holder = -1;  // (a scene: which of the script's people has it, its slot's parent; -1 nobody)
   bool belt = false;  // (a title belt: not drawn, see the view's callback)
   std::vector<PropKey> keys;  // one per keyed frame, in order (each holds the state reached)
 };
@@ -96,6 +98,14 @@ struct Seg {
   std::vector<ZoomEvent> zoom;
   std::vector<float> pivot;  // per key: the size's height pivot (game y: Ground)
   int height_ref = -1;  // op 113 `71 c`: from this frame the camera follows the entrant's height (-1: not)
+  // a scene's people after the first (`body`): which of the script's people, his place among them, his tracks
+  struct Person {
+    int object = 0, place = 0;
+    std::shared_ptr<char_preview::Clip> body;
+    std::vector<float> lift, pivot;
+  };
+  std::vector<Person> others;
+  int first_object = 0, first_place = 0;  // (who `body` is in this page)
 };
 // A ringside object the game puts out for the match (the steel steps): bgEtc.pac STG/WPON pack <model>, placed by
 // the ringside set's record (WPON 45010, key 1000: f32 position x3, f32 rotation x3 in degrees, s16 motion, u8
@@ -131,8 +141,9 @@ float PartStart(const Loaded& L, int part) {
 }
 
 Request g_req;
+bool Scene() { return !g_req.scene_evp.empty(); }
 // Segment 0 is an entrance's hidden intro (no entrant); a victory scene (6000+, pac\evt\Winning*.pac) has only that one.
-bool Intro(const Seg& s) { return s.slot == 0 && g_req.entrance < 6000; }
+bool Intro(const Seg& s) { return s.slot == 0 && g_req.entrance < 6000 && !Scene(); }
 int g_cam_pin = -1;  // the camera tracks: -1 the game's way (one at random each play), 0 A (y0), 1 B (y1)
 int g_cam_now = 1;   // the ones this play uses
 bool g_test_view_on = false;  // (test aid --full-preview-view)
@@ -155,6 +166,12 @@ float g_saved_height = 1;  // (the pages' model size, put back on Close)
 std::string g_music_note;  // why there's no theme ("" = there is / loading)
 int g_seg_now = 0;
 float g_local_key = 0;
+struct Label {
+  int place;
+  float x, y;  // (fractions of the view)
+};
+std::vector<Label> g_labels;  // a scene's people, numbered over their heads, as last drawn
+bool g_numbers = true, g_saved_physics = true;
 
 // the titantron
 BinkReader* g_bink = nullptr;
@@ -486,7 +503,14 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
   auto L = std::make_unique<Loaded>();
   L->number = req.entrance;
   Bytes evp, evt;
-  if (!FindEntrance(game, req.pack, req.entrance, evp, evt, L->source)) {
+  const bool scene = !req.scene_evp.empty();
+  if (scene) {
+    if (!svrfmt::ReadFile(PathStr(req.scene_evp), evp) || !svrfmt::ReadFile(PathStr(req.scene_evt), evt)) {
+      L->error = "The scene's files couldn't be read.";
+      return L;
+    }
+    L->source = PathStr(fs::path(req.scene_evp).filename());
+  } else if (!FindEntrance(game, req.pack, req.entrance, evp, evt, L->source)) {
     L->error = "Entrance " + std::to_string(req.entrance) + " isn't in the game or in an installed pack.";
     return L;
   }
@@ -507,6 +531,28 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
     if (cam < 0 && t0 == 0x00010000 && t1 == 0) cam = int(i);
   }
   if (ent < 0) ent = 0;
+  // a scene's people: its characters with a page of their own, in the script's order (the moment's cast fills them so)
+  std::vector<int> people;
+  auto slot_at = [&](int object, int slot) -> const uint8_t* {  // (the object's 212-byte slot, on; else null)
+    const size_t q = table + 32 * size_t(object);
+    if (q + 32 > evp.size()) return nullptr;
+    const uint32_t n = Be32(&evp[q + 24]) >> 16, at = Be32(&evp[q + 28]) + 8;
+    for (uint32_t k = 0; k < n && at + 212 * size_t(k + 1) <= evp.size(); ++k) {
+      const uint8_t* s = &evp[at + 212 * size_t(k)];
+      if ((s[0] << 8 | s[1]) == slot) return s[2] ? s : nullptr;
+    }
+    return nullptr;
+  };
+  if (scene)
+    for (uint32_t i = 0; i < nobj; ++i) {
+      const size_t q = table + 32 * size_t(i);
+      if (q + 32 > evp.size() || Be32(&evp[q + 8]) != 0x01000000 || Be32(&evp[q + 12]) != 0) continue;
+      for (int k = 0; k < kScenePages; ++k)
+        if (slot_at(int(i), 5 * k)) {
+          people.push_back(int(i));
+          break;
+        }
+    }
   // the props (type 00000100): their evtobj.pac SOBJ models, one char_preview prop per model
   struct PropObj {
     int obj, prop;
@@ -530,14 +576,15 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
         it = loaded.emplace(model, idx).first;
       }
       // (a title belt - evtobj 2002-2030, 2050-2052, 23xx, 25xx, 3xxx-5xxx: the champion's, from the belt models)
-      const bool belt = (model >= 2002 && model <= 2030) || (model >= 2050 && model <= 2052) || (model >= 2300 && model <= 2600) ||
+      // (a scene: only the ones its people carry as champions, 5002-5010 - another belt is the scene's own prop)
+      const bool belt = scene ? model >= 5002 && model <= 5010 : (model >= 2002 && model <= 2030) || (model >= 2050 && model <= 2052) || (model >= 2300 && model <= 2600) ||
                         (model >= 3000 && model < 6000);
       if (it->second >= 0) props.push_back({int(i), it->second, belt});
     }
   }
-  for (int k = 0; k < 5; ++k) {
+  for (int k = 0; k < (scene ? kScenePages : 5); ++k) {
     Seg s;
-    s.slot = kSlots[k];
+    s.slot = scene ? 5 * k : kSlots[k];
     for (const PropObj& po : props) {
       const uint8_t* d = nullptr;
       size_t size = 0;
@@ -545,13 +592,29 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
       if (!Track(evt, kIdShift + po.obj, s.slot, 0, &d, &size, &frames)) continue;
       PropTrack t;
       t.prop = po.prop, t.belt = po.belt;
+      if (scene) {
+        const uint8_t* sl = slot_at(po.obj, s.slot);
+        if (!sl) continue;
+        const int parent = sl[208] << 8 | sl[209];
+        t.holder = parent < 9999 ? parent : -1;
+      }
       DecodeProp(evt, d, size, t);
       if (!t.keys.empty()) s.props.push_back(std::move(t));
     }
     const uint8_t* d = nullptr;
     size_t size = 0;
     int frames = 0;
-    if (Track(evt, kIdShift + ent, s.slot, 0, &d, &size, &frames)) {
+    if (scene) {
+      for (size_t i = 0; i < people.size(); ++i) {
+        if (!slot_at(people[i], s.slot) || !Track(evt, kIdShift + people[i], s.slot, 0, &d, &size, &frames)) continue;
+        std::string err;
+        auto body = char_preview::DecodeClip(evt, kIdShift + people[i], s.slot, &err);
+        if (!body) continue;
+        s.keys = std::max({s.keys, frames, char_preview::ClipKeys(*body)});
+        if (!s.body) s.body = body, s.first_object = people[i], s.first_place = int(i);
+        else s.others.push_back({people[i], int(i), body, {}, {}});
+      }
+    } else if (Track(evt, kIdShift + ent, s.slot, 0, &d, &size, &frames)) {
       std::string err;
       s.body = char_preview::DecodeClip(evt, kIdShift + ent, s.slot, &err);
       s.keys = std::max(s.keys, frames);
@@ -571,9 +634,11 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
     return L;
   }
   RingsideStatics(game, L->statics);
-  L->pyro = PyroNote(game, req.entrance);
-  ProfileMedia(game, req.star, L->music, L->movie);
-  L->scale = ProfileScale(game, req.star) * (req.height > 0 ? req.height : 1.0f);
+  if (!scene) {  // (a scene has no music, movie or pyro of its own, and its stand-in bodies one size)
+    L->pyro = PyroNote(game, req.entrance);
+    ProfileMedia(game, req.star, L->music, L->movie);
+    L->scale = ProfileScale(game, req.star) * (req.height > 0 ? req.height : 1.0f);
+  }
   L->arena = std::make_unique<svrfmt::Arena>();
   std::string aerr;
   if (!L->arena->Load(PathStr(fs::path(game) / L"pac" / L"bg" / L"bg29.pac"), &aerr)) {
@@ -642,20 +707,20 @@ void BuildStageGrid(const svrfmt::Arena& a, StageGrid& g) {
 }
 
 // per key: the arena's stage / ramp height under the entrant's root, eased so stepping up doesn't jump
-void Ground(Seg& s, const StageGrid& g) {
-  s.lift.clear();
-  if (!s.body) return;
-  const auto tr = char_preview::ClipTrace(*s.body);
+void Ground(const std::shared_ptr<char_preview::Clip>& body, const StageGrid& g, std::vector<float>& lift, std::vector<float>& pivot) {
+  lift.clear();
+  if (!body) return;
+  const auto tr = char_preview::ClipTrace(*body);
   if (tr.empty()) return;
   const int n = int(tr.size()), ease = 8;
   std::vector<float> raw(static_cast<size_t>(n));
   for (int k = 0; k < n; ++k) raw[size_t(k)] = g.At(tr[size_t(k)].x, tr[size_t(k)].z);
-  s.lift.resize(size_t(n));
+  lift.resize(size_t(n));
   for (int k = 0; k < n; ++k) {
     float sum = 0;
     int c = 0;
     for (int j = std::max(0, k - ease); j <= std::min(n - 1, k + ease); ++j) sum += raw[size_t(j)], ++c;
-    s.lift[size_t(k)] = sum / float(std::max(1, c));
+    lift[size_t(k)] = sum / float(std::max(1, c));
   }
   // the size's height pivot per key: the lowest foot bone, smoothed (a median over +-10 keys, then eased +-8) - the
   // feet taking turns don't move it (a pivot following each frame's lowest bone made the body jump), steps up do
@@ -667,13 +732,17 @@ void Ground(Seg& s, const StageGrid& g) {
     std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
     med[size_t(k)] = win[win.size() / 2];
   }
-  s.pivot.assign(static_cast<size_t>(n), 0.0f);
+  pivot.assign(static_cast<size_t>(n), 0.0f);
   for (int k = 0; k < n; ++k) {
     float sum = 0;
     int c = 0;
     for (int j = std::max(0, k - ease); j <= std::min(n - 1, k + ease); ++j) sum += med[size_t(j)], ++c;
-    s.pivot[size_t(k)] = sum / float(std::max(1, c));
+    pivot[size_t(k)] = sum / float(std::max(1, c));
   }
+}
+void Ground(Seg& s, const StageGrid& g) {
+  Ground(s.body, g, s.lift, s.pivot);
+  for (Seg::Person& p : s.others) Ground(p.body, g, p.lift, p.pivot);
 }
 
 StageGrid g_stage;  // (the loaded arena's)
@@ -686,6 +755,15 @@ float KeyLerp(const std::vector<float>& v, float key) {
   return v[a] + (v[b] - v[a]) * (k - float(a));
 }
 float LiftAt(const Seg& s, float key) { return KeyLerp(s.lift, key); }
+// What the camera moves up by: a scene's people can stand in the ring and on the stage at once - the most of them
+// decides (the one in the middle of their heights).
+float CameraLift(const Seg& s, float key) {
+  if (s.others.empty()) return LiftAt(s, key);
+  std::vector<float> v{LiftAt(s, key)};
+  for (const Seg::Person& p : s.others) v.push_back(KeyLerp(p.lift, key));
+  std::sort(v.begin(), v.end());
+  return v[v.size() / 2];
+}
 
 // ---- the camera at a segment's key
 
@@ -959,21 +1037,51 @@ void Apply(std::unique_ptr<Loaded> L) {
     // the props at this key: worn on the head (state 4), held (state 1: on the right hand), else keyed in the
     // entrance's frame. Not the title belt: the game places a champion's belt itself (its track keeps one
     // pose, two 0x7b refs, while the belt goes from hand to shoulder in the game) - not known yet
-    for (const PropTrack& t : s.props) {
-      if (t.belt) continue;
-      const PropKey* k = &t.keys.front();
-      for (const PropKey& x : t.keys)
-        if (float(x.frame) <= key) k = &x;
-      if (!k->shown) continue;
-      float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, p[3] = {k->pos[0], k->pos[1], k->pos[2]};
-      const char* bone = k->state == 4 ? "atama" : k->state == 1 ? "r_te" : nullptr;
-      if (bone) {
-        float br[9], bt[3];
-        if (!char_preview::EntrantBone(bone, br, bt)) continue;
-        for (int a = 0; a < 3; ++a) p[a] = bt[a] + br[a * 3] * k->pos[0] + br[a * 3 + 1] * k->pos[1] + br[a * 3 + 2] * k->pos[2];
-        std::memcpy(r, br, sizeof r);
+    const auto draw_props = [&](int holder, bool all, float at_key, const float* move) {  // (a scene: the holder's, after his body)
+      for (const PropTrack& t : s.props) {
+        if (t.belt || (!all && t.holder != holder)) continue;
+        const PropKey* k = &t.keys.front();
+        for (const PropKey& x : t.keys)
+          if (float(x.frame) <= at_key) k = &x;
+        if (!k->shown) continue;
+        float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, p[3] = {k->pos[0], k->pos[1], k->pos[2]};
+        const char* bone = !all && holder < 0 ? nullptr : k->state == 4 ? "atama" : k->state == 1 || k->state == 188 ? "r_te" : k->state == 187 ? "l_te" : nullptr;
+        if (all && k->state != 4 && k->state != 1) bone = nullptr;  // (an entrance: as before)
+        if (bone) {
+          float br[9], bt[3];
+          if (!char_preview::EntrantBone(bone, br, bt)) continue;
+          for (int a = 0; a < 3; ++a) p[a] = bt[a] + br[a * 3] * k->pos[0] + br[a * 3 + 1] * k->pos[1] + br[a * 3 + 2] * k->pos[2];
+          std::memcpy(r, br, sizeof r);
+        }
+        char_preview::RenderProp(rtv, dsv, w, h, view, proj, t.prop, r, p, k->bones, move);
       }
-      char_preview::RenderProp(rtv, dsv, w, h, view, proj, t.prop, r, p, k->bones, off);
+    };
+    g_labels.clear();
+    if (!Scene()) {
+      draw_props(-1, true, key, off);
+      return;
+    }
+    const auto label = [&](int place, const float* move) {  // (his number, over his head: a fraction of the view)
+      float br[9], bt[3];
+      if (!char_preview::EntrantBone("atama", br, bt)) return;
+      const float p[4] = {bt[0] + move[0], bt[1] + move[1] - 4.0f, bt[2] + move[2], 1};
+      float v[4] = {}, c[4] = {};
+      for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) v[j] += p[i] * view[i * 4 + j];
+      for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) c[j] += v[i] * proj[i * 4 + j];
+      if (c[3] > 0.5f) g_labels.push_back({place, c[0] / c[3] * 0.5f + 0.5f, 0.5f - c[1] / c[3] * 0.5f});
+    };
+    label(s.first_place, off);
+    draw_props(s.first_object, false, key, off);
+    draw_props(-1, false, key, off);
+    for (const Seg::Person& p : s.others) {
+      const float k = std::min(g_local_key, float(std::max(0, char_preview::ClipKeys(*p.body) - 1)));
+      const float move[3] = {0, kSceneY + KeyLerp(p.lift, k), 0};
+      char_preview::SetScalePivotY(p.pivot.empty() ? std::numeric_limits<float>::quiet_NaN() : KeyLerp(p.pivot, k));
+      char_preview::RenderInto(rtv, dsv, w, h, view, proj, p.body.get(), k, move);
+      label(p.place, move);
+      draw_props(p.object, false, k, move);
     }
   });
   std::wstring movie = g_req.movie;
@@ -985,7 +1093,7 @@ void Apply(std::unique_ptr<Loaded> L) {
     if (!fs::exists(movie, ec)) movie.clear();
   }
   OpenTitantron(movie);
-  StartMusic(*g_cur);
+  if (!Scene()) StartMusic(*g_cur);
   g_key = PartStart(*g_cur, g_req.start_part);
   if (g_test_key >= 0) g_key = std::min(g_test_key, float(g_cur->total - 1)), g_use_camera = g_test_camera, g_test_key = -1;
   else SetPlaying(true);
@@ -1015,6 +1123,8 @@ void Open(const Request& r) {
   if (!r.model.empty()) char_preview::SetModel(r.model, g_game);
   char_preview::SetAttire(std::max(1, r.attire));
   char_preview::SetGear(r.gear);
+  g_saved_physics = char_preview::Physics();
+  if (Scene()) char_preview::SetPhysics(false);  // (one model drawn for every person: its hair can't swing for all of them)
   g_cam_now = g_cam_pin >= 0 ? g_cam_pin : int(std::random_device{}() & 1);
   const int gen = ++g_gen;
   g_load_state = 1;
@@ -1027,7 +1137,7 @@ void Open(const Request& r) {
     g_next = std::move(L);
     g_load_state = 2;
   }).detach();
-  Log("full preview: entrance " + std::to_string(r.entrance) + " for " + r.title);
+  Log(Scene() ? "full preview: scene " + PathStr(r.scene_evp) : "full preview: entrance " + std::to_string(r.entrance) + " for " + r.title);
 }
 
 bool IsOpen() { return g_open; }
@@ -1053,6 +1163,7 @@ void Close() {
     std::lock_guard lock(g_mu);
     g_next.reset();
   }
+  char_preview::SetPhysics(g_saved_physics);
   char_preview::SetGear(g_saved_gear);
   char_preview::SetHeight(g_saved_height), char_preview::SetScaleAtRoot(false);
   char_preview::SetAttire(g_saved_attire);
@@ -1080,6 +1191,7 @@ void TestView(const std::wstring& spec) {
 }
 
 std::wstring g_test_model;  // (--full-preview-model: a model pac in place of the superstar's own)
+void TestKey(float key) { g_test_key = key; }
 void TestModel(const std::wstring& pac) { g_test_model = pac; }
 void TestOpen(int entrance, int star, float key, bool camera) {
   g_test_pending = true, g_test_entrance = entrance, g_test_star = star, g_test_key = key, g_test_camera = camera;
@@ -1112,10 +1224,10 @@ void Draw() {
   ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(ImVec2(std::min(vp->Size.x * 0.9f, 1100 * g_scale), std::min(vp->Size.y * 0.9f, 720 * g_scale)), ImGuiCond_Appearing);
   bool open = true;
-  const std::string title = "Full preview: " + g_req.title + "###full_preview";
+  const std::string title = (Scene() ? "Scene: " : "Full preview: ") + g_req.title + "###full_preview";
   if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
     if (!g_cur) {
-      ImGui::TextUnformatted("Reading the entrance and the practice arena...");
+      ImGui::TextUnformatted(Scene() ? "Reading the scene and the practice arena..." : "Reading the entrance and the practice arena...");
     } else if (!g_cur->error.empty()) {
       ImGui::TextWrapped("%s", g_cur->error.c_str());
     } else {
@@ -1166,8 +1278,8 @@ void Draw() {
         proj[0] = g_test_xs * xs, proj[5] = -xs * (w / h), proj[10] = zf / (zf - zn), proj[11] = 1, proj[14] = -zn * zf / (zf - zn);
         editor::SetViewCamera(g_test_view, proj);
       } else if (g_use_camera && CameraAt(s, rest, c)) {
-        c.pos[1] += kSceneY + LiftAt(s, rest);  // (the entrance's frame -> the arena's, as the entrant)
-        if (s.height_ref >= 0 && rest >= float(s.height_ref)) c.pos[1] += 19.75f * (1 - L.scale);  // (op 113)
+        c.pos[1] += kSceneY + CameraLift(s, rest);  // (the entrance's frame -> the arena's, as the entrant)
+        if (!Scene() && s.height_ref >= 0 && rest >= float(s.height_ref)) c.pos[1] += 19.75f * (1 - L.scale);  // (op 113)
         float view[16], proj[16];
         Matrices(c, w / h, view, proj);
         editor::SetViewCamera(view, proj);
@@ -1193,6 +1305,15 @@ void Draw() {
       ImDrawList* dl = ImGui::GetWindowDrawList();
       if (!char_preview::ModelReady() && !Intro(s))
         dl->AddText(ImVec2(at.x + 8, at.y + 8), IM_COL32(230, 230, 235, 230), "Loading the superstar...");
+      if (Scene() && g_numbers && char_preview::ModelReady())
+        for (const Label& l : g_labels) {
+          if (l.x < 0 || l.x > 1 || l.y < 0 || l.y > 1) continue;
+          const std::string n = std::to_string(l.place + 1);
+          const ImVec2 ts = ImGui::CalcTextSize(n.c_str()), c(at.x + l.x * w, at.y + l.y * h);
+          dl->AddCircleFilled(c, ts.y * 0.75f, IM_COL32(20, 22, 28, 210));
+          dl->AddCircle(c, ts.y * 0.75f, IM_COL32(235, 200, 90, 255));
+          dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), IM_COL32(255, 235, 170, 255), n.c_str());
+        }
       if (Intro(s)) dl->AddText(ImVec2(at.x + 8, at.y + 8), IM_COL32(230, 230, 235, 200), "The intro (the superstar comes out after it)");
       // the titantron in a corner where the arena has no screen
       if (g_titantron_on && !g_tt_note.empty()) {  // (one that can't play: why)
@@ -1216,12 +1337,25 @@ void Draw() {
       }
       ImGui::SameLine();
       if (ImGui::Button("Restart", ImVec2(90 * g_scale, 0))) g_key = 0, SetPlaying(true);
-      ImGui::SameLine();
-      const float ring = PartStart(L, 4);
-      ImGui::BeginDisabled(ring <= 0);
-      if (ImGui::Button("Skip to the ring", ImVec2(130 * g_scale, 0))) g_key = ring, SetPlaying(true);
-      ImGui::EndDisabled();
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Plays from the walk to the ring (the last part).");
+      if (Scene()) {  // (its pages: where each starts)
+        float page_at = 0;
+        for (size_t i = 0; i < L.segs.size(); ++i) {
+          ImGui::SameLine();
+          const bool now = int(i) == si;
+          if (now) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+          if (ImGui::Button((std::to_string(i + 1) + "##page").c_str(), ImVec2(30 * g_scale, 0))) g_key = page_at;
+          if (now) ImGui::PopStyleColor();
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("Page %d. In Story Designer each page can have its own captions.", int(i) + 1);
+          page_at += float(L.segs[i].keys);
+        }
+      } else {
+        ImGui::SameLine();
+        const float ring = PartStart(L, 4);
+        ImGui::BeginDisabled(ring <= 0);
+        if (ImGui::Button("Skip to the ring", ImVec2(130 * g_scale, 0))) g_key = ring, SetPlaying(true);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Plays from the walk to the ring (the last part).");
+      }
       ImGui::SameLine();
       ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - 120 * g_scale));
       float k = g_key;
@@ -1230,14 +1364,20 @@ void Draw() {
         if (g_playing && g_music_on) audio_out::Play(g_key / 30.0);
       }
       ImGui::SameLine();
-      ImGui::Text("part %d of %d", si + 1, int(L.segs.size()));
-      if (ImGui::Checkbox("The entrance's camera", &g_use_camera) && !g_use_camera) editor::ClearViewCamera();
+      ImGui::Text(Scene() ? "page %d of %d" : "part %d of %d", si + 1, int(L.segs.size()));
+      if (ImGui::Checkbox(Scene() ? "The scene's camera" : "The entrance's camera", &g_use_camera) && !g_use_camera) editor::ClearViewCamera();
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: drag in the view to look around yourself (right drag turns, wheel zooms).");
       ImGui::SameLine();
-      if (ImGui::Checkbox("Theme music", &g_music_on)) SetPlaying(g_playing);
-      ImGui::SameLine();
-      ImGui::Checkbox("Titantron", &g_titantron_on);
-      ImGui::SameLine();
+      if (Scene()) {
+        ImGui::Checkbox("Numbers", &g_numbers);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The people in the order Story Designer asks for them. They all wear one superstar's body here;\nin the game you pick them.");
+        ImGui::SameLine();
+      } else {
+        if (ImGui::Checkbox("Theme music", &g_music_on)) SetPlaying(g_playing);
+        ImGui::SameLine();
+        ImGui::Checkbox("Titantron", &g_titantron_on);
+        ImGui::SameLine();
+      }
       {  // the entrance's two camera tracks (the game plays one at random)
         const char* names[] = {"random", "A", "B"};
         int pick = g_cam_pin + 1;
@@ -1255,8 +1395,8 @@ void Draw() {
           ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("An entrance has two sets of camera shots (A and B). The game picks one at random each time it\n"
-                            "plays; so does this preview. Pick one to keep it.");
+          ImGui::SetTooltip("%s has two sets of camera shots (A and B). The game picks one at random each time it\n"
+                            "plays; so does this preview. Pick one to keep it.", Scene() ? "A scene" : "An entrance");
       }
       if (char_preview::HasGear() || char_preview::Gear()) {  // (the attire has an entrance outfit: kind 4)
         ImGui::SameLine();
@@ -1268,7 +1408,8 @@ void Draw() {
       const std::string theme = audio_out::State() == 1 ? " - theme " + Clock(float(audio_out::Length() * 30)) :
                                 audio_out::State() == -1 ? " - no theme: " + audio_out::Error() :
                                 g_music_note.empty() ? std::string() : " - " + g_music_note;
-      ImGui::TextDisabled("Entrance %d %s - from %s%s%s", L.number, L.name.c_str(), L.source.c_str(),
+      if (Scene()) ImGui::TextDisabled("SvR 2011's own faces and no sound: the source's facial animation, voices and sounds aren't converted.");
+      else ImGui::TextDisabled("Entrance %d %s - from %s%s%s", L.number, L.name.c_str(), L.source.c_str(),
                           L.fingers ? ", with its finger tracks" : "", theme.c_str());
       if (!L.pyro.empty()) {
         ImGui::TextDisabled("Pyro plays in game, not here: %s (prtcls.pac PCE6/%04d)", L.pyro.c_str(), L.number);

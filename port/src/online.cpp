@@ -33,6 +33,7 @@
 
 #include "caw_logos.h"
 #include "entrance_media.h"
+#include "cutscene_mods.h"
 #include "move_packs.h"
 #include "online_files.h"
 #include "online_net.h"
@@ -1058,7 +1059,8 @@ REX_HOOK_RAW(sub_824FDFC8) {
 //    at +0x2C4) naming a pack's CREATE AN ENTRANCE part (10000 + 1000 k + n, ModEntrances).
 //  - Move-set: its file (the manager's buffer, *(manager+4) - sub_824C5768's +952 is its 0x1C-byte trailer)
 //    starts with the same 224 move slots (980 bytes: moves, name at +0x1C0, ..., trailer at +0x3B8).
-//  - Finisher (CREATE A FINISHER's own motion parts: packs add none), Story (the whole .sas) and reel:
+//  - Story (the whole .sas): its scenes from Cutscenes mods (cutscene_mods.h); its superstars and arenas aren't.
+//  - Finisher (CREATE A FINISHER's own motion parts: packs add none) and reel:
 //    not checked (the confirm step logs their trailer's first bytes).
 // Every upload this build lets through carries the relay's X-Svr-ModFree header (online_net.cpp):
 // the server refuses unmarked ones once the release with this check is out (its cc_unmarked setting).
@@ -1150,6 +1152,10 @@ bool CcUploadModsRefused(PPCContext& ctx, uint8_t* base, uint32_t screen) {
     std::string head;
     for (uint32_t k = 0; data && k < 64; ++k) head += fmt::format("{:02X}", base[data + k]);
     REXLOG_INFO("online: CC upload kind {} - its data at {:08X}: {} (not checked for mods yet)", kind, data, head);
+    // (a story's scenes from Cutscenes mods: it would show a stand-in to a player without them - cutscene_mods.h)
+    // (the file itself: *(manager+4) - sub_824C5768's +84 is its info block)
+    if (const uint32_t file = kind == 2 ? Rd32(base, manager + 4) : 0)
+      for (const std::string& s : StoryModScenes(base + file, 7130260)) AddUse(uses, s);
     // (test aid SVR2011_TEST_CC_DUMP=<folder>: 16 KB of it to <folder>/cc_kind<kind>.bin - its layout)
     if (const char* dir = std::getenv("SVR2011_TEST_CC_DUMP"); dir && *dir && data) {
       std::ofstream out(std::filesystem::path(dir) / fmt::format("cc_kind{}.bin", kind), std::ios::binary);

@@ -256,6 +256,7 @@ final class BundledRules {
             case "attire": return "Attires";
             case "title": return "Titles";
             case "cawpart": return "CawParts";
+            case "cutscene": return "Cutscenes";
             default: return null;
         }
     }

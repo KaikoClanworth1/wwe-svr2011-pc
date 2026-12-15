@@ -417,9 +417,18 @@ REX_HOOK_RAW(sub_828B6948) {
 // its five places, then reads the records of places 0 and 1 (brand: sub_828B8038(id, 1)). A mod superstar no longer
 // installed leaves nobody (512) in its place (per-mod saves' stand-in, superstar_mods.cpp RefStub), so a team of three or
 // more can have a gap there. Such a person gets 7, the answer sub_828B8038 itself has for "none": the team isn't taken.
+// The same for a story's caption box (sub_82697D20): a speaker whose superstar isn't here any more.
 REX_EXTERN(__imp__sub_828B8038);
 REX_HOOK_RAW(sub_828B8038) {
   const uint32_t lr = uint32_t(ctx.lr);
+  if (lr == 0x82698570) {
+    auto look = ctx;
+    __imp__sub_828B6948(look, base);
+    if (!look.r3.u32) {
+      ctx.r3.u64 = 7;
+      return;
+    }
+  }
   if (lr == 0x8257B448 || lr == 0x8257B458 || lr == 0x8257B51C || lr == 0x8257B52C) {
     auto look = ctx;
     __imp__sub_828B6948(look, base);

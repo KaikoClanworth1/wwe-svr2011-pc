@@ -17,6 +17,8 @@
 // stand-in (the mod's base superstar); a mod that comes back gets its field back. Both sums follow each change, as
 // the game's own edit does (a cast change moved the moment's and the file's sum by the same amount). The story file
 // keeps plain ids: a game without this (2.1.9) reads it as ever.
+// The mods' cutscenes a story uses are kept the same way, by cutscene_mods.cpp from here: the file story_scenes.txt
+// beside story_mods.txt.
 
 #include "story_mods.h"
 
@@ -32,6 +34,7 @@
 
 #include <rex/logging.h>
 
+#include "cutscene_mods.h"
 #include "superstar_mods.h"
 #include "../modmaker/svrfmt/bytes.h"
 
@@ -153,6 +156,8 @@ int PutRight(const fs::path& file, svrfmt::Bytes& d, std::vector<Note>& notes) {
     ++changed;
   }
   if (stale) REXLOG_INFO("[svr2011] story mods: {}: {} noted field(s) no longer as written - left", file.filename().string(), stale);
+  // (a mod's scene with another number here: cutscene_mods.h)
+  changed += svr2011::PutScenesRight(file.filename().string(), d, &file_delta);
   if (!changed) return 0;
   Wr32(d, d.size() - 4, Rd32(d, d.size() - 4) + uint32_t(int32_t(file_delta)));
   std::error_code ec;
@@ -183,7 +188,7 @@ void StoryModsTick() {
   std::error_code ec;
   if (saves.empty() || !fs::is_directory(saves, ec)) return;
   Notes notes = ReadNotes(saves);
-  bool changed = false;
+  bool changed = false, scenes = false;
   for (const auto& e : fs::directory_iterator(saves, ec)) {
     if (!e.is_regular_file(ec) || !IsStory(e)) continue;
     const std::string name = e.path().filename().string();
@@ -196,9 +201,11 @@ void StoryModsTick() {
       const int c = PutRight(e.path(), d, n);
       if (c > 0) changed = true;
       g_seen[name] = fs::last_write_time(e.path(), ec);
+      scenes |= NoteScenes(name, d) || c > 0;  // (the mods' scenes its moments use, by key)
       continue;
     }
     const std::vector<Note> now = NoteStory(d, n);  // (the game wrote it: its mod fields)
+    scenes |= NoteScenes(name, d);
     g_seen[name] = t;
     if (now.size() == n.size() && std::equal(now.begin(), now.end(), n.begin(), [](const Note& a, const Note& b) {
           return a.off == b.off && a.folder == b.folder && a.id == b.id && a.stub == b.stub;
@@ -226,6 +233,7 @@ void StoryModsTick() {
   }
   for (auto it = notes.begin(); it != notes.end();) it = it->second.empty() ? notes.erase(it) : std::next(it);
   if (changed) WriteNotes(saves, notes);
+  if (scenes) SaveSceneNotes();
 }
 
 }  // namespace svr2011
