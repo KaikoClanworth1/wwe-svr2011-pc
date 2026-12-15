@@ -140,6 +140,7 @@ class StartupBar final : public rex::ui::ImGuiDialog {
     if (!at_once && startup_detail::NowMs() - p.started_ms < kShowAfterMs) return;
     if (!Shown()) {
       Shown() = true;
+      startup_detail::BarDrawn() = true;  // (no toast over it: startup_pump.h)
       REXLOG_INFO("[svr2011] loading bar: shown {} ms into the start-up steps ({})",
                   startup_detail::NowMs() - p.started_ms, StartupProgressText(p));
     }
@@ -214,6 +215,7 @@ inline void InstallStartupBar(rex::ui::ImGuiDrawer* drawer, rex::ui::Presenter* 
   if (!drawer || !presenter || std::getenv("SVR2011_NO_STARTUP_BAR")) return;
   new startup_bar_detail::StartupBar(drawer);
   startup_bar_detail::BarPresenter() = presenter;
+  startup_detail::BarInstalled() = true;
   startup_detail::PaintHook() = &startup_bar_detail::Paint;
 }
 

@@ -530,6 +530,10 @@ class PageTouch final : public rex::ui::WindowInputListener {
     if (w <= 0 || h <= 0) return;
     const ImVec2 at(e.x() / w, e.y() / h);
     std::lock_guard lock(g_tap_mutex);
+    // (a finger already down as the page opened - on the on-screen A, which opened it - is the on-screen pad's: taken
+    // here, its A never came up, and each letter typed on the phone's keyboard got a "1" after it, the key under the
+    // page's cursor - Fold, 15 Dec)
+    if (e.action() != A::kDown && !g_downs.count(e.pointer_id())) return;
     if (e.action() == A::kDown) {
       g_downs[e.pointer_id()] = at;
     } else if (e.action() == A::kUp) {
