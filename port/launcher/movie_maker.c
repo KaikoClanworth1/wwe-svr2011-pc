@@ -883,6 +883,7 @@ int movie_make(MovieJob *job)
     pic_close(&top);   /* the video may be the movie being replaced (made again) */
     pic_close(&bot);
     if (!MoveFileExW(tmp, job->out, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp);
         wcscpy_s(job->err, sizeof job->err / sizeof *job->err, L"Could not save the movie file (is the game using it?).");
         goto done;
     }
