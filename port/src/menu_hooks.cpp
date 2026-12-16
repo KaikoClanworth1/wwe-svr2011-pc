@@ -623,6 +623,7 @@ void MenusShown() {
 // by_player (r4) is 1 when the player pressed A.
 REX_EXTERN(__imp__sub_82447210);
 REX_HOOK_RAW(sub_82447210) {
+  svr2011::StoryArenaDone();  // (arena_mods.h: no story runs here)
   if (!g_menu || g_menu_texts_stale.load()) ReadMenuTexts(ctx, base);
   g_menu = base + ctx.r3.u32;
   if (ctx.r4.u32 == 1) {

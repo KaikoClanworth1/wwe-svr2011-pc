@@ -691,6 +691,7 @@ REX_HOOK_RAW(sub_826A1C70) {
   // file's): request +44 = size / 0x100, which this buffer and the read take (arena_mods.h ServedStageUnits).
   if (loader) {
     const std::string name = GuestName(base, t_request + 50);
+    svr2011::StageRead(name.c_str());
     if (const uint32_t units = svr2011::ServedStageUnits(name.c_str()); units && units != Rd32(base, t_request + 44)) {
       REXLOG_INFO("[svr2011] arena mods: {} read at {} bytes (the directory says {})", name, uint64_t(units) << 8,
                   uint64_t(Rd32(base, t_request + 44)) << 8);
