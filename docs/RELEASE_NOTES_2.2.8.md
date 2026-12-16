@@ -41,6 +41,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Universe: Money in the Bank cash-in crash** on a night with many matches (potential fix).
 - **Created Superstars' DLC moves swapped for default moves** in matches with the DLC and a move pack installed (potential fix).
 - **Royal Rumble:** the same superstar could enter twice by chance (your own picks can still repeat); move packs past the game's memory limit for a Rumble's move banks (potential fix).
+- **Online Royal Rumble:** the two players' matches could go their own ways when one of them had changed a superstar's moves in CREATE A MOVE-SET (potential fix). The CPU entrants now use the game's own move-sets online; your own pick keeps yours. The game also warns both players now if a Rumble goes out of step.
 - **Commentary names missing** with ENTRANCE OFF on the VS screen (potential fix).
 - **Community Creations:** with more than 220 downloaded and mod superstars, the superstar list for a downloaded move-set now keeps your newest mods (the oldest give way; the log names them). Before, the newest ones were missing (potential fix).
 - **Mod Maker: a ported move could turn into another mod's move or not start** - it could get a number one of your superstar mods already uses. New ports get a free one, and the move check now names the other mod. Moves ported before may need porting again (potential fix).
