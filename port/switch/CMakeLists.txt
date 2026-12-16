@@ -76,6 +76,7 @@ list(APPEND SVR_SOURCES
   ${REXSDK_DIR}/src/ui/windowed_app_main_sdl.cpp
   ${REXSDK_DIR}/src/ui/rex_app.cpp
   ${SVR_PORT}/launcher/bink_decode.c
+  ${SVR_PORT}/src/music.cpp
   ${SVR_PORT}/launcher/bink_encode.c
   ${CMAKE_CURRENT_SOURCE_DIR}/nx_main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/nx_stubs.cpp
