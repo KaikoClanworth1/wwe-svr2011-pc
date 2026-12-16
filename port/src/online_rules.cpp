@@ -330,6 +330,36 @@ uint32_t OnlineCreateSessionRule() { return PickedRule(); }
 
 }  // namespace svr2011
 
+// ROYAL RUMBLE's size, the entrants: the lobby's number of people (+36) is its session's rule's - the 30-man's -, and
+// the host's list (sub_828A4750: 30 entries at +0x2D49C, the players shuffled among CPUs), the CPUs' blocks, the match's
+// people and their count all come from it: with only the rule changed, "10-MAN" had 30 wrestlers coming in (16 Dec LAN
+// run). The chosen size here, on every game: the host before it makes the list, everyone while the start waits for the
+// list (sub_828A4960, polled; the sizes have room for the 6 players a session can have).
+namespace {
+void SetRumbleEntrants(uint8_t* base, uint32_t lobby) {
+  const auto v = svr2011::PortRules();
+  if (!lobby || !v || Mode(*v >> 16) != kRumbleSize) return;
+  const uint32_t rule = *v & 0xFFFF;
+  const uint32_t size = rule == 0x14 ? 10 : rule == 0x15 ? 15 : rule == 0x16 ? 20 : rule == 0x17 ? 25 : 0;
+  uint8_t* people = base + lobby + 36;
+  const uint32_t now = uint32_t(people[0]) << 24 | uint32_t(people[1]) << 16 | uint32_t(people[2]) << 8 | people[3];
+  if (!size || now != 30) return;  // (only the Rumble's lobby, once)
+  people[0] = people[1] = people[2] = 0, people[3] = uint8_t(size);
+  REXLOG_INFO("online rules: the Royal Rumble has {} entrants (the lobby's {})", size, now);
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_828A4750);
+REX_HOOK_RAW(sub_828A4750) {
+  SetRumbleEntrants(base, ctx.r3.u32);
+  __imp__sub_828A4750(ctx, base);
+}
+REX_EXTERN(__imp__sub_828A4960);
+REX_HOOK_RAW(sub_828A4960) {
+  SetRumbleEntrants(base, ctx.r3.u32);
+  __imp__sub_828A4960(ctx, base);
+}
+
 // CREATE SESSION made / freed.
 REX_EXTERN(__imp__sub_824EAD88);
 REX_HOOK_RAW(sub_824EAD88) {
