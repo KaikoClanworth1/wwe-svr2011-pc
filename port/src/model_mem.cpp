@@ -576,6 +576,24 @@ uint32_t ReclaimIdleFallbackFiles(PPCContext& ctx, uint8_t* base, const char* wh
   return before - after;
 }
 
+}  // namespace
+namespace svr2011 {
+void HideCachedFile(PPCContext& ctx, uint8_t* base, uint32_t cache, const char* name) {
+  const std::string want = *name == '/' ? name + 1 : name;
+  PPCContext c = ctx;
+  c.r3.u64 = cache + 36;
+  __imp__RtlEnterCriticalSection(c, base);
+  for (const CacheEntry& x : CacheEntries(base, cache)) {
+    if (x.state != 11) continue;
+    const std::string has = GuestName(base, x.e + 50);
+    const size_t at = !has.empty() && has[0] == '/';
+    if (has.compare(at, std::string::npos, want) == 0) base[x.e + 50 + at] = '-';  // ("/STG/0001" -> "/-TG/0001")
+  }
+  c.r3.u64 = cache + 36;
+  __imp__RtlLeaveCriticalSection(c, base);
+}
+}  // namespace svr2011
+namespace {
 // At a match load: the fallback blocks of 1 MB or more, the file each was given for, its cache entry's state.
 void LogFallbackHolders(const uint8_t* base) {
   const uint32_t cache = Rd32(base, kLoaderCache);

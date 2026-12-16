@@ -2226,11 +2226,7 @@ bool StageStale(const char* entry) {
   const int n = StageNumber(entry);
   if (n < 0) return false;
   std::lock_guard lock(g_mutex);
-  if (!g_stage_read[n] || g_stage_file[n] == g_redirect[n]) return false;
-  REXLOG_INFO("[svr2011] arena mods: {} in the file cache is from {} - dropped, read again from {}", entry,
-              g_stage_file[n].empty() ? "the original" : g_stage_file[n], g_redirect[n].empty() ? "the original" : g_redirect[n]);
-  g_stage_read[n] = false;
-  return true;
+  return g_stage_read[n] && g_stage_file[n] != g_redirect[n];
 }
 
 namespace {
@@ -2590,25 +2586,40 @@ void SetArenaThemeGroup(const std::string& id, const std::string& group) {
 //
 // The loader keeps the files it read (state 11) and finds them by name: "/STG/0001" read from one custom arena was
 // handed to the next match on that arena with another one, or with none - two matches of a story one after the other
-// (story_arenas.cpp). Before either lookup - sub_826BA498(cache, name): is it there; sub_826BA790(cache, request):
-// take it - such a copy is freed, by the game's own sub_826BA338(cache, name).
+// (story_arenas.cpp). sub_826BA498(cache, name), is it there (a story's read-ahead, on the game's thread): no, for such
+// a copy. sub_826BA790(cache, request), take it (the loader's thread): the copy is freed first, by the game's own
+// sub_826BA338(cache, name) - but a stage is given the cache's own buffer (its request's +112 is -2), and a read-ahead
+// can ask while the old building (0x82E35530) still stands: then the copy only loses its name, and the cache frees it
+// as any idle file when it needs the room.
 REX_EXTERN(sub_826BA338);
-static void DropStaleStage(PPCContext& ctx, uint8_t* base, uint32_t cache, uint32_t name) {
-  const char* entry = reinterpret_cast<const char*>(base + name);
-  if (!cache || !name || (std::strncmp(entry, "/STG/", 5) && std::strncmp(entry, "STG/", 4)) || !svr2011::StageStale(entry)) return;
-  PPCContext c = ctx;
-  c.r1.u64 = ctx.r1.u32 - 0x400;
-  c.r3.u64 = cache, c.r4.u64 = name;
-  sub_826BA338(c, base);
+namespace svr2011 {  // (model_mem.cpp: its idle copies of a file are no longer found by the name)
+void HideCachedFile(PPCContext& ctx, uint8_t* base, uint32_t cache, const char* name);
 }
 REX_EXTERN(__imp__sub_826BA498);
 REX_HOOK_RAW(sub_826BA498) {
-  DropStaleStage(ctx, base, ctx.r3.u32, ctx.r4.u32);
+  if (ctx.r4.u32 && svr2011::StageStale(reinterpret_cast<const char*>(base + ctx.r4.u32))) {
+    ctx.r3.u64 = 0;
+    return;
+  }
   __imp__sub_826BA498(ctx, base);
 }
 REX_EXTERN(__imp__sub_826BA790);
 REX_HOOK_RAW(sub_826BA790) {
-  if (ctx.r4.u32) DropStaleStage(ctx, base, ctx.r3.u32, ctx.r4.u32 + 50);
+  const uint32_t cache = ctx.r3.u32, name = ctx.r4.u32 ? ctx.r4.u32 + 50 : 0;
+  if (cache && name && svr2011::StageStale(reinterpret_cast<const char*>(base + name))) {
+    const uint8_t* stage = base + 0x82E35530;
+    PPCContext c = ctx;
+    c.r1.u64 = ctx.r1.u32 - 0x400;
+    const bool stands = stage[0] | stage[1] | stage[2] | stage[3];
+    if (stands) {
+      svr2011::HideCachedFile(c, base, cache, reinterpret_cast<const char*>(base + name));
+    } else {
+      c.r3.u64 = cache, c.r4.u64 = name;
+      sub_826BA338(c, base);
+    }
+    REXLOG_INFO("[svr2011] arena mods: {} in the file cache is from another arena file - {}, read again",
+                reinterpret_cast<const char*>(base + name), stands ? "left to the old building" : "dropped");
+  }
   __imp__sub_826BA790(ctx, base);
 }
 
