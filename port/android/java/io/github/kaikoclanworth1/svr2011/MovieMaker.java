@@ -9,6 +9,8 @@ package io.github.kaikoclanworth1.svr2011;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 
 import java.io.File;
@@ -451,6 +453,29 @@ final class MovieMaker {
         }
     }
 
+    // The length (microseconds) of a video whose file doesn't say it (streamed or recorded .webm / .mkv files): its video
+    // packets' times read to the last, not decoded, up to `most`. 0: it can't be read.
+    static long measure(String path, long most) {
+        MediaExtractor x = new MediaExtractor();
+        long end = 0;
+        try {
+            if (isContent(path)) x.setDataSource(ctx, android.net.Uri.parse(path), null);
+            else x.setDataSource(path);
+            for (int i = 0; i < x.getTrackCount(); i++) {
+                String mime = x.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) continue;
+                x.selectTrack(i);
+                for (long t; end < most && (t = x.getSampleTime()) >= 0; x.advance()) end = Math.max(end, t + 1_000_000L / FPS);
+                break;
+            }
+        } catch (Exception e) {
+            android.util.Log.w("svr2011", "movie maker: the video's length can't be read", e);
+        } finally {
+            x.release();
+        }
+        return end;
+    }
+
     // Writes the movie `name` into `folder` (through <file>.part): <name>.mp4 (Mp4Writer), or <name>.bik - ten times
     // the size, it plays everywhere - where the phone can't make one. Returns the file; throws with a readable message.
     static File make(String video, String bottom, int fit, int maxSeconds, File folder, String name, Progress progress,
@@ -460,7 +485,9 @@ final class MovieMaker {
         try {
             if (top.kind == 0) throw new Exception("Choose the video.");
             bot = open(bottom, PART_BOTTOM);
-            long length = (top.kind == 2 || top.kind == 3) && top.duration > 0 ? top.duration : 10_000_000L;
+            long length = top.kind == 2 || top.kind == 3 ? top.duration : 0;
+            if (top.kind == 2 && length <= 0) length = measure(video, (maxSeconds > 0 ? maxSeconds : 180) * 1_000_000L);
+            if (length <= 0) length = 10_000_000L;  // (a picture)
             if (maxSeconds > 0 && length > maxSeconds * 1_000_000L) length = maxSeconds * 1_000_000L;
             int n = (int) Math.max(1, (length * FPS + 999_999) / 1_000_000);
             folder.mkdirs();
