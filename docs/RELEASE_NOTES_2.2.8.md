@@ -1,6 +1,6 @@
 💬 **Join the Discord:** https://discord.com/invite/QhGSuDKHwk
 
-**Download:** `SvR2011-PC-v2.2.8.zip` for PC (Windows 8.1 or newer, Linux / Steam Deck through Proton) - or `SvR2011-Android-v2.2.8.apk` on its own for Android. `SvR2011-Mods-v2.2.8.zip` holds the bundled mods.
+**Download:** `SvR2011-PC-v2.2.8.zip` for PC (Windows 8.1 or newer, Linux / Steam Deck through Proton) - or `SvR2011-Android-v2.2.8.apk` on its own for Android. `SvR2011-Mods-v2.2.8.zip` holds the bundled mods. `SvR2011-Switch-v2.2.8.nsp` is for a modded Nintendo Switch - ⚠️ this build **hasn't been tested on a console yet**, so please report how it runs.
 
 ⚠️ **Only download the port from this GitHub page.** It's free. If someone sends you to Telegram or asks you to pay, it isn't us.
 
@@ -53,6 +53,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Mod updates replaced your in-game moveset and entrance edits** (2.2.7 / 2.2.7.1).
 - **Android: Discovery list froze** while it loaded (potential fix).
 - **REPORT A PROBLEM** now shows the text you type.
+- **Switch:** the Road to WrestleMania (Streak) backstage brawl gave a mod superstar the wrong controller (not tested on a console).
 - The CUSTOM MUSIC notice now says where to add songs on each platform.
 
 ☕ Enjoying the port? **Support me (optional, everything stays free):** https://www.patreon.com/c/KaikoClanworth · https://ko-fi.com/kaikoclanworth · https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2
