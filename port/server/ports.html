@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--HEAD-->
+<title>Kaiko's Ports</title>
+<!-- Kaiko's Ports (ports.py): the start page (/svr-admin/) and another port's page (/svr-admin/<id>/), one file.
+     Everything a port or a player sent is put on the page as text (textContent), never as HTML. -->
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f3f4f6; --panel: #ffffff; --panel-2: #f0f2f5; --line: #dde1e6;
+  --text: #1d2228; --dim: #5b6470; --faint: #6f7883;
+  --accent: #2f6fe0; --accent-soft: #e5eefc;
+  --ok: #1f8a50; --ok-line: #9fd5b6; --warn: #9a5f12; --bad: #c43347; --bad-line: #efb3bb; --bad-bg: #fdecee;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #14161a; --panel: #1c1f24; --panel-2: #23272e; --line: #2d323a;
+    --text: #e6e8ea; --dim: #959ea8; --faint: #838c97;
+    --accent: #5b95f7; --accent-soft: #1f2b40;
+    --ok: #4cc583; --ok-line: #2a5a3d; --warn: #e0a33f; --bad: #f07685; --bad-line: #5c2a30; --bad-bg: #3a1e22;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14161a; --panel: #1c1f24; --panel-2: #23272e; --line: #2d323a;
+  --text: #e6e8ea; --dim: #959ea8; --faint: #838c97;
+  --accent: #5b95f7; --accent-soft: #1f2b40;
+  --ok: #4cc583; --ok-line: #2a5a3d; --warn: #e0a33f; --bad: #f07685; --bad-line: #5c2a30; --bad-bg: #3a1e22;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.top { max-width: 1180px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.top h1 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+.top .gap { flex: 1; }
+main { max-width: 1180px; margin: 0 auto; padding: 22px 20px 60px; }
+h2 { font-size: 17px; margin: 36px 0 4px; }
+p { margin: 0 0 10px; }
+.note { color: var(--faint); font-size: 13px; }
+.warnbar { border: 1px solid var(--bad-line); background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 9px 13px;
+           margin: 0 0 16px; font-size: 14px; }
+.btn { display: inline-block; padding: 5px 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel);
+       color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; white-space: nowrap; }
+.btn:hover { background: var(--panel-2); color: var(--text); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.danger { border-color: var(--bad-line); color: var(--bad); }
+.btn.primary { background: #2f6fe0; border-color: #2f6fe0; color: #fff; }
+.btn.primary:hover { background: #245dc2; }
+input, textarea { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 7px; padding: 7px 10px;
+                  font: inherit; font-size: 14px; min-width: 0; }
+input[type=checkbox] { padding: 0; margin: 0 6px 0 0; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+
+/* the cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.card { position: relative; display: grid; grid-template-columns: 76px 1fr; gap: 14px; background: var(--panel);
+        border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-height: 124px; }
+.card:hover { border-color: var(--accent); }
+.card .pic { width: 76px; height: 76px; border-radius: 12px; object-fit: cover; display: grid; place-items: center;
+             background: var(--panel-2); color: var(--dim); font-size: 26px; font-weight: 700; }
+.card h3 { font-size: 16px; line-height: 1.3; margin: 0 34px 2px 0; overflow-wrap: anywhere; }
+.card h3 a { color: var(--text); text-decoration: none; }
+.card h3 a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }  /* (the whole card opens it) */
+.card .about { color: var(--faint); font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.card .n { font-size: 14px; color: var(--dim); }
+.card .n b { color: var(--text); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.card .fresh { color: var(--accent); font-weight: 600; }
+.card .edit { position: absolute; top: 10px; right: 10px; z-index: 1; }
+
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+.box h3 { margin: 0 0 4px; font-size: 15px; }
+label.f { display: block; font-size: 13px; color: var(--dim); margin: 10px 0 0; }
+label.f > input:not([type=checkbox]), label.f > textarea { display: block; width: 100%; margin-top: 3px; }
+label.c { display: flex; align-items: center; font-size: 14px; margin: 12px 0 0; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.err { color: var(--bad); font-size: 13px; }
+.code { font: 600 17px/1.6 ui-monospace, Consolas, monospace; background: var(--accent-soft); border-radius: 8px; padding: 8px 12px;
+        overflow-wrap: anywhere; margin: 12px 0 8px; }
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px;
+         width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow: auto; }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+dialog h3 { margin: 0 0 4px; font-size: 16px; }
+.sep { border-top: 1px solid var(--line); margin: 18px 0 0; padding-top: 12px; }
+
+/* a port's reports */
+.bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.bar .gap { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--panel); }
+.seg button { background: transparent; color: var(--dim); border: 0; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
+.seg button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.rep { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px; margin-bottom: 10px; }
+.rep .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.rep .h strong { font-size: 15px; overflow-wrap: anywhere; }
+.rep .meta { color: var(--faint); font-size: 12.5px; overflow-wrap: anywhere; }
+.rep .what { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rep .line { margin: 6px 0 0; color: var(--dim); }
+.rep .ans { margin: 8px 0 0; padding: 8px 12px; background: var(--panel-2); border-radius: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.rep .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.pics { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.pics img { height: 72px; max-width: 160px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+.tag { font-size: 11.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.tag.on { color: var(--ok); border-color: var(--ok-line); }
+.tag.bad { color: var(--bad); border-color: var(--bad-line); }
+dl.all { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 10px 0 0; font-size: 13.5px; }
+dl.all dt { color: var(--faint); }
+dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.empty { color: var(--faint); text-align: center; padding: 34px 12px; }
+@media (max-width: 760px) {
+  .two, .cards { grid-template-columns: 1fr; }
+  .top { padding: 10px 16px; } main { padding: 16px 16px 48px; }
+}
+</style>
+</head>
+<body>
+<header><div class="top">
+  <a class="btn" id="back" href="../" hidden>&larr; Kaiko's Ports</a>
+  <h1 id="title">Kaiko's Ports</h1>
+  <span class="gap"></span>
+  <button class="btn" id="theme" title="Colours: the system's, light or dark">Theme: auto</button>
+  <button class="btn" id="signout" hidden>Sign out</button>
+</div></header>
+<main>
+  <div class="warnbar" id="warn" role="alert" hidden></div>
+
+  <div id="home" hidden>
+    <div class="cards" id="cards"><p class="note">Loading&hellip;</p></div>
+    <h2>Add a port</h2>
+    <p class="note">Another of your ports can then send its reports and suggestions here, on a page of its own.</p>
+    <div class="two">
+      <section class="box">
+        <h3>With a one-time code</h3>
+        <p class="note">Give the code to the other project's chat with <code>port/docs/KAIKOS_PORTS.md</code>: it adds its own port with it. It works once, for 24 hours.</p>
+        <label class="f">What it's for (only you see this)<input id="code-note" maxlength="60" autocomplete="off"></label>
+        <div class="row"><button class="btn primary" id="code-make">Make a code</button> <span class="err" id="code-err" role="alert"></span></div>
+        <div id="code-out" hidden><div class="code" id="code-text"></div>
+          <div class="row"><button class="btn" id="code-copy">Copy</button> <span class="note">Shown only now.</span></div></div>
+        <div id="codes"></div>
+      </section>
+      <section class="box">
+        <h3>By hand</h3>
+        <form id="add">
+          <label class="f">Name<input id="add-name" maxlength="60" required autocomplete="off"></label>
+          <label class="f">Id: a-z, 0-9 and dashes. It is in the port's address and can't change later<input id="add-id" maxlength="24" required autocomplete="off" spellcheck="false"></label>
+          <label class="f">About (optional)<input id="add-about" maxlength="200" autocomplete="off"></label>
+          <div class="row"><button class="btn primary">Add the port</button> <span class="err" id="add-err" role="alert"></span></div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <div id="port" hidden>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="Show"><button id="k-report" aria-pressed="true">Reports</button><button id="k-suggestion" aria-pressed="false">Suggestions</button></div>
+      <label class="c" style="margin:0"><input type="checkbox" id="open" checked><span id="open-l">Hide finished</span></label>
+      <span class="gap"></span>
+      <input id="filter" placeholder="Filter" aria-label="Filter">
+    </div>
+    <div id="list"><p class="note">Loading&hellip;</p></div>
+    <p class="note" id="foot"></p>
+  </div>
+</main>
+
+<dialog id="dlg"></dialog>
+
+<script nonce="__NONCE__">
+(function () {
+  'use strict';
+  function el(id) { return document.getElementById(id); }
+  function meta(n) { var m = document.querySelector('meta[name="' + n + '"]'); return m ? m.content : ''; }
+  var PORT = meta('port'), CSRF = meta('csrf-token'), ROOT = PORT ? '../' : '';
+
+  // h('div', {class: 'x', onclick: fn}, 'text', node, ...): attributes set, strings as text - never HTML
+  function h(tag, attrs) {
+    var n = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      var v = attrs[k];
+      if (v === null || v === undefined || v === false) return;
+      if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? '' : v);
+    });
+    Array.prototype.slice.call(arguments, 2).forEach(function add(c) {
+      if (c === null || c === undefined || c === false) return;
+      if (Array.isArray(c)) c.forEach(add);
+      else n.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c)));
+    });
+    return n;
+  }
+  function fill(box) { box.textContent = ''; box.appendChild(h.apply(null, ['div', {}].concat(Array.prototype.slice.call(arguments, 1)))); }
+  function ago(t) {
+    if (!t) return 'never';
+    var s = Date.now() / 1000 - t;
+    return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' :
+      Math.round(s / 86400) + ' days ago';
+  }
+  function size(n) { return n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
+  function call(path, body, raw) {
+    var o = {credentials: 'same-origin'};
+    if (body !== undefined) {
+      o.method = 'POST'; o.headers = {'X-CSRF-Token': CSRF};
+      if (raw) o.body = body; else { o.body = JSON.stringify(body); o.headers['Content-Type'] = 'application/json'; }
+    }
+    return fetch(ROOT + 'api/admin/' + path, o).then(function (r) {
+      if (r.status === 401) { location.href = ROOT + 'login?e=expired'; throw new Error('signed out'); }
+      return r.json().catch(function () { return {ok: false, error: 'The server said ' + r.status + '.'}; });
+    }).then(function (d) { if (!d.ok) throw new Error(d.error || 'That didn\'t work.'); return d; });
+  }
+  function warn(text) { el('warn').hidden = !text; el('warn').textContent = text || ''; }
+
+  // theme (the same choice as the SvR 2011 dashboard's)
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  var THEMES = ['auto', 'light', 'dark'];
+  function setTheme(t) {
+    if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
+    el('theme').textContent = 'Theme: ' + t; store('svr-theme', t);
+  }
+  setTheme(THEMES.indexOf(store('svr-theme')) >= 0 ? store('svr-theme') : 'auto');
+  el('theme').addEventListener('click', function () { setTheme(THEMES[(THEMES.indexOf(store('svr-theme') || 'auto') + 1) % 3]); });
+  if (CSRF) {
+    el('signout').hidden = false;
+    el('signout').addEventListener('click', function () {
+      fetch(ROOT + 'logout', {method: 'POST', headers: {'X-CSRF-Token': CSRF}}).finally(function () { location.href = ROOT + 'login'; });
+    });
+  }
+
+  // a dialog with fields: [{key, label, type: text | area | check | number, value, max, required}] -> done(values)
+  function ask(title, text, fields, button, done, more) {
+    var d = el('dlg'), err = h('span', {class: 'err', role: 'alert'}), inputs = {};
+    d.textContent = '';
+    var form = h('form', {onsubmit: function (e) {
+      e.preventDefault();
+      var v = {};
+      fields.forEach(function (f) { var i = inputs[f.key]; v[f.key] = f.type === 'check' ? i.checked : f.type === 'number' ? Number(i.value) : i.value.trim(); });
+      go.disabled = true; err.textContent = '';
+      done(v).then(function () { d.close(); }, function (x) { err.textContent = x.message; }).finally(function () { go.disabled = false; });
+    }}, h('h3', {}, title), text && h('p', {class: 'note'}, text), fields.map(function (f) {
+      var i = inputs[f.key] = f.type === 'area' ? h('textarea', {rows: 4, maxlength: f.max, required: f.required}) :
+        h('input', {type: f.type === 'check' ? 'checkbox' : f.type === 'number' ? 'number' : 'text', maxlength: f.max, min: f.min, required: f.required, autocomplete: 'off'});
+      if (f.type === 'check') i.checked = !!f.value; else i.value = f.value === undefined ? '' : f.value;
+      return f.type === 'check' ? h('label', {class: 'c'}, i, f.label) : h('label', {class: 'f'}, f.label, i);
+    }));
+    var go = h('button', {class: 'btn primary'}, button);
+    form.appendChild(h('div', {class: 'row'}, go, h('button', {type: 'button', class: 'btn', onclick: function () { d.close(); }}, 'Cancel'), err));
+    d.appendChild(form);
+    if (more) d.appendChild(more(d));
+    d.showModal();
+  }
+  // (a Delete asks in place: a second click within 5 s does it)
+  function sure(label, what, fn) {
+    var b = h('button', {class: 'btn danger', type: 'button', onclick: function () {
+      if (!b.dataset.armed) {
+        b.dataset.armed = '1'; b.textContent = what;
+        setTimeout(function () { delete b.dataset.armed; b.textContent = label; }, 5000);
+        return;
+      }
+      b.disabled = true; fn().catch(function (e) { warn(e.message); b.disabled = false; });
+    }}, label);
+    return b;
+  }
+
+  // ---- the start page
+  function home() {
+    // (old addresses: /svr-admin/#reports and the like were SvR 2011's tabs)
+    if (location.hash.length > 1) { location.replace('svr11/' + location.hash); return; }
+    el('home').hidden = false;
+    el('code-make').addEventListener('click', function () {
+      var b = this; b.disabled = true; el('code-err').textContent = '';
+      call('ports/code', {note: el('code-note').value}).then(function (d) {
+        el('code-text').textContent = d.code; el('code-out').hidden = false; el('code-note').value = '';
+        return load();
+      }).catch(function (e) { el('code-err').textContent = e.message; }).finally(function () { b.disabled = false; });
+    });
+    el('code-copy').addEventListener('click', function () {
+      var b = this;
+      navigator.clipboard.writeText(el('code-text').textContent).then(function () { b.textContent = 'Copied'; },
+        function () { b.textContent = 'Select it and copy'; });
+      setTimeout(function () { b.textContent = 'Copy'; }, 2500);
+    });
+    el('add').addEventListener('submit', function (e) {
+      e.preventDefault(); el('add-err').textContent = '';
+      call('ports/add', {id: el('add-id').value, name: el('add-name').value, about: el('add-about').value}).then(function () {
+        el('add').reset(); return load();
+      }).catch(function (x) { el('add-err').textContent = x.message; });
+    });
+    load(); setInterval(load, 60000);
+  }
+  function load() {
+    return call('ports').then(function (d) {
+      warn(d.list_broken ? 'ports.json on the server can\'t be read: the list is the last good one and can\'t be changed here until the file is fixed.' :
+        d.error ? d.error + ' The report counts are missing.' : '');
+      var box = el('cards'); box.textContent = '';
+      d.ports.forEach(function (p) { box.appendChild(card(p)); });
+      var codes = el('codes'); codes.textContent = '';
+      d.codes.forEach(function (c) {
+        codes.appendChild(h('div', {class: 'row'}, h('span', {class: 'note'}, 'Waiting: ' + (c.note || 'a code') + ', made ' + ago(c.made)),
+          h('button', {class: 'btn', onclick: function () { call('ports/code/' + encodeURIComponent(c.key) + '/cancel', {}).then(load, function (e) { warn(e.message); }); }}, 'Cancel it')));
+      });
+    }).catch(function (e) { warn(e.message); });
+  }
+  function card(p) {
+    var c = p.counts, initials = p.name.split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase();
+    return h('article', {class: 'card'},
+      p.picture ? h('img', {class: 'pic', alt: '', src: 'api/admin/ports/' + encodeURIComponent(p.id) + '/picture?v=' + p.picture}) :
+        h('div', {class: 'pic', 'aria-hidden': 'true'}, initials),
+      h('div', {}, h('h3', {}, h('a', {href: p.url}, p.name)), p.about && h('p', {class: 'about'}, p.about),
+        h('div', {class: 'n'}, c ? [h('b', {}, c.open), c.open === 1 ? ' open report' : ' open reports',
+          c['new'] ? h('span', {class: 'fresh'}, ' · ' + c['new'] + ' new') : '',
+          c.new_suggestions ? ' · ' + plural(c.new_suggestions, 'new idea') : ''] : 'No counts right now',
+          p.paused ? [' ', h('span', {class: 'tag bad'}, 'paused')] : '')),
+      h('button', {class: 'btn edit', 'aria-label': 'Edit ' + p.name, onclick: function () { edit(p); }}, 'Edit'));
+  }
+  function edit(p) {
+    var fields = [{key: 'name', label: 'Name', value: p.name, max: 60, required: true}, {key: 'about', label: 'About', value: p.about, max: 200}];
+    if (!p.builtin) fields = fields.concat([
+      {key: 'quota_mb', label: 'Space for its reports (MB)', type: 'number', min: 1, value: p.quota_mb},
+      {key: 'day_limit', label: 'Reports a day, all players together', type: 'number', min: 1, value: p.day_limit},
+      {key: 'english_only', label: 'Reports in English only', type: 'check', value: p.english_only},
+      {key: 'paused', label: 'Paused: take no reports for now', type: 'check', value: p.paused}]);
+    ask(p.name, p.builtin ? '' : 'Id: ' + p.id, fields, 'Save', function (v) {
+      return call('ports/' + encodeURIComponent(p.id) + '/edit', v).then(load);
+    }, function (d) {
+      var msg = h('span', {class: 'err', role: 'alert'});
+      var file = h('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp', onchange: function () {
+        if (!file.files[0]) return;
+        msg.textContent = 'Sending…';
+        shrink(file.files[0]).then(function (blob) { return call('ports/' + encodeURIComponent(p.id) + '/picture', blob, true); })
+          .then(load).then(function () { msg.textContent = 'Changed.'; }, function (e) { msg.textContent = e.message; });
+      }});
+      var typed = h('input', {placeholder: 'type ' + p.id, 'aria-label': 'Type the id to remove it', autocomplete: 'off'});
+      return h('div', {}, h('div', {class: 'sep'}, h('label', {class: 'f', style: 'margin:0'}, 'Picture', file), msg),
+        !p.builtin && h('div', {class: 'sep'}, h('p', {class: 'note'}, 'Taking it off the list stops its reports. The ones it sent stay on the storage node; adding the same id by hand brings them back.'),
+          h('div', {class: 'row'}, typed, h('button', {class: 'btn danger', onclick: function () {
+            call('ports/' + encodeURIComponent(p.id) + '/remove', {confirm: typed.value.trim()}).then(function () { d.close(); return load(); })
+              .catch(function (e) { msg.textContent = e.message; });
+          }}, 'Take it off the list'))));
+    });
+  }
+  function shrink(file) {  // (a square of 320 px: what the cards show, small enough for the server)
+    return new Promise(function (ok, no) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onerror = function () { URL.revokeObjectURL(url); no(new Error('That picture can\'t be read.')); };
+      img.onload = function () {
+        var s = Math.min(img.width, img.height), c = h('canvas', {width: 320, height: 320});
+        c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 320, 320);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { if (b) ok(b); else no(new Error('That picture can\'t be read.')); }, 'image/png');
+      };
+      img.src = url;
+    });
+  }
+
+  // ---- another port's page
+  var rows = [], kind = 'report', opened = {}, info = null;
+  var STATE = {'': 'new', looking: 'looking', needs_info: 'asked', replied: 'answered', fixed: 'fixed', done: 'done', duplicate: 'duplicate',
+               planned: 'planned', not_planned: 'not planned'};
+  function isOpen(r) { return r.kind === 'suggestion' ? !r.status : ['', 'looking', 'needs_info', 'replied'].indexOf(r.status) >= 0; }
+  function api(path) { return 'port/' + encodeURIComponent(PORT) + '/' + path; }
+  function fileUrl(r, name) { return ROOT + 'api/admin/' + api('report/' + encodeURIComponent(r.id) + '/' + encodeURIComponent(name)); }
+  function portPage() {
+    document.title = meta('port-name') + ' - Kaiko\'s Ports';
+    el('title').textContent = meta('port-name'); el('back').hidden = false; el('port').hidden = false;
+    ['report', 'suggestion'].forEach(function (k) {
+      el('k-' + k).addEventListener('click', function () { kind = k; history.replaceState(null, '', k === 'report' ? '#reports' : '#suggestions'); render(); });
+    });
+    if (location.hash === '#suggestions') kind = 'suggestion';
+    el('open').addEventListener('change', render); el('filter').addEventListener('input', render);
+    reload(); setInterval(function () { if (!el('dlg').open) reload(); }, 60000);
+  }
+  function reload() {
+    return call(api('reports')).then(function (d) {
+      warn(d.port.paused ? 'This port is paused: its reports are refused.' : '');
+      rows = d.reports; info = d.port; render();
+    }).catch(function (e) { warn(e.message); });
+  }
+  function mark(r, status, fix) { return call(api('report/' + encodeURIComponent(r.id) + '/mark'), {status: status, fix: fix}).then(reload); }
+  function pics(r, names) {
+    return names && names.length ? h('div', {class: 'pics'}, names.map(function (n) {
+      return h('a', {href: fileUrl(r, n), target: '_blank', rel: 'noopener'}, h('img', {src: fileUrl(r, n), alt: n, loading: 'lazy'}));
+    })) : null;
+  }
+  function render() {
+    ['report', 'suggestion'].forEach(function (k) {
+      var n = rows.filter(function (r) { return r.kind === k && isOpen(r); }).length;
+      el('k-' + k).setAttribute('aria-pressed', String(k === kind));
+      el('k-' + k).textContent = (k === 'report' ? 'Reports' : 'Suggestions') + (n ? ' ' + n : '');
+    });
+    el('open-l').textContent = kind === 'report' ? 'Hide finished' : 'Hide answered';
+    var f = el('filter').value.toLowerCase(), all = rows.filter(function (r) { return r.kind === kind; });
+    var show = all.filter(function (r) {
+      return (!el('open').checked || isOpen(r)) && (!f || [r.problem, r.what, r.who, r.app, r.version, r.platform, r.id, r.signature_line].join(' ').toLowerCase().indexOf(f) >= 0);
+    });
+    var box = el('list'); box.textContent = '';
+    show.forEach(function (r) { box.appendChild(report(r)); });
+    if (!show.length) box.appendChild(h('p', {class: 'empty'}, all.length ? 'Nothing left here. Untick the box to see the finished ones.' :
+      kind === 'report' ? 'No reports yet.' : 'No suggestions yet.'));
+    el('foot').textContent = info ? 'Address for its reports: ' + location.origin + meta('base') + '/api/reports?port=' + PORT : '';
+  }
+  function report(r) {
+    var sug = r.kind === 'suggestion', x = r.fix || {}, q = r.info;
+    function act(label, title, fn) { return h('button', {class: 'btn', title: title, onclick: fn}, label); }
+    function quick(label, title, status) { return act(label, title, function () { mark(r, status).catch(function (e) { warn(e.message); }); }); }
+    function fixed() {
+      ask(sug ? 'Done in which version?' : 'Fixed', 'The player sees this.', [{key: 'version', label: 'Version', max: 20, value: x.version, required: sug},
+        {key: 'note', label: sug ? 'Note (optional)' : 'What was fixed', type: 'area', max: 1000, value: x.note, required: !sug}], 'Save', function (v) { return mark(r, 'fixed', v); });
+    }
+    function answer(status, title) {
+      return function () { ask(title, 'The player sees this answer.', [{key: 'note', label: 'Note (optional)', type: 'area', max: 1000, value: x.note}], 'Save', function (v) { return mark(r, status, v); }); };
+    }
+    var more = h('div', {hidden: true}), toggle = act('Details', 'Everything in it', function () {
+      opened[r.id] = more.hidden; more.hidden = !more.hidden; toggle.textContent = more.hidden ? 'Details' : 'Hide details';
+      if (!more.hidden) details(r, more);
+    });
+    var node = h('article', {class: 'rep'},
+      h('div', {class: 'h'}, h('strong', {}, r.problem), h('span', {class: 'tag' + (r.status === 'replied' ? ' bad' : r.status ? ' on' : '')},
+        (STATE[r.status] || r.status) + (x.version ? ' in ' + x.version : '')), r.count > 1 && h('span', {class: 'tag bad', title: 'reports with the same problem and error line'}, r.count + ' alike'),
+        r.edits ? h('span', {class: 'tag'}, 'changed by the player') : null),
+      h('div', {class: 'meta', title: r.received}, [ago(r.received_at), 'from ' + r.who, r.app + ' ' + r.version, r.platform, r.happens, r.id].filter(Boolean).join(' · ')),
+      r.what && h('p', {class: 'what'}, r.what + (r.what.length >= 200 ? '…' : '')),
+      r.signature_line && !sug && h('p', {class: 'line'}, h('code', {}, r.signature_line)),
+      q && h('div', {class: 'ans'}, h('b', {}, 'Asked: '), q.question, r.replies ? ' (' + plural(r.replies, 'answer') + ' in the details)' : ''),
+      x.note && h('div', {class: 'ans'}, h('b', {}, 'Our answer: '), x.note),
+      pics(r, r.images), more,
+      h('div', {class: 'acts'}, toggle, r.zip_size ? h('a', {class: 'btn', href: fileUrl(r, 'report.zip')}, 'Zip ' + size(r.zip_size)) : null,
+        sug ? [act('Yes, planned…', 'The player sees: Sure', answer('planned', 'Planned')), act('No…', 'The player sees: not planned', answer('not_planned', 'Not planned')), act('Done in…', 'The player sees: Done in <version>', fixed)] :
+          isOpen(r) ? [r.status !== 'looking' && quick('Looking', 'The player sees: we\'re looking at it', 'looking'),
+            act('Ask…', 'A question: the player can answer it', function () {
+              ask('Ask the player', 'They see it with their report and can answer.', [{key: 'question', label: 'Question', type: 'area', max: 1000, required: true}], 'Ask', function (v) { return mark(r, 'needs_info', v); });
+            }), act('Fixed…', 'The player sees the note and the version', fixed), quick('Done', 'Closed', 'done'), quick('Duplicate', 'Closed: the same as another', 'duplicate')] : null,
+        r.status && quick('Reopen', 'Not answered again', ''),
+        sure('Delete', 'Delete for good?', function () { return call(api('report/' + encodeURIComponent(r.id) + '/delete'), {}).then(reload); })));
+    if (opened[r.id]) { more.hidden = false; toggle.textContent = 'Hide details'; details(r, more); }
+    return node;
+  }
+  function details(r, box) {
+    fill(box, h('p', {class: 'note'}, 'Loading…'));
+    call(api('report/' + encodeURIComponent(r.id))).then(function (d) {
+      var x = d.report, list = h('dl', {class: 'all'});
+      [['What happened', x.what], ['Just before', x.before], ['Contact', x.contact], ['System', x.os], ['Received', x.received], ['Signature', x.signature]].forEach(function (p) {
+        if (p[1]) { list.appendChild(h('dt', {}, p[0])); list.appendChild(h('dd', {}, p[1])); }
+      });
+      fill(box, list, x.replies.map(function (a) { return h('div', {class: 'ans'}, h('b', {}, 'The player answered (' + a.date + '): '), a.text, pics(r, a.images)); }),
+        x.edits.map(function (e) {
+          return h('div', {class: 'ans'}, h('b', {}, 'The player added (' + e.date + '): '), [e.what, e.before && 'Before: ' + e.before, e.contact && 'Contact: ' + e.contact].filter(Boolean).join(' · '), pics(r, e.images));
+        }));
+    }).catch(function (e) { fill(box, h('p', {class: 'err'}, e.message)); });
+  }
+
+  if (PORT) portPage(); else home();
+})();
+</script>
+</body>
+</html>

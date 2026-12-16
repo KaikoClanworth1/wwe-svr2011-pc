@@ -2,7 +2,8 @@
 where the SSH tunnel's --local-admin isn't wanted every time.
 
 The dashboard and its API are served again under PREFIX (/svr-admin/: nginx passes it);
-there, a valid admin session is the only way in - X-Forwarded-For or any other header
+there (PREFIX/ is the Kaiko's Ports page, ports.py; PREFIX/svr11/ SvR 2011's
+dashboard), a valid admin session is the only way in - X-Forwarded-For or any other header
 never is. The routes outside it keep the old rules (the portal's headers, --local-admin).
 
 - The password: a PBKDF2-SHA256 hash in <data>/admin_password (mode 600), set with
@@ -204,7 +205,7 @@ class AdminAuth:
 
 LOGIN_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SvR 2011 Online - sign in</title>
+<title>Kaiko's Ports - sign in</title>
 <style>
 :root { color-scheme: dark; --bg: #0f1115; --panel: #181b22; --line: #2a2f3a; --text: #e8eaf0; --faint: #9aa3b2; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
@@ -220,5 +221,5 @@ button { width: 100%%; padding: 9px; border: 0; border-radius: 7px; background: 
 .err { color: #ffb4bb; font-size: 13px; }
 code { font-size: 12px; }
 </style></head>
-<body><main><h1>SvR 2011 Online dashboard</h1>%(error)s%(form)s</main></body></html>
+<body><main><h1>Kaiko's Ports</h1>%(error)s%(form)s</main></body></html>
 """

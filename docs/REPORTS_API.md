@@ -241,6 +241,12 @@ The Reports tab:
   this list; the tab's count is the new and the answered ones. A report the player changed has an "edited" tag and a
   row under it with each change (its text, contact and pictures, from edits.jsonl).
 
+## Other ports
+
+The same routes with `?port=<id>` are another port's (`port/server/ports.py`): a store of its own under
+`reports/ports/<id>/`, a page of its own on the dashboard's start page, `reports.py --port <id>`. Their guide is
+`port/docs/KAIKOS_PORTS.md`. Nothing on this page changes for SvR 2011's and SvR Anthology's clients.
+
 ## Deploying
 
 - The VPS (core): `vps_install.sh` copies `reports.py` and writes the nginx locations `/svr/api/reports`
