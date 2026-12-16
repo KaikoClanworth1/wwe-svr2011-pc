@@ -45,6 +45,8 @@ BUILTIN = {
     "anthology": {"name": "SvR Anthology", "about": "The launcher and phone app's reports.", "url": "svr11/#anthology"},
 }
 RESERVED = set(BUILTIN) | {"svr", "svr2011", "admin", "api", "login", "logout", "ports", "port", "new", "static", "assets"}
+# (names Windows keeps for devices: a port's id is a folder on the storage node)
+RESERVED |= {"con", "prn", "aux", "nul"} | {d + str(n) for d in ("com", "lpt") for n in range(10)}
 MAX_PORTS = 50
 MAX_CODES = 10
 CODE_LIFE = 24 * 3600
@@ -400,8 +402,6 @@ class Ports:
                 return await fn(request)
             except Refused as e:
                 return self.no(e.status, e.code, e.why)
-            except asyncio.TimeoutError:
-                return self.no(408, "too_slow", "The upload took too long - try again.")
             except (web.HTTPException, asyncio.CancelledError, ConnectionError):
                 raise
             except Exception as e:
@@ -455,6 +455,8 @@ class Ports:
         self.uploads[ip] += 1
         try:
             return await asyncio.wait_for(self._parts(request, images, zip_cap), UPLOAD_TIME)
+        except asyncio.TimeoutError:
+            raise Refused(408, "too_slow", "The upload took too long - try again.")
         finally:
             self.uploads[ip] -= 1
             if self.uploads[ip] <= 0:

@@ -137,7 +137,7 @@ def codes(adm):
     check("the list shows it waiting, not the code itself", len(lst.get("codes", [])) == 1 and code not in json.dumps(lst)
           and lst["codes"][0]["note"] == "the test port")
     for bad, why in (({"id": "svr11"}, "bad_id"), ({"id": "Bad Id"}, "bad_id"), ({"id": "../up"}, "bad_id"),
-                     ({"id": "api"}, "bad_id"), ({"id": "one", "name": " "}, "bad_name"),
+                     ({"id": "api"}, "bad_id"), ({"id": "nul"}, "bad_id"), ({"id": "one", "name": " "}, "bad_name"),
                      ({"id": "one", "picture": "bm8="}, "bad_picture")):
         st, d = js("POST", BASE + "/api/ports/register", dict({"code": code, "name": "Port One"}, **bad), ip=new_ip())
         check("a good code with %s -> 400 %s, the code stays good" % (bad, why), st == 400 and d.get("code") == why)
