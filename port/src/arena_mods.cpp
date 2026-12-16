@@ -2089,6 +2089,65 @@ bool UseArenaMod(const std::string& folder, int tile) {
   return false;
 }
 
+namespace {
+const CustomArena* CustomOf(const std::string& folder) {
+  for (const auto& c : g_customs)
+    if (c.id == folder) return &c;
+  return nullptr;
+}
+bool g_story_has = false;                 // (a story set the arena since the last main menu entry)
+const CustomArena* g_story_before = nullptr;  // (the pick from before it, and its tile)
+int g_story_before_tile = -1;
+}  // namespace
+
+std::vector<std::string> ArenaModFolders() {
+  std::vector<std::string> out;
+  for (const auto& c : g_customs) out.push_back(c.id);
+  return out;
+}
+std::string ArenaModName(const std::string& folder) {
+  const auto* c = CustomOf(folder);
+  return c ? c->name : std::string();
+}
+int ArenaModBase(const std::string& folder) {
+  const auto* c = CustomOf(folder);
+  return c ? c->base_arena : -1;
+}
+
+void SetStoryArena(const std::string& folder, int arena) {
+  const auto* c = folder.empty() ? nullptr : CustomOf(folder);
+  if (!g_story_has) {
+    g_story_has = true;
+    g_story_before = static_cast<const CustomArena*>(g_redirected_custom), g_story_before_tile = g_redirected_host;
+  }
+  if (c == g_redirected_custom && (!c || arena == g_redirected_host)) return;
+  PointAt(c, c ? arena : -1);
+}
+
+void StoryArenaDone() {
+  if (!g_story_has) return;
+  g_story_has = false;
+  if (g_story_before == g_redirected_custom && g_story_before_tile == g_redirected_host) return;
+  PointAt(g_story_before_tile >= 0 ? g_story_before : nullptr, g_story_before_tile);
+  REXLOG_INFO("[svr2011] arena mods: no story any more - {}",
+              g_redirected_custom ? static_cast<const CustomArena*>(g_redirected_custom)->name + " as picked before it"
+                                  : std::string("the stock arenas"));
+}
+
+void StoryArenaPicker(uint8_t* base, uint32_t widget, const std::string& folder) {
+  const auto* c = CustomOf(folder);
+  if (!c || !widget) return;
+  for (const auto& page : g_layout)
+    for (int k = 0; k < 20; ++k)
+      if (page[k] == int(c - g_customs.data())) {
+        SetStoryArena(folder, kTiles[k].arena);  // (chosen: the grid's first update turns to its page)
+        const uint32_t at[2][2] = {{28, uint32_t(k / 5)}, {44, uint32_t(k % 5)}};  // (the grid's row and column)
+        for (const auto& [off, v] : at)
+          base[widget + off] = base[widget + off + 1] = base[widget + off + 2] = 0, base[widget + off + 3] = uint8_t(v);
+        return;
+      }
+}
+
 int ArenaNumberFor(int arena) {
   if (arena >= 0 && arena < 100 && g_plays_as[arena]) arena = g_plays_as[arena] - 1;
   return arena >= 0 && arena < 100 && g_number_for[arena] ? g_number_for[arena] : arena;
@@ -2142,6 +2201,49 @@ uint32_t ServedStageUnits(const char* entry) {
     for (const auto& e : list)
       if (!std::memcmp(e.name, entry + 5, 4)) return e.units;
   return 0;
+}
+
+namespace {
+std::array<std::string, 100> g_stage_file;  // (the stage entry as read last: from this arena file - under g_mutex)
+std::array<bool, 100> g_stage_read{};
+int StageNumber(const char* entry) {
+  if (*entry == '/') ++entry;
+  if (std::strncmp(entry, "STG/", 4) != 0 || std::strlen(entry) != 8) return -1;
+  const int n = std::atoi(entry + 4);
+  return n >= 0 && n < 100 ? n : -1;
+}
+}  // namespace
+
+void StageRead(const char* entry) {
+  const int n = StageNumber(entry);
+  if (n < 0) return;
+  std::lock_guard lock(g_mutex);
+  g_stage_file[n] = g_redirect[n], g_stage_read[n] = true;
+}
+
+// The cache is about to look for that entry: was it read from another file than the arena has now?
+bool StageStale(const char* entry) {
+  const int n = StageNumber(entry);
+  if (n < 0) return false;
+  std::lock_guard lock(g_mutex);
+  return g_stage_read[n] && g_stage_file[n] != g_redirect[n];
+}
+
+namespace {
+int g_stage_now = -1;  // (under g_mutex)
+std::string g_stage_now_file;
+}  // namespace
+void StageLoaded(int n) {
+  std::lock_guard lock(g_mutex);
+  g_stage_now = n;
+  g_stage_now_file = n >= 0 && n < 100 ? g_redirect[n] : std::string();
+}
+bool StageChanged(int n) {
+  std::lock_guard lock(g_mutex);
+  if (n < 0 || n >= 100 || n != g_stage_now || g_stage_now_file == g_redirect[n]) return false;
+  REXLOG_INFO("[svr2011] arena mods: arena {} is in memory from {}, now wanted from {} - loaded again", n,
+              g_stage_now_file.empty() ? "the original" : g_stage_now_file, g_redirect[n].empty() ? "the original" : g_redirect[n]);
+  return true;
 }
 
 void RedirectArena(int arena, const std::string& file) {
@@ -2479,6 +2581,73 @@ void SetArenaThemeGroup(const std::string& id, const std::string& group) {
 }
 
 }  // namespace svr2011
+
+// -- The file cache and an arena whose file changed ---------------------------
+//
+// The loader keeps the files it read (state 11) and finds them by name: "/STG/0001" read from one custom arena was
+// handed to the next match on that arena with another one, or with none - two matches of a story one after the other
+// (story_arenas.cpp). sub_826BA498(cache, name), is it there (a story's read-ahead, on the game's thread): no, for such
+// a copy. sub_826BA790(cache, request), take it (the loader's thread): the copy is freed first, by the game's own
+// sub_826BA338(cache, name) - but a stage is given the cache's own buffer (its request's +112 is -2), and a read-ahead
+// can ask while the old building (0x82E35530) still stands: then the copy only loses its name, and the cache frees it
+// as any idle file when it needs the room.
+REX_EXTERN(sub_826BA338);
+namespace svr2011 {  // (model_mem.cpp: its idle copies of a file are no longer found by the name)
+void HideCachedFile(PPCContext& ctx, uint8_t* base, uint32_t cache, const char* name);
+}
+REX_EXTERN(__imp__sub_826BA498);
+REX_HOOK_RAW(sub_826BA498) {
+  if (ctx.r4.u32 && svr2011::StageStale(reinterpret_cast<const char*>(base + ctx.r4.u32))) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_826BA498(ctx, base);
+}
+REX_EXTERN(__imp__sub_826BA790);
+REX_HOOK_RAW(sub_826BA790) {
+  const uint32_t cache = ctx.r3.u32, name = ctx.r4.u32 ? ctx.r4.u32 + 50 : 0;
+  if (cache && name && svr2011::StageStale(reinterpret_cast<const char*>(base + name))) {
+    const uint8_t* stage = base + 0x82E35530;
+    PPCContext c = ctx;
+    c.r1.u64 = ctx.r1.u32 - 0x400;
+    const bool stands = stage[0] | stage[1] | stage[2] | stage[3];
+    if (stands) {
+      svr2011::HideCachedFile(c, base, cache, reinterpret_cast<const char*>(base + name));
+    } else {
+      c.r3.u64 = cache, c.r4.u64 = name;
+      sub_826BA338(c, base);
+    }
+    REXLOG_INFO("[svr2011] arena mods: {} in the file cache is from another arena file - {}, read again",
+                reinterpret_cast<const char*>(base + name), stands ? "left to the old building" : "dropped");
+  }
+  __imp__sub_826BA790(ctx, base);
+}
+
+// The same for the building in memory: the stage loader (its wanted arena and options at +36..+60) keeps the one it has
+// when the same arena is asked for again - sub_8257CB28 / sub_8257CCC8(loader, arena, options..). Made from another
+// file, it is asked for as a new one: the game's own unload and load. (sub_822B1E68: the load itself, arena at +88.)
+static void StageAsked(uint8_t* base, uint32_t loader, uint32_t arena) {
+  if (!loader) return;
+  uint8_t* q = base + loader + 36;
+  if ((uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]) != arena) return;
+  if (svr2011::StageChanged(int(arena))) q[0] = q[1] = q[2] = q[3] = 0xFF;  // (-1: none, as sub_8257CC50 leaves it)
+}
+REX_EXTERN(__imp__sub_8257CB28);
+REX_HOOK_RAW(sub_8257CB28) {
+  StageAsked(base, ctx.r3.u32, ctx.r4.u32);
+  __imp__sub_8257CB28(ctx, base);
+}
+REX_EXTERN(__imp__sub_8257CCC8);
+REX_HOOK_RAW(sub_8257CCC8) {
+  StageAsked(base, ctx.r3.u32, ctx.r4.u32);
+  __imp__sub_8257CCC8(ctx, base);
+}
+REX_EXTERN(__imp__sub_822B1E68);
+REX_HOOK_RAW(sub_822B1E68) {
+  const uint8_t* q = base + ctx.r3.u32 + 88;
+  svr2011::StageLoaded(int(uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]));
+  __imp__sub_822B1E68(ctx, base);
+}
 
 // -- The pac list from another folder (move packs) ---------------------------
 //

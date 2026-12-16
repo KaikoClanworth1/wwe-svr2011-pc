@@ -51,6 +51,17 @@ std::string ArenaModManifest();
 // load): crowd_off.cpp then leaves out its far crowd too (report f3dd4f).
 bool ArenaCrowdAllOff();
 bool UseArenaMod(const std::string& folder, int tile);
+// Story Designer (story_arenas.cpp): the custom arenas installed and switched on - their folders; one's name ("" not
+// there) and the arena it was made from (-1: none named, or not there).
+std::vector<std::string> ArenaModFolders();
+std::string ArenaModName(const std::string& folder);
+int ArenaModBase(const std::string& folder);
+// The custom arena a story's match plays, on arena `arena` ("": the game's own arenas). The pick from before the story
+// comes back with StoryArenaDone (a main menu entry chosen: no story runs then).
+void SetStoryArena(const std::string& folder, int arena);
+void StoryArenaDone();
+// A story's SELECT ARENA just opened (its grid widget): that custom arena's page, the cursor on its tile.
+void StoryArenaPicker(uint8_t* base, uint32_t widget, const std::string& folder);
 
 // String lookups (menu_hooks.cpp, r3 for the lookup from `caller`, 0 for the
 // game's): the online arena screen's title on a custom arena's tile.
@@ -116,5 +127,11 @@ extern int g_active_row;  // (the row in use, -1 none)
 // The size (in 0x100 bytes) of stage entry `entry` ("/STG/0019") in the file a redirected arena serves, when it
 // differs from the shipped file's - the size the game's file loader must read it at (model_mem.cpp); 0 otherwise.
 uint32_t ServedStageUnits(const char* entry);
+// The loader reads that entry now: the arena file it comes from, noted (the file cache finds it by name alone).
+void StageRead(const char* entry);
+bool StageStale(const char* entry);
+// The stage in memory (the arena's building): loaded now as arena n; from another file than the arena has now?
+void StageLoaded(int n);
+bool StageChanged(int n);
 
 }  // namespace svr2011

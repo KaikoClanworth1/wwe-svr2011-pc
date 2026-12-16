@@ -129,6 +129,7 @@ set(SVR2011_SOURCES
     src/frame_rate.cpp
     src/roster.cpp
     src/story_designer.cpp
+    src/story_arenas.cpp
     src/story_mods.cpp
     src/cutscene_mods.cpp
     src/title_belts.cpp

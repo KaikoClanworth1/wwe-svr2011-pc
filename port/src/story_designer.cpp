@@ -40,6 +40,8 @@
 
 #include "story_designer.h"
 
+#include "arena_mods.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
@@ -170,6 +172,11 @@ uint32_t g_clip_show[3] = {};          // a show (its location words)
 bool g_have_show = false;
 uint32_t g_clip_group = 0xFFFF;
 
+void ListSeen() {
+  const int64_t now = NowMs(), before = g_list_seen.exchange(now);
+  if (now - before > 250) svr2011::SetStoryArena("", -1);  // (opened: an arena mod picked for another match isn't a scene's)
+}
+
 void Notice(const char* text) {
   std::lock_guard lock(g_notice_mutex);
   g_notice = text;
@@ -218,7 +225,7 @@ REX_HOOK_RAW(sub_82664C30) {  // the moment list's frame
   const uint32_t screen = ctx.r3.u32;
   __imp__sub_82664C30(ctx, base);
   if (!screen || Rd32(base, screen + 672) != 1) return;
-  g_list_seen = NowMs();
+  ListSeen();
   const int key = TakeKey();
   if (!key) return;
   const uint32_t state = Rd32(base, screen + 688);
@@ -252,7 +259,7 @@ REX_HOOK_RAW(sub_826682A8) {  // the calendar's frame
   const uint32_t screen = ctx.r3.u32;
   __imp__sub_826682A8(ctx, base);
   if (!screen) return;
-  g_list_seen = NowMs();
+  ListSeen();
   const int key = TakeKey();
   if (!key) return;
   const uint32_t state = Rd32(base, screen + 700);
@@ -281,7 +288,7 @@ REX_HOOK_RAW(sub_8265DB68) {  // the moment group list's frame
   const uint32_t screen = ctx.r3.u32;
   __imp__sub_8265DB68(ctx, base);
   if (!screen) return;
-  g_list_seen = NowMs();
+  ListSeen();
   const int key = TakeKey();
   if (!key) return;
   const uint32_t state = Rd32(base, screen + 704), sub = Rd32(base, screen + 708);
@@ -354,6 +361,12 @@ bool StoryListActive() { return NowMs() - g_list_seen.load() < 250; }
 void StoryListKey(bool paste) {
   g_key_at = NowMs();
   g_key = paste ? 2 : 1;
+}
+
+void StoryNoticeText(const std::string& text) {
+  Notice(text.c_str());
+  std::lock_guard lock(g_notice_mutex);
+  g_notice_until = NowMs() + 4500;  // (longer than the keys' own)
 }
 
 void InstallStoryDesignerOverlay(rex::ui::ImGuiDrawer* drawer) { new StoryNotice(drawer); }
