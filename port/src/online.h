@@ -54,6 +54,9 @@ uint32_t OnlineScratch();
 // Superstar pictures shown with a stand-in - that one isn't usable).
 void OnlineCawPictureFailed(uint8_t* base, uint32_t holder);
 
+// The online lobby object (0: none) - online_cpu.cpp.
+uint32_t OnlineLobby(uint8_t* base);
+
 // For one call of the match's pad exchange (net_stats.cpp's hooks of the send
 // sub_82893BD0 and the take sub_82893E18, net = the match's net object): with
 // CPU slots, the entry count reaches the humans' highest lobby slot - a human
