@@ -30,6 +30,11 @@ planned ("Sure"), not_planned ("No, not planned"), each with an optional note, o
 SvR Anthology (apps ANTHOLOGY_APPS): its launcher and phone app send here too, with the same routes and receipts. The
 dashboard shows them on their own SvR Anthology page, never among the port's, and `list` needs --anthology for them.
 
+Other ports (ports.py, port/docs/KAIKOS_PORTS.md): each has a store of its own under <data>/reports/ports/<port id>/,
+the same files and receipts, never mixed with SvR 2011's: its reports are in neither the index nor the counts above.
+`--port <id>` lists / marks / deletes one port's on the command line; a plain `list` stays SvR 2011's. Each port's
+store has a quota and all of them together PORTS_QUOTA, so one port can't fill the disk.
+
 Duplicates: a signature from app + version + problem + the first crash / error line in the zip's logs, made
 general (times, addresses, thread ids and other numbers taken out); the client's own hint stands in when the
 zip has none. seen_before = the reports before this one with the same signature.
@@ -61,6 +66,10 @@ MOD_QUOTA = 20 << 30         # every report's mods together (the node's --report
 FIELDS = ("format", "app", "version", "platform", "os", "problem", "happens", "what", "before", "contact", "updater",
           "kind")
 KINDS = ("report", "suggestion")
+PORT_ID = r"[a-z][a-z0-9-]{0,22}[a-z0-9]"   # another port's id (ports.py: a folder name and a part of an address)
+PORTS_QUOTA = 20 << 30       # every other port's reports together
+PORT_FREE = 5 << 30          # no other port's report is taken with less than this free on the disk
+PORT_SCAN = 32 << 20         # log text read from one port report's zip for its signature
 STATUSES = ("", "done", "duplicate", "fixed", "looking", "needs_info", "replied", "planned", "not_planned")
 NOTE_STATUSES = ("fixed", "planned", "not_planned")  # (marks whose details are FIX_FIELDS: a note, a version...)
 FIX_FIELDS = {"note": 1000, "commit": 40, "version": 20, "date": 10}
@@ -184,6 +193,66 @@ def discord_name(text):
 def url_refusal(kind="report"):
     """What a player sees when their text has a web address in it."""
     return "Please dont add urls to " + ("suggestions" if kind == "suggestion" else "bug reports")
+
+
+def port_meta(raw, english=True):
+    """Another port's report.json -> (the fields kept, None) or (None, why). clean_meta's fields and text rules, but
+    any app name (a-z, 0-9, dashes) and no SvR 2011 ones."""
+    if not isinstance(raw, dict):
+        return None, "report: not a JSON object"
+    meta = {}
+    for k in FIELDS:
+        if k in ("format", "updater") or raw.get(k) is None:
+            continue
+        v = str(raw[k]).replace("\r\n", "\n")
+        v = "".join(c for c in v if c == "\n" or c == "\t" or ord(c) >= 32)
+        meta[k] = v.strip()[:TEXT_CAP.get(k, 200)]
+    meta["app"] = meta.get("app", "").lower() or "game"
+    meta["kind"] = meta.get("kind", "").lower() or "report"
+    if meta["kind"] not in KINDS:
+        return None, "kind must be one of: " + ", ".join(KINDS)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", meta["app"]):
+        return None, "app: 1-24 characters, a-z, 0-9 and dashes"
+    if any(has_url(meta.get(k, "")) for k in ("problem", "happens", "what", "before", "contact")):
+        return None, url_refusal(meta["kind"])
+    if english and not all(is_english(meta.get(k, "")) for k in ("what", "before") + (
+            ("problem",) if meta["kind"] == "suggestion" else ())):
+        return None, english_refusal(meta["kind"])
+    if not meta.get("version") or not meta.get("problem"):
+        return None, ("A version and a title are needed." if meta["kind"] == "suggestion" else
+                      "A version and a problem are needed.")
+    hint = str(raw.get("signature") or "").strip()[:300]
+    if hint:
+        meta["client_signature"] = hint
+    return meta, None
+
+
+def port_signature(meta, zip_bytes):
+    """(signature, the line it was made from) for another port's report: the client's own hint first (it knows its
+    logs), else the zip's first crash*.txt / crash*.log error line, else the last error line of its *.log / *.txt
+    files, else the problem alone."""
+    if meta.get("kind") == "suggestion":
+        return signature(meta, b"")
+    line = meta.get("client_signature", "")
+    if not line and zip_bytes:
+        left = PORT_SCAN
+        try:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+                names = [i for i in z.infolist() if not i.is_dir() and re.search(r"\.(log|txt)$", i.filename, re.I)][:200]
+                names.sort(key=lambda i: (0 if re.search(r"(^|/)crash[^/]*$", i.filename, re.I) else 1, i.filename))
+                for i in names:
+                    if i.file_size > left:
+                        continue
+                    left -= i.file_size
+                    hits = [l.strip() for l in z.read(i).decode("utf-8", "replace").splitlines()
+                            if _ERR.search(l) and _useful(l)]
+                    if hits:
+                        line = hits[0 if re.search(r"(^|/)crash[^/]*$", i.filename, re.I) else -1][:500]
+                        break
+        except Exception:
+            line = ""
+    key = "|".join((meta["app"], meta["version"].lower(), meta["problem"].lower(), normalise(line)))
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16], line
 
 
 def is_anthology(row):
@@ -489,11 +558,39 @@ def _valid_id(rid):
     return bool(re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6}", rid or ""))
 
 
+def _tree_bytes(folder):
+    """What a folder holds, in bytes."""
+    total = 0
+    for root, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def count_rows(rows):
+    """list()'s rows -> {reports, open, new, suggestions, new_suggestions, last}. open: not closed or fixed yet;
+    new: nobody looked yet, or the player answered our question (the Reports tab's number)."""
+    reps = [r for r in rows if r.get("kind") != "suggestion"]
+    sugs = [r for r in rows if r.get("kind") == "suggestion"]
+    return {"reports": len(reps), "open": sum(r["status"] in ("", "looking", "needs_info", "replied") for r in reps),
+            "new": sum(r["status"] in ("", "replied") for r in reps), "suggestions": len(sugs),
+            "new_suggestions": sum(not r["status"] for r in sugs),
+            "last": max([r.get("received_at") or 0 for r in rows] or [0])}
+
+
 class LocalReports:
     """The reports in <data>/reports (this machine: --role all, or the storage node)."""
 
-    def __init__(self, folder, reports_dir=None):
-        self.lock = threading.Lock()
+    def __init__(self, folder, reports_dir=None, parent=None, port=""):
+        # (another port's store: parent is SvR 2011's, which holds its folder; one lock for both - a storage move
+        # switches every folder with it held)
+        self.parent, self.port = parent, port
+        self.ports, self.ports_lock, self.ports_read = {}, threading.Lock(), False
+        self.quota, self.bytes = None, 0  # (a port's store only)
+        self.lock = parent.lock if parent else threading.Lock()
         self.move_to(reports_dir or os.path.join(folder, "reports"))
         self.contacts = {}  # (id -> its contact, the sender's last change included: reports from before the index had it)
         self.mod_quota = MOD_QUOTA
@@ -501,6 +598,60 @@ class LocalReports:
         for row in self._rows():
             self.counts[row.get("signature", "")] = self.counts.get(row.get("signature", ""), 0) + 1
         self.mod_bytes = sum(e.stat().st_size for e in os.scandir(self.mods_dir) if e.name.endswith(".svrmod"))
+        if port:
+            self.bytes = _tree_bytes(self.dir)
+
+    # (the other ports' stores)
+    def port_store(self, pid):
+        """Another port's own LocalReports (made on first use)."""
+        if not re.fullmatch(PORT_ID, pid or ""):
+            raise ValueError("port id")
+        with self.ports_lock:
+            if not self.ports_read:  # (every one there is: all of them count against PORTS_QUOTA)
+                try:
+                    there = [e.name for e in os.scandir(os.path.join(self.dir, "ports")) if e.is_dir()]
+                except OSError:
+                    there = []
+                for name in there:
+                    if re.fullmatch(PORT_ID, name):
+                        self.ports[name] = self._open_port(name)
+                self.ports_read = True
+            if pid not in self.ports:
+                self.ports[pid] = self._open_port(pid)
+            return self.ports[pid]
+
+    def _open_port(self, pid):
+        return LocalReports(None, os.path.join(self.dir, "ports", pid), parent=self, port=pid)
+
+    def port_ids(self):
+        try:
+            return sorted(e.name for e in os.scandir(os.path.join(self.dir, "ports"))
+                          if e.is_dir() and re.fullmatch(PORT_ID, e.name))
+        except OSError:
+            return []
+
+    def ports_summary(self):
+        """{port id: its summary} for every port with a folder here."""
+        return {pid: self.port_store(pid).summary() for pid in self.port_ids()}
+
+    def summary(self):
+        """{reports, open, new, suggestions, new_suggestions, last, bytes}: the Kaiko's Ports page's counts."""
+        return dict(count_rows(self.list(100000)), bytes=self.bytes)
+
+    def _no_room(self, size):
+        """(a port's store, the lock held) Why size more bytes don't fit, or None."""
+        if self.quota is not None and self.bytes + size > self.quota:
+            return {"ok": False, "code": "port_full", "error": "This port's report space is full - try again later."}
+        try:
+            free = shutil.disk_usage(self.dir).free
+        except OSError:
+            free = None
+        if os.environ.get("SVR2011_TEST_PORTS_FREE", "").isdigit():  # (test_ports.py)
+            free = int(os.environ["SVR2011_TEST_PORTS_FREE"])
+        if sum(p.bytes for p in list(self.parent.ports.values())) + size > PORTS_QUOTA or (
+                free is not None and free - size < PORT_FREE):
+            return {"ok": False, "code": "storage_full", "error": "The report storage is full - try again later."}
+        return None
 
     def move_to(self, folder):
         """Where the reports are (storage.py's switch calls it with the lock held)."""
@@ -511,6 +662,8 @@ class LocalReports:
         self.edits_path = os.path.join(self.dir, "edits.json")  # (id -> {n, date, pictures}: the senders' changes)
         self.mods_dir = os.path.join(self.dir, "mods")
         os.makedirs(self.mods_dir, exist_ok=True)
+        for pid, store in self.ports.items():
+            store.move_to(os.path.join(self.dir, "ports", pid))
 
     def _rows(self):
         try:
@@ -542,10 +695,14 @@ class LocalReports:
     def add(self, meta, zip_bytes, images, match_bytes=b""):
         """meta: clean_meta's (its "mods": clean_mods', each marked stored here or not); images: [bytes] (checked);
         match_bytes: the match folder's zip -> {id, signature, seen_before}"""
-        sig, line = signature(meta, zip_bytes, match_bytes)
+        sig, line = port_signature(meta, zip_bytes) if self.port else signature(meta, zip_bytes, match_bytes)
+        size = len(zip_bytes or b"") + sum(len(i) for i in images) + 4096  # (a port's: + report.json, its index line)
         received = time.time()
         secret = secrets.token_urlsafe(18)  # (the sender's receipt: only its hash is kept)
         with self.lock:
+            full = self._no_room(size) if self.port else None
+            if full:
+                return full
             rid = time.strftime("%Y%m%d-%H%M%S", time.localtime(received)) + "-" + secrets.token_hex(3)
             folder = os.path.join(self.dir, _day(rid), rid)
             os.makedirs(folder)
@@ -583,6 +740,7 @@ class LocalReports:
             with open(self.index_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             self.counts[sig] = seen + 1
+            self.bytes += size
         return {"id": rid, "signature": sig, "seen_before": seen, "secret": secret}
 
     def list(self, limit=500):
@@ -699,6 +857,10 @@ class LocalReports:
             replies = self._replies(rid)
             if len(replies) >= MAX_REPLIES:
                 return False, "This report has all the answers it can take - post on our Discord instead."
+            full = self._no_room(sum(len(i) for i in images) + 2048) if self.port else None
+            if full:
+                return False, full["error"]
+            self.bytes += sum(len(i) for i in images) + 2048
             n = len(replies)
             names = []
             for k, img in enumerate(images[:MAX_REPLY_IMAGES]):
@@ -739,6 +901,10 @@ class LocalReports:
             have = len(row.get("images") or []) + prev.get("pictures", 0)
             if have + len(images) > MAX_IMAGES:
                 return False, ("A report can have %d pictures - this one has %d already." % (MAX_IMAGES, have))
+            full = self._no_room(sum(len(i) for i in images) + 4096) if self.port else None
+            if full:
+                return False, full["error"]
+            self.bytes += sum(len(i) for i in images) + 4096
             folder = os.path.join(self.dir, _day(rid), rid)
             names = []
             for k, img in enumerate(images):
@@ -985,6 +1151,8 @@ class LocalReports:
                 if path and h not in used and os.path.isfile(path):
                     self.mod_bytes -= os.path.getsize(path)
                     os.remove(path)
+            if self.port:
+                self.bytes = _tree_bytes(self.dir)
         return True
 
 
@@ -1016,17 +1184,32 @@ class RemoteReports:
     """The reports on the storage node (--role core): POST /reports, GET /reports, GET /reports/<id>/<name>,
     POST /reports/<id>/mark with the shared key. Writes raise when the node is down."""
 
-    def __init__(self, url, key, timeout=60):
+    def __init__(self, url, key, timeout=60, port=""):
         self.url = url.rstrip("/")
         self.key = key
         self.timeout = timeout
+        self.port, self.prefix, self.quota, self.ports = port, "/ports/" + port if port else "", None, {}
+
+    def port_store(self, pid):
+        """Another port's reports on the node (its /ports/<id>/reports... routes)."""
+        if not re.fullmatch(PORT_ID, pid or ""):
+            raise ValueError("port id")
+        if pid not in self.ports:
+            self.ports[pid] = RemoteReports(self.url, self.key, self.timeout, pid)
+        return self.ports[pid]
+
+    def ports_summary(self):
+        with self._req("GET", "/ports") as f:
+            return json.loads(f.read())
 
     def _req(self, method, path, data=None, ctype=None):
         import urllib.request
         headers = {"X-Storage-Key": self.key}
         if ctype:
             headers["Content-Type"] = ctype
-        r = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        if self.quota is not None:
+            headers["X-Port-Quota"] = str(int(self.quota))
+        r = urllib.request.Request(self.url + self.prefix + path, data=data, method=method, headers=headers)
         return urllib.request.urlopen(r, timeout=self.timeout)
 
     def add(self, meta, zip_bytes, images, match_bytes=b""):
@@ -1128,6 +1311,22 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
     reports = LocalReports(folder, reports_dir)
     reports.mod_quota = mod_quota
 
+    def st(request):
+        """The store a route is for: SvR 2011's, or /ports/<id>/'s own."""
+        pid = request.match_info.get("port")
+        if not pid:
+            return reports
+        store = reports.port_store(pid)
+        quota = request.headers.get("X-Port-Quota", "")
+        if quota.isdigit():
+            store.quota = int(quota)
+        return store
+
+    async def ports_summary(request):
+        if not key_ok(request):
+            return web.Response(status=403)
+        return web.json_response(await asyncio.get_running_loop().run_in_executor(None, reports.ports_summary))
+
     async def mods_check(request):
         if not key_ok(request):
             return web.Response(status=403)
@@ -1210,20 +1409,20 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
             meta, zip_bytes, images, match_bytes = unpack(body)
         except Exception:
             return web.json_response({"ok": False, "error": "bad body"}, status=400)
-        return web.json_response(dict({"ok": True}, **await loop.run_in_executor(None, reports.add, meta, zip_bytes,
+        return web.json_response(dict({"ok": True}, **await loop.run_in_executor(None, st(request).add, meta, zip_bytes,
                                                                                   images, match_bytes)))
 
     async def listing(request):
         if not key_ok(request):
             return web.Response(status=403)
         limit = max(1, min(5000, int(request.query.get("limit", "500") or 500)))
-        return web.json_response(await asyncio.get_running_loop().run_in_executor(None, reports.list, limit))
+        return web.json_response(await asyncio.get_running_loop().run_in_executor(None, st(request).list, limit))
 
     async def one(request):
         if not key_ok(request):
             return web.Response(status=403)
         data = await asyncio.get_running_loop().run_in_executor(
-            None, reports.file, request.match_info["id"], request.match_info["name"])
+            None, st(request).file, request.match_info["id"], request.match_info["name"])
         return web.Response(status=404) if data is None else web.Response(body=data,
                                                                            content_type="application/octet-stream")
 
@@ -1235,13 +1434,13 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
             status, fix = str(body.get("status", "")), body.get("fix")
         except (ValueError, AttributeError):
             return web.Response(status=400)
-        ids = reports.mark_many(request.match_info["id"], status, fix)
+        ids = st(request).mark_many(request.match_info["id"], status, fix)
         return web.json_response({"ok": bool(ids), "ids": ids}, status=200 if ids else 404)
 
     async def delete(request):
         if not key_ok(request):
             return web.Response(status=403)
-        done = await asyncio.get_running_loop().run_in_executor(None, reports.delete, request.match_info["id"])
+        done = await asyncio.get_running_loop().run_in_executor(None, st(request).delete, request.match_info["id"])
         return web.Response(status=200 if done else 404)
 
     async def status(request):
@@ -1251,7 +1450,7 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
             body = await request.json()
         except ValueError:
             return web.Response(status=400)
-        rows = await asyncio.get_running_loop().run_in_executor(None, reports.status, body.get("receipts"),
+        rows = await asyncio.get_running_loop().run_in_executor(None, st(request).status, body.get("receipts"),
                                                                 body.get("account"))
         return web.json_response({"reports": rows})
 
@@ -1263,7 +1462,7 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
         except Exception:
             return web.json_response({"ok": False, "why": "bad body"}, status=400)
         ok, why = await asyncio.get_running_loop().run_in_executor(
-            None, reports.reply, str(meta.get("id", "")), meta.get("secret"), str(meta.get("text", "")), images,
+            None, st(request).reply, str(meta.get("id", "")), meta.get("secret"), str(meta.get("text", "")), images,
             meta.get("account"))
         return web.json_response({"ok": ok, "why": why})
 
@@ -1274,24 +1473,27 @@ def node_routes(app, folder, key_ok, mod_quota=MOD_QUOTA, reports_dir=None):
             meta, _, images, _ = unpack(await request.read())
         except Exception:
             return web.json_response({"ok": False, "why": "bad body"}, status=400)
+        store = st(request)
         ok, result = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: reports.edit(str(meta.get("id", "")), meta.get("secret"), meta.get("what", ""),
+            None, lambda: store.edit(str(meta.get("id", "")), meta.get("secret"), meta.get("what", ""),
                                        meta.get("before", ""), meta.get("contact", ""), images, meta.get("account")))
         return web.json_response({"ok": True, "result": result} if ok else {"ok": False, "why": result})
 
     app.router.add_post("/reports/mods/check", mods_check)
-    app.router.add_post("/reports/status", status)
-    app.router.add_post("/reports/reply", reply)
-    app.router.add_post("/reports/edit", edit)
     app.router.add_get("/reports/mods/usage", mods_usage)
     app.router.add_post("/reports/mods/{hash}", mod_put)
     app.router.add_get("/reports/mods/{hash}", mod_get)
     app.router.add_get("/reports/{id}/replay.zip", replay)
-    app.router.add_post("/reports", add)
-    app.router.add_get("/reports", listing)
-    app.router.add_post("/reports/{id}/mark", mark)
-    app.router.add_post("/reports/{id}/delete", delete)
-    app.router.add_get("/reports/{id}/{name}", one)
+    app.router.add_get("/ports", ports_summary)
+    for p in ("", "/ports/{port:%s}" % PORT_ID):  # (SvR 2011's; another port's own store)
+        app.router.add_post(p + "/reports/status", status)
+        app.router.add_post(p + "/reports/reply", reply)
+        app.router.add_post(p + "/reports/edit", edit)
+        app.router.add_post(p + "/reports", add)
+        app.router.add_get(p + "/reports", listing)
+        app.router.add_post(p + "/reports/{id}/mark", mark)
+        app.router.add_post(p + "/reports/{id}/delete", delete)
+        app.router.add_get(p + "/reports/{id}/{name}", one)
     return reports
 
 
@@ -1308,6 +1510,9 @@ def main():
                           (SvR Anthology's reports are listed only with --anthology, and then only they are)
         python reports.py --data <data folder> show <report id>   (its fields, the answers, the sender's edits)
         python reports.py --data <data folder> resign [--write]   (every report signed again: before / after)
+        python reports.py --data <data folder> --port <port id> list | show | mark | delete ...
+                          (another port's reports and suggestions: the ids are in the Kaiko's Ports page's addresses)
+        python reports.py --data <data folder> ports   (the other ports with reports here, and how many)
     A signature marks every report with it (the dashboard's groups). The dashboard shows the fixed ones under
     "Fixed while you were away". The players see the state in their launcher's Reports tab: received, looking,
     "Fixed - in the next update (<version>)" with the note, "We need more information: <question>" (they can
@@ -1315,7 +1520,9 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(description=main.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", required=True, help="the server's --data folder (the one holding reports/)")
+    ap.add_argument("--port", metavar="ID", help="another port's reports (else SvR 2011's)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("ports", help="the other ports with reports here")
     m = sub.add_parser("mark")
     m.add_argument("target", help="a report id (20261025-101500-abc123) or a signature (16 hex)")
     how = m.add_mutually_exclusive_group(required=True)
@@ -1345,6 +1552,17 @@ def main():
     if not os.path.isdir(os.path.join(a.data, "reports")):
         raise SystemExit("No reports folder in %s" % a.data)
     store = LocalReports(a.data)
+    if a.cmd == "ports":
+        for pid, c in store.ports_summary().items():
+            print("%-24s %d report(s), %d open, %d new; %d suggestion(s), %d new; %.1f MB" % (
+                pid, c["reports"], c["open"], c["new"], c["suggestions"], c["new_suggestions"], c["bytes"] / 1048576.0))
+        return
+    if a.port is not None:
+        if a.port not in store.port_ids():
+            raise SystemExit("No reports from a port called %s here (python reports.py --data ... ports lists them)." % a.port)
+        if a.cmd == "resign":
+            raise SystemExit("resign is for SvR 2011's reports only.")
+        store = store.port_store(a.port)
     if a.cmd == "mark":
         status = ("fixed" if a.fixed is not None else "needs_info" if a.needs_info is not None else
                   "planned" if a.planned is not None else "not_planned" if a.not_planned is not None else
@@ -1384,7 +1602,7 @@ def main():
         print("deleted", a.id)
     else:
         for r in store.list(5000):
-            if is_anthology(r) != a.anthology:
+            if not a.port and is_anthology(r) != a.anthology:
                 continue
             if a.fixed and r["status"] != "fixed":
                 continue

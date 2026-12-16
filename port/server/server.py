@@ -60,6 +60,7 @@ import leaderboards
 import match_names
 import media
 import namefilter
+import ports
 import relay
 import reports
 import report_blacklist as rbl
@@ -875,6 +876,7 @@ class Service:
         self.dashboard_html = (HERE / "dashboard.html").read_text(encoding="utf-8")
         self.admin_auth = aa.AdminAuth(getattr(args, "admin_password_file", None) or os.path.join(args.data, "admin_password"),
                                        gs.log, account=getattr(args, "admin_account", None), accounts=self.accounts)
+        self.ports = ports.Ports(self, args.data)  # (Kaiko's Ports: the start page and the other ports' reports)
         self.max_media = {"music": args.max_music_mb << 20, "movie": args.max_movie_mb << 20}
         self.media_quota = args.media_quota_mb << 20
 
@@ -1668,7 +1670,7 @@ class Service:
                 return await handler(self, request)
             s = self.admin_auth.session(request)
             if not s:
-                if request.method == "GET" and request.path == aa.PREFIX + "/":
+                if request.method == "GET" and request.path.endswith("/"):  # (a page: the start page, a port's)
                     raise web.HTTPSeeOther(aa.PREFIX + "/login")
                 return web.json_response({"ok": False, "error": "Sign in first."}, status=401)
             if request.method not in ("GET", "HEAD") and not self.admin_auth.csrf_ok(request, s):
@@ -3170,6 +3172,8 @@ class Service:
     async def admin_login_page(self, request):
         if self.admin_auth.session(request):
             raise web.HTTPSeeOther(aa.PREFIX + "/")
+        if request.path != aa.PREFIX + "/login":  # (from SvR 2011's own address: the form is the start page's)
+            raise web.HTTPSeeOther(aa.PREFIX + "/login" + ("?e=expired" if request.query.get("e") == "expired" else ""))
         return web.Response(text=self.admin_auth.login_page(request.query.get("e", "")), content_type="text/html",
                             charset="utf-8", headers=ADMIN_HEADERS)
 
@@ -4011,25 +4015,34 @@ class Service:
         app.router.add_post(b + "/api/mods/{id}/comments/{cid}/report", self.api_mod_comment_report)
         app.router.add_post(b + "/api/mods/{id}/rating", self.api_mod_rating)  # (2.2.1's stars: refused)
         app.router.add_post(b + "/api/mods/{id}/upvote", self.api_mod_upvote)
-        app.router.add_post(b + "/api/reports", self.api_report)
-        app.router.add_post(b + "/api/reports/mods/check", self.api_report_mods_check)
-        app.router.add_post(b + "/api/reports/status", self.api_report_status)
-        app.router.add_post(b + "/api/reports/reply", self.api_report_reply)
-        app.router.add_post(b + "/api/reports/edit", self.api_report_edit)
-        app.router.add_post(b + "/api/reports/blocked", self.api_report_blocked)
+        # (problem reports: SvR 2011's and Anthology's clients; with ?port=<id> another port's - ports.py)
+        for path, svr, port in (("", self.api_report, self.ports.send),
+                                ("/mods/check", self.api_report_mods_check, self.ports.not_here),
+                                ("/status", self.api_report_status, self.ports.status),
+                                ("/reply", self.api_report_reply, self.ports.reply),
+                                ("/edit", self.api_report_edit, self.ports.edit),
+                                ("/blocked", self.api_report_blocked, self.ports.not_here)):
+            app.router.add_post(b + "/api/reports" + path, self.ports.switch(svr, port))
+        self.ports.public_routes(app, b)
         app.router.add_get(b + "/api/supporters", self.api_supporters)
         app.router.add_post(b + "/api/supporters/kofi", self.api_supporters_kofi)
         self.relay.routes(app, b)
         app.router.add_get("/__health", self.health)
         app.router.add_get(b + "/api/storage/wanted", self.api_storage_wanted)  # (the storage node's watchdog)
-        # the dashboard: at / (the portal, --local-admin) and again under /svr-admin/ (its own
-        # sign-in: admin_auth.py - what nginx passes on the VPS)
+        # the dashboard: at / (the portal, --local-admin) and again under /svr-admin/svr11/ (its own
+        # sign-in: admin_auth.py - what nginx passes on the VPS); /svr-admin/ itself is the Kaiko's Ports page
+        # (ports.py), and SvR 2011's dashboard API stays there too
         app.router.add_get(aa.PREFIX, self.admin_slash)
         app.router.add_get(aa.PREFIX + "/login", self.admin_login_page)
         app.router.add_post(aa.PREFIX + "/login", self.admin_login)
         app.router.add_post(aa.PREFIX + "/logout", self.admin_logout)
-        for p in ("", aa.PREFIX):
-            app.router.add_get(p + "/", self.dashboard)
+        svr11 = aa.PREFIX + "/svr11"
+        app.router.add_get(svr11 + "/login", self.admin_login_page)
+        app.router.add_post(svr11 + "/logout", self.admin_logout)
+        app.router.add_get("/", self.dashboard)
+        app.router.add_get(svr11 + "/", self.dashboard)
+        self.ports.admin_routes(app, ("", aa.PREFIX), Service.admin_only)
+        for p in ("", aa.PREFIX, svr11):
             app.router.add_get(p + "/api/admin/stats", self.admin_stats)
             app.router.add_get(p + "/api/admin/uploads", self.admin_uploads)
             app.router.add_get(p + "/api/admin/upload/{id}/thumb.png", self.admin_upload_thumb)

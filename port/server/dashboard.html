@@ -98,6 +98,7 @@ h2 .note, h2 .filter, h2 .btn { text-transform: none; letter-spacing: 0; font-we
 .btn { padding: 5px 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel);
        color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; margin-left: 4px; }
 .btn:hover { background: var(--panel-2); color: var(--text); }
+#home { margin-left: 0; text-decoration: none; }
 .btn:disabled { opacity: .5; cursor: default; }
 #reports h3 { font-size: 14px; margin: 20px 0 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 #reports code { white-space: pre-wrap; word-break: break-all; }
@@ -243,6 +244,7 @@ td.acts { text-align: right; white-space: nowrap; }
 <body>
 <header>
   <div class="top">
+    <a class="btn" id="home" href="../" hidden>&larr; Kaiko's Ports</a>
     <h1 id="title">SvR 2011 Online</h1>
     <span class="sub" id="since"></span>
     <button class="btn" id="theme" title="Colours: the system's, light or dark">Theme: auto</button>
@@ -2074,6 +2076,7 @@ td.acts { text-align: right; white-space: nowrap; }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeViewer(); });
 
   if (csrf) {  // (signed in under /svr-admin/)
+    el('home').hidden = false;  // (the Kaiko's Ports page: one up from /svr-admin/svr11/)
     el('signout').hidden = false;
     el('signout').addEventListener('click', function () {
       fetch('logout', {method: 'POST', headers: {'X-CSRF-Token': csrf.content}})
