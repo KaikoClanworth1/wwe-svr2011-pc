@@ -807,6 +807,36 @@ static int ends_with(const WCHAR *s, const WCHAR *tail)
     return a >= b && !_wcsicmp(s + a - b, tail);
 }
 
+/* The length (100 ns) of a video whose file doesn't say it (streamed or recorded .webm / .mkv files: no duration in
+ * them): its video packets read to the last, not decoded, up to `most` (0: all). 0: it can't be read. */
+static LONGLONG video_measure(const WCHAR *path, LONGLONG most, volatile LONG *cancel)
+{
+    const DWORD video = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+    IMFSourceReader *rd = NULL;
+    LONGLONG end = 0;
+    int empty = 0;
+    if (FAILED(MFCreateSourceReaderFromURL(path, NULL, &rd))) return 0;
+    IMFSourceReader_SetStreamSelection(rd, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    if (SUCCEEDED(IMFSourceReader_SetStreamSelection(rd, video, TRUE))) {
+        while (!(cancel && *cancel) && (most <= 0 || end < most) && empty < 10000) {
+            DWORD idx, flags = 0;
+            LONGLONG ts = 0, dur = 0;
+            IMFSample *s = NULL;
+            if (FAILED(IMFSourceReader_ReadSample(rd, video, 0, &idx, &flags, &ts, &s))) break;
+            if (s) {
+                if (FAILED(IMFSample_GetSampleDuration(s, &dur)) || dur <= 0) dur = 10000000LL / FPS;
+                if (ts + dur > end) end = ts + dur;
+                IMFSample_Release(s);
+                empty = 0;
+            } else
+                empty++;
+            if (flags & (MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_ERROR)) break;
+        }
+    }
+    IMFSourceReader_Release(rd);
+    return end;
+}
+
 int movie_make(MovieJob *job)
 {
     Pic top, bot;
@@ -824,7 +854,10 @@ int movie_make(MovieJob *job)
     if (!pic_open(&top, job->video, PART_TOP, job->err, sizeof job->err / sizeof *job->err)) return 0;
     if (top.kind == 0) { wcscpy_s(job->err, sizeof job->err / sizeof *job->err, L"Choose the video."); return 0; }
     if (!pic_open(&bot, job->bottom, PART_BOTTOM, job->err, sizeof job->err / sizeof *job->err)) { pic_close(&top); return 0; }
-    length = (top.kind == 2 || top.kind == 3) && top.duration > 0 ? top.duration : 10 * 10000000LL;
+    length = top.kind == 2 || top.kind == 3 ? top.duration : 0;
+    if (top.kind == 2 && length <= 0)
+        length = video_measure(job->video, (job->max_seconds > 0 ? job->max_seconds : 180) * 10000000LL, &job->cancel);
+    if (length <= 0) length = 10 * 10000000LL;   /* (a picture) */
     if (job->max_seconds > 0 && length > (LONGLONG)job->max_seconds * 10000000LL)
         length = (LONGLONG)job->max_seconds * 10000000LL;
     n = (int)((length * FPS + 9999999) / 10000000);
