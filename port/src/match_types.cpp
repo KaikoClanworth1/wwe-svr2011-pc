@@ -4532,6 +4532,24 @@ bool KeepEnvironment(uint32_t f, uint32_t c) {
   return (c == 1 || c == 2) && LadderFamily(f);
 }
 
+// - RING OUT where nobody can leave the ring (report 591fee: it was offered and did nothing - the option record
+//   locks "no exiting" ON, 0x81 at +4, or the ring / win condition sets it): the Steel Cage families, and any match
+//   with a cage or inferno ring, OVER THE TOP ROPE on, or a climb / escape win (the rows of chunk 9: 5 rings, then
+//   each win condition's values). A battle royal (0x22 / 0x23) with OVER THE TOP ROPE off can have it: see
+//   BattleRoyalRingOut.
+bool NoExitFamily(uint32_t f) { return f == 9 || f == 20 || f == 32 || f == 41; }
+bool NoExitSetting(uint32_t row) { return row == 1 || row == 4 || row == 14 || row == 26 || row == 28; }
+
+// A battle royal decided by pin / give up (OVER THE TOP ROPE off) whose player set RING OUT to NO COUNT or a count:
+// its record locks "no exiting" on (0x81), so the choice was dropped. (An untouched record has 0, NO EXITING. Not the
+// shared record the game takes when a match comes without one - its RING OUT is 10 - and not online: both sides must
+// build the same rules.)
+bool BattleRoyalRingOut(const uint8_t* base, uint32_t rule, uint32_t saved) {
+  constexpr uint32_t kSharedRecord = 0x82EBD5CC;  // (sub_8257A4A8's state + 0x40CB4)
+  return (rule == 0x22 || rule == 0x23) && saved && saved != kSharedRecord && base[saved + 17] != 0 &&
+         base[saved + 7] != 1 && base[saved] != 1 && base[saved] != 4 && !svr2011::P2POnlineMode();
+}
+
 // A rule's MATCH CREATOR family (sub_82490918; -1: none).
 int FamilyOf(const uint8_t* base, uint32_t rule) {
   constexpr uint32_t kFamilyTable = 0x8201E4F8;
@@ -4579,14 +4597,16 @@ REX_HOOK_RAW(sub_82490558) {
   // (3) not in team matches.
   free_cells(Rd32(base + loader + 68), 11, kFamilies, true,
              [](uint32_t f, uint32_t c) { return c == 8 || (c == 3 && TeamFamily(f)) || LadderFamily(f); });
-  free_cells(Rd32(base + loader + 84), 6, kFamilies, true, none);  // RULES
+  free_cells(Rd32(base + loader + 84), 6, kFamilies, true,  // RULES (2: RING OUT)
+             [](uint32_t f, uint32_t c) { return c == 2 && NoExitFamily(f); });
   // Ring x win: the ring decides FLAMING TABLE, CLIMB OUT and ESCAPE (8-10;
   // the last two a cage's own) and OVER THE TOP (3: not out of a cage, cell
   // or chamber) - left as they are.
   free_cells(Rd32(base + loader + 72), 11, 5, false,
              [](uint32_t ring, uint32_t c) { return c >= 8 || (c == 3 && ring >= 1 && ring <= 3); });
   free_cells(Rd32(base + loader + 76), 11, 24, false, none);  // win x win
-  free_cells(Rd32(base + loader + 88), 6, 29, false, none);   // ... x rules
+  free_cells(Rd32(base + loader + 88), 6, 29, false,
+             [](uint32_t row, uint32_t c) { return c == 2 && NoExitSetting(row); });  // ring / win x rules
   free_cells(Rd32(base + loader + 92), 6, 19, false, none);   // rules x rules
   static bool logged = false;
   if (!logged) {
@@ -4614,6 +4634,7 @@ REX_HOOK_RAW(sub_828C48E8) {
         for (uint32_t i = 0; i < uint32_t(kGePeople); ++i) base[match + kSlots + i * kSlotSize + 5] = uint8_t(i);
   }
   const uint32_t rule = ctx.r3.u32, live = ctx.r4.u32, saved = ctx.r5.u32;
+  [[maybe_unused]] const uint32_t lr = uint32_t(ctx.lr);
   const bool elim = g_elimination && (rule == kTripleThreat || rule == kFatal4Way) && saved;
   const bool extreme_bytes = g_weapons && WeaponsRule(rule) && (rule < kExtremeFirst || rule > kExtremeLast);
   const uint8_t was = elim ? base[saved + kSavedElimination] : 0;
@@ -4652,10 +4673,17 @@ REX_HOOK_RAW(sub_828C48E8) {
   if (opt)
     for (size_t k = 0; k < sizeof(kMcBytes); ++k)
       if (opt[kMcBytes[k]] == 0x80) opt[kMcBytes[k]] = 0x00, opened[k] = 1;
+  const bool ring_out = opt && opt[4] == 0x81 && BattleRoyalRingOut(base, rule, saved);
+  if (ring_out) {
+    opt[4] = 0x00;
+    REXLOG_INFO("match types: battle royal (rule {:02X}) - RING OUT {} from MATCH CREATOR: leaving the ring is allowed",
+                rule, base[saved + 17] == 1 ? std::string("NO COUNT") : fmt::format("{} COUNT", base[saved + 17]));
+  }
   __imp__sub_828C48E8(ctx, base);
   if (opt)
     for (size_t k = 0; k < sizeof(kMcBytes); ++k)
       if (opened[k]) opt[kMcBytes[k]] = 0x80;
+  if (ring_out) opt[4] = 0x81;
   if (saved && !test_mc.empty()) std::memcpy(base + saved, mc_was, 28);
   if (elim) base[saved + kSavedElimination] = was;
   // WEAPONS EVERYWHERE in 6-MAN / HANDICAP: the bytes Extreme Rules sets in
@@ -4685,6 +4713,11 @@ REX_HOOK_RAW(sub_828C48E8) {
     std::string s;
     for (uint32_t k = 0; k < 64; ++k) s += fmt::format("{}{:02X}", k % 8 ? " " : k ? " | " : "", base[live + k]);
     REXLOG_INFO("match types: test - live rules for rule {:02X}: {}", rule, s);
+    if (saved) {  // (... and the MATCH CREATOR record they were built from)
+      std::string m;
+      for (uint32_t k = 0; k < 28; ++k) m += fmt::format(" {}", base[saved + k]);
+      REXLOG_INFO("match types: test - MATCH CREATOR record at {:08X} for rule {:02X}, from {:08X}:{}", saved, rule, lr, m);
+    }
   }
   // Test aid (match replays, docs/MATCH_RECORDINGS.md): SVR2011_TEST_ENTRANCES=0|1 - the live rules' ENTRANCES
   // (+38) for this match: off, the people start in their in-ring places at the bell.

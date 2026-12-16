@@ -515,6 +515,12 @@ A No DQ match with weapons already lying in and around the ring at the bell.
 
 **Live rules:** the option record's locked-off bytes (0x80) that the MATCH CREATOR's rows set are opened while `sub_828C48E8` builds a match's live rules, so the saved choice counts. Bytes that are locked on keep their value.
 
+**RING OUT (report 591fee, 2.2.9):** the only row freed where the record locks the option ON (+4 "no exiting" = 0x81), so the choice did nothing: battle royals 0x22-0x25 and cages 0x3C-0x42.
+- 0x22 / 0x23 with OVER THE TOP ROPE off: +4 is opened while the live rules are built when saved +17 is not 0 (offline only). Count-outs eliminate one person there (live +29 is on, `sub_82244E88`).
+- Greyed again: the cage families (9, 20, 32, 41), and in chunk 9 the cage / inferno rings, OVER THE TOP ROPE on, climb out and escape.
+- BATTLE ROYAL's own default has OVER THE TOP ROPE on: the game then plays 0x25 / 0x24. `svrtest --rule 23` plays 0x25 too; set it up in the menus to test 0x23.
+- MATCH CREATOR settings last until the match is picked again from the menu; that is the game's own way (same with `SVR2011_TEST_MC_OLD=1`).
+
 **Saved record (28 bytes) -> live bytes:**
 - +0 ring (live 9, 14, 20, 25, 38, 41, 46, 59, 63);
 - +4 pin/give up (1, 7);
