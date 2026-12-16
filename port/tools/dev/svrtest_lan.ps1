@@ -36,7 +36,7 @@ $port = Split-Path $tools -Parent
 . (Join-Path $tools "test_guard.ps1")
 
 $o = @{ p = @{}; arena = ""; rule = ""; attire = ""; mods = "none"; pad1 = ""; pad2 = ""; clock = "600,1200,1800"; play = "30s"; name = "lan"; args = @(); picks1 = ""; picks2 = ""; hostenv = @(); hostargs = @(); joinargs = @(); joinenv = @(); session = ""; rumble = $false; joinexe = ""
-       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0; fixture = ""; starttext = 'svr2011\] match starts' }
+       games = 2; pad3 = ""; picks3 = ""; join2env = @(); join2args = @(); close = $false; again = $false; wait = 0; fixture = ""; onlinewait = 15000; starttext = 'svr2011\] match starts' }
 for ($i = 0; $i -lt $Rest.Count; $i++) {
     $a = $Rest[$i]; $v = if ($i + 1 -lt $Rest.Count) { $Rest[$i + 1] } else { "" }
     switch -regex ($a) {
@@ -58,6 +58,9 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         # (--wait <seconds>: how long the picks may take to start the match (default 180) and, with --again, the first
         # match to end (default 240) - for long match types; as svrtest.ps1's --wait)
         '^--wait$' { if ($v -notmatch '^\d+$' -or [int]$v -lt 1) { throw "svrtest lan: --wait <seconds> (a whole number, 1 or more)" }; $o.wait = [int]$v; $i++; continue }  # (after the first match ends - the caller's SVR2011_TEST_LOSE ends it - both pick again and play a second one)
+        # (--online-wait <ms>: after the ONLINE page opens, default 15000; a user data with DLC has its save loaded, and the
+        # game then uploads its Paint Tool data and saves first: 45000)
+        '^--online-wait$' { $o.onlinewait = [int]$v; $i++; continue }
         '^--rumble$' { $o.rumble = $true; continue }  # (ONLINE's ROYAL RUMBLE row instead of MATCH, both games)
         '^--arg$' { $o.args += $v; $i++; continue }  # (a game option for both games, e.g. --arg --big_roster=true)
         '^--(arena|rule|attire|mods|pad1|pad2|pad3|clock|play|name|picks1|picks2|picks3|session|ports|slot)$' { $o[$Matches[1]] = $v; $i++; continue }
@@ -261,7 +264,7 @@ try {
     $first = @(if ($o.fixture) { "title" })
     # host: ONLINE (dbg_boot) -> MATCH (it loads slowly) -> PLAYER MATCH -> CREATE SESSION, entrances off, CONTINUE
     Start-Side "host" @("--p2p_port=$hp")
-    In "host" (@($first) + @("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
+    In "host" (@($first) + @("until $online", "wait $($o.onlinewait)") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
                 "press DOWN 200", "wait 1200", "press DOWN 200", "wait 1200", "press A 200", "wait 12000"))
     # (CREATE SESSION's settings: --session <step file> instead, e.g. another match type)
     if ($o.session) { In "host" @(Get-Content $o.session) }
@@ -270,7 +273,7 @@ try {
     if (-not (Wait-Log "host" "session .* hosted \(flags 42F" 300)) { throw "the host made no session" }
     $timings.hosted_s = Since
     # joiner: ONLINE -> MATCH -> PLAYER MATCH -> QUICK MATCH -> YES (it finds the host through p2p_peers)
-    $joinSteps = @($first) + @("until $online", "wait 15000") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
+    $joinSteps = @($first) + @("until $online", "wait $($o.onlinewait)") + @(if ($o.rumble) { "press DOWN 200"; "wait 1500" }) + @("press A 200", "wait 55000", "press DOWN 200", "wait 1500", "press A 200", "wait 12000",
                 "press A 200", "wait 15000", "press A 200")
     Start-Side "join" @("--p2p_port=$jp", "--p2p_address=127.0.0.2", "--p2p_peers=127.0.0.1:$hp")
     In "join" $joinSteps

@@ -5974,8 +5974,32 @@ REX_HOOK_RAW(sub_824C3BA0) {
   if (!told.exchange(true))
     REXLOG_INFO("[svr2011] superstar mods: online object record for id {} (index {}) - the live table's", id, si);
 }
+//
+// An online ROYAL RUMBLE's CPU entrants (report 93bfd9: the two players saw different matches): every game builds
+// them itself, sub_824F0208, from this object's clean tables (the game files' own records and profiles). But with
+// the session's ALLOW USER CREATED CONTENT on - the default - sub_824C3B48 answers with the live profile instead,
+// which is the player's save: a superstar whose moves one player had changed in CREATE A MOVE-SET came in with other
+// moves on each game, and the match split at his first one (LAN, Shawn Michaels, clock 9536). For that caller the
+// clean profile now, as with the option off; the players' own picks (sub_824C4C68) keep their changed moves - those
+// are sent to everyone. SVR2011_TEST_RUMBLE_OWN_MOVES=1: the game's way.
 REX_EXTERN(__imp__sub_824C3B48);
 REX_HOOK_RAW(sub_824C3B48) {
+  constexpr uint32_t kOnlineObject = 0x82E3DD98, kUserContent = 12;
+  const uint32_t from = uint32_t(ctx.lr);
+  if (from == 0x824F02B8 || from == 0x824F02E0) {  // (sub_824F0208's two calls)
+    static const bool own = std::getenv("SVR2011_TEST_RUMBLE_OWN_MOVES") != nullptr;
+    const uint32_t object = Rd32(base + kOnlineObject), who = ctx.r3.u32;
+    if (!own && object && who < 322 && Rd32(base + object + kUserContent)) {
+      const uint32_t allowed = Rd32(base + object + kUserContent);
+      Wr32(base + object + kUserContent, 0);
+      __imp__sub_824C3B48(ctx, base);
+      Wr32(base + object + kUserContent, allowed);
+      static std::atomic<bool> told{false};
+      if (!told.exchange(true))
+        REXLOG_INFO("[svr2011] online Royal Rumble: the CPU entrants get the game's own moves on every game, not this save's");
+      return;
+    }
+  }
   if (ctx.r3.u32 >= 322 && ctx.r3.u32 < svr2011::kMaxIds) {
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) REXLOG_INFO("[svr2011] superstar mods: online object profile for id {} - the live one", ctx.r3.u32);
