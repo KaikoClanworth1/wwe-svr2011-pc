@@ -41,6 +41,8 @@
 #include "story_designer.h"
 
 #include "arena_mods.h"
+#include "big_roster.h"
+#include "superstar_mods.h"
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +52,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <imgui.h>
 #include <rex/cvar.h>
@@ -61,17 +64,219 @@
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
 
+REX_EXTERN(__imp__sub_828B6950);
+
 namespace {
 
 bool Mixed() { return rex::cvar::Query<bool>("mixed_gender_matches"); }
 
 thread_local bool g_gathering = false;  // (sub_82675B30 collecting the match's people)
 
+// ---- Big roster's mods (ids from 322) in Story Designer and CREATE AN ENTRANCE (reports 4f9017, 8d4a89)
+// Four builders fill a list for the superstar select screen by walking ids up to 321, so a mod on 323-511 was only
+// in the screen's own MODS sort category (sort_filters.cpp), never in the view it opens with:
+// - sub_826509C8: a scene's cast place;
+// - sub_8266CD60: a match's person;
+// - sub_82675B30: a match's two further people (+368, +380 of the match);
+// - sub_8287A160: CREATE AN ENTRANCE (kind +32: 1 created, 2 downloaded superstars - every mod -, else stock).
+// Each makes the screen's set-up on its stack - +8 count, +12 322 ids, +1300 322 flags, +2592 the one picked now (512:
+// none) - and hands it to sub_82452428, which copies it: the mods are added there, by the builder's own rules. The
+// screen's lists are 322 long too and one place is kept for the "nobody" row it can add: with more mods than places
+// the newest (highest) ids go in, and the MODS category has them all.
+// The checks around them that stop at 321 as well:
+// - sub_828B7E70 (usable) in the match rules' check sub_826356B0: no, so a mod never fitted a match;
+// - a person's gender, sub_8264FE90 / sub_82669F70: 2, none;
+// - the cast's check sub_82650418 counts a 2 as a Diva: a man on a high id beside another man was "cross-gender";
+// - sub_826289B0 (does this person make the story "downloadable content"): no, where every other mod is a yes;
+// - sub_82878D90 (is there any downloaded superstar for CREATE AN ENTRANCE).
+// A story keeps a person as a u16, so the ids fit; story_mods.cpp follows them.
+bool HighMod(uint32_t id) {
+  return id >= 322 && id < svr2011::kMaxIds && svr2011::BigRosterOn() && svr2011::IsSuperstarMod(id);
+}
+
+thread_local bool g_rule_check = false;  // (sub_826356B0 running)
+
+uint32_t CallId(const PPCContext& ctx, uint8_t* base, PPCFunc* fn, uint32_t id) {
+  PPCContext c = ctx;
+  c.r1.u64 = ctx.r1.u32 - 0x400;
+  c.r3.u64 = id;
+  fn(c, base);
+  return c.r3.u32;
+}
+
+constexpr uint32_t kSetupCount = 8, kSetupIds = 12, kSetupFlags = 1300, kSetupPicked = 2592, kSetupMax = 321;
+
+enum { kNone, kScene, kMatch, kFurther, kEntrance };
+// The builder running and its object (its saved registers aren't in ctx on every build: caller_nv.h).
+thread_local int g_builder = kNone;
+thread_local uint32_t g_builder_object = 0;
+
+struct Building {
+  Building(int which, uint32_t object) { g_builder = which, g_builder_object = object; }
+  ~Building() { g_builder = kNone; }
+};
+
+void AddHighMods(const PPCContext& ctx, uint8_t* base) {
+  using svrfmt::Rd32, svrfmt::Wr32;
+  const int who = g_builder;
+  if (who == kNone || !svr2011::BigRosterOn()) return;
+  const uint32_t setup = ctx.r4.u32, o = g_builder_object;
+  auto u16 = [&](uint32_t a) { return uint32_t(base[a]) << 8 | base[a + 1]; };
+  auto call = [&](PPCFunc* fn, uint32_t r3, uint32_t r4 = 0, uint32_t r5 = 0, uint32_t r6 = 0, uint32_t r7 = 0) {
+    PPCContext c = ctx;
+    c.r1.u64 = ctx.r1.u32 - 0x400;
+    c.r3.u64 = r3, c.r4.u64 = r4, c.r5.u64 = r5, c.r6.u64 = r6, c.r7.u64 = r7;
+    fn(c, base);
+    return c.r3.u32;
+  };
+  const uint32_t count = std::min(Rd32(base, setup + kSetupCount), kSetupMax);
+  uint32_t picked = 512;
+  uint32_t rule = 0, people = 0, side = 0, kind = 255;  // (sub_826356B0's, as the builder gives them)
+  bool men = true, divas = true;
+  if (who == kScene) {
+    picked = u16(o + (Rd32(base, o + 56) + 87) * 8);
+  } else if (who == kMatch) {
+    const int32_t row = int32_t(Rd32(base, o + 1136)), col = int32_t(Rd32(base, o + 1132));
+    const int32_t at = row >= 0 && col >= 0 && col < 8 ? row * 6 + col : -1;
+    if (at >= 0) picked = u16(o + (at + 58) * 12);
+    rule = Rd32(base, o + 692);
+    people = call(sub_82649E88, 0) + 408;
+    side = call(sub_8266AD30, o, uint32_t(at));
+    if (call(sub_82668CA0, o, rule) == 38) kind = base[o + 1084];
+  } else if (who == kFurther) {
+    const uint32_t place = Rd32(base, o + 56);
+    if (place != 4 && place != 6) return;  // (5: the match's own people)
+    const uint32_t match = call(sub_82649E88, 0);
+    picked = u16(match + (place == 4 ? 368 : 380));
+    rule = u16(match);
+    people = match + 408;
+    // It leaves out the Divas with a man in the match and the men with a Diva: whoever it left in shows which.
+    men = divas = false;
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t id = Rd32(base, setup + kSetupIds + i * 4);
+      if (id < 50 || id >= 322) continue;
+      (call(sub_828B6950, id) == 1 ? divas : men) = true;
+    }
+  } else if (Rd32(base, o + 32) != 2) {
+    return;  // (not the downloaded superstars)
+  }
+  std::vector<uint32_t> add;
+  for (uint32_t id : svr2011::SuperstarModIds(false)) {
+    if (!HighMod(id)) continue;
+    if ((who == kMatch || who == kFurther) && !call(sub_826356B0, rule, people, id, side, kind)) continue;
+    if (who == kFurther && !(call(sub_828B6950, id) == 1 ? divas : men)) continue;
+    add.push_back(id);
+  }
+  if (add.empty()) return;
+  std::sort(add.begin(), add.end());
+  const size_t all = add.size();
+  uint32_t n = count;
+  if (all > kSetupMax - n) add.erase(add.begin(), add.end() - (kSetupMax - n));
+  for (uint32_t id : add) {
+    Wr32(base, setup + kSetupIds + n * 4, id);
+    Wr32(base, setup + kSetupFlags + n * 4, 1);
+    if (id == picked) Wr32(base, setup + kSetupPicked, id);  // (the builder looked for it before it was there)
+    ++n;
+  }
+  if (!add.empty()) Wr32(base, setup + kSetupCount, n);
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) < 12) {
+    static const char* const kNames[] = {"", "a scene's cast", "a match's person", "a match's further person",
+                                         "CREATE AN ENTRANCE"};
+    REXLOG_INFO("[svr2011] big roster: {} - {} of {} mod(s) from id 322 added, {} in the list", kNames[who], add.size(),
+                all, n);
+  }
+}
+
 }  // namespace
+
+REX_EXTERN(__imp__sub_826509C8);
+REX_HOOK_RAW(sub_826509C8) {
+  const Building building(kScene, ctx.r3.u32);
+  __imp__sub_826509C8(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8266CD60);
+REX_HOOK_RAW(sub_8266CD60) {
+  const Building building(kMatch, ctx.r3.u32);
+  __imp__sub_8266CD60(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8287A160);
+REX_HOOK_RAW(sub_8287A160) {
+  const Building building(kEntrance, ctx.r3.u32);
+  __imp__sub_8287A160(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_828B7E70);
+REX_HOOK_RAW(sub_828B7E70) {
+  if (g_rule_check && HighMod(ctx.r3.u32)) {
+    ctx.r3.u64 = 1;
+    return;
+  }
+  __imp__sub_828B7E70(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8264FE90);
+REX_HOOK_RAW(sub_8264FE90) {  // (editor, id)
+  if (HighMod(ctx.r4.u32)) {
+    ctx.r3.u64 = CallId(ctx, base, __imp__sub_828B6950, ctx.r4.u32);
+    return;
+  }
+  __imp__sub_8264FE90(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82669F70);
+REX_HOOK_RAW(sub_82669F70) {  // (editor, id)
+  if (HighMod(ctx.r4.u32)) {
+    ctx.r3.u64 = CallId(ctx, base, __imp__sub_828B6950, ctx.r4.u32);
+    return;
+  }
+  __imp__sub_82669F70(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_826289B0);
+REX_HOOK_RAW(sub_826289B0) {  // (story, id, ?, what: 4 and 6 ask for a downloaded superstar)
+  if ((ctx.r6.u32 == 4 || ctx.r6.u32 == 6) && HighMod(ctx.r4.u32)) {
+    ctx.r3.u64 = 1;
+    return;
+  }
+  __imp__sub_826289B0(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82878D90);
+REX_HOOK_RAW(sub_82878D90) {
+  __imp__sub_82878D90(ctx, base);
+  if (ctx.r3.u32) return;
+  for (uint32_t id : svr2011::SuperstarModIds(false))
+    if (HighMod(id)) {
+      ctx.r3.u64 = 1;
+      return;
+    }
+}
 
 REX_EXTERN(__imp__sub_82650418);
 REX_HOOK_RAW(sub_82650418) {
+  // A mod on a high id stands as a stock superstar of its gender while the cast is checked (only genders are read).
+  constexpr uint32_t kCast = 696, kMan = 139 /* John Cena */;
+  const uint32_t cast = ctx.r3.u32 + kCast;
+  static uint32_t diva = 0;
+  uint16_t was[6] = {};
+  for (uint32_t k = 0; k < 6; ++k) {
+    const uint32_t at = cast + k * 8, id = uint32_t(base[at]) << 8 | base[at + 1];
+    if (!HighMod(id)) continue;
+    uint32_t as = kMan;
+    if (CallId(ctx, base, __imp__sub_828B6950, id) == 1) {
+      for (uint32_t i = 100; !diva && i < 322; ++i)
+        if (CallId(ctx, base, sub_828B7078, i) && CallId(ctx, base, __imp__sub_828B6950, i) == 1) diva = i;
+      if (diva) as = diva;
+    }
+    was[k] = uint16_t(id);
+    base[at] = uint8_t(as >> 8), base[at + 1] = uint8_t(as);
+  }
   __imp__sub_82650418(ctx, base);
+  for (uint32_t k = 0; k < 6; ++k)
+    if (was[k]) base[cast + k * 8] = uint8_t(was[k] >> 8), base[cast + k * 8 + 1] = uint8_t(was[k]);
   if (Mixed() && ctx.r3.u32 >= 1 && ctx.r3.u32 <= 3) ctx.r3.u64 = 0;
 }
 
@@ -84,11 +289,11 @@ REX_HOOK_RAW(sub_8266AE90) {
 REX_EXTERN(__imp__sub_82675B30);
 REX_HOOK_RAW(sub_82675B30) {
   g_gathering = Mixed();
+  const Building building(kFurther, ctx.r3.u32);
   __imp__sub_82675B30(ctx, base);
   g_gathering = false;
 }
 
-REX_EXTERN(__imp__sub_828B6950);
 REX_HOOK_RAW(sub_828B6950) {
   if (g_gathering) {
     ctx.r3.u64 = 2;
@@ -139,14 +344,16 @@ REX_HOOK_RAW(sub_828B69B0) {
 REX_EXTERN(__imp__sub_826356B0);
 REX_HOOK_RAW(sub_826356B0) {
   const bool was = g_gathering;
-  g_gathering = false;
+  const bool in = g_rule_check;
+  g_gathering = false, g_rule_check = true;
   __imp__sub_826356B0(ctx, base);
-  g_gathering = was;
+  g_gathering = was, g_rule_check = in;
 }
 
 REX_EXTERN(__imp__sub_82452428);
 REX_HOOK_RAW(sub_82452428) {
   g_gathering = false;  // (the select screen: from here on, the real genders)
+  AddHighMods(ctx, base);
   __imp__sub_82452428(ctx, base);
 }
 

@@ -182,6 +182,14 @@ void Check(fs::path game, fs::path user_data) {
     Cached c{size, MTime(p), 0};
     if (auto it = cache.find(rel); it != cache.end() && it->second.size == c.size && it->second.mtime == c.mtime) {
       c.crc = it->second.crc;
+      // A remembered CRC may say "clean", never "modified": the file is read again first (report 4cdcdb: 2.2.8 had just
+      // rewritten string.pac, its size and time still matched the line 2.2.7.1 left, and online stayed off).
+      if (size == g.size && c.crc != g.crc && !PortedCrc(g, c.crc)) {
+        const uint32_t remembered = c.crc;
+        if (!FileCrc(p, g.flags & VERIFY_MENU_TABLE, &c.crc)) c.crc = ~g.crc;
+        ++read;
+        REXLOG_INFO("online: {} read again: remembered CRC {}, now {}", rel, hex(remembered), hex(c.crc));
+      }
     } else if (size == g.size) {
       if (!FileCrc(p, g.flags & VERIFY_MENU_TABLE, &c.crc)) c.crc = ~g.crc;
       ++read;
