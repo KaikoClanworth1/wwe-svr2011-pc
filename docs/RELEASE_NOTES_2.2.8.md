@@ -36,7 +36,8 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **CREATE AN ENTRANCE: Created Superstars' attires** - the ATTIRE row offers all of a Created Superstar's attires, each with its own entrance (before: attire 1 only). Renaming the superstar drops the entrances of attires 2-4.
 - **Mod entrances mixed up** - a new mod could get an entrance number another mod asks for, so one superstar walked out like another. New installs are fixed; for mods you already have, use **Check entrance numbers** on the Mods page. It asks first: a mod it changes no longer matches other players' files online.
 - **Universe: crash at the start or when a Created Superstar is removed** while a Universe title has no champion.
-- **Movie Maker: some videos came out 10 seconds long** whatever Length you picked - videos whose file doesn't store its own length, like some .webm downloads. Make those movies again after updating (on Android: potential fix).
+- **Movie Maker: some videos came out 10 seconds long** whatever Length you picked - videos whose file doesn't store its own length, like some .webm downloads. Make those movies again after updating.
+  - ⚠️ Known issue on Android: the length is right now, but the picture of some .webm videos can still be choppy, changing only every few seconds.
 - **Android: Movie Maker files were 10 times too big** - it now makes the same compressed movies as the PC (potential fix). Make a movie again under the same name to shrink it.
 - **Superstars walking in the air** on their way to the ring in converted arenas with a flat entrance stage, like the WWE 2K17 arena (potential fix).
 - **Crash loading a 6-person match** (Elimination Chamber) with big mod models, mostly on Android (potential fix).
@@ -52,7 +53,6 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Mod updates replaced your in-game moveset and entrance edits** (2.2.7 / 2.2.7.1).
 - **Android: Discovery list froze** while it loaded (potential fix).
 - **REPORT A PROBLEM** now shows the text you type.
-- **Switch:** the Road to WrestleMania (Streak) backstage brawl gave a mod superstar the wrong controller.
 - The CUSTOM MUSIC notice now says where to add songs on each platform.
 
 ☕ Enjoying the port? **Support me (optional, everything stays free):** https://www.patreon.com/c/KaikoClanworth · https://ko-fi.com/kaikoclanworth · https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2
