@@ -115,6 +115,9 @@ if ($o.fixture) {
         # about a minute, and turns ONLINE off meanwhile - "Checking your game files" - so the menus' presses miss)
         robocopy (Join-Path $o.fixture $pair[0]) (Join-Path $kit $pair[1]) /MIR /XF game_files_check.txt /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "svrtest lan: copying the fixture's $($pair[0]) failed" }
+        # (no work\ copy yet: the fixture's own, so the first run isn't lost to the hashing)
+        $check = Join-Path $o.fixture "$($pair[0])\game_files_check.txt"; $mine = Join-Path $kit "$($pair[1])\game_files_check.txt"
+        if ((Test-Path $check) -and -not (Test-Path $mine)) { Copy-Item $check $mine }
     }
     if (Test-Path (Join-Path $kit "lan_ud_join2")) { Remove-Item -LiteralPath (Join-Path $kit "lan_ud_join2") -Recurse -Force }
 }

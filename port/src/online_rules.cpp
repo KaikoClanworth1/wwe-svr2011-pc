@@ -337,13 +337,15 @@ uint32_t OnlineCreateSessionRule() { return PickedRule(); }
 // list (sub_828A4960, polled; the sizes have room for the 6 players a session can have).
 namespace {
 void SetRumbleEntrants(uint8_t* base, uint32_t lobby) {
+  if (!lobby) return;
+  // (each start's own size, the 30 too: a lobby object kept from a 10-MAN must not give the next session its 10. Both
+  // callers are the Rumble lobby's only, sub_824EF138)
   const auto v = svr2011::PortRules();
-  if (!lobby || !v || Mode(*v >> 16) != kRumbleSize) return;
-  const uint32_t rule = *v & 0xFFFF;
-  const uint32_t size = rule == 0x14 ? 10 : rule == 0x15 ? 15 : rule == 0x16 ? 20 : rule == 0x17 ? 25 : 0;
+  const uint32_t rule = v && Mode(*v >> 16) == kRumbleSize ? *v & 0xFFFF : kRumble30;
+  const uint32_t size = rule == 0x14 ? 10 : rule == 0x15 ? 15 : rule == 0x16 ? 20 : rule == 0x17 ? 25 : 30;
   uint8_t* people = base + lobby + 36;
   const uint32_t now = uint32_t(people[0]) << 24 | uint32_t(people[1]) << 16 | uint32_t(people[2]) << 8 | people[3];
-  if (!size || now != 30) return;  // (only the Rumble's lobby, once)
+  if (now == size || (now != 10 && now != 15 && now != 20 && now != 25 && now != 30)) return;
   people[0] = people[1] = people[2] = 0, people[3] = uint8_t(size);
   REXLOG_INFO("online rules: the Royal Rumble has {} entrants (the lobby's {})", size, now);
 }
