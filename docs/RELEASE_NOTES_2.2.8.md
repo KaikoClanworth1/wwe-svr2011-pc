@@ -24,6 +24,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Higher frame rates (PC, D3D12, experimental, off by default)** - in-between frames for 120 / 180 / 240 fps shown (`native_frame_interp` in svr2011.toml). The game itself still runs at 60. The VSYNC row gets **ON (VARIABLE REFRESH)**.
 - **Mods page** always shows how many superstar mod slots are used.
 - **Mod updates keep your in-game edits** - when a mod updates, the moves and the entrance are each kept if you edited them in game, or take the mod's new version if you didn't.
+- **Story Designer: modded arenas** - pick an arena mod on a match's ARENA row and that match plays in it. Each match keeps its own. Without the mod, the normal arena it was made from plays. Your stories are backed up before the first one is set. Matches only, not scenes; changing the match type resets the arena.
 - **Arena mods:** a **Far crowd** tick box in the Mod Maker for outdoor arenas.
 - **Mod Maker:** warns when an entrance, victory scene or move comes from another installed mod, names that mod and its author, and can copy the entrance or victory scene into yours. Before, players who downloaded the mod got a stock entrance without any warning.
 - **Problem reports** now list any game files that were changed or damaged.
@@ -41,6 +42,7 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Universe: Money in the Bank cash-in crash** on a night with many matches (potential fix).
 - **Created Superstars' DLC moves swapped for default moves** in matches with the DLC and a move pack installed (potential fix).
 - **Royal Rumble:** the same superstar could enter twice by chance (your own picks can still repeat); move packs past the game's memory limit for a Rumble's move banks (potential fix).
+- **Arena mods:** two matches in a row on the same arena, with different arena mods or one with none, could show the first match's building again.
 - **Online Royal Rumble:** the two players' matches could go their own ways when one of them had changed a superstar's moves in CREATE A MOVE-SET (potential fix). The CPU entrants now use the game's own move-sets online; your own pick keeps yours. The game also warns both players now if a Rumble goes out of step.
 - **Commentary names missing** with ENTRANCE OFF on the VS screen (potential fix).
 - **Community Creations:** with more than 220 downloaded and mod superstars, the superstar list for a downloaded move-set now keeps your newest mods (the oldest give way; the log names them). Before, the newest ones were missing (potential fix).
