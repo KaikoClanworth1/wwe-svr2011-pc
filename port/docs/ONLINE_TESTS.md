@@ -29,6 +29,8 @@ Both players need the same DLC, or the joiner isn't shown the session.
    0x1C0 bytes), the records at `0x1C + index * 260`, and the checksum at `0x18` is the byte sum of `0x1C..0x812DB`.
 4. Pass `--online-wait 45000`. With a save loaded, opening ONLINE uploads the Paint Tool data and saves first, and the
    scripted presses are lost while it does.
+5. After a first run, copy each `work\lan_ud_*\game_files_check.txt` into `ud_*`. Without it a game hashes its files for
+   about a minute at start with ONLINE off, and that run fails.
 
 **Check that the edit is live** before trusting a run. With `SVR2011_TEST_STEP_LOG` set, the `people: test` lines end
 with "this game's table: moves ...". That value must differ between the two games for an edited superstar.
