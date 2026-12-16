@@ -157,6 +157,64 @@ void Report(Clock::time_point now) {
   g_window_start = now;
 }
 
+// The step check's hash (FNV-1a over the values' bytes, low byte first).
+struct StepHash {
+  uint64_t value = 1469598103934665603ull;
+  void mix(uint32_t v) {
+    for (int i = 0; i < 4; ++i) value = (value ^ ((v >> (8 * i)) & 255)) * 1099511628211ull;
+  }
+  void mix(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    mix(u);
+  }
+};
+
+float RdF(const uint8_t* p) {
+  const uint32_t u = Rd32(p);
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+
+// Everyone in a ROYAL RUMBLE now, by character slot (0-5): MatchPeople only knows the two named as the match was
+// placed, the others come in later and a slot is used again for the next entrant (+2660 the entrant's number 0-29).
+struct RumblePerson {
+  uint32_t slot = 0, ch = 0, entrant = 0, motion = 0, body = 0;
+};
+std::vector<RumblePerson> RumblePeople(const uint8_t* base) {
+  std::vector<RumblePerson> out;
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint32_t ch = Rd32(base + kSlotCharacters + 4 * i);
+    if (ch < 0x40000000u || (ch & 3)) continue;
+    const uint32_t body = Rd32(base + ch + 304);
+    out.push_back({i, ch, Rd32(base + ch + 2660), Rd32(base + ch + 212), body >= 0x40000000u && !(body & 3) ? body : 0});
+  }
+  return out;
+}
+
+// Research aid SVR2011_TEST_STEP_LOG=<file>: every match clock value once, this game's state (two lockstep games'
+// files are the same, line by line): the random numbers' counters, then each character slot - entrant, state,
+// controller, motion, its frame, root and body.
+void StepLog(const uint8_t* base, uint32_t clock) {
+  static FILE* f = [] {
+    const char* p = std::getenv("SVR2011_TEST_STEP_LOG");
+    return p && *p ? std::fopen(p, "w") : nullptr;
+  }();
+  static uint32_t last = 0xFFFFFFFF;
+  if (!f || clock == last) return;
+  last = clock;
+  std::string s = fmt::format("{} r {:02X}{:02X} t {:08X}", clock, base[0x82ED6A2C], base[0x82ED6A2D], Rd32(base + 0x82E3689C));
+  for (const RumblePerson& p : RumblePeople(base)) {
+    const uint8_t* c = base + p.ch;
+    s += fmt::format(" | {} e{} s{:02X}{:02X}{:02X} m{} f{:08X} r{:08X},{:08X},{:08X}", p.slot, int32_t(p.entrant), c[444], c[446],
+                     c[447], p.motion, Rd32(c + 24), Rd32(c + 288), Rd32(c + 292), Rd32(c + 296));
+    if (p.body) s += fmt::format(" b{:08X},{:08X},{:08X}", Rd32(base + p.body), Rd32(base + p.body + 4), Rd32(base + p.body + 8));
+  }
+  std::fprintf(f, "%s\n", s.c_str());
+  std::fflush(f);
+}
+
 }  // namespace
 
 // Debug: SVR2011_NET_INPUT_LOG=<file> (below).
@@ -228,23 +286,19 @@ REX_HOOK_RAW(sub_82893BD0) {
     __imp__sub_82893BD0(ctx, base);
   }
   if (!off && obj) {   // (the step check, online_chat.h: each time the match clock reaches a multiple of 300)
-    static uint32_t last_clock = 0xFFFFFFFF;
     const uint32_t clock = svr2011::MatchClock(base);
-    if (clock != last_clock && clock && clock % 300 == 0) {
+    StepLog(base, clock);
+    if (static uint32_t last_clock = 0xFFFFFFFF; clock != last_clock && clock && clock % 300 == 0) {
       last_clock = clock;
-      uint64_t h = 1469598103934665603ull;
-      auto mix = [&h](uint32_t v) {
-        for (int i = 0; i < 4; ++i) h = (h ^ ((v >> (8 * i)) & 255)) * 1099511628211ull;
-      };
-      auto bits = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+      StepHash h;
       std::string summary;
       for (const auto& m : svr2011::MatchPeople(base)) {
-        mix(m.person), mix(m.motion), mix(bits(m.root_x)), mix(bits(m.root_y)), mix(bits(m.root_z));
-        if (m.has_position) mix(bits(m.x)), mix(bits(m.y)), mix(bits(m.z));
+        h.mix(m.person), h.mix(m.motion), h.mix(m.root_x), h.mix(m.root_y), h.mix(m.root_z);
+        if (m.has_position) h.mix(m.x), h.mix(m.y), h.mix(m.z);
         summary += fmt::format("{}{}:m{}@{:.1f},{:.1f}", summary.empty() ? "" : " ", m.person, m.motion, m.root_x,
                                m.root_z);
       }
-      svr2011::OnlineMatchStep(clock, h, summary);
+      svr2011::OnlineMatchStep(clock, h.value, summary);
     }
   }
   if (!off && obj) {   // (the input just sent: the local entry's +48)
@@ -258,6 +312,34 @@ REX_HOOK_RAW(sub_82893BD0) {
       if (Rd32(o + k * kEntrySize + 4) == Rd32(o + kLocal))
         std::fprintf(f, "S %lld %08X\n", static_cast<long long>(NowMs()), Rd32(o + k * kEntrySize + 48));
   }
+}
+
+// The same step check in a ROYAL RUMBLE (report 93bfd9: five online Rumbles, the players' matches apart, and not a
+// word in the log). The game runs an online Rumble on a second net object (*0x82EDE918, its tick sub_8289CBA8; the
+// pick is the flag at +72 of sub_82573F18's block) that has its own send, so nothing hooked on the one above runs.
+REX_EXTERN(__imp__sub_82899550);
+REX_HOOK_RAW(sub_82899550) {  // (the Rumble's lockstep send, once a frame)
+  static const bool off = std::getenv("SVR2011_NET_STATS") && std::getenv("SVR2011_NET_STATS")[0] == '0';
+  const uint32_t obj = ctx.r3.u32;
+  __imp__sub_82899550(ctx, base);
+  if (off || !obj) return;
+  const uint32_t clock = svr2011::MatchClock(base);
+  StepLog(base, clock);
+  static uint32_t last_clock = 0xFFFFFFFF;
+  if (clock == last_clock || !clock || clock % 300) return;
+  last_clock = clock;
+  StepHash h;
+  std::string summary;
+  for (const RumblePerson& p : RumblePeople(base)) {
+    if (!p.motion) continue;  // (made, not in the match yet)
+    const uint8_t* c = base + p.ch;
+    h.mix(p.slot), h.mix(p.entrant), h.mix(p.motion);
+    for (uint32_t at = 288; at <= 296; at += 4) h.mix(Rd32(c + at));
+    if (p.body) h.mix(Rd32(base + p.body)), h.mix(Rd32(base + p.body + 4)), h.mix(Rd32(base + p.body + 8));
+    summary += fmt::format("{}{}:e{}m{}@{:.1f},{:.1f}", summary.empty() ? "" : " ", p.slot, int32_t(p.entrant), p.motion,
+                           RdF(c + 288), RdF(c + 296));
+  }
+  svr2011::OnlineMatchStep(clock, h.value, summary);
 }
 
 // Debug: SVR2011_NET_INPUT_LOG=<file> - one line a lockstep frame after the

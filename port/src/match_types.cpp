@@ -50,6 +50,7 @@
 
 #include "arena_mods.h"
 #include "match_hud.h"
+#include "online.h"
 #include "online_chat.h"
 #include "online_rules.h"
 #include "p2p.h"
@@ -2502,6 +2503,16 @@ void LogMatch(PPCContext& ctx, uint8_t* base, uint32_t rule) {
   if (line == last) return;
   last = line;
   REXLOG_INFO("[svr2011] match: {}", line);
+  // (a ROYAL RUMBLE: only the first two are placed here - the entrants' list as the host sent it, 30 of 16 bytes:
+  // kind (7 the CPU), lobby slot, superstar, taken)
+  if (rule >= 0x14 && rule <= 0x18 && svr2011::P2POnlineMode())
+    if (const uint32_t lobby = svr2011::OnlineLobby(base)) {
+      setup += ", entrants";
+      for (uint32_t k = 0; k < 30; ++k) {
+        const uint8_t* e = base + lobby + 0x2D49C + 16 * k;
+        if (const uint32_t who = Rd32(e + 8); Rd32(e) && who < 512) setup += fmt::format(" {}:{}", Rd32(e), who);
+      }
+    }
   svr2011::OnlineMatchSetup(fmt::format("rule {:02X}, arena {},{}", rule, Rd32(base + kLive + 64), setup));
 }
 
@@ -2585,7 +2596,25 @@ REX_HOOK_RAW(sub_828B5E28) {
   if (on)
     REXLOG_INFO("[svr2011] people: sub_828B5E28(r3 {:08X} r4 {} r5 {:08X} r6 {:08X}) from {:08X}", ctx.r3.u32, ctx.r4.u32,
                 ctx.r5.u32, ctx.r6.u32, uint32_t(ctx.lr));
+  const uint32_t people = ctx.r3.u32, index = ctx.r4.u32, who = ctx.r5.u32, block = ctx.r6.u32, from = uint32_t(ctx.lr);
   __imp__sub_828B5E28(ctx, base);
+  // (research aid SVR2011_TEST_STEP_LOG, net_stats.cpp: what each person of an online match was built from)
+  static const bool steps = std::getenv("SVR2011_TEST_STEP_LOG") != nullptr;
+  if (steps && people) {
+    const uint8_t* rec = base + Rd32(base + people) + index * 1952;
+    const auto hash = [](const uint8_t* b, size_t n) {
+      uint32_t h = 2166136261u;
+      for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 16777619u;
+      return h;
+    };
+    const uint32_t row = svr2011::RosterIndex(base, who);
+    const auto r16 = [&](uint32_t at) { return uint32_t(rec[at]) << 8 | rec[at + 1]; };
+    REXLOG_INFO("people: test - slot {} superstar {} ({}) from {:08X}, clock {}: record {:08X}, moves {:08X} ({} {} {} {}), "
+                "entrance and rest {:08X}, own moves {:08X}; this game's table: moves {:08X}", index, who, block ? "the lobby's block" : "this game's own data", from,
+                Rd32(base + 0x82E3CD0C), hash(rec, 260), hash(rec + 260, 0x1C0), r16(260 + 6), r16(260 + 8), r16(260 + 10), r16(260 + 12),
+                hash(rec + 260 + 0x1C0, 1724 - 260 - 0x1C0), hash(rec + 1728, 224),
+                row < 512 ? hash(base + svr2011::RosterEntry(0x82E7C920, 1056, row), 0x1C0) : 0);
+  }
 }
 
 // The per-fighter controls (sub_82216C58(control), once a frame each: +32
