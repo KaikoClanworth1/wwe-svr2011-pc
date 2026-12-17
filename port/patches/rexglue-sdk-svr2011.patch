@@ -5389,25 +5389,45 @@ index 2d13ac8..f0dbbef 100644
  
    return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
 diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
-index 77bce25..d33ed8c 100644
+index 77bce25..a256512 100644
 --- a/src/system/xthread.cpp
 +++ b/src/system/xthread.cpp
-@@ -469,6 +469,36 @@ X_STATUS XThread::Create() {
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #include <fmt/format.h>
+@@ -469,6 +470,48 @@ X_STATUS XThread::Create() {
    if (thread_name_.empty()) {
      set_name(fmt::format("XThread{:04X}", thread_->system_id()));
    }
 +  // [svr2011] Which game thread this is (profiles): its start function and a
 +  // name string the game keeps in the thread's start object, if any (the
 +  // game's thread names are in the image at 0x82000A00-0x82000D00).
++  // The name search reads guest memory and only feeds this log line, so it
++  // runs only with SVR2011_THREAD_NAMES=1: a reserved page passed the old
++  // protect-only check and crashed start-up (lr 8215C788, ~1 in 40 on HCTP).
 +  {
 +    std::string found;
++    static const bool names = [] {
++      const char* e = std::getenv("SVR2011_THREAD_NAMES");
++      return e && e[0] == '1';
++    }();
++    auto page_ok = [&](memory::BaseHeap* heap, uint32_t a) {
++      // (committed, not just reserved or decommitted: those keep their protect bits)
++      memory::HeapAllocationInfo info = {};
++      return heap->QueryRegionInfo(a, &info) && (info.state & memory::kMemoryAllocationCommit) &&
++             (info.protect & memory::kMemoryProtectRead);
++    };
 +    auto valid = [&](uint32_t a) {
 +      if (a < 0x40000000u || a >= 0xA0000000u || (a & 3)) return false;
-+      // (readable: a committed page of a heap - and the whole 0x80 bytes)
++      // (readable: committed pages of one heap - and the whole 0x80 bytes)
 +      memory::BaseHeap* heap = memory()->LookupHeap(a);
-+      uint32_t protect = 0, protect_end = 0;
-+      return heap && heap->QueryProtect(a, &protect) && (protect & memory::kMemoryProtectRead) &&
-+             heap->QueryProtect(a + 0x7C, &protect_end) && (protect_end & memory::kMemoryProtectRead);
++      return heap && heap == memory()->LookupHeap(a + 0x7C) && page_ok(heap, a) &&
++             page_ok(heap, a + 0x7C);
 +    };
 +    auto look = [&](uint32_t obj, auto& self, int depth) -> void {
 +      if (!valid(obj) || !found.empty()) return;
@@ -5421,7 +5441,7 @@ index 77bce25..d33ed8c 100644
 +        }
 +      }
 +    };
-+    look(creation_params_.start_context, look, 1);
++    if (names) look(creation_params_.start_context, look, 1);
 +    REXSYS_INFO("thread {} (host {}): start {:08X} context {:08X}{}", thread_name_, thread_->system_id(),
 +                creation_params_.start_address, creation_params_.start_context,
 +                found.empty() ? std::string() : " - " + found);
@@ -5429,7 +5449,7 @@ index 77bce25..d33ed8c 100644
  
    if (creation_params_.creation_flags & 0x60) {
      thread_->set_priority(creation_params_.creation_flags & 0x20 ? 1 : 0);
-@@ -899,7 +929,10 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
+@@ -899,7 +942,10 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
        thread_->set_affinity_mask(uint64_t(1) << cpu_index);
      }
    } else {
@@ -9693,7 +9713,7 @@ index a1b4dad..7a449ec 100644
    // flipped to a generic FileAttributeFlags?
  
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
-index 76cc877..1932a1f 100644
+index 76cc877..b3b8f0d 100644
 --- a/src/system/xmemory.cpp
 +++ b/src/system/xmemory.cpp
 @@ -11,6 +11,7 @@
@@ -9729,6 +9749,42 @@ index 76cc877..1932a1f 100644
      return false;
    }
  
+@@ -1734,7 +1745,7 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect, uint32
+ 
+ bool BaseHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {
+   uint32_t start_page_number = (base_address - heap_base_) >> page_size_shift_;
+-  if (start_page_number > page_table_.size()) {
++  if (start_page_number >= page_table_.size()) {
+     REXSYS_ERROR("BaseHeap::QueryRegionInfo base page out of range");
+     return false;
+   }
+@@ -1787,7 +1798,7 @@ bool BaseHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_in
+ 
+ bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
+   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
+-  if (page_number > page_table_.size()) {
++  if (page_number >= page_table_.size()) {
+     REXSYS_ERROR("BaseHeap::QuerySize base page out of range");
+     *out_size = 0;
+     return false;
+@@ -1800,7 +1811,7 @@ bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
+ 
+ bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
+   uint32_t page_number = (*in_out_address - heap_base_) >> page_size_shift_;
+-  if (page_number > page_table_.size()) {
++  if (page_number >= page_table_.size()) {
+     REXSYS_ERROR("BaseHeap::QuerySize base page out of range");
+     *out_size = 0;
+     return false;
+@@ -1814,7 +1825,7 @@ bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
+ 
+ bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
+   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
+-  if (page_number > page_table_.size()) {
++  if (page_number >= page_table_.size()) {
+     REXSYS_ERROR("BaseHeap::QueryProtect base page out of range");
+     *out_protect = 0;
+     return false;
 diff --git a/src/kernel/xboxkrnl/xboxkrnl_io.cpp b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
 --- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp
 +++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
