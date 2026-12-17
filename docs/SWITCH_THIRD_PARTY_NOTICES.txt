@@ -3942,11 +3942,13 @@ LGPL parts
 ------------------------------------------------------------------------------------------
 FFmpeg 4.4 (fork: https://github.com/wmarti/FFmpeg, commit 0604b46) is licensed under the LGPL
 version 2.1 or later: built without GPL or nonfree parts, with the decoders mp3, mp3float, wmav2,
-wmapro and xmaframes. Changed for this port (port/patches/ffmpeg-switch.patch).
+wmapro, xmaframes, aac, flac, h264, vorbis and PCM, and the file formats aac, flac, mov/mp4, mp3, ogg
+and wav. Changed for this port (port/patches/ffmpeg-switch.patch, port/switch/media).
 
 libmspack (LZX decompression) is licensed under the LGPL version 2.1.
 
-Both are linked statically into the program. Their licence text follows.
+Both are linked statically into the program. Their source, and how to change them and link the program
+again: port/docs/SWITCH_FFMPEG.md in the project's repository. Their licence text follows.
 
 
 GNU LESSER GENERAL PUBLIC LICENSE

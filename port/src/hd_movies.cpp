@@ -82,6 +82,9 @@ using Microsoft::WRL::ComPtr;
 #include <unistd.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
+#elif defined(__SWITCH__)
+#include "nx_media.h"
+#include "nx_media_thread.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -233,6 +236,10 @@ class DecoderBase {
   bool Looped(double last) const { return last >= 0 && want_.load() + 1.0 < last; }
   // Far enough ahead of the game (or at the end): wait.
   bool Ahead(double last) const { return last >= 0 && last > want_.load() + 2.0 / kFps; }
+#if defined(__SWITCH__)
+  // A quarter of a second behind the game.
+  bool Late(double last) const { return last >= 0 && last + 0.25 < want_.load(); }
+#endif
   void Clear() {
     std::lock_guard lock(mutex_);
     for (Frame& f : frames_) f.ready = false;
@@ -831,6 +838,8 @@ class Decoder : public DecoderBase {
   }
 };
 
+#elif defined(__SWITCH__)
+#include "nx_hd_decoder.h"
 #else
 
 bool Probe(const fs::path&, double*, uint32_t*, uint32_t*) { return false; }
@@ -856,6 +865,8 @@ struct ProbeFacts {
 };
 #if defined(_WIN32)
 constexpr const char* kProbesHeader = "svr2011 movie probes 1 windows";
+#elif defined(__SWITCH__)
+constexpr const char* kProbesHeader = "svr2011 movie probes 1 switch";
 #else
 constexpr const char* kProbesHeader = "svr2011 movie probes 1 android";
 #endif
@@ -977,6 +988,9 @@ bool PrepareHdMovie(const fs::path& movies, const std::string& file, const fs::p
   // first of the game's sizes it fits, not 1024: ten times the pixels to decode for nothing)
   // (640: its luma drew a third of a screen to the right - 1024 instead)
   m.size = (fallback ? fallback == 320 : m.square && sw <= 320) ? 320 : 1024;
+#if defined(__SWITCH__)
+  m.size = 320;  // (decoded by the processor: the smallest of the game's sizes)
+#endif
   const int frames = std::max(1, int(seconds * kFps + 0.5));
   const fs::path stub = movies / kHdFolder / file;
   // (made again when the mp4 or the size changed: the stub's own size and

@@ -1,6 +1,6 @@
 # Building the Switch program
 
-This builds `svr2011.nsp` from this repository and your own copy of the game. It's also the route for changing the LGPL parts (FFmpeg, libmspack) and relinking: edit them under `<work>/rex/thirdparty`, then run `build` and `nsp` again.
+This builds `svr2011.nsp` from this repository and your own copy of the game. It's also the route for changing the LGPL parts (FFmpeg, libmspack) and relinking: edit them under `<work>/rex/thirdparty`, then run `build` and `nsp` again (details: [SWITCH_FFMPEG.md](SWITCH_FFMPEG.md)).
 
 `port/switch/tools/build_switch.sh` runs every step. Status of each step: see "What has been checked".
 

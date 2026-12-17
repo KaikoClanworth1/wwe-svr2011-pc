@@ -294,6 +294,9 @@ void InstallMediaMods(rex::memory::Memory* memory) {
           FinishUserMovie(file);
         }
       } else if (KeyId(k, "theme.", id)) {
+#if defined(__SWITCH__)
+        if (UserMusicFolder().empty() || !SongPlays(p.folder / v)) continue;  // (his own theme stays)
+#endif
         const std::string name = MediaName(p, "theme", id);
         const fs::path to = UserMusicFolder() / (name + fs::path(v).extension().string());
         if (fs::exists(p.folder / v, ec) && CopyIfChanged(p.folder / v, to)) {
@@ -539,6 +542,9 @@ bool svr2011::MediaEvent(uint8_t* base, const char* e, uint32_t object, uint32_t
       }
       ForVoices(object, 0, 0);
       const int h = svr2011::HostSoundStart(track.file, true, Volume(base, 0), track.gain_db);
+#if defined(__SWITCH__)
+      if (h < 0) return false;  // (nothing plays: the game's own music)
+#endif
       if (h >= 0) {
         std::lock_guard vlock(g_voice_mutex);
         g_voices.push_back({h, object, 0, false});
@@ -558,6 +564,9 @@ bool svr2011::MediaEvent(uint8_t* base, const char* e, uint32_t object, uint32_t
         ForVoices(object, cat, 0);  // (a sound again on the same object: the new one)
         const bool loop = cat == 0;
         const int h = svr2011::HostSoundStart(it->second, loop, Volume(base, cat));
+#if defined(__SWITCH__)
+        if (h < 0) return false;  // (nothing plays: the game's own sound)
+#endif
         if (h >= 0) {
           std::lock_guard lock(g_voice_mutex);
           g_voices.push_back({h, object, cat, false});
