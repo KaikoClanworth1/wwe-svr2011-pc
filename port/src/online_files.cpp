@@ -137,6 +137,7 @@ uint64_t MTime(const fs::path& p) {
 std::atomic<svr2011::GameFiles> g_state{svr2011::GameFiles::kChecking};
 std::mutex g_bad_mutex;
 std::string g_first_bad;
+int g_bad_count = 0;  // (with it: how many files differ)
 
 struct Cached {
   uint64_t size = 0, mtime = 0;
@@ -209,6 +210,7 @@ void Check(fs::path game, fs::path user_data) {
   {
     std::lock_guard lock(g_bad_mutex);
     g_first_bad = first_bad;
+    g_bad_count = bad;
   }
   g_state = bad ? svr2011::GameFiles::kModified : svr2011::GameFiles::kClean;
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -523,6 +525,21 @@ GameFiles GameFilesState(std::string* first_bad) {
 
 std::string GameFilesOnlineMessage() {
   const GameFiles files = GameFilesState();
+#if defined(__ANDROID__)
+  // (no Verify game files in the app, and its install from the disc image keeps a file that has the disc's size: a
+  // changed one has to go first)
+  if (files == GameFiles::kModified) {
+    std::lock_guard lock(g_bad_mutex);
+    const size_t gone = g_first_bad.find(" (missing)");
+    const std::string more = g_bad_count > 1 ? " and " + std::to_string(g_bad_count - 1) + " more" : "";
+    std::string text = "Your game files are modified - online is off.\n";
+    if (g_bad_count == 1 && gone != std::string::npos)
+      return text + g_first_bad.substr(0, gone) + " is missing: use Install in the launcher to put it back.";
+    text += "Delete " + g_first_bad.substr(0, gone) + more + " from the game folder, then use Install in the launcher.";
+    if (g_bad_count > 1) text += "\nThe list: UserData/game_files_differ.txt";
+    return text;
+  }
+#endif
   if (files == GameFiles::kModified)
     return "Your game files are modified - online is off.\nUse Verify game files in the launcher to repair them.";
   if (g_version.load() == Version::kOlder) {
