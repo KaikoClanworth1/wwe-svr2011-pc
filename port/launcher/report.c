@@ -203,11 +203,22 @@ static int add_newest(Zip *z, const WCHAR *dir, const WCHAR *pattern, int want, 
     if (h == INVALID_HANDLE_VALUE)
         return 0;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n < 256) {
-            wcscpy_s(found[n].name, MAX_PATH, fd.cFileName);
-            found[n].t = fd.ftLastWriteTime;
+        int at = n;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        /* (full: the newest 256 stay - the find order is by name, so a capped list was the oldest names: report
+           7a9f7f's player had more crash notes than that and none of the new ones came) */
+        if (n == 256) {
+            for (at = 0, i = 1; i < n; i++)
+                if (CompareFileTime(&found[i].t, &found[at].t) < 0)
+                    at = i;
+            if (CompareFileTime(&fd.ftLastWriteTime, &found[at].t) <= 0)
+                continue;
+        } else {
             n++;
         }
+        wcscpy_s(found[at].name, MAX_PATH, fd.cFileName);
+        found[at].t = fd.ftLastWriteTime;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     qsort(found, (size_t)n, sizeof found[0], newer);
@@ -336,13 +347,24 @@ static int add_logs(Zip *z, const WCHAR *dir, size_t budget)
         return 0;
     do {
         WCHAR *p = fd.cFileName + 8, *q;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n >= 512 || *p < L'0' || *p > L'9')
+        int at = n;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || *p < L'0' || *p > L'9')
             continue;
-        wcscpy_s(files[n].name, MAX_PATH, fd.cFileName);
-        files[n].t = fd.ftLastWriteTime;
-        files[n].game = wcstol(p, &q, 10);
-        files[n].part = *q == L'.' && q[1] >= L'0' && q[1] <= L'9' ? wcstol(q + 1, NULL, 10) : 0;
-        n++;
+        /* (full: the newest 512 stay. The find order is by name, so the old cap kept the first 512 names and
+           dropped the newest games' logs - report 7a9f7f came with logs 8 days old) */
+        if (n == 512) {
+            for (at = 0, i = 1; i < n; i++)
+                if (CompareFileTime(&files[i].t, &files[at].t) < 0)
+                    at = i;
+            if (CompareFileTime(&fd.ftLastWriteTime, &files[at].t) <= 0)
+                continue;
+        } else {
+            n++;
+        }
+        wcscpy_s(files[at].name, MAX_PATH, fd.cFileName);
+        files[at].t = fd.ftLastWriteTime;
+        files[at].game = wcstol(p, &q, 10);
+        files[at].part = *q == L'.' && q[1] >= L'0' && q[1] <= L'9' ? wcstol(q + 1, NULL, 10) : 0;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     /* (the three newest games, by their newest file) */
