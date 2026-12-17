@@ -58,6 +58,10 @@ class RecordingList final : public plume::RenderCommandList {
   // setGraphicsRootDescriptor with the references the in-between replays (steps 1-3) bind instead.
   void setGraphicsRootDescriptorAlt(plume::RenderBufferReference bufferReference,
                                     const plume::RenderBufferReference alts[3], uint32_t rootDescriptorIndex);
+  // Vulkan's (constants bound as offsets into the frame's upload ring): the draw's push constants - and with compact
+  // tables its set 2's dynamic offsets - again, the vertex constants' offset (the first) swapped for the step's
+  // (0: as recorded).
+  void setConstantOffsetsAlt(plume::RenderDescriptorSet* compact_set, const uint32_t offsets[4], const uint32_t alts[3]);
 
   // plume::RenderCommandList (the calls the renderer makes; others abort).
   void begin() override;
