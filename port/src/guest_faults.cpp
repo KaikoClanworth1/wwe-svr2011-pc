@@ -15,11 +15,13 @@
 #if !defined(_WIN32)
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include <rex/exception_handler.h>
 #include <rex/logging.h>
@@ -63,6 +65,39 @@ bool OnFault(rex::arch::Exception* ex, void*) {
                                                                                                             : "read",
                  ex->fault_address(), place, lr, gettid(),
                  repeats == kGiveUp ? " - the same fault again and again: the game is stopped (crash report)" : "");
+#if defined(__ANDROID__) && REX_ARCH_ARM64
+    // The crash file's stack ends at the signal (its first line is the reporter itself): where the faulting code was
+    // called from is only here. A jump to a bad address (pc = the address) has the caller in x30; the rest are the
+    // return addresses on the frame pointer's chain, each read only inside this thread's stack.
+    if (repeats == 1) {
+      const auto* c = ex->thread_context();
+      char name[32] = {};
+      pthread_getname_np(pthread_self(), name, sizeof(name));
+      Place(c->x[30], place, sizeof(place));
+      std::string chain = place;
+      pthread_attr_t attr;
+      void* base = nullptr;
+      size_t stack = 0;
+      if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        pthread_attr_getstack(&attr, &base, &stack);
+        pthread_attr_destroy(&attr);
+      }
+      const uint64_t low = uint64_t(uintptr_t(base)), high = low + stack;
+      uint64_t fp = c->x[29];
+      for (int i = 0; i < 12 && fp >= low && fp + 16 <= high && !(fp & 7); ++i) {
+        uint64_t next[2];
+        std::memcpy(next, reinterpret_cast<const void*>(fp), sizeof(next));
+        // (the top bits: a signed return address)
+        Place(next[1] & 0x0000FFFFFFFFFFFFull, place, sizeof(place));
+        chain += std::string(" < ") + place;
+        if (next[0] <= fp) break;
+        fp = next[0];
+      }
+      REXLOG_ERROR("guest fault: {}thread '{}', called from {}; x0 {:X} x1 {:X} x8 {:X} sp {:X}",
+                   pc == ex->fault_address() ? "a jump to a bad address, " : "", name, chain, c->x[0], c->x[1],
+                   c->x[8], c->sp);
+    }
+#endif
     if (repeats == kGiveUp) {
       rex::FlushLogging();
       ReclaimCrashSignals();

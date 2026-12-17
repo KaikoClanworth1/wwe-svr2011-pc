@@ -35,9 +35,17 @@ REXCVAR_DEFINE_BOOL(native_compact_tables, false, "GPU",
                     "buffers) even with descriptor indexing - as GPUs without it (Mali) always do. A test "
                     "switch for drivers that read uniform buffers faster than storage buffers (Adreno)");
 
+REXCVAR_DEFINE_STRING(native_single_thread, "auto", "GPU",
+                      "Vulkan: the native renderer's GPU commands and pipelines made on one thread (no recording "
+                      "thread, no pipelines built ahead): auto (on for PowerVR drivers), on, off. Applies at the "
+                      "next start");
+
 namespace svr2011::native::backend {
 
 namespace {
+
+// See VulkanSingleThread() (gpu.h); ReportDevice decides it.
+bool g_single_thread = false;
 
 // The depth buffers' format (DepthFormat): ReportDevice picks it.
 plume::RenderFormat g_depth_format = plume::RenderFormat::D24_UNORM_S8_UINT;
@@ -87,6 +95,16 @@ bool ReportDevice(const rex::external_frame::VulkanDevice& d) {
               bool(features.textureCompressionETC2), bool(features.textureCompressionASTC_LDR),
               bool(features.independentBlend), bool(features.depthClamp), bool(features.fragmentStoresAndAtomics),
               bool(features.vertexPipelineStoresAndAtomics), props.limits.maxImageDimension2D);
+
+  // PowerVR (Imagination, 0x1010): report 5e6323 (moto g54, BXM-8-256, driver 1.15@6133110) crashed at every start in
+  // frame 2 - the recording thread jumped to an address outside every library while the pipelines were being built
+  // ahead. Another developer reports both on this very driver: faults when recording on a second thread, and a shader
+  // compiler that isn't thread-safe (forums.imgtec.com, topic 4334; not confirmed by Imagination).
+  const std::string single = REXCVAR_GET(native_single_thread);
+  g_single_thread = single == "on" || (single != "off" && props.vendorID == 0x1010);
+  if (g_single_thread)
+    REXLOG_INFO("native renderer: one thread for the GPU driver (native_single_thread {}{}) - no recording thread, no "
+                "pipelines built ahead", single, props.vendorID == 0x1010 ? ", PowerVR" : "");
 
   // The bindless tables' limits (update-after-bind: the texture set is written
   // while bound).
@@ -332,6 +350,8 @@ class VulkanBackend final : public Backend {
 
 std::unique_ptr<Backend> CreateVulkanBackend() { return std::make_unique<VulkanBackend>(); }
 
+
+bool VulkanSingleThread() { return g_single_thread; }
 
 uint32_t VulkanMaxImageSide() { return g_max_image_side.load(); }
 
