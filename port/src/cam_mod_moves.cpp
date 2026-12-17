@@ -25,6 +25,7 @@
 #include <rex/ppc.h>
 #include <rex/system/xmemory.h>
 
+#include "big_roster.h"
 #include "cam_mod_moves.h"
 #include "crowd_fight.h"
 #include "frame_rate.h"
@@ -75,6 +76,65 @@ bool CreatedFinisher(uint16_t id) { return (id >= 16001 && id <= 19999) || (id >
 
 namespace svr2011 {
 void InstallCamModMoves(rex::memory::Memory* memory) { g_memory = memory; }
+
+// A created finisher's id is its record's index plus a base its first part sets (sub_825CF928 / sub_825D0098):
+// 17000-19999 -> index id - 17000, 16001-16999 -> id - 16001, 30000-30999 -> id - 30000. The 130 records (216 bytes,
+// +102 the part count, s8) are at save image (*0x82E407B4) + 0x29054. A match copies the record the id points at
+// (sub_8257A748, sub_82B94D28): an empty one is a finisher with no parts - the button does nothing (report 35cad9:
+// a Created Superstar's slot 17 held 17022, record 22 empty; CREATE A MOVE-SET showed "none"). The game's own
+// delete (sub_825D5EB8) puts the default back for ids 0-321 only; an imported Created Superstar brings its ids
+// without the records. Healed once a save is loaded: such a slot gets its category's default (CategoryDefaultMove:
+// the game's own moves, never a pack's), so the next save writes it so. A save with no such slot is left as it is.
+int HealCreatedFinishers(uint8_t* base) {
+  constexpr uint32_t kSaveImage = 0x82E407B4, kFinishers = 0x29054, kFinisherSize = 216, kFinisherCount = 130;
+  constexpr uint32_t kCaws = 0x13F9C, kCawSize = 1724, kCawMoves = 260, kCawCount = 50;
+  constexpr uint32_t kProfiles = 0x82E7C920, kProfileSize = 1056;
+  const uint32_t image = Rd32(base, kSaveImage);
+  if (!image) return 0;
+  const auto broken = [&](uint16_t id, const char** why) {
+    int index = -1;
+    if (id >= 17000 && id <= 19999) index = id - 17000;
+    else if (id >= 16001 && id <= 16999) index = id - 16001;
+    else if (id >= 30000 && id <= 30999) index = id - 30000;
+    if (index < 0) return false;
+    if (uint32_t(index) >= kFinisherCount) return *why = "past the 130 records", true;
+    if (int8_t(base[image + kFinishers + uint32_t(index) * kFinisherSize + 102]) <= 0) return *why = "its record is empty", true;
+    return false;
+  };
+  int healed = 0;
+  const auto heal = [&](uint32_t moves, const std::string& who) {
+    for (uint32_t slot = 0; slot < 224; ++slot) {
+      const uint16_t raw = Rd16(base, moves + 2 * slot), id = raw & 0x7FFF;
+      const char* why = "";
+      if (!CreatedFinisher(id) || !broken(id, &why)) continue;
+      const uint32_t cat = kSlotCategory[slot];
+      const uint16_t def = cat < 128 ? CategoryDefaultMove(int(cat)) : 0;
+      if (!def) {
+        REXLOG_WARN("[svr2011] created finishers: {} slot {} holds created finisher {} ({}) - no default for category {}, left",
+                    who, slot, id, why, cat);
+        continue;
+      }
+      Wr16(base, moves + 2 * slot, uint16_t((raw & 0x8000) | def));
+      ++healed;
+      REXLOG_WARN("[svr2011] created finishers: {} slot {} held created finisher {} ({}) - now move {} (category {}'s default)",
+                  who, slot, id, why, def, cat);
+    }
+  };
+  for (uint32_t k = 0; k < kCawCount; ++k) {
+    const uint32_t rec = image + kCaws + k * kCawSize;
+    if (std::all_of(base + rec, base + rec + kCawSize, [](uint8_t b) { return b == 0; })) continue;  // (a free slot)
+    heal(rec + kCawMoves, fmt::format("Created Superstar slot {}", k));
+  }
+  std::set<uint32_t> seen;
+  const auto profile = [&](uint32_t id) {
+    const uint32_t index = RosterIndex(base, id);
+    if (index < kMaxIndices && seen.insert(index).second) heal(RosterEntry(kProfiles, kProfileSize, index), fmt::format("id {}", id));
+  };
+  for (uint32_t id = kCawCount; id < 322; ++id) profile(id);
+  for (uint32_t id = kFirstHighId; id <= kLastHighId; ++id) profile(id);
+  if (healed) REXLOG_WARN("[svr2011] created finishers: {} move-set slot(s) healed after the save's load", healed);
+  return healed;
+}
 }  // namespace svr2011
 
 // CREATE A MOVE-SET's list rows (sub_82BA1AC8(page, tab, first row)): each of the 13 rows' text element
