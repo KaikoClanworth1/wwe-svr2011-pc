@@ -36,6 +36,12 @@
 #include <SDL3/SDL.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
+#elif defined(__SWITCH__)
+#include <memory>
+
+#include <SDL3/SDL.h>
+#include "nx_media.h"
+#include "nx_media_thread.h"
 #endif
 
 #include <rex/cvar.h>
@@ -769,6 +775,8 @@ class Player {
   float volume_ = -1.0f;
 };
 
+#elif defined(__SWITCH__)
+#include "nx_music_player.h"
 #endif
 
 Player* g_player = nullptr;  // lives for the whole run
@@ -788,7 +796,25 @@ std::mutex g_pool_mutex;
 std::vector<Player*> g_pool;
 }  // namespace
 
+#if defined(__SWITCH__)
+bool SongPlays(const std::filesystem::path& file) {
+  static std::mutex mutex;
+  static std::map<std::u16string, bool> known;
+  std::lock_guard lock(mutex);
+  const auto [it, fresh] = known.try_emplace(file.u16string(), false);
+  if (fresh) {
+    std::string error;
+    it->second = nx::AudioReader().Open(file, &error);
+    if (!it->second) REXLOG_WARN("user music: {} doesn't play here: {}", file.string(), error);
+  }
+  return it->second;
+}
+#endif
+
 int HostSoundStart(const std::filesystem::path& file, bool loop, float volume, float gain_db) {
+#if defined(__SWITCH__)
+  if (!SongPlays(file)) return -1;  // (the game's own sound then)
+#endif
   std::lock_guard lock(g_pool_mutex);
   size_t i = 0;
   while (i < g_pool.size() && g_pool[i]->Active()) ++i;

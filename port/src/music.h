@@ -51,4 +51,9 @@ void HostSoundPause(int handle, bool paused);
 void HostSoundVolume(int handle, float volume);
 bool HostSoundActive(int handle);
 
+#if defined(__SWITCH__)
+// Whether this file can be decoded here (asked once per file).
+bool SongPlays(const std::filesystem::path& file);
+#endif
+
 }  // namespace svr2011
