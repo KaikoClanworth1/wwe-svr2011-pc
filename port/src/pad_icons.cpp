@@ -1434,8 +1434,12 @@ REX_EXTERN(__imp__sub_8244BA98);
 REX_EXTERN(sub_82706F90);  // (a picture's motion from its start: *(layout + 224) + its record's +76 * 112)
 REX_HOOK_RAW(sub_8244BA98) {
   using namespace svr2011;
+  // (+42240 1: the select that picks one superstar - sub_82452428, a Royal Rumble entrant changed, say. Its layout has no
+  // such bar and the game leaves it alone: records 814 / 832 read there were other memory, and starting "their" pictures
+  // again wrote through a wild pointer - report 8a611f, a controller and the keyboard as players.)
+  const bool no_bar = Rd32(base + ctx.r3.u32 + 42240) == 1;
   __imp__sub_8244BA98(ctx, base);
-  if (!g_enabled) return;
+  if (!g_enabled || no_bar) return;
   const uint32_t ui = Rd32(base + 0x82EDE628), layout = Readable(ui) ? Rd32(base + ui + 56) : 0;
   const uint32_t records = Readable(layout) ? Rd32(base + layout + 8) : 0;
   if (!Readable(records)) return;

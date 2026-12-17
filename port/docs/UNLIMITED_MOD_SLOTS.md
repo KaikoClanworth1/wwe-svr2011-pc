@@ -193,6 +193,16 @@ big_roster (off: every hook returns at once); each site logs once when it first 
   the apply returned at once and nothing changed. That check is answered "downloaded" for big-roster mods at the
   apply's call (0x82B94E5C), as for every mod below 322. The profile and record the apply then uses (sub_828B6938,
   sub_8257AF18) are big roster's.
+- **CREATE AN ENTRANCE and Story Designer** (4f9017, 8d4a89; story_designer.cpp): four builders walk ids up to 321
+  and hand a set-up of 322 places to the superstar select screen (sub_82452428) - sub_826509C8 (a scene's cast),
+  sub_8266CD60 (a match's person), sub_82675B30 (RUN-IN and EVEN THE ODDS), sub_8287A160 (DOWNLOADED SUPERSTAR in
+  CREATE AN ENTRANCE). The mods from 322 are added there by each builder's own rules, and the cursor starts on one
+  already picked. The place is fixed at 322 (321 and the "nobody" row): with 240 mods a scene's list has 89 of the 103
+  high ids - the newest - and the MODS sort category has them all. Checks that stopped at 321 too: "usable" in the
+  match rules' check (sub_826356B0), a person's gender (sub_8264FE90, sub_82669F70, and the cast check sub_82650418,
+  which took a man on a high id for a Diva), "this story has downloadable content" (sub_826289B0), "is there a
+  downloaded superstar" (sub_82878D90). A story keeps a u16 per person, an entrance is in the mod's own save file:
+  nothing in the saves changes.
 - Test aid `SVR2011_TEST_CC_APPLY=<from>,<to>`: at CREATE A MOVE-SET -> DOWNLOADED SUPERSTAR, the game's own apply
   with <from>'s 224 moves onto <to>, the target's slots 0x01E-0x02C logged before and after (and at each later visit).
   `SVR2011_TEST_CC_APPLY_STOCK=1`: the game's own check (the control); `SVR2011_TEST_CC_APPLY_LOOK=1`: log only.
