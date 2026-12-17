@@ -131,7 +131,7 @@ Change the keys, mouse buttons and controller layouts in **My WWE â†’ Options â†
 
 The launcher's **Suggestions** page works the same way for ideas. You need a free online account and your Discord name, so we can answer you. The form says what goes along with it.
 
-You can also check [Troubleshooting](docs/GUIDE.md#troubleshooting), ask on [Discord](https://discord.com/invite/QhGSuDKHwk), or open an [issue](../../issues).
+You can also check [Troubleshooting](docs/GUIDE.md#troubleshooting) or ask on [Discord](https://discord.com/invite/QhGSuDKHwk).
 
 ---
 
