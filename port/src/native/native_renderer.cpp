@@ -132,6 +132,10 @@ REXCVAR_DEFINE_BOOL(native_record_thread, kRecordThreadDefault, "GPU",
                     "Native renderer: record the GPU commands on a second thread (recording_list.h), "
                     "off the game's render thread");
 
+// Test aid (frames above 60: is there room on the GPU for a second frame?): every frame's GPU time from a timestamp
+// pair at its start and end, as "native perf: gpu ..." in the 5 s log. The figures arrive kFrames later (no wait).
+// Not with in-between frames on (they replay the frame's list) or a frame submitted in parts (the last part only).
+REXCVAR_DEFINE_BOOL(native_gpu_time, false, "GPU", "Native renderer test aid: log each frame's GPU time (timestamps)");
 REXCVAR_DECLARE(bool, vsync);      // (the SDK presenter's: InterpScreenFits)
 REXCVAR_DECLARE(bool, vsync_vrr);  // (VSync on: one present per refresh - off: the newest frame at each refresh)
 REXCVAR_DEFINE_INT32(native_frame_interp, 0, "GPU",
@@ -649,6 +653,8 @@ struct Renderer {
   std::unique_ptr<plume::RenderCommandQueue> queue;
   std::unique_ptr<plume::RenderCommandList> lists[kFrames];
   std::unique_ptr<plume::RenderCommandFence> fences[kFrames];
+  std::unique_ptr<plume::RenderQueryPool> gpu_queries[kFrames];  // (native_gpu_time: start and end of the slot's frame)
+  bool gpu_timed[kFrames] = {};
   bool submitted[kFrames] = {};  // the slot's fence has a submission to wait for
   // In-between frames (native_frame_interp, InterpWanted): the frame's commands are recorded (recorder, deferred) and
   // replayed twice - with each draw's blended vertex rows into interp_outputs, shown first, then as they are.
@@ -830,6 +836,8 @@ struct Renderer {
   // Performance log (every 5 s): time in the renderer's draw translation,
   // waiting for the GPU (frames in flight), and frame span.
   double perf_draw_ms = 0, perf_wait_ms = 0, perf_span_ms = 0, perf_submit_ms = 0;
+  double perf_gpu_ms = 0, perf_gpu_max = 0;  // (native_gpu_time)
+  uint32_t perf_gpu_frames = 0, perf_gpu_over = 0;  // (frames timed; over 8.3 ms: no room for a second one at 120)
   uint64_t perf_draws = 0, perf_drawn = 0;
   uint32_t perf_frames = 0;
   std::chrono::steady_clock::time_point perf_start = std::chrono::steady_clock::now();
@@ -3494,6 +3502,18 @@ bool BeginFrame(Renderer* r) {
     ScopeTimer wait(r->perf_wait_ms);
     if (!WaitForFrame(r, r->back_index, "previous frame")) return false;
   }
+  if (r->gpu_timed[r->back_index]) {  // (native_gpu_time: that frame is done - its GPU time)
+    r->gpu_timed[r->back_index] = false;
+    auto& q = r->gpu_queries[r->back_index];
+    q->queryResults();
+    const uint64_t* t = q->getResults();
+    if (t && t[1] > t[0] && t[1] - t[0] < 1000000000ull) {
+      const double ms = double(t[1] - t[0]) / 1e6;
+      r->perf_gpu_ms += ms, r->perf_gpu_max = std::max(r->perf_gpu_max, ms);
+      ++r->perf_gpu_frames;
+      if (ms > 1000.0 / 120.0) ++r->perf_gpu_over;
+    }
+  }
   // The frame kFrames back (this slot's last) has finished, and so have the
   // ones before it.
   while (!r->garbage.empty() && r->garbage.front().first + kFrames <= r->frames) {
@@ -3507,6 +3527,17 @@ bool BeginFrame(Renderer* r) {
   }
   if (r->interp) InterpBeginFrame(r);
   r->list->begin();
+  if (REXCVAR_GET(native_gpu_time) && !r->interp) {
+    auto& q = r->gpu_queries[r->back_index];
+    if (!q) {
+      q = r->device->createQueryPool(2);
+      if (!q) REXLOG_WARN("native_gpu_time: no timestamp queries on this GPU");
+    }
+    if (q) {
+      r->list->resetQueryPool(q.get(), 0, 2);
+      r->list->writeTimestamp(q.get(), 0);
+    }
+  }
   ProbeFrameBegin(r);  // (SVR2011_TEST_SCENE)
   r->list_state = {};
   r->constant_uploads[0] = r->constant_uploads[1] = {};
@@ -3661,6 +3692,12 @@ void UpdateTitle(Renderer* r) {
                 "span {:.2f} ms, draws {:.0f} (drawn {:.0f}), pipeline builds {:.0f} ms",
                 f / psecs, r->perf_draw_ms / f, r->perf_wait_ms / f, r->perf_submit_ms / f, r->perf_span_ms / f,
                 r->perf_draws / f, r->perf_drawn / f, g_pipeline_ms);
+    if (r->perf_gpu_frames) {
+      REXLOG_INFO("native perf: gpu {:.2f} ms a frame (most {:.2f}; {} of {} frames over 8.3 ms)",
+                  r->perf_gpu_ms / r->perf_gpu_frames, r->perf_gpu_max, r->perf_gpu_over, r->perf_gpu_frames);
+    }
+    r->perf_gpu_ms = r->perf_gpu_max = 0;
+    r->perf_gpu_frames = r->perf_gpu_over = 0;
     if (!g_light_beams && g_match_scene.load())
       REXLOG_INFO("native perf: light beams off: {:.1f} beam objects a frame not made", svr2011::BeamObjectsCutTake() / f);
     if (g_census_on) CensusLog(f);
@@ -7221,6 +7258,10 @@ void OnPresent(uint32_t front_buffer) {
   }
 #endif
   ProbeFrameEnd(r);  // (SVR2011_TEST_SCENE)
+  if (REXCVAR_GET(native_gpu_time) && !r->interp && r->gpu_queries[r->back_index]) {
+    r->list->writeTimestamp(r->gpu_queries[r->back_index].get(), 1);
+    r->gpu_timed[r->back_index] = true;
+  }
   r->list->end();
   // Debug: SVR2011_NATIVE_TEST_STALL=<frame> stalls the GPU queue for good at
   // that frame (as a stuck GPU job would), to test WaitForFrame's way out.

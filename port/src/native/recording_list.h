@@ -122,8 +122,9 @@ class RecordingList final : public plume::RenderCommandList {
     Unsupported();
   }
   void discardTexture(const plume::RenderTexture*) override { Unsupported(); }
-  void resetQueryPool(const plume::RenderQueryPool*, uint32_t, uint32_t) override { Unsupported(); }
-  void writeTimestamp(const plume::RenderQueryPool*, uint32_t) override { Unsupported(); }
+  // (the GPU time test aid: SVR2011_NATIVE_GPU_TIME)
+  void resetQueryPool(const plume::RenderQueryPool* queryPool, uint32_t queryFirstIndex, uint32_t queryCount) override;
+  void writeTimestamp(const plume::RenderQueryPool* queryPool, uint32_t queryIndex) override;
 
  private:
   struct Chunk;

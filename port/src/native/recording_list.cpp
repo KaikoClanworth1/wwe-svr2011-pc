@@ -47,7 +47,7 @@ enum class RecordingList::Op : uint16_t {
   kNextChunk, kBegin, kEnd, kBarriers, kDraw, kDrawIndexed, kPipeline, kGraphicsLayout, kPushConstants,
   kDescriptorSet, kRootDescriptor, kIndexBuffer, kVertexBuffers, kViewports, kScissors, kFramebuffer,
   kDepthBias, kStencilReference, kBlendFactor, kClearColor, kClearDepthStencil, kCopyTextureRegion,
-  kCopyTexture, kDescriptorSetDynamic, kRootDescriptorAlt,
+  kCopyTexture, kDescriptorSetDynamic, kRootDescriptorAlt, kResetQueries, kTimestamp,
 };
 
 struct RecordingList::Chunk {
@@ -412,6 +412,17 @@ size_t RecordingList::Replay(const uint8_t* p) {
       t->copyTexture(dst, in.get<const plume::RenderTexture*>());
       break;
     }
+    case Op::kResetQueries: {
+      const auto* pool = in.get<const plume::RenderQueryPool*>();
+      const auto first = in.get<uint32_t>();
+      t->resetQueryPool(pool, first, in.get<uint32_t>());
+      break;
+    }
+    case Op::kTimestamp: {
+      const auto* pool = in.get<const plume::RenderQueryPool*>();
+      t->writeTimestamp(pool, in.get<uint32_t>());
+      break;
+    }
     case Op::kNextChunk:
       break;
   }
@@ -565,6 +576,16 @@ void RecordingList::copyTextureRegion(const plume::RenderTextureCopyLocation& ds
 void RecordingList::copyTexture(const plume::RenderTexture* dst, const plume::RenderTexture* src) {
   Out o{Reserve(Op::kCopyTexture, sizeof(dst) * 2)};
   o.put(dst), o.put(src);
+}
+
+void RecordingList::resetQueryPool(const plume::RenderQueryPool* pool, uint32_t first, uint32_t count) {
+  Out o{Reserve(Op::kResetQueries, sizeof(pool) + 8)};
+  o.put(pool), o.put(first), o.put(count);
+}
+
+void RecordingList::writeTimestamp(const plume::RenderQueryPool* pool, uint32_t index) {
+  Out o{Reserve(Op::kTimestamp, sizeof(pool) + 8)};
+  o.put(pool), o.put(index);
 }
 
 }  // namespace svr2011::native
