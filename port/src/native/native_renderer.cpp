@@ -1914,7 +1914,7 @@ bool Initialize() {
     REXLOG_INFO("native renderer: in-between frames on (native_frame_interp {}): the game's 60 frames a second shown "
                 "as {}", REXCVAR_GET(native_frame_interp),
                 g_interp_auto ? std::string("many as stay under the screen's refresh rate") : std::to_string(60 * g_interp_n));
-  } else if (REXCVAR_GET(native_record_thread)) {
+  } else if (REXCVAR_GET(native_record_thread) && !backend::VulkanSingleThread()) {
     r->recorder = std::make_unique<RecordingList>();
     REXLOG_INFO("native renderer: GPU commands recorded on a second thread");
   }
@@ -4663,6 +4663,7 @@ void PrebuildPipelines(Renderer* r, std::vector<PipelineRecord> records) {
 
 void StartPrebuildingPipelines(Renderer* r) {
   if (!REXCVAR_GET(native_prepare_pipelines) || g_debug_solid || g_no_depth || g_no_blend) return;
+  if (backend::VulkanSingleThread()) return;
   std::vector<PipelineRecord> records;
   std::unordered_set<uint64_t> seen;
   // (the shipped list beside the exe even when the shaders come from elsewhere: dev runs)

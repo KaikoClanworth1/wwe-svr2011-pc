@@ -128,5 +128,8 @@ bool DxgiVideoMemory(uint64_t* used, uint64_t* budget);    // (backend_d3d12.cpp
 bool VulkanVideoMemory(uint64_t* used, uint64_t* budget);  // (backend_vulkan.cpp)
 // Vulkan: the GPU's largest 2D image side (maxImageDimension2D; 0: not Vulkan / not known yet).
 uint32_t VulkanMaxImageSide();
+// Vulkan: a driver the renderer calls from one thread only (native_single_thread: PowerVR) - no recording thread, no
+// pipelines built ahead on another one. False on the other APIs.
+bool VulkanSingleThread();
 
 }  // namespace svr2011::native::backend

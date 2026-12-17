@@ -21,6 +21,7 @@ final class MovieMaker {
     static final int FIT = 0, FILL = 1, STRETCH = 2;
     static final int PART_TOP = 0, PART_BOTTOM = 1;
     static final int CF_SAMPLES = 24;
+    static final int kMaxSeconds = 180;  // (the longest movie)
     static final int kMaxVideoWidth = 960;  // (decoded frames scaled down to this: the movie is 320 wide)
 
     interface Progress { void at(int percent); }
@@ -35,6 +36,10 @@ final class MovieMaker {
         // video
         MediaMetadataRetriever mmr;
         int frameCount, current = -1;
+        String path;
+        int fullW, fullH;    // (the whole picture: a laidOut one's part is h high)
+        VideoReader reader;  // the pictures in order, made at the first one; null with readerOff: by the retriever
+        boolean readerOff;
         // Bink
         long bink;
         int by;
@@ -50,6 +55,8 @@ final class MovieMaker {
                 }
                 mmr = null;
             }
+            if (reader != null) reader.close();
+            reader = null;
             if (bink != 0) {
                 MovieTools.binkClose(bink);
                 bink = 0;
@@ -170,14 +177,16 @@ final class MovieMaker {
             String d = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             String n = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);
             p.duration = d == null ? 0 : Long.parseLong(d) * 1000;
+            if (p.duration <= 0) p.duration = measure(path, kMaxSeconds * 1_000_000L);
+            p.path = path;
             p.frameCount = n == null ? 0 : Integer.parseInt(n);
             Bitmap first = frame(p, 0);
             if (first == null) {
                 p.close();
                 throw new Exception("Can't decode the video " + nameOf(path));
             }
-            p.w = first.getWidth();
-            p.h = first.getHeight();
+            p.w = p.fullW = first.getWidth();
+            p.h = p.fullH = first.getHeight();
             if (p.w == W && p.h == H) {  // (a movie made here before: its own part, as a .bik's)
                 p.laidOut = true;
                 p.by = part == PART_BOTTOM ? TOP_H : 0;
@@ -237,6 +246,25 @@ final class MovieMaker {
             if (loop) tt %= p.duration;
             else if (tt >= p.duration) tt = p.duration - 1;
         }
+        for (int tries = 0; !p.readerOff; tries++) {  // (twice: the phone may take a decoder away for another app)
+            try {
+                if (p.reader == null) p.reader = new VideoReader(p.path, isContent(p.path), p.fullW, p.fullH);
+                p.reader.at(tt);
+                System.arraycopy(p.reader.bgra, p.by * p.w * 4, p.bgra, 0, p.w * p.h * 4);
+                return;
+            } catch (Exception e) {
+                android.util.Log.w("svr2011", "movie maker: the video isn't read in order"
+                    + (tries > 0 ? " - picture by picture instead" : ", trying again"), e);
+                if (p.reader != null) p.reader.close();
+                p.reader = null;
+                p.readerOff = tries > 0;
+            }
+        }
+        seekPicture(p, tt);
+    }
+
+    // The same through the retriever (no times in a file with a frame count; only key frames in one without an index).
+    private static void seekPicture(Pic p, long tt) {
         int index = p.frameCount > 0 && p.duration > 0 ? (int) (tt * p.frameCount / p.duration) : (int) (tt * FPS / 1000000);
         if (index == p.current) return;
         Bitmap b = frame(p, index);
@@ -297,7 +325,7 @@ final class MovieMaker {
         } else if (p.kind == 2 && p.duration > 0) {
             for (int k = 1; k <= CF_SAMPLES; k++) {
                 long want = p.duration * k / (CF_SAMPLES + 2);
-                seek(p, want, false);
+                seekPicture(p, want);  // (a key frame near it will do)
                 int[] b = contentBox(p);
                 if (b != null) {
                     bx0[n] = b[0]; by0[n] = b[1]; bx1[n] = b[2]; by1[n] = b[3];
@@ -457,7 +485,7 @@ final class MovieMaker {
     // packets' times read to the last, not decoded, up to `most`. 0: it can't be read.
     static long measure(String path, long most) {
         MediaExtractor x = new MediaExtractor();
-        long end = 0;
+        long end = 0, first = Long.MAX_VALUE;
         try {
             if (isContent(path)) x.setDataSource(ctx, android.net.Uri.parse(path), null);
             else x.setDataSource(path);
@@ -465,7 +493,10 @@ final class MovieMaker {
                 String mime = x.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
                 if (mime == null || !mime.startsWith("video/")) continue;
                 x.selectTrack(i);
-                for (long t; end < most && (t = x.getSampleTime()) >= 0; x.advance()) end = Math.max(end, t + 1_000_000L / FPS);
+                for (long t; end < most && (t = x.getSampleTime()) >= 0; x.advance()) {
+                    first = Math.min(first, t);
+                    end = Math.max(end, t + 1_000_000L / FPS);
+                }
                 break;
             }
         } catch (Exception e) {
@@ -473,7 +504,7 @@ final class MovieMaker {
         } finally {
             x.release();
         }
-        return end;
+        return end > 0 ? (end - first) / 1000 * 1000 : 0;  // (whole milliseconds, as the packets' times: no frame too many)
     }
 
     // Writes the movie `name` into `folder` (through <file>.part): <name>.mp4 (Mp4Writer), or <name>.bik - ten times
@@ -486,7 +517,6 @@ final class MovieMaker {
             if (top.kind == 0) throw new Exception("Choose the video.");
             bot = open(bottom, PART_BOTTOM);
             long length = top.kind == 2 || top.kind == 3 ? top.duration : 0;
-            if (top.kind == 2 && length <= 0) length = measure(video, (maxSeconds > 0 ? maxSeconds : 180) * 1_000_000L);
             if (length <= 0) length = 10_000_000L;  // (a picture)
             if (maxSeconds > 0 && length > maxSeconds * 1_000_000L) length = maxSeconds * 1_000_000L;
             int n = (int) Math.max(1, (length * FPS + 999_999) / 1_000_000);
