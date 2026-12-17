@@ -208,13 +208,21 @@ struct SDL_AudioStream {
   SDL_AudioStreamCallback callback = nullptr;
   void* userdata = nullptr;
   std::mutex lock;
-  std::deque<float> samples;
-  float gain = 1.0f;
-  bool paused = true;
+  std::deque<float> samples;  // (48 kHz stereo, as the output)
+  std::atomic<float> gain{1.0f};
+  std::atomic<bool> paused{true};
+  // What the owner puts in (the game: 48 kHz stereo float, the output's own; songs: 16-bit at their rate).
+  SDL_AudioFormat format = SDL_AUDIO_F32LE;
+  int channels = kAudioChannels;
+  int rate = kAudioRate;
+  double at = 0;                 // the next output sample's place between `before` and the new samples
+  float before[2] = {0, 0};      // the last sample of the call before
 };
 
 namespace {
-SDL_AudioStream* g_stream = nullptr;
+std::mutex g_streams_lock;  // (never taken while a stream's own lock is held)
+std::vector<SDL_AudioStream*> g_streams;  // all open: mixed into the one output
+int g_audio_users = 0;
 std::thread g_audio_thread;
 std::atomic<bool> g_audio_run{false};
 AudioOutBuffer g_audio_buffers[kAudioBuffers];
@@ -238,24 +246,26 @@ void AudioThread() {
     if (R_FAILED(audoutWaitPlayFinish(&done, &count, 100000000ull)) || !done) {
       continue;
     }
-    SDL_AudioStream* s = g_stream;
-    size_t need = floats.size();
+    const size_t need = floats.size();
     std::fill(floats.begin(), floats.end(), 0.0f);
-    if (s && !s->paused) {
-      size_t have;
-      {
+    {
+      std::lock_guard<std::mutex> streams(g_streams_lock);
+      for (SDL_AudioStream* s : g_streams) {
+        if (s->paused) continue;
+        size_t have;
+        {
+          std::lock_guard<std::mutex> lock(s->lock);
+          have = s->samples.size();
+        }
+        if (have < need && s->callback) {
+          int want = static_cast<int>((need - have) * sizeof(float));
+          s->callback(s->userdata, s, want, want);
+        }
         std::lock_guard<std::mutex> lock(s->lock);
-        have = s->samples.size();
-      }
-      if (have < need && s->callback) {
-        int want = static_cast<int>((need - have) * sizeof(float));
-        s->callback(s->userdata, s, want, want);
-      }
-      std::lock_guard<std::mutex> lock(s->lock);
-      size_t n = std::min(need, s->samples.size());
-      for (size_t i = 0; i < n; i++) {
-        floats[i] = s->samples.front() * s->gain;
-        s->samples.pop_front();
+        const size_t n = std::min(need, s->samples.size());
+        const float gain = s->gain;
+        for (size_t i = 0; i < n; i++) floats[i] += s->samples[i] * gain;
+        s->samples.erase(s->samples.begin(), s->samples.begin() + n);
       }
     }
     s16* out = static_cast<s16*>(done->buffer);
@@ -286,18 +296,26 @@ bool SDL_InitSubSystem(SDL_InitFlags flags) {
   if (flags & (SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
     InitPads();
   }
-  if ((flags & SDL_INIT_AUDIO) && !(g_init & SDL_INIT_AUDIO)) {
-    if (R_FAILED(audoutInitialize()) || R_FAILED(audoutStartAudioOut())) {
+  if (flags & SDL_INIT_AUDIO) {  // (counted: the game's sound and the player's songs both use it)
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    if (!g_audio_users && (R_FAILED(audoutInitialize()) || R_FAILED(audoutStartAudioOut()))) {
       return false;
     }
+    ++g_audio_users;
   }
   g_init |= flags;
   return true;
 }
 void SDL_QuitSubSystem(SDL_InitFlags flags) {
-  if ((flags & SDL_INIT_AUDIO) && (g_init & SDL_INIT_AUDIO)) {
-    audoutStopAudioOut();
-    audoutExit();
+  if (flags & SDL_INIT_AUDIO) {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    if (g_audio_users > 1) {
+      flags &= ~SDL_INIT_AUDIO;  // (somebody else still plays)
+    } else if (g_audio_users == 1) {
+      audoutStopAudioOut();
+      audoutExit();
+    }
+    if (g_audio_users) --g_audio_users;
   }
   g_init &= ~flags;
 }
@@ -545,22 +563,29 @@ void SDL_UpdateJoysticks(void) { PumpPads(); }
 int SDL_AddGamepadMappingsFromFile(const char*) { return 0; }
 
 // ---- audio ----
-SDL_AudioStream* SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpec*, SDL_AudioStreamCallback callback,
+SDL_AudioStream* SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpec* spec, SDL_AudioStreamCallback callback,
                                            void* userdata) {
   auto* s = new SDL_AudioStream();
   s->callback = callback;
   s->userdata = userdata;
-  g_stream = s;
+  SDL_SetAudioStreamFormat(s, spec, nullptr);
+  {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    g_streams.push_back(s);
+  }
   if (!g_audio_run.exchange(true)) {
     g_audio_thread = std::thread(AudioThread);
   }
   return s;
 }
 void SDL_DestroyAudioStream(SDL_AudioStream* s) {
-  if (g_stream == s) {
-    g_stream = nullptr;
+  bool last;
+  {
+    std::lock_guard<std::mutex> lock(g_streams_lock);
+    g_streams.erase(std::remove(g_streams.begin(), g_streams.end(), s), g_streams.end());
+    last = g_streams.empty();
   }
-  if (g_audio_run.exchange(false) && g_audio_thread.joinable()) {
+  if (last && g_audio_run.exchange(false) && g_audio_thread.joinable()) {
     g_audio_thread.join();
   }
   delete s;
@@ -577,7 +602,10 @@ bool SDL_GetAudioDeviceFormat(SDL_AudioDeviceID, SDL_AudioSpec* spec, int* frame
 }
 const char* SDL_GetAudioDeviceName(SDL_AudioDeviceID) { return "audout"; }
 bool SDL_ResumeAudioDevice(SDL_AudioDeviceID) {
-  if (g_stream) g_stream->paused = false;
+  // (the game's sound: the streams that fill themselves; a song starts by its own call)
+  std::lock_guard<std::mutex> lock(g_streams_lock);
+  for (SDL_AudioStream* s : g_streams)
+    if (s->callback) s->paused = false;
   return true;
 }
 bool SDL_ResumeAudioStreamDevice(SDL_AudioStream* s) {
@@ -589,25 +617,60 @@ bool SDL_PauseAudioStreamDevice(SDL_AudioStream* s) {
   return true;
 }
 bool SDL_PutAudioStreamData(SDL_AudioStream* s, const void* data, int len) {
-  auto* f = static_cast<const float*>(data);
   std::lock_guard<std::mutex> lock(s->lock);
-  s->samples.insert(s->samples.end(), f, f + len / sizeof(float));
+  if (s->format == SDL_AUDIO_F32LE && s->channels == kAudioChannels && s->rate == kAudioRate) {
+    auto* f = static_cast<const float*>(data);
+    s->samples.insert(s->samples.end(), f, f + len / sizeof(float));
+    return true;
+  }
+  const bool s16 = s->format == SDL_AUDIO_S16LE;
+  if ((!s16 && s->format != SDL_AUDIO_F32LE) || s->channels < 1 || s->rate < 1) return false;
+  const int width = s16 ? 2 : 4, n = len / (width * s->channels);
+  auto value = [&](int i, int c) {
+    c = std::min(c, s->channels - 1);
+    return s16 ? static_cast<const int16_t*>(data)[i * s->channels + c] / 32768.0f
+               : static_cast<const float*>(data)[i * s->channels + c];
+  };
+  if (n <= 0) return true;
+  // Straight lines between the samples, going on from the call before: place 0 is its last sample, 1 the first here.
+  const double step = double(s->rate) / kAudioRate;
+  double at = s->at;
+  for (; at < n; at += step) {
+    const int i = int(at);
+    const float t = float(at - i);
+    for (int c = 0; c < 2; c++) {
+      const float a = i ? value(i - 1, c) : s->before[c];
+      s->samples.push_back(a + (value(i, c) - a) * t);
+    }
+  }
+  s->at = at - n;
+  for (int c = 0; c < 2; c++) s->before[c] = value(n - 1, c);
   return true;
 }
-int SDL_GetAudioStreamQueued(SDL_AudioStream* s) {
+int SDL_GetAudioStreamQueued(SDL_AudioStream* s) {  // (in the owner's format, as SDL has it)
   std::lock_guard<std::mutex> lock(s->lock);
-  return static_cast<int>(s->samples.size() * sizeof(float));
+  const double frames = double(s->samples.size() / kAudioChannels) * s->rate / kAudioRate;
+  return static_cast<int>(frames) * s->channels * (s->format == SDL_AUDIO_S16LE ? 2 : 4);
 }
 bool SDL_ClearAudioStream(SDL_AudioStream* s) {
   std::lock_guard<std::mutex> lock(s->lock);
   s->samples.clear();
+  s->at = 0;
+  s->before[0] = s->before[1] = 0;
   return true;
 }
 bool SDL_SetAudioStreamGain(SDL_AudioStream* s, float gain) {
   s->gain = gain;
   return true;
 }
-bool SDL_SetAudioStreamFormat(SDL_AudioStream*, const SDL_AudioSpec*, const SDL_AudioSpec*) { return true; }
+bool SDL_SetAudioStreamFormat(SDL_AudioStream* s, const SDL_AudioSpec* in, const SDL_AudioSpec*) {
+  if (!in) return true;
+  std::lock_guard<std::mutex> lock(s->lock);
+  s->format = in->format;
+  s->channels = in->channels;
+  s->rate = in->freq;
+  return true;
+}
 
 void SDL_free(void* p) { std::free(p); }
 void* SDL_malloc(size_t n) { return std::malloc(n); }

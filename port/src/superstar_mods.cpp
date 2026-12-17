@@ -593,7 +593,11 @@ std::string ThemeName(const Mod& m, const fs::path& music, const fs::path& theme
 void InstallMedia(Mod& m, const fs::path& folder, const std::string& song, const std::string& movie, float song_gain) {
   std::error_code ec;
   if (!song.empty() && fs::exists(folder / song, ec)) {
+#if defined(__SWITCH__)
+    const fs::path music = svr2011::SongPlays(folder / song) ? svr2011::UserMusicFolder() : fs::path();
+#else
     const fs::path music = svr2011::UserMusicFolder();
+#endif
     const std::string theme = music.empty() ? std::string() : ThemeName(m, music, folder / song);
     const fs::path to = music / (theme + fs::path(song).extension().string());
     if (!music.empty() && CopyIfChanged(folder / song, to)) {

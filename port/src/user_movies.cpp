@@ -150,6 +150,14 @@ void Refresh() {
       REXLOG_INFO("user movies: renamed {} to {}", Utf8(p.filename()), to.filename().string());
       name = plain;
     }
+#if defined(__SWITCH__)
+    // (an HD movie's black stand-in copied over from the PC, its .mp4 not here or not playing: not a movie)
+    if (const auto file = std::filesystem::path(name).string();
+        svr2011::HdMovieMp4(file).empty() && SameFile(g_folder / ".hd" / file, p)) {
+      REXLOG_INFO("user movies: {} left out - an HD movie's stand-in without its .mp4", file);
+      continue;
+    }
+#endif
     files.push_back(std::filesystem::path(name).string());
   }
   for (auto it = ids.begin(); it != ids.end();) {

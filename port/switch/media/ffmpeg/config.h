@@ -1,0 +1,85 @@
+/* The SDK's FFmpeg configuration plus the decoders and file formats of the player's own music and movies
+ * (port/switch/media/CMakeLists.txt). Found before FFmpeg's own config.h, for libavcodec and libavformat only. */
+#ifndef SVR_NX_FFMPEG_CONFIG_H
+#define SVR_NX_FFMPEG_CONFIG_H
+#include_next "config.h"
+
+#undef CONFIG_AAC_DECODER
+#define CONFIG_AAC_DECODER 1
+#undef CONFIG_FLAC_DECODER
+#define CONFIG_FLAC_DECODER 1
+#undef CONFIG_H264_DECODER
+#define CONFIG_H264_DECODER 1
+#undef CONFIG_VORBIS_DECODER
+#define CONFIG_VORBIS_DECODER 1
+#undef CONFIG_PCM_U8_DECODER
+#define CONFIG_PCM_U8_DECODER 1
+#undef CONFIG_PCM_S16LE_DECODER
+#define CONFIG_PCM_S16LE_DECODER 1
+#undef CONFIG_PCM_S24LE_DECODER
+#define CONFIG_PCM_S24LE_DECODER 1
+#undef CONFIG_PCM_S32LE_DECODER
+#define CONFIG_PCM_S32LE_DECODER 1
+#undef CONFIG_PCM_F32LE_DECODER
+#define CONFIG_PCM_F32LE_DECODER 1
+
+#undef CONFIG_AAC_PARSER
+#define CONFIG_AAC_PARSER 1
+#undef CONFIG_FLAC_PARSER
+#define CONFIG_FLAC_PARSER 1
+#undef CONFIG_H264_PARSER
+#define CONFIG_H264_PARSER 1
+#undef CONFIG_VORBIS_PARSER
+#define CONFIG_VORBIS_PARSER 1
+
+/* what those need */
+#undef CONFIG_ADTS_HEADER
+#define CONFIG_ADTS_HEADER 1
+#undef CONFIG_ATSC_A53
+#define CONFIG_ATSC_A53 1
+#undef CONFIG_CABAC
+#define CONFIG_CABAC 1
+#undef CONFIG_FLACDSP
+#define CONFIG_FLACDSP 1
+#undef CONFIG_GOLOMB
+#define CONFIG_GOLOMB 1
+#undef CONFIG_H264CHROMA
+#define CONFIG_H264CHROMA 1
+#undef CONFIG_H264DSP
+#define CONFIG_H264DSP 1
+#undef CONFIG_H264PARSE
+#define CONFIG_H264PARSE 1
+#undef CONFIG_H264PRED
+#define CONFIG_H264PRED 1
+#undef CONFIG_H264QPEL
+#define CONFIG_H264QPEL 1
+#undef CONFIG_MDCT15
+#define CONFIG_MDCT15 1
+#undef CONFIG_STARTCODE
+#define CONFIG_STARTCODE 1
+#undef CONFIG_VIDEODSP
+#define CONFIG_VIDEODSP 1
+#undef CONFIG_DIRAC_PARSE
+#define CONFIG_DIRAC_PARSE 1
+#undef CONFIG_ISO_MEDIA
+#define CONFIG_ISO_MEDIA 1
+#undef CONFIG_RIFFDEC
+#define CONFIG_RIFFDEC 1
+
+#undef CONFIG_AAC_DEMUXER
+#define CONFIG_AAC_DEMUXER 1
+#undef CONFIG_FLAC_DEMUXER
+#define CONFIG_FLAC_DEMUXER 1
+#undef CONFIG_MOV_DEMUXER
+#define CONFIG_MOV_DEMUXER 1
+#undef CONFIG_OGG_DEMUXER
+#define CONFIG_OGG_DEMUXER 1
+#undef CONFIG_WAV_DEMUXER
+#define CONFIG_WAV_DEMUXER 1
+/* (files come through nx_media.cpp's own reader; no WMA files: Android has none either) */
+#undef CONFIG_ASF_DEMUXER
+#define CONFIG_ASF_DEMUXER 0
+#undef CONFIG_FILE_PROTOCOL
+#define CONFIG_FILE_PROTOCOL 0
+
+#endif

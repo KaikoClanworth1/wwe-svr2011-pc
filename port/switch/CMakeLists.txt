@@ -35,6 +35,10 @@ set(REXGLUE_USE_VULKAN ON CACHE BOOL "" FORCE)
 set(REXGLUE_HOST_TOOL "/bin/true" CACHE FILEPATH "" FORCE)
 add_subdirectory(${REXSDK_DIR} rexglue-sdk)
 
+# The player's own music and movies: more of the SDK's FFmpeg, and its readers.
+set(SVR_NX_MEDIA_NEON ON)
+add_subdirectory(media)
+
 if(SVR_SDK_ONLY)
   return()
 endif()
@@ -65,7 +69,7 @@ list(APPEND SVR_FILES
   src/native/gpu.cpp src/native/backend_vulkan.cpp src/native/recording_list.cpp
   src/native/native_renderer.cpp src/native/native_hooks.cpp src/native/textures.cpp
   src/native/texture_packs.cpp
-  src/posix_stubs.cpp)
+  src/music.cpp src/posix_stubs.cpp)
 set(SVR_SOURCES "")
 foreach(f ${SVR_FILES})
   list(APPEND SVR_SOURCES "${SVR_PORT}/${f}")
@@ -154,7 +158,7 @@ if(SVR_NX_PGO)
 endif()
 
 target_link_directories(svr2011 PRIVATE ${NVK_SDK}/lib)
-target_link_libraries(svr2011 PRIVATE rex::runtime rexgpu-xenos
+target_link_libraries(svr2011 PRIVATE svr_nx_media rex::runtime rexgpu-xenos
   -Wl,--allow-multiple-definition -Wl,--wrap=svcBreak -Wl,--wrap=stat -Wl,--wrap=lstat -Wl,--wrap=_open_r -Wl,--wrap=_read_r -Wl,--wrap=_lseek_r -Wl,--wrap=_close_r -Wl,--wrap=_write_r -Wl,--wrap=rename -Wl,--wrap=fchmod -Wl,--wrap=opendir -Wl,--wrap=readdir -Wl,--wrap=closedir -Wl,--wrap=pthread_detach -Wl,--wrap=threadStart -Wl,--start-group
   vulkan nvk nak nak_rs nil libnil_format_table nouveau_horizon nouveau_mme nouveau_ws nvidia_headers_c
   vtn nir compiler compiler_c_helpers vulkan_util mesa_util mesa_util_c11 mesa_util_simd xmlconfig blake3
