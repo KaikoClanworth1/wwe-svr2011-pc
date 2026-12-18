@@ -1,6 +1,7 @@
 /* WWE SmackDown vs. Raw 2011 launcher - "Report a problem" (report.h). */
 
 #include "report.h"
+#include "release_check.h"
 
 #include <share.h>
 #include <stdarg.h>
@@ -128,7 +129,9 @@ static uint8_t *read_file(const WCHAR *path, size_t *size, size_t max)
 
 /* Every IPv4 address (the P2P lines log the player's public one) becomes
    x.x.x.x, in place - the text only gets shorter. Loopback stays, and so do
-   lines with "ersion" in them (driver / API versions such as 1.3.1.1). */
+   lines with "ersion" in them (driver / API versions such as 1.3.1.1) and the
+   updater's "updated to" / "updated from" lines (a port version such as
+   2.2.7.1: report ad47f7's updater.log had "updated to x.x.x.x"). */
 static int is_digit(uint8_t c) { return c >= '0' && c <= '9'; }
 
 static void redact_ips(uint8_t *data, size_t *size)
@@ -140,7 +143,10 @@ static void redact_ips(uint8_t *data, size_t *size)
             size_t e = line;
             skip_line = 0;
             while (e < n && data[e] != '\n') {
-                if (e + 5 < n && !memcmp(data + e, "ersion", 6)) skip_line = 1;
+                if ((e + 5 < n && !memcmp(data + e, "ersion", 6)) ||
+                    (e + 10 < n && !memcmp(data + e, "updated to ", 11)) ||
+                    (e + 12 < n && !memcmp(data + e, "updated from ", 13)))
+                    skip_line = 1;
                 e++;
             }
         }
@@ -639,6 +645,56 @@ static void add_saves_check(Zip *z, const WCHAR *game_dir)
     free(t.p);
 }
 
+/* program_files_check.txt (report 9d4111: the Play page said "2 of the port's program files are missing" and
+   nobody could tell which): the port's own files against the release's list (release_files.txt, release_check.h),
+   by size - each missing or different one by its path in the folder. The game folder, and the folder of the program
+   making the report when it is another one (a launcher kept apart). Paths in the folder only - no user names. */
+typedef struct { Text *t; const WCHAR *dir; int shown; } ProgramBad;
+
+static void program_bad(const WCHAR *rel, void *ctx)
+{
+    ProgramBad *b = (ProgramBad *)ctx;
+    WCHAR path[MAX_PATH];
+    if (++b->shown > 200)
+        return;
+    swprintf_s(path, MAX_PATH, L"%s\\%s", b->dir, rel);
+    text_printf(b->t, "  %ls - %s\r\n", rel,
+                GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES ? "missing" : "a different size");
+}
+
+static void program_files_in(Text *t, const WCHAR *dir, const char *what)
+{
+    ReleaseCheck rc;
+    ProgramBad b = {t, dir, 0};
+    text_printf(t, "%s:\r\n", what);
+    if (!release_check(dir, NULL, 0, &rc, program_bad, &b)) {
+        text_printf(t, "  no release_files.txt (not an install from a release zip, or the list itself is gone)\r\n");
+        return;
+    }
+    if (b.shown > 200)
+        text_printf(t, "  ... and %d more\r\n", b.shown - 200);
+    text_printf(t, "  release %ls: %d of %d files missing or a different size\r\n", rc.version, rc.bad, rc.files);
+}
+
+static void add_program_files_check(Zip *z, const WCHAR *game_dir)
+{
+    WCHAR self[MAX_PATH], *slash;
+    Text t = {0};
+    text_printf(&t, "The port's program files against the release's list (release_files.txt), by size\r\n\r\n");
+    program_files_in(&t, game_dir, "the game folder");
+    if (GetModuleFileNameW(NULL, self, MAX_PATH) && (slash = wcsrchr(self, L'\\')) != NULL) {
+        WCHAR a[MAX_PATH], b[MAX_PATH];
+        *slash = 0;
+        if (!GetFullPathNameW(self, MAX_PATH, a, NULL) || !GetFullPathNameW(game_dir, MAX_PATH, b, NULL) ||
+            _wcsicmp(a, b)) {
+            text_printf(&t, "\r\n");
+            program_files_in(&t, self, "the program's own folder (not the game folder)");
+        }
+    }
+    zip_add(z, "program_files_check.txt", (const uint8_t *)t.p, t.n);
+    free(t.p);
+}
+
 /* dlc_check.txt (report 16947c): the installed DLC packages - <game>\UserData\0000000000000000\5451085D\00000002\
    <package> - each one's name (its .header), whether it has a catalog, its pac files and the fingerprint the online
    compare uses (online_files.cpp DlcSet: FNV-1a of each pac file's lower-case path and size, the pac/string left out;
@@ -903,7 +959,7 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
     WCHAR dir[MAX_PATH], sub[MAX_PATH];
     SYSTEMTIME st;
     Zip z;
-    char info[1024];  /* (the header with the contents line: about 700 bytes at most) */
+    char info[1536];  /* (the header with the contents line: about 800 bytes at most) */
     OSVERSIONINFOW os = {sizeof os};
     crc_init();
     *logs = *crashes = 0;
@@ -927,7 +983,8 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
                   "contents: the newest game logs (logs/, with updater.log: the updates and repairs), crash reports (crashes/), svr2011.toml "
                   "(account token and password removed), saves_check.txt (the Created Superstar saves' "
                   "checksums, not the saves), dlc_check.txt (the installed DLC packages' names and files), "
-                  "game_files_differ.txt (the game's own files that differ from the disc, by size and CRC), mods_text.txt "
+                  "game_files_differ.txt (the game's own files that differ from the disc, by size and CRC), "
+                  "program_files_check.txt (the port's own files missing or a different size), mods_text.txt "
                   "(the superstar mods' text files), with its tick save/ "
                   "(the main save SaveData.dat - no Created Superstars or Paint Tool); "
                   "IP addresses blanked (x.x.x.x)\r\n",
@@ -957,6 +1014,7 @@ int report_make_match(const WCHAR *game_dir, const WCHAR *version, const char *d
     add_settings(&z, game_dir);
     add_saves_check(&z, game_dir);
     add_dlc_check(&z, game_dir);   /* (the installed DLC: report 16947c) */
+    add_program_files_check(&z, game_dir);   /* (missing / damaged program files by name: report 9d4111) */
     /* (the game's file check, written at each start - src/online_files.cpp: which game files differ from the
        disc, by size and CRC; report c7695c had "13 differ" and no names) */
     swprintf_s(sub, MAX_PATH, L"%s\\UserData\\game_files_differ.txt", game_dir);
