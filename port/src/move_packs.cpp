@@ -2580,6 +2580,7 @@ std::vector<bool> g_usable;  // (empty: not loaded yet)
 std::vector<std::vector<uint16_t>> g_defaults;  // category -> its fallback moves in order (CategoryDefaultMove)
 std::vector<int32_t> g_default_pick;             // category -> the one CategoryDefaultMove took (-1: not yet)
 std::vector<bool> g_record, g_bits;  // a record with the id at all / with category bits (MoveMissing)
+std::vector<uint8_t> g_special;      // each record's category bits 0-7 (categories 2 / 3: signature / finisher)
 std::vector<bool> g_past_pack;       // ids a pack has given (Mods\PacOverlay\pack_moves.txt, kept across starts)
 std::vector<bool> g_stock_ok;        // the stock game plays the id without packs (a record with bits, or EXH data)
 
@@ -2601,9 +2602,11 @@ bool HoldOffRange(uint16_t id, uint16_t from) {
 // again at each load (sub_8237E708).
 void SetMoveTables(const uint8_t* w) {
   std::vector<bool> usable(65536, false), record(65536, false);
+  std::vector<uint8_t> special(65536, 0);
   for (uint32_t k = 0, n = Le32(w + 4); k < n; ++k) {
     const uint8_t* r = w + 272 + size_t(k) * 160;
     record[Le16(r + 0x90)] = true;
+    special[Le16(r + 0x90)] = r[0];
     if (std::any_of(r, r + 16, [](uint8_t b) { return b != 0; })) usable[Le16(r + 0x90)] = true;
   }
   std::vector<bool> bits = usable;
@@ -2639,6 +2642,7 @@ void SetMoveTables(const uint8_t* w) {
   g_default_pick.assign(128, -1);
   g_record = std::move(record);
   g_bits = std::move(bits);
+  g_special = std::move(special);
 }
 }  // namespace
 
@@ -2779,6 +2783,20 @@ std::vector<uint16_t> MovePackMoves(const std::string& kind, const std::string& 
   std::lock_guard lock(g_pack_ids_mutex);
   const auto it = g_pack_ids.find({kind, folder});
   return it == g_pack_ids.end() ? std::vector<uint16_t>{} : std::vector<uint16_t>(it->second.begin(), it->second.end());
+}
+
+int MoveHasCategory(uint16_t id, int category) {
+  if (category < 0 || category > 7) return -1;
+  std::lock_guard lock(g_usable_mutex);
+  if (g_special.empty()) return -1;
+  return g_special[id] >> category & 1;
+}
+
+std::string MovePackOf(uint16_t id) {
+  std::lock_guard lock(g_pack_ids_mutex);
+  for (const auto& [pack, ids] : g_pack_ids)
+    if (ids.count(id)) return pack.first + "/" + pack.second;
+  return {};
 }
 
 bool StockPlays(uint16_t id) {

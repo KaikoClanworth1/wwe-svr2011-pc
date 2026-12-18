@@ -9,6 +9,12 @@
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+#if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>
+#include <jni.h>
+
+#include <mutex>
+#endif
 
 #include <rex/logging.h>
 
@@ -23,6 +29,25 @@ void Sort(std::vector<DisplaySize>& v) {
   v.erase(std::unique(v.begin(), v.end(), [](const DisplaySize& a, const DisplaySize& b) { return a.w == b.w && a.h == b.h; }),
           v.end());
 }
+
+#if defined(__ANDROID__)
+// The game's activity class (GameActivity: displayMaxHz / displayRate), and this thread's JNI env.
+jclass GameActivityClass(JNIEnv** env_out) {
+  JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+  *env_out = env;
+  if (!env) return nullptr;
+  static jclass cls = nullptr;
+  static std::once_flag once;
+  std::call_once(once, [env] {
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!activity) return;
+    jclass local = env->GetObjectClass(activity);
+    if (local) cls = static_cast<jclass>(env->NewGlobalRef(local)), env->DeleteLocalRef(local);
+    env->DeleteLocalRef(activity);
+  });
+  return cls;
+}
+#endif
 
 }  // namespace
 
@@ -96,8 +121,38 @@ int GameDisplayRefreshHz() {
   dm.dmSize = sizeof(dm);
   if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0;
   return dm.dmDisplayFrequency > 1 ? int(dm.dmDisplayFrequency) : 0;
+#elif defined(__ANDROID__)
+  JNIEnv* env = nullptr;
+  jclass cls = GameActivityClass(&env);
+  jmethodID m = cls ? env->GetStaticMethodID(cls, "displayMaxHz", "()I") : nullptr;
+  if (!m) {
+    if (env && env->ExceptionCheck()) env->ExceptionClear();
+    return 0;
+  }
+  const jint hz = env->CallStaticIntMethod(cls, m);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return 0;
+  }
+  return hz > 1 ? int(hz) : 0;
 #else
   return 0;
+#endif
+}
+
+void AskDisplayRate(int hz) {
+#if defined(__ANDROID__)
+  JNIEnv* env = nullptr;
+  jclass cls = GameActivityClass(&env);
+  jmethodID m = cls ? env->GetStaticMethodID(cls, "displayRate", "(I)V") : nullptr;
+  if (!m) {
+    if (env && env->ExceptionCheck()) env->ExceptionClear();
+    return;
+  }
+  env->CallStaticVoidMethod(cls, m, jint(hz));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+#else
+  (void)hz;
 #endif
 }
 

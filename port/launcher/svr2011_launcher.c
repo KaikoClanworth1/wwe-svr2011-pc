@@ -234,6 +234,13 @@ static int       s_cur_tab = -1, s_nav_hover = -1;
 static volatile LONG s_size_busy;
 static uint64_t  s_size_game, s_size_mods;
 static int       s_size_known, s_files_listed, s_files_bad, s_play_ready;
+/* the bad program files by name (size_thread; report 9d4111 had only the count): one "  path" line each, the
+   first kFilesNamed of them, and the first one alone for the notice */
+enum { kFilesNamed = 24 };
+static WCHAR     s_files_bad_names[kFilesNamed * (MAX_PATH + 4)], s_files_first_bad[MAX_PATH];
+/* test aid: --capture ... --missing-files <file> - "Show files" pressed once the check is in, its text written to
+   <file> (UTF-8) and answered No: no dialog, no repair */
+static const WCHAR *s_capture_missing;
 static WCHAR     s_size_dir[MAX_PATH], s_hero_file[MAX_PATH];
 static int       s_hero_scroll, s_hero_moving;
 typedef struct { RECT r; int tab; } PlayLink;
@@ -249,7 +256,7 @@ static int verify_xex_supported_in(const WCHAR *dir)
 }
 static void play_notice(void);
 /* The Play page's notice (play_notice): one line when something needs the player, its button's action. */
-enum { NOTICE_NONE, NOTICE_FOLDER, NOTICE_SETUP, NOTICE_FILES, NOTICE_UPDATE };
+enum { NOTICE_NONE, NOTICE_FOLDER, NOTICE_SETUP, NOTICE_FILES, NOTICE_UPDATE, NOTICE_MISSING };
 static WCHAR     s_notice[220];
 static int       s_notice_action;
 static void steps_refresh(void);
@@ -2966,16 +2973,32 @@ static void add_size(const WCHAR *dir, int depth, uint64_t *total, uint64_t *mod
     FindClose(h);
 }
 
+typedef struct { WCHAR *names; size_t cap; int n; } BadNames;
+
+static void bad_name(const WCHAR *rel, void *ctx)
+{
+    BadNames *b = (BadNames *)ctx;
+    if (b->n++ < kFilesNamed) {
+        wcscat_s(b->names, b->cap, L"\n    ");
+        wcscat_s(b->names, b->cap, rel);
+    }
+}
+
 static DWORD WINAPI size_thread(LPVOID p)
 {
     WCHAR *dir = (WCHAR *)p;
     ReleaseCheck rc;
     uint64_t total = 0, mods = 0;
+    static WCHAR names[kFilesNamed * (MAX_PATH + 4)];
+    BadNames bn = {names, sizeof names / sizeof names[0], 0};
     add_size(dir, 0, &total, &mods);
     s_size_game = total;
     s_size_mods = mods;
     ZeroMemory(&rc, sizeof rc);
-    s_files_listed = release_check(dir, NULL, 0, &rc, NULL, NULL) ? rc.files : 0;
+    names[0] = 0;
+    s_files_listed = release_check(dir, NULL, 0, &rc, bad_name, &bn) ? rc.files : 0;
+    wcscpy_s(s_files_bad_names, sizeof s_files_bad_names / sizeof s_files_bad_names[0], names);
+    wcscpy_s(s_files_first_bad, MAX_PATH, rc.first_bad);
     s_files_bad = rc.bad;
     s_size_known = 1;
     free(dir);
@@ -9274,6 +9297,46 @@ static void up_check_finished(void)
         PostMessageW(s_wnd, WM_APP_UPD_REPAIR, 0, 0);
 }
 
+/* The Play notice's "Show files": the port's program files missing or a different size, by name (the release's
+   list, release_files.txt - not the disc files Verify game files checks), what to do, and the repair (the updater
+   downloads this version's missing files again and starts the launcher again). */
+static void show_missing_files(void)
+{
+    static WCHAR t[kFilesNamed * (MAX_PATH + 4) + 1024];
+    WCHAR more[64] = L"";
+    if (!s_files_bad)
+        return;
+    if (s_files_bad > kFilesNamed)
+        swprintf_s(more, 64, L"\n    \x2026 and %d more", s_files_bad - kFilesNamed);
+    swprintf_s(t, sizeof t / sizeof t[0],
+               L"%d of the port's program files %s missing or damaged in\n%s:\n%s%s\n\n"
+               L"Antivirus often takes them. Restore them from its quarantine (e.g. Windows Security \x2192 "
+               L"Protection history) and add the game folder as an exclusion. A folder in OneDrive can also hold "
+               L"files online only.\n\n"
+               L"Repair now? The updater downloads version %s's missing files again (internet needed) and starts "
+               L"the launcher again. Close the game and the Mod Maker first.",
+               s_files_bad, s_files_bad == 1 ? L"is" : L"are", s_game_dir, s_files_bad_names, more, PORT_VERSION);
+    if (s_capture_missing) {
+        FILE *f = NULL;
+        if (!_wfopen_s(&f, s_capture_missing, L"w, ccs=UTF-8") && f) {
+            fputws(t, f);
+            fclose(f);
+        }
+        return;
+    }
+    if (MessageBoxW(s_wnd, t, L"Missing program files", MB_YESNO | MB_ICONWARNING) != IDYES)
+        return;
+    if (any_game_running()) {
+        MessageBoxW(s_wnd, L"Close the game first, then repair.", L"Missing program files", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (s_up_busy || s_busy)
+        return;
+    update_log(UPLOG_DIR, "launcher", L"missing program files: %d, the first %s - repair asked", s_files_bad,
+               s_files_first_bad);
+    up_run_updater(PORT_VERSION, 1);
+}
+
 static void up_complete(void)
 {
     if (s_up_busy || s_busy)
@@ -9621,9 +9684,14 @@ static void play_notice(void)
         wcscpy_s(s_notice, 220, GAME_EXE L" is missing from the game folder (antivirus, or an unfinished install).");
         s_notice_action = NOTICE_FILES; button = L"Open Setup";
     } else if (s_size_known && s_files_listed && s_files_bad) {
-        swprintf_s(s_notice, 220, L"%d of the port's program files %s missing - antivirus may have taken %s.",
-                   s_files_bad, s_files_bad == 1 ? L"is" : L"are", s_files_bad == 1 ? L"it" : L"them");
-        s_notice_action = NOTICE_FILES; button = L"Check files";
+        /* (named - report 9d4111 couldn't tell which; the button lists them all and offers the repair) */
+        const WCHAR *name = wcsrchr(s_files_first_bad, L'\\');
+        name = name ? name + 1 : s_files_first_bad;
+        if (s_files_bad == 1)
+            swprintf_s(s_notice, 220, L"Antivirus may have taken a program file: %.120s", name);
+        else
+            swprintf_s(s_notice, 220, L"Antivirus may have taken %d program files: %.120s, \x2026", s_files_bad, name);
+        s_notice_action = NOTICE_MISSING; button = L"Show files";
     } else if (setup_vcrt_system(v, 32) != SETUP_VCRT_OK) {
         wcscpy_s(s_notice, 220, L"Setup isn't finished: the game needs Microsoft's Visual C++ runtime.");
         s_notice_action = NOTICE_SETUP; button = L"Open Setup";
@@ -10116,6 +10184,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
                 SendMessageW(w, WM_COMMAND, ID_UP_BUTTON, 0);
             else if (s_notice_action == NOTICE_FILES)
                 show_tab(TAB_INSTALL);   /* (Verify game files / Repair) */
+            else if (s_notice_action == NOTICE_MISSING)
+                show_missing_files();   /* (the port's own files by name, and the repair) */
             else if (s_notice_action == NOTICE_SETUP)
                 show_tab(setup_first_step());
             break;
@@ -10462,6 +10532,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP_SIZE:
         play_notice();
+        if (s_capture_missing && s_notice_action == NOTICE_MISSING)
+            show_missing_files();
         return 0;
     case WM_TIMER:
         if (wp == HERO_TIMER) {
@@ -11494,6 +11566,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         /* ... --verify: Verify game files first (the Install tab's mark). */
         if (argc >= 5 && !wcscmp(argv[4], L"--verify"))
             capture_verify = 1;
+        /* ... --missing-files <file>: the Play notice's Show files text written there (s_capture_missing). */
+        if (argc >= 6 && !wcscmp(argv[4], L"--missing-files"))
+            s_capture_missing = argv[5];
         /* ... --paint-page <1-10>: the Paint Tool tab shows that page. */
         if (argc >= 6 && !wcscmp(argv[4], L"--paint-page"))
             s_pt_page = (_wtoi(argv[5]) - 1 + PT_PAGES) % PT_PAGES;

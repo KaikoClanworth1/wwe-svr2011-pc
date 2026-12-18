@@ -65,6 +65,11 @@ bool MoveMissing(uint16_t id, bool local = true);
 // game makes those motions) - so a save's 30073 (Sin Cara's old port) is one only through renumbered=.
 // False while the game's motion ids aren't known (Mods\PacOverlay\motion_ids.bin, made by a merge).
 bool NoMotionMove(uint16_t id);
+// Has the last MOVS/WAZE loaded (the packs' bits in) move `id` in category 0-7 (2 signature, 3 finisher):
+// 1 / 0, -1 before the records are loaded or for another category.
+int MoveHasCategory(uint16_t id, int category);
+// The pack giving move `id` ("Moves/<folder>" or "Superstars/<folder>"), empty if none.
+std::string MovePackOf(uint16_t id);
 
 // The entrances the move packs add (pacentry EVP? <n>, n < 10000), for CREATE AN ENTRANCE's MODS
 // rows (cae_mod_motions.cpp): label = the superstar mod's name, else the script's own name and the

@@ -47,7 +47,7 @@ enum class RecordingList::Op : uint16_t {
   kNextChunk, kBegin, kEnd, kBarriers, kDraw, kDrawIndexed, kPipeline, kGraphicsLayout, kPushConstants,
   kDescriptorSet, kRootDescriptor, kIndexBuffer, kVertexBuffers, kViewports, kScissors, kFramebuffer,
   kDepthBias, kStencilReference, kBlendFactor, kClearColor, kClearDepthStencil, kCopyTextureRegion,
-  kCopyTexture, kDescriptorSetDynamic, kRootDescriptorAlt,
+  kCopyTexture, kDescriptorSetDynamic, kRootDescriptorAlt, kResetQueries, kTimestamp, kConstantOffsetsAlt,
 };
 
 struct RecordingList::Chunk {
@@ -323,6 +323,19 @@ size_t RecordingList::Replay(const uint8_t* p) {
                                    in.get<uint32_t>());
       break;
     }
+    case Op::kConstantOffsetsAlt: {  // (Vulkan: the constants are offsets into the frame's ring - kRootDescriptorAlt's)
+      auto* set = in.get<plume::RenderDescriptorSet*>();
+      uint32_t offsets[4], alts[3];
+      for (auto& o : offsets) o = in.get<uint32_t>();
+      for (auto& a : alts) a = in.get<uint32_t>();
+      static const bool same = std::getenv("SVR2011_TEST_INTERP_SAME") != nullptr;
+      static const bool plain = std::getenv("SVR2011_TEST_INTERP_PLAIN") != nullptr;
+      const int which = plain ? 0 : same && alt_ >= 1 ? 1 : alt_;
+      if (which >= 1 && which <= 3 && alts[which - 1]) offsets[0] = alts[which - 1];
+      t->setGraphicsPushConstants(0, offsets, 0, sizeof(offsets));
+      if (set) t->setGraphicsDescriptorSetDynamic(set, 2, offsets, 3);
+      break;
+    }
     case Op::kIndexBuffer: {
       const auto view = in.get<plume::RenderIndexBufferView>();
       t->setIndexBuffer(&view);
@@ -412,6 +425,17 @@ size_t RecordingList::Replay(const uint8_t* p) {
       t->copyTexture(dst, in.get<const plume::RenderTexture*>());
       break;
     }
+    case Op::kResetQueries: {
+      const auto* pool = in.get<const plume::RenderQueryPool*>();
+      const auto first = in.get<uint32_t>();
+      t->resetQueryPool(pool, first, in.get<uint32_t>());
+      break;
+    }
+    case Op::kTimestamp: {
+      const auto* pool = in.get<const plume::RenderQueryPool*>();
+      t->writeTimestamp(pool, in.get<uint32_t>());
+      break;
+    }
     case Op::kNextChunk:
       break;
   }
@@ -490,6 +514,14 @@ void RecordingList::setGraphicsRootDescriptorAlt(plume::RenderBufferReference re
   o.put(ref), o.put(alts[0]), o.put(alts[1]), o.put(alts[2]), o.put(index);
 }
 
+void RecordingList::setConstantOffsetsAlt(plume::RenderDescriptorSet* compact_set, const uint32_t offsets[4],
+                                          const uint32_t alts[3]) {
+  Out o{Reserve(Op::kConstantOffsetsAlt, sizeof(compact_set) + 4 * 4 + 3 * 4 + 4)};
+  o.put(compact_set);
+  for (int i = 0; i < 4; ++i) o.put(offsets[i]);
+  for (int i = 0; i < 3; ++i) o.put(alts[i]);
+}
+
 void RecordingList::setIndexBuffer(const plume::RenderIndexBufferView* view) {
   Out o{Reserve(Op::kIndexBuffer, sizeof(*view))};
   o.put(*view);
@@ -565,6 +597,16 @@ void RecordingList::copyTextureRegion(const plume::RenderTextureCopyLocation& ds
 void RecordingList::copyTexture(const plume::RenderTexture* dst, const plume::RenderTexture* src) {
   Out o{Reserve(Op::kCopyTexture, sizeof(dst) * 2)};
   o.put(dst), o.put(src);
+}
+
+void RecordingList::resetQueryPool(const plume::RenderQueryPool* pool, uint32_t first, uint32_t count) {
+  Out o{Reserve(Op::kResetQueries, sizeof(pool) + 8)};
+  o.put(pool), o.put(first), o.put(count);
+}
+
+void RecordingList::writeTimestamp(const plume::RenderQueryPool* pool, uint32_t index) {
+  Out o{Reserve(Op::kTimestamp, sizeof(pool) + 8)};
+  o.put(pool), o.put(index);
 }
 
 }  // namespace svr2011::native

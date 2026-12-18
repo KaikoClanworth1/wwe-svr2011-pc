@@ -144,7 +144,8 @@ public class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         ProblemReport.ctx = getApplicationContext();  // (report.txt's "last exit" lines)
-        PreferSixtyHz();
+        current_ = this;
+        PreferRate();
         GameModeSetup();
     }
 
@@ -175,8 +176,15 @@ public class GameActivity extends SDLActivity {
 
     // The game runs at 60 fps; on a 120 Hz screen its frames land on 2 or 3
     // of the screen's refreshes in turn (8 / 25 ms: a steady judder). Asks for
-    // the screen's 60 Hz mode (same size) while the game is in front.
-    private void PreferSixtyHz() {
+    // the screen's 60 Hz mode (same size) while the game is in front - or, while
+    // the game draws in-between frames (native_frame_interp: displayRate), the
+    // mode nearest to their rate (120 for one a frame).
+    private static volatile GameActivity current_;
+    private static volatile int wantHz_ = 60;
+    private static volatile android.view.SurfaceHolder holder_;
+
+    private void PreferRate() {
+        final int want = wantHz_;
         try {
             android.view.Display display = getWindowManager().getDefaultDisplay();
             android.view.Display.Mode current = display.getMode();
@@ -184,16 +192,53 @@ public class GameActivity extends SDLActivity {
             for (android.view.Display.Mode m : display.getSupportedModes()) {
                 if (m.getPhysicalWidth() != current.getPhysicalWidth() ||
                     m.getPhysicalHeight() != current.getPhysicalHeight()) continue;
-                if (Math.abs(m.getRefreshRate() - 60f) < 1f) best = m;
+                // (the nearest rate; of two as near, the higher)
+                if (best == null || Math.abs(m.getRefreshRate() - want) < Math.abs(best.getRefreshRate() - want) - 0.5f ||
+                    (Math.abs(Math.abs(m.getRefreshRate() - want) - Math.abs(best.getRefreshRate() - want)) <= 0.5f &&
+                     m.getRefreshRate() > best.getRefreshRate()))
+                    best = m;
             }
+            if (best != null && Math.abs(best.getRefreshRate() - want) >= 1f && want == 60) best = null;  // (as before)
             android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-            if (best != null) lp.preferredDisplayModeId = best.getModeId();
-            lp.preferredRefreshRate = 60f;
+            lp.preferredDisplayModeId = best != null ? best.getModeId() : 0;
+            lp.preferredRefreshRate = want;
             getWindow().setAttributes(lp);
-            Log.i("SvR2011", "display: asked for 60 Hz (mode " + (best != null ? best.getModeId() : -1) + ")");
+            Log.i("SvR2011", "display: asked for " + want + " Hz (mode " + (best != null ? best.getModeId() + " at " +
+                  best.getRefreshRate() + " Hz" : "-1") + ")");
         } catch (Exception e) {
-            Log.w("SvR2011", "display: 60 Hz request failed", e);
+            Log.w("SvR2011", "display: " + want + " Hz request failed", e);
         }
+    }
+
+    // (the game: the screen's highest rate at its size now - the in-between frames' room; 0: not known)
+    public static int displayMaxHz() {
+        GameActivity a = current_;
+        if (a == null) return 0;
+        try {
+            android.view.Display display = a.getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode current = display.getMode();
+            float best = 0;
+            for (android.view.Display.Mode m : display.getSupportedModes()) {
+                if (m.getPhysicalWidth() == current.getPhysicalWidth() &&
+                    m.getPhysicalHeight() == current.getPhysicalHeight())
+                    best = Math.max(best, m.getRefreshRate());
+            }
+            return Math.round(best);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    // (the game: in-between frames start or stop - the screen's rate for them, 60 without)
+    public static void displayRate(int hz) {
+        final GameActivity a = current_;
+        wantHz_ = hz;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            a.PreferRate();
+            android.view.SurfaceHolder h = holder_;
+            if (h != null) Rate(h);
+        });
     }
 
     // The game's surface votes for 60 fps itself (a fixed-rate source): the
@@ -211,17 +256,17 @@ public class GameActivity extends SDLActivity {
             Log.i("SvR2011", "test: surface fixed at " + fixed);
         }
         surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(android.view.SurfaceHolder holder) { Sixty(holder); }
-            @Override public void surfaceChanged(android.view.SurfaceHolder holder, int f, int w, int h) { Sixty(holder); }
-            @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) {}
+            @Override public void surfaceCreated(android.view.SurfaceHolder holder) { holder_ = holder; Rate(holder); }
+            @Override public void surfaceChanged(android.view.SurfaceHolder holder, int f, int w, int h) { holder_ = holder; Rate(holder); }
+            @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) { holder_ = null; }
         });
         return surface;
     }
 
-    private static void Sixty(android.view.SurfaceHolder holder) {
+    private static void Rate(android.view.SurfaceHolder holder) {
         if (android.os.Build.VERSION.SDK_INT < 31) return;  // (Android 10 / 11: the display mode above only)
         try {
-            holder.getSurface().setFrameRate(60f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+            holder.getSurface().setFrameRate((float) wantHz_, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                                              android.view.Surface.CHANGE_FRAME_RATE_ALWAYS);
         } catch (Exception e) {
             Log.w("SvR2011", "display: surface frame rate failed", e);
@@ -231,7 +276,7 @@ public class GameActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) PreferSixtyHz();  // (the Fold: the other screen has its own modes)
+        if (hasFocus) PreferRate();  // (the Fold: the other screen has its own modes)
     }
 
     // Settings on the command line (tests: --es args "--audio_mute=true ..."); a value with spaces in double
