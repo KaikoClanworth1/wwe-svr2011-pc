@@ -437,7 +437,7 @@ if(WIN32)
         mfplat mfreadwrite mfuuid delayimp bcrypt)
     # REPORT A PROBLEM inside the game (report_page.cpp): the launcher's report code, one copy.
     target_sources(svr2011 PRIVATE launcher/report.c launcher/report_send.c launcher/report_receipts.c
-        launcher/report_match.c launcher/report_flow.c launcher/update_log.c)
+        launcher/report_match.c launcher/report_flow.c launcher/update_log.c launcher/release_check.c)
     # d3d12.dll is loaded only when the game draws with Direct3D 12: Windows
     # without it (or GPUs without it, on Direct3D 11) still start the game.
     target_link_options(svr2011 PRIVATE -Wl,/DELAYLOAD:d3d12.dll)
