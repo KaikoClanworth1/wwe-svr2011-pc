@@ -24,6 +24,5 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Online said game files were modified when they weren't** - a file the check calls changed is now read again first. On Android, the notice no longer tells you to use Verify game files (Android has no such button); it says to delete the named file and use Install in the launcher.
 - **Rare crash when the game starts**, before the menus.
 - **Android: crash at start on PowerVR phones** (like the moto g54): the graphics driver is now used from one thread on those phones (potential fix). Setting: `native_single_thread`.
-- **Crash after a match in a backstage room mod** - the screen after the match could load the room's weapons too, after their memory was freed (potential fix).
 - **Crowd fighting: a wrestler stuck at the edge of the crowd** for minutes in arenas with an open crowd area (like SvR 2008 arenas). He now gets back to ringside, with a short jump.
 - **Android Movie Maker: choppy movies** - .webm / .mkv videos changed picture only every few seconds, and videos with uneven frame times ran out of step. Make those movies again after updating.
