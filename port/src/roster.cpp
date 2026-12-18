@@ -51,7 +51,7 @@ REXCVAR_DEFINE_BOOL(mixed_gender_matches, true, "Gameplay",
                     "Divas and male superstars may be picked for the same match");
 REXCVAR_DEFINE_BOOL(same_superstar_twice, true, "Gameplay",
                     "One superstar may be picked more than once in a match (John Cena vs John Cena), also in Universe "
-                    "and the Story Designer - not in Road to WrestleMania or a Universe 30-man match");
+                    "and the Story Designer and Royal Rumbles' entrants - not in Road to WrestleMania");
 
 REX_EXTERN(__imp__sub_827336A0);
 REX_HOOK_RAW(sub_827336A0) {
@@ -91,6 +91,7 @@ constexpr uint32_t kData = 2588, kGender = 504;  // (character +2588 -> its data
 constexpr uint32_t kMixedTag = 61;               // (live +61: the MIXED TAG match's own rules)
 
 uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+void Wr32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v); }
 
 // Men and divas fight as anyone does in this match.
 bool SameRules(const uint8_t* base) {
@@ -209,20 +210,40 @@ REX_HOOK_RAW(sub_82804C00) {
 // sub_825B3738, never this check). What its after-match code does with him twice: results are kept per slot
 // (sub_825AE520), the pair table has no pair of one superstar with himself (sub_825AD850: -1) - and the three places
 // that would store him twice are guarded: the tag title's two holders and its two contenders (title_new.cpp), a team
-// of his own (sub_825B7B40, superstar_mods.cpp). Its 30-man matches keep the game's check (the entrant list is the
-// game's fill). The Story Designer's lists don't ask this check: they offer everyone for each place.
+// of his own (sub_825B7B40, superstar_mods.cpp). The Story Designer's lists don't ask this check: they offer everyone
+// for each place.
+// Royal Rumbles too, every size and Universe's as well (suggestion 397c76, 18 Dec): the 6 picks here, and the entrant
+// editor - the screen that changes the list's entrants (sub_82491xxx: the 30 at +636, LEFT = the places emptied for
+// new picks) opens the pick screen (sub_82452428) in its entrant mode, +13680 set by sub_82733790. There two checks
+// keep a superstar out: the list it offers leaves out everyone already entered (sub_82492328's same-person test at
+// 0x82492454 - sub_828B6DF0 below answers "no" there), and this check refuses anyone picked in that visit (its list
+// at +13696, count +13816: the count reads 0 for the call). The random fill's repeats still go (slobber_knocker.cpp).
 namespace svr2011 {
+bool RumbleRule(uint32_t rule);
 bool SameTwiceAllowed() {
   if (P2POnlineMode()) return true;
   if (!REXCVAR_GET(same_superstar_twice)) return false;
   return MainMenuRow() != 2;
 }
 
-bool SameTwiceAllowed(uint32_t rule) {
-  const bool thirty = (rule >= 20 && rule <= 24) || rule == 86;  // (sub_828B3E88)
-  return SameTwiceAllowed() && (P2POnlineMode() || !thirty || MainMenuRow() != 1);
-}
+bool SameTwiceAllowed(uint32_t) { return SameTwiceAllowed(); }  // (Universe Rumbles too since 397c76)
+
+bool RumbleRule(uint32_t rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // (sub_828B3E88)
 }  // namespace svr2011
+
+// "Same person" (sub_828B6DF0(a, b): records' +228) as the entrant editor builds its list (sub_82492328, the call at
+// 0x82492454): "no" with same_superstar_twice, so the entrants already in stay in the list (see above).
+REX_EXTERN(__imp__sub_828B6DF0);
+REX_HOOK_RAW(sub_828B6DF0) {
+  if (uint32_t(ctx.lr) == 0x82492454 && svr2011::SameTwiceAllowed()) {
+    const uint32_t sel = Rd32(base + 0x82EDE630);  // (the selection, 0x82EE0000 - 6608: as the builder reads it)
+    if (sel && svr2011::RumbleRule(Rd32(base + sel + Rd32(base + sel + 13520) * 1352))) {
+      ctx.r3.u64 = 0;
+      return;
+    }
+  }
+  __imp__sub_828B6DF0(ctx, base);
+}
 
 // Test aid SVR2011_TEST_PICK_LOG=1 (report 881069, divas in 6-person matches): each answer of sub_82734CA0
 // (match, slot) - may the slot's character take it (0 none, 1 refused, 2 yes) - with the character, its roster
@@ -271,7 +292,19 @@ REX_HOOK_RAW(sub_82734CA0) {
     std::memcpy(saved[i], base + cleared[i], 4);
     std::memset(base + cleared[i], 0, 4);
   }
+  // (the entrant editor's visit list: hidden for the call)
+  const bool editor = ch && Rd32(base + match + 13680) && svr2011::RumbleRule(Rd32(base + rec)) &&
+                      svr2011::SameTwiceAllowed();
+  const uint32_t visit = editor ? Rd32(base + match + 13816) : 0;
+  if (visit) Wr32(base + match + 13816, 0);
   __imp__sub_82734CA0(ctx, base);
+  if (visit) {
+    Wr32(base + match + 13816, visit);
+    static std::atomic<int> lines{0};
+    if (lines.fetch_add(1) < 20 && lr != 0x82466878)
+      REXLOG_INFO("[svr2011] same superstar twice: entrant editor - superstar {} asked with {} pick(s) of this visit "
+                  "set aside -> {}", ch, visit, ctx.r3.u32);
+  }
   for (uint32_t i = 0; i < n_cleared; ++i) std::memcpy(base + cleared[i], saved[i], 4);
   if (n_cleared) {
     static std::atomic<int> lines{0};
