@@ -301,10 +301,15 @@ constexpr uint32_t kLooksAt[] = {8, 12, 16, 20};  // (+16 too: an empty one read
 // grid's greyed tile can't warn. So, as the list goes into the match: a repeat (same id, same person or same name) is
 // swapped for a superstar not in the list yet - selectable, not DLC, of the repeat's gender (an all-women Rumble
 // stays one). The 6 picks' positions keep theirs; the other copy is the one swapped. Logs each swap.
+// Since suggestion 397c76 (18 Dec) a list the player has seen and left in the entrant editor is the player's: with
+// same_superstar_twice its repeats stay (the editor offers everyone - roster.cpp). The editor's done, sub_82491298(screen),
+// copies its 30 (+636, 12 bytes each: the id first) into the list; the copy is kept here, and an entry still holding
+// its id counts as picked. Repeats the player never saw (the fill after, or no visit) still go.
 namespace svr2011 {
 bool SameTwiceAllowed(uint32_t rule);  // (roster.cpp: one superstar may be picked twice in this match type here)
 }
 namespace {
+uint32_t g_editor_left[30] = {};  // (the list as the entrant editor left it: 0 none)
 void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
   constexpr uint32_t kList = 13544, kCount = 13664, kWhich = 13520, kSelSize = 1352, kPicks = 120, kPickSize = 204;
   constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260;
@@ -334,6 +339,11 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
   const uint32_t picks = sel + Rd32(base + sel + kWhich) * kSelSize + kPicks;
   for (uint32_t s = 0; s < 6; ++s)
     if (const uint32_t pos = Rd32(base + picks + s * kPickSize + 44); pos < count) picked[pos] = true;
+  uint32_t seen = 0;
+  for (uint32_t k = 0; k < count; ++k)
+    if (ids[k] && g_editor_left[k] == ids[k] && !picked[k]) picked[k] = true, ++seen;
+  if (seen) REXLOG_INFO("rumble entrants: {} of {} as the entrant editor left them", seen, count);
+  std::fill(std::begin(g_editor_left), std::end(g_editor_left), 0u);  // (one match: the next list is judged afresh)
   std::vector<std::pair<uint32_t, uint32_t>> repeats;  // (position, the one it repeats)
   for (uint32_t k = 0; k < count; ++k) {
     if (!record(ids[k])) continue;
@@ -376,6 +386,14 @@ void RumbleNoRepeats(uint8_t* base, uint32_t sel) {
   }
 }
 }  // namespace
+
+REX_EXTERN(__imp__sub_82491298);
+REX_HOOK_RAW(sub_82491298) {
+  const uint32_t screen = ctx.r3.u32, count = std::min<uint32_t>(Rd32(base + screen + 996), 30);
+  for (uint32_t k = 0; k < 30; ++k) g_editor_left[k] = k < count ? Rd32(base + screen + 636 + k * 12) : 0;
+  REXLOG_INFO("rumble entrants: the entrant editor left {} entrants", count);
+  __imp__sub_82491298(ctx, base);
+}
 
 // Test aid SVR2011_TEST_RUMBLE_ENTRANTS="<pos>:<id>,<pos>:<id>" (svrtest --rumble): the selection's entrant list
 // (u32[30] at +13544, count +13664 - docs/MATCH_TYPES_RESEARCH.md) as sub_82736020(selection) copies it into the
