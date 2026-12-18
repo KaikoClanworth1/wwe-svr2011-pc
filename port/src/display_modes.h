@@ -19,5 +19,9 @@ std::vector<DisplaySize> DisplaySizes(void* hwnd);
 // The refresh rate (Hz) of the display the game's window is on, as Windows has it set now; 0: not known (no window
 // found, not Windows, Proton).
 int GameDisplayRefreshHz();
+// Android: GameDisplayRefreshHz is the screen's highest rate at its size (a phone's 90 / 120 / 144 Hz mode), the rate
+// in-between frames can have; AskDisplayRate(hz) asks for the screen's mode nearest to `hz` while the game is in front
+// (60: as without it - GameActivity). Elsewhere: nothing.
+void AskDisplayRate(int hz);
 
 }  // namespace svr2011

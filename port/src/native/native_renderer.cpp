@@ -132,10 +132,14 @@ REXCVAR_DEFINE_BOOL(native_record_thread, kRecordThreadDefault, "GPU",
                     "Native renderer: record the GPU commands on a second thread (recording_list.h), "
                     "off the game's render thread");
 
+// Test aid (frames above 60: is there room on the GPU for a second frame?): every frame's GPU time from a timestamp
+// pair at its start and end, as "native perf: gpu ..." in the 5 s log. The figures arrive kFrames later (no wait).
+// Not with in-between frames on (they replay the frame's list) or a frame submitted in parts (the last part only).
+REXCVAR_DEFINE_BOOL(native_gpu_time, false, "GPU", "Native renderer test aid: log each frame's GPU time (timestamps)");
 REXCVAR_DECLARE(bool, vsync);      // (the SDK presenter's: InterpScreenFits)
 REXCVAR_DECLARE(bool, vsync_vrr);  // (VSync on: one present per refresh - off: the newest frame at each refresh)
 REXCVAR_DEFINE_INT32(native_frame_interp, 0, "GPU",
-                     "Native renderer, in testing (Direct3D 12): in-between frames drawn and shown between every two "
+                     "Native renderer, in testing (Direct3D 12, Vulkan): in-between frames drawn and shown between every two "
                      "of the game's 60 (the world stays at 60 Hz) - 2: one (120 shown), 3: two (180), 4: three (240); "
                      "1: as many as stay under the screen's refresh rate (240 Hz: 180, 144 / 165 Hz: 120; under 123 "
                      "Hz: none) - for variable refresh screens; 0 - off");
@@ -649,6 +653,8 @@ struct Renderer {
   std::unique_ptr<plume::RenderCommandQueue> queue;
   std::unique_ptr<plume::RenderCommandList> lists[kFrames];
   std::unique_ptr<plume::RenderCommandFence> fences[kFrames];
+  std::unique_ptr<plume::RenderQueryPool> gpu_queries[kFrames];  // (native_gpu_time: start and end of the slot's frame)
+  bool gpu_timed[kFrames] = {};
   bool submitted[kFrames] = {};  // the slot's fence has a submission to wait for
   // In-between frames (native_frame_interp, InterpWanted): the frame's commands are recorded (recorder, deferred) and
   // replayed twice - with each draw's blended vertex rows into interp_outputs, shown first, then as they are.
@@ -830,6 +836,8 @@ struct Renderer {
   // Performance log (every 5 s): time in the renderer's draw translation,
   // waiting for the GPU (frames in flight), and frame span.
   double perf_draw_ms = 0, perf_wait_ms = 0, perf_span_ms = 0, perf_submit_ms = 0;
+  double perf_gpu_ms = 0, perf_gpu_max = 0;  // (native_gpu_time)
+  uint32_t perf_gpu_frames = 0, perf_gpu_over = 0;  // (frames timed; over 8.3 ms: no room for a second one at 120)
   uint64_t perf_draws = 0, perf_drawn = 0;
   uint32_t perf_frames = 0;
   std::chrono::steady_clock::time_point perf_start = std::chrono::steady_clock::now();
@@ -954,6 +962,10 @@ bool g_fsr2 = false;
 bool g_dlss = false;
 int g_interp_n = 2;  // (in-between frames: frames shown a game frame - native_frame_interp, 2-4)
 bool g_interp_auto = false;  // (native_frame_interp 1: g_interp_n follows the screen - InterpScreenFits)
+// (the APIs in-between frames run on: Direct3D 12 and Vulkan)
+inline bool InterpApi() {
+  return backend::ActiveApi() == backend::Api::kD3D12 || backend::ActiveApi() == backend::Api::kVulkan;
+}
 int g_interp_shots_taken = 0;  // (the frame shots taken so far: PresentFrontBuffer's count)
 // (the "[interp log]" lines are for the frames shots are taken of: after the last shot they went on for the rest of
 // the match - half a million lines, and the log's rotation dropped the shot frames' own)
@@ -1846,7 +1858,7 @@ bool Initialize() {
   for (uint32_t i = 0; i < kFrames; ++i) {
     r->lists[i] = r->queue->createCommandList();
     r->fences[i] = r->device->createCommandFence();
-    if (REXCVAR_GET(native_frame_interp) >= 1 && backend::ActiveApi() == backend::Api::kD3D12) {
+    if (REXCVAR_GET(native_frame_interp) >= 1 && InterpApi()) {
       // (1 - by the screen: room for all three, InterpScreenFits picks how many)
       r->interp_steps =
           REXCVAR_GET(native_frame_interp) == 1 ? 3 : std::clamp(int(REXCVAR_GET(native_frame_interp)), 2, 4) - 1;
@@ -1904,7 +1916,7 @@ bool Initialize() {
   if (backend::ActiveApi() == backend::Api::kD3D12 || backend::ActiveApi() == backend::Api::kVulkan)
     svr2011::dlss::Probe(DlssHost(r), nullptr);
 #endif
-  if (REXCVAR_GET(native_frame_interp) >= 1 && backend::ActiveApi() == backend::Api::kD3D12 && g_main &&
+  if (REXCVAR_GET(native_frame_interp) >= 1 && InterpApi() && g_main &&
       r->interp_steps > 0 && r->interp_lists[0][0] && r->interp_fences[0][0]) {
     r->recorder = std::make_unique<RecordingList>();
     r->recorder->SetDeferred(true);
@@ -2534,6 +2546,9 @@ void SceneCommand(const std::string& line, std::string& shot) {
 }  // namespace
 
 // -- In-between frames (native_frame_interp, in testing) -------------------------------------------------------
+// (Direct3D 12, and Vulkan - the phones' 120 Hz screens: the draws' constants are offsets into the frame's upload ring
+// there, swapped per step by RecordingList::setConstantOffsetsAlt; the steps' lists signal no fence - a Vulkan fence is
+// only reset by a wait, and the frame's own fence, later on the same queue, covers them)
 // The game's world runs at 60 Hz and draws 60 frames; here each frame's GPU commands are recorded and replayed twice:
 // first with every draw's vertex constant rows half-way between this frame's and the frame before's (the pose, the
 // view, the lights' rows - a draw is matched to itself by its vertex data, range, shaders and target, the n-th use of
@@ -2643,7 +2658,12 @@ bool InterpScreenFits() {
   if (g_interp_auto) {
     // By the screen (for variable refresh: stay under its top rate, where it follows every present - 240 shown on a
     // 240 Hz screen sits at the ceiling): the most frames a game frame with 60 x n at least 3 Hz under the rate.
+#if defined(__ANDROID__)
+    // (a phone: its screen's highest mode, asked for while they're made - InterpDisplayRate; 90 Hz: none)
+    const int n = hz > 0 ? std::min(hz / 60, 4) : 2;
+#else
     const int n = hz > 0 ? std::min((hz - 3) / 60, 4) : 2;  // (a rate Windows doesn't tell: 120)
+#endif
     now_fits = n >= 2;
     if (now_fits) g_interp_n = n;
   } else {
@@ -2659,6 +2679,25 @@ bool InterpScreenFits() {
   }
   return fits = now_fits;
 }
+
+#if defined(__ANDROID__)
+// A phone's screen runs at 60 Hz for the game (GameActivity: 60 frames on a 120 Hz screen landed on 2 or 3 of its
+// refreshes in turn); in a match at 60 frames a second - where in-between frames are made - it is asked for 60 x the
+// frames shown (the mode nearest to that), and for 60 again outside - each change only after half a second the same.
+// (Not by the frames recorded: until the screen has switched, the presents wait for a 60 Hz screen, the game's frames
+// come late and the in-between ones stop as too slow - the screen would never be asked.)
+void InterpDisplayRate() {
+  static int asked = 60, want_before = 60, same = 0;
+  const bool wanted = g_match_scene.load() && svr2011::FrameRateNow() >= 60 && InterpScreenFits();
+  const int want = wanted ? 60 * g_interp_n : 60;
+  same = want == want_before ? same + 1 : 0;
+  want_before = want;
+  if (want == asked || same < 30) return;
+  asked = want;
+  svr2011::AskDisplayRate(want);
+  REXLOG_INFO("frame interp: the screen asked for {} Hz", want);
+}
+#endif
 
 // Is this frame recorded for an in-between one? Matches and entrances only (menus, the title and loading screens
 // stay plain frames), at 60 frames a second (at the 30 setting a frame already runs two world updates: the second
@@ -3494,6 +3533,18 @@ bool BeginFrame(Renderer* r) {
     ScopeTimer wait(r->perf_wait_ms);
     if (!WaitForFrame(r, r->back_index, "previous frame")) return false;
   }
+  if (r->gpu_timed[r->back_index]) {  // (native_gpu_time: that frame is done - its GPU time)
+    r->gpu_timed[r->back_index] = false;
+    auto& q = r->gpu_queries[r->back_index];
+    q->queryResults();
+    const uint64_t* t = q->getResults();
+    if (t && t[1] > t[0] && t[1] - t[0] < 1000000000ull) {
+      const double ms = double(t[1] - t[0]) / 1e6;
+      r->perf_gpu_ms += ms, r->perf_gpu_max = std::max(r->perf_gpu_max, ms);
+      ++r->perf_gpu_frames;
+      if (ms > 1000.0 / 120.0) ++r->perf_gpu_over;
+    }
+  }
   // The frame kFrames back (this slot's last) has finished, and so have the
   // ones before it.
   while (!r->garbage.empty() && r->garbage.front().first + kFrames <= r->frames) {
@@ -3507,6 +3558,17 @@ bool BeginFrame(Renderer* r) {
   }
   if (r->interp) InterpBeginFrame(r);
   r->list->begin();
+  if (REXCVAR_GET(native_gpu_time) && !r->interp) {
+    auto& q = r->gpu_queries[r->back_index];
+    if (!q) {
+      q = r->device->createQueryPool(2);
+      if (!q) REXLOG_WARN("native_gpu_time: no timestamp queries on this GPU");
+    }
+    if (q) {
+      r->list->resetQueryPool(q.get(), 0, 2);
+      r->list->writeTimestamp(q.get(), 0);
+    }
+  }
   ProbeFrameBegin(r);  // (SVR2011_TEST_SCENE)
   r->list_state = {};
   r->constant_uploads[0] = r->constant_uploads[1] = {};
@@ -3661,6 +3723,12 @@ void UpdateTitle(Renderer* r) {
                 "span {:.2f} ms, draws {:.0f} (drawn {:.0f}), pipeline builds {:.0f} ms",
                 f / psecs, r->perf_draw_ms / f, r->perf_wait_ms / f, r->perf_submit_ms / f, r->perf_span_ms / f,
                 r->perf_draws / f, r->perf_drawn / f, g_pipeline_ms);
+    if (r->perf_gpu_frames) {
+      REXLOG_INFO("native perf: gpu {:.2f} ms a frame (most {:.2f}; {} of {} frames over 8.3 ms)",
+                  r->perf_gpu_ms / r->perf_gpu_frames, r->perf_gpu_max, r->perf_gpu_over, r->perf_gpu_frames);
+    }
+    r->perf_gpu_ms = r->perf_gpu_max = 0;
+    r->perf_gpu_frames = r->perf_gpu_over = 0;
     if (!g_light_beams && g_match_scene.load())
       REXLOG_INFO("native perf: light beams off: {:.1f} beam objects a frame not made", svr2011::BeamObjectsCutTake() / f);
     if (g_census_on) CensusLog(f);
@@ -6289,7 +6357,16 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
           std::memcpy(between_cpu, rows + size_t(k) * 1024, kVertexConstantsBytes);
           alts[k] = between_gpu;
         }
-        r->recorder->setGraphicsRootDescriptorAlt(constants[0], alts, 0);
+        if (backend::ActiveApi() == backend::Api::kVulkan) {
+          const plume::RenderBuffer* ring = r->rings[r->back_index].buffer.get();
+          uint32_t offsets[4], alt_offsets[3] = {};
+          for (int i = 0; i < 4; ++i) offsets[i] = constants[i].ref == ring ? uint32_t(constants[i].offset) : 0;
+          for (int k = 0; k < 3; ++k) alt_offsets[k] = alts[k].ref == ring ? uint32_t(alts[k].offset) : 0;
+          r->recorder->setConstantOffsetsAlt(
+              backend::CompactTables() ? r->constant_sets[r->back_index].get() : nullptr, offsets, alt_offsets);
+        } else {
+          r->recorder->setGraphicsRootDescriptorAlt(constants[0], alts, 0);
+        }
       }
     }
     std::copy(constants, constants + 4, draw_constants);
@@ -7221,6 +7298,10 @@ void OnPresent(uint32_t front_buffer) {
   }
 #endif
   ProbeFrameEnd(r);  // (SVR2011_TEST_SCENE)
+  if (REXCVAR_GET(native_gpu_time) && !r->interp && r->gpu_queries[r->back_index]) {
+    r->list->writeTimestamp(r->gpu_queries[r->back_index].get(), 1);
+    r->gpu_timed[r->back_index] = true;
+  }
   r->list->end();
   // Debug: SVR2011_NATIVE_TEST_STALL=<frame> stalls the GPU queue for good at
   // that frame (as a stuck GPU job would), to test WaitForFrame's way out.
@@ -7259,7 +7340,9 @@ void OnPresent(uint32_t front_buffer) {
                             r->outputs[o].get(), r->interp_outputs[k][o].get());
         r->recorder->ReplayAll(r->interp_lists[k][r->back_index].get(), k + 1);
         r->queue->executeCommandLists(r->interp_lists[k][r->back_index].get(),
-                                      r->interp_fences[k][r->back_index].get());
+                                      backend::ActiveApi() == backend::Api::kVulkan
+                                          ? nullptr
+                                          : r->interp_fences[k][r->back_index].get());
       }
       g_interp.replay_ms +=
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - replay0).count();
@@ -7401,6 +7484,9 @@ void OnPresent(uint32_t front_buffer) {
     }
     backend::PublishFrame(r->outputs[r->output_index], g_out_w, g_out_h, r->fences[r->back_index].get());
     if (r->interp) InterpPublished(between ? InterpSteps(r) : 0);
+#if defined(__ANDROID__)
+    if (r->interp) InterpDisplayRate();
+#endif
   }
   r->frame_open = false;
   ++r->frames;

@@ -9,7 +9,9 @@
 #include "native/gpu.h"
 #include "frame_rate.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -273,13 +275,7 @@ class VulkanBackend final : public Backend {
     std::lock_guard lock(mutex_);
     ++serial_;
     svr2011::LatencyOnPublish();  // (frame_rate.h: test aid)
-    Held& held = held_[image.get()];
-    if (!held.texture) {
-      held.texture = image;
-      held.view = image->createTextureView(
-          plume::RenderTextureViewDesc::Texture2D(plume::RenderFormat::R8G8B8A8_UNORM));
-    }
-    held.serial = serial_;
+    Held& held = Hold(image);
     // Images not shown for a while (replaced by a window resize) go: the
     // emulator's presentation is long done with them.
     for (auto it = held_.begin(); it != held_.end();) {
@@ -295,9 +291,46 @@ class VulkanBackend final : public Backend {
     }
   }
 
+  // The in-between frames (native_frame_interp): GetFrame gives them in order, each once, then the frame itself.
+  // A null image empties the line; an image is added to its end (three at most). Drawn by work submitted earlier on
+  // the same queue, as the frame itself (no fence).
+  void PublishInBetween(const std::shared_ptr<plume::RenderTexture>& image, uint32_t width, uint32_t height,
+                        plume::RenderCommandFence*) override {
+    std::lock_guard lock(mutex_);
+    if (!image) {
+      between_count_ = between_next_ = 0;
+      return;
+    }
+    if (between_count_ >= 3) return;
+    Held& held = Hold(image);
+    Between& b = between_[between_count_++];
+    b.image = uint64_t(static_cast<plume::VulkanTexture*>(image.get())->vk);
+    b.view = uint64_t(static_cast<plume::VulkanTextureView*>(held.view.get())->vk);
+    b.w = width, b.h = height;
+    between_published_ = std::chrono::steady_clock::now();
+  }
+
+  int64_t LastFrameFetchNs() override { return frame_fetched_ns_.load(std::memory_order_relaxed); }
+
   bool GetFrame(rex::external_frame::Frame& frame) override {
     std::lock_guard lock(mutex_);
+    if (between_next_ < between_count_) {
+      const Between& b = between_[between_next_];
+      NoteFetch(between_next_ == 0, between_open_ && between_next_ > 0);
+      ++between_next_;
+      between_open_ = true;
+      frame.vk_image = b.image;
+      frame.vk_image_view = b.view;
+      frame.width = b.w;
+      frame.height = b.h;
+      return true;
+    }
     if (!frame_view_) return false;
+    frame_fetched_ns_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    if (between_open_) {
+      between_open_ = false;
+      NoteFetch(false, true);
+    }
     frame.vk_image = frame_image_;
     frame.vk_image_view = frame_view_;
     frame.width = frame_w_;
@@ -308,6 +341,7 @@ class VulkanBackend final : public Backend {
   void ClearFrame() override {
     std::lock_guard lock(mutex_);
     frame_image_ = frame_view_ = 0;
+    between_count_ = between_next_ = 0;
   }
 
   // A lost device shows up in the emulator too (the same device), which
@@ -341,6 +375,47 @@ class VulkanBackend final : public Backend {
   };
   std::mutex mutex_;
   std::unordered_map<const plume::RenderTexture*, Held> held_;
+  // An image handed to the emulator, with its view: kept while it may be shown (mutex_ held).
+  Held& Hold(const std::shared_ptr<plume::RenderTexture>& image) {
+    Held& held = held_[image.get()];
+    if (!held.texture) {
+      held.texture = image;
+      held.view = image->createTextureView(
+          plume::RenderTextureViewDesc::Texture2D(plume::RenderFormat::R8G8B8A8_UNORM));
+    }
+    held.serial = serial_;
+    return held;
+  }
+  struct Between {
+    uint64_t image = 0, view = 0;
+    uint32_t w = 0, h = 0;
+  };
+  Between between_[3];
+  uint32_t between_count_ = 0, between_next_ = 0;
+  bool between_open_ = false;
+  std::chrono::steady_clock::time_point between_taken_{}, between_published_{};
+  std::atomic<int64_t> frame_fetched_ns_{0};  // (when the frame itself was last fetched: the game's own swap)
+  // (test log, as Direct3D 12's: the time between two frames fetched one after the other within a game frame - 1/2
+  // of a frame is the aim at 120 - and how long after it was published the first in-between one was fetched)
+  void NoteFetch(bool first_between, bool after_between) {
+    static double sum = 0, lo = 1e9, hi = 0, wait_sum = 0;
+    static int n = 0, waits = 0, together = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (first_between)
+      wait_sum += std::chrono::duration<double, std::milli>(now - between_published_).count(), ++waits;
+    if (after_between) {
+      const double ms = std::chrono::duration<double, std::milli>(now - between_taken_).count();
+      sum += ms, lo = std::min(lo, ms), hi = std::max(hi, ms);
+      together += ms < 1.0;
+      if (++n == 600) {
+        REXLOG_INFO("frame interp: a frame fetched {:.2f} ms after the in-between one before it on average ({:.2f} - "
+                    "{:.2f}), {} of {} under 1 ms; the first in-between one {:.2f} ms after it was published",
+                    sum / n, lo, hi, together, n, waits ? wait_sum / waits : 0.0);
+        sum = wait_sum = 0, lo = 1e9, hi = 0, n = waits = together = 0;
+      }
+    }
+    between_taken_ = now;
+  }
   uint64_t serial_ = 0;
   uint64_t frame_image_ = 0, frame_view_ = 0;
   uint32_t frame_w_ = 0, frame_h_ = 0;
