@@ -373,6 +373,28 @@ uint32_t MatchMove(uint8_t* base, uint32_t slot, uint32_t got) {
   // pick the same move. Asked last: it takes p2p's lock. Test aid SVR2011_TEST_ONLINE_MOVES=1: judged as networked)
   static const bool test_online = [] { const char* v = std::getenv("SVR2011_TEST_ONLINE_MOVES"); return v && *v == '1'; }();
   const auto networked = [] { return test_online || svr2011::P2PMatchLobby().in; };
+  // A pack move in a signature / finisher slot (15-18) the game won't start there: its record lacks that category
+  // (a port on a grapple's template - reports 765ca3 / 7a9f7f, AnimIT ports: fine as grapples, nothing as finishers;
+  // the Mod Maker's porter gives such moves a signature / finisher template or the bits), or its id is a created
+  // finisher's (16001-19999, 30000-30999: in a finisher slot the match copies that created finisher's record). Said once a move,
+  // nothing changed: the move stays as the player set it.
+  if (slot >= 15 && slot <= 18 && id && svr2011::PackMove(id)) {
+    const int has = svr2011::MoveHasCategory(id, int(cat));
+    const bool cf = slot >= 17 && CreatedFinisher(id);  // (a match copies the finisher slots' created records: sub_8257A748)
+    if (cf || has == 0) {
+      static std::mutex wmu;
+      static std::set<uint16_t> warned;
+      std::lock_guard lock(wmu);
+      if (warned.size() < 64 && warned.insert(id).second) {
+        const std::string pack = svr2011::MovePackOf(id);
+        REXLOG_WARN("[svr2011] cam mods: pack move {}{} is in a {} slot but {} - it won't play as one; port it again "
+                    "with a signature / finisher template (the Mod Maker's porter does)",
+                    id, pack.empty() ? std::string() : " (" + pack + ")", cat == 2 ? "signature" : "finisher",
+                    cf ? "its id is a created finisher's (16001-19999, 30000-30999)"
+                                        : cat == 2 ? "its record has no signature category" : "its record has no finisher category");
+      }
+    }
+  }
   // (and a pack move the game can't play - a record from 16000 up that never starts, MoveUsable 0: a moveset saved
   // with one before CREATE A MOVE-SET left them out of its lists (report 0d04a0) - judged from this player's packs,
   // so not in a networked match)
