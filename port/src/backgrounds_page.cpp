@@ -23,6 +23,7 @@
 // 256 A8R8G8B8) turns transparent.
 
 #include "backgrounds_page.h"
+#include "nx_hint.h"
 #include "no_mods.h"
 
 #include <algorithm>
@@ -372,14 +373,15 @@ std::atomic<bool> g_open{false};
 std::atomic<bool> g_wait_release{false};
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 
 // A controller button glyph (a coloured disc with its letter) and a label.
 float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32 colour, const char* label) {
+  svr2011::NxHint(button, colour);
   const float r = 13 * s;
   dl->AddCircleFilled(ImVec2(x + r, cy), r, colour, 24);
   const float gs = 16 * s;

@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - REPORT A PROBLEM inside the game (see report_page.h).
 
 #include "report_page.h"
+#include "nx_hint.h"
 #include "png_write.h"
 
 #include <chrono>
@@ -499,12 +500,13 @@ void StartSend(Send s) {
 // The page.
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text, float wrap = 0) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text, nullptr, wrap);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str(), nullptr, wrap);
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text, float wrap = 0) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, wrap, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, wrap, svr2011::NxText(text).c_str());
 }
 float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32 colour, const char* label) {
+  svr2011::NxHint(button, colour);
   const float r = 13 * s;
   dl->AddCircleFilled(ImVec2(x + r, cy), r, colour, 24);
   const float gs = 16 * s;

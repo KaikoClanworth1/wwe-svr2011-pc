@@ -40,6 +40,7 @@
 // Research: scratchpad pck.py / songs.py (the banks), jukebox tests jbx1-10.
 
 #include "jukebox.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <array>
@@ -645,16 +646,17 @@ std::atomic<bool> g_open{false};
 std::atomic<bool> g_wait_release{false};
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str());
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, 0.0f, svr2011::NxText(text).c_str());
 }
 
 // A controller button glyph (a coloured disc with its letter) and a label.
 float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32 colour, const char* label) {
   const float r = 13 * s;
   const bool bumper = button[1] != 0;  // LB / RB: a rounded bar
+  svr2011::NxHint(button, colour);
   const float bw = bumper ? 22 * s : r;
   if (bumper) {
     dl->AddRectFilled(ImVec2(x, cy - 10 * s), ImVec2(x + bw * 2, cy + 10 * s), colour, 5 * s);

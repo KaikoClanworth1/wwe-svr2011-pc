@@ -6,6 +6,7 @@
 // to unlock it).
 
 #include "achievements_page.h"
+#include "nx_hint.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,10 +52,10 @@ const char* kFilterNames[kFilters] = {"ALL", "UNLOCKED", "LOCKED"};
 
 void Text(ImDrawList* dl, ImFont* font, float size, ImVec2 at, ImU32 colour, const char* text,
           float wrap = 0.0f) {
-  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, text, nullptr, wrap);
+  dl->AddText(font ? font : ImGui::GetFont(), size, at, colour, svr2011::NxText(text).c_str(), nullptr, wrap);
 }
 ImVec2 TextSize(ImFont* font, float size, const char* text, float wrap = 0.0f) {
-  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, wrap, text);
+  return (font ? font : ImGui::GetFont())->CalcTextSizeA(size, FLT_MAX, wrap, svr2011::NxText(text).c_str());
 }
 // `text` cut to `width` with "..." if it doesn't fit.
 std::string Fit(ImFont* font, float size, const std::string& text, float width) {
@@ -101,6 +102,7 @@ float Hint(ImDrawList* dl, float x, float cy, float s, const char* button, ImU32
            const char* label) {
   const float r = 13 * s;
   const bool bumper = button[1] != 0;  // LB / RB: a rounded bar
+  svr2011::NxHint(button, colour);
   const float bw = bumper ? 22 * s : r;
   if (bumper) {
     dl->AddRectFilled(ImVec2(x, cy - 10 * s), ImVec2(x + bw * 2, cy + 10 * s), colour, 5 * s);

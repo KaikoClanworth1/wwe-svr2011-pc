@@ -26,6 +26,7 @@
 //    backgrounds, 17-27 the selected row's bar, 28-38 the rows' numbers, 39-49 their texts. While the cursor is in
 //    EDIT UNIVERSE the copies of those show our page: the game's texts and pictures hidden, ours added.
 #include "universe_edit.h"
+#include "nx_hint.h"
 
 #include "extra_universe.h"
 #include "universe_watch.h"
@@ -339,7 +340,9 @@ void End(uint8_t* base, Copy& c) {
 }
 
 // ---- texts in guest memory
-uint32_t Text(const char* s) {
+uint32_t Text(const char* text) {
+  const std::string nx = svr2011::NxText(text);
+  const char* s = nx.c_str();
   const uint32_t at = g_memory->SystemHeapAlloc(uint32_t(std::strlen(s) + 1));
   if (at) std::strcpy(g_memory->TranslateVirtual<char*>(at), s);
   return at;
