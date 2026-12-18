@@ -238,6 +238,9 @@ static int       s_size_known, s_files_listed, s_files_bad, s_play_ready;
    first kFilesNamed of them, and the first one alone for the notice */
 enum { kFilesNamed = 24 };
 static WCHAR     s_files_bad_names[kFilesNamed * (MAX_PATH + 4)], s_files_first_bad[MAX_PATH];
+/* test aid: --capture ... --missing-files <file> - "Show files" pressed once the check is in, its text written to
+   <file> (UTF-8) and answered No: no dialog, no repair */
+static const WCHAR *s_capture_missing;
 static WCHAR     s_size_dir[MAX_PATH], s_hero_file[MAX_PATH];
 static int       s_hero_scroll, s_hero_moving;
 typedef struct { RECT r; int tab; } PlayLink;
@@ -9313,6 +9316,14 @@ static void show_missing_files(void)
                L"Repair now? The updater downloads version %s's missing files again (internet needed) and starts "
                L"the launcher again. Close the game and the Mod Maker first.",
                s_files_bad, s_files_bad == 1 ? L"is" : L"are", s_game_dir, s_files_bad_names, more, PORT_VERSION);
+    if (s_capture_missing) {
+        FILE *f = NULL;
+        if (!_wfopen_s(&f, s_capture_missing, L"w, ccs=UTF-8") && f) {
+            fputws(t, f);
+            fclose(f);
+        }
+        return;
+    }
     if (MessageBoxW(s_wnd, t, L"Missing program files", MB_YESNO | MB_ICONWARNING) != IDYES)
         return;
     if (any_game_running()) {
@@ -9677,10 +9688,9 @@ static void play_notice(void)
         const WCHAR *name = wcsrchr(s_files_first_bad, L'\\');
         name = name ? name + 1 : s_files_first_bad;
         if (s_files_bad == 1)
-            swprintf_s(s_notice, 220, L"A program file is missing or damaged: %.100s - antivirus may have taken it.", name);
+            swprintf_s(s_notice, 220, L"Antivirus may have taken a program file: %.120s", name);
         else
-            swprintf_s(s_notice, 220, L"%d program files are missing or damaged (%.80s, \x2026) - antivirus may have "
-                                      L"taken them.", s_files_bad, name);
+            swprintf_s(s_notice, 220, L"Antivirus may have taken %d program files: %.120s, \x2026", s_files_bad, name);
         s_notice_action = NOTICE_MISSING; button = L"Show files";
     } else if (setup_vcrt_system(v, 32) != SETUP_VCRT_OK) {
         wcscpy_s(s_notice, 220, L"Setup isn't finished: the game needs Microsoft's Visual C++ runtime.");
@@ -10522,6 +10532,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP_SIZE:
         play_notice();
+        if (s_capture_missing && s_notice_action == NOTICE_MISSING)
+            show_missing_files();
         return 0;
     case WM_TIMER:
         if (wp == HERO_TIMER) {
@@ -11554,6 +11566,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         /* ... --verify: Verify game files first (the Install tab's mark). */
         if (argc >= 5 && !wcscmp(argv[4], L"--verify"))
             capture_verify = 1;
+        /* ... --missing-files <file>: the Play notice's Show files text written there (s_capture_missing). */
+        if (argc >= 6 && !wcscmp(argv[4], L"--missing-files"))
+            s_capture_missing = argv[5];
         /* ... --paint-page <1-10>: the Paint Tool tab shows that page. */
         if (argc >= 6 && !wcscmp(argv[4], L"--paint-page"))
             s_pt_page = (_wtoi(argv[5]) - 1 + PT_PAGES) % PT_PAGES;
