@@ -90,6 +90,26 @@ list(APPEND SVR_SOURCES
   ${PLUME_DIR}/plume_vulkan.cpp)
 
 file(STRINGS "${SVR_PORT}/VERSION.txt" SVR_VERSION LIMIT_COUNT 1)
+# The commit, for the log's first lines and the match records, as port/CMakeLists.txt has it: BUILD_COMMIT.txt (git
+# archive fills it in), else git. Only the files that print it are compiled with it. Read at every build: the build
+# script configures each time.
+file(STRINGS "${SVR_PORT}/BUILD_COMMIT.txt" SVR_COMMIT LIMIT_COUNT 1)
+if(NOT SVR_COMMIT OR SVR_COMMIT MATCHES "Format")
+  execute_process(COMMAND git -C "${SVR_PORT}" log -1 "--format=%h %cs"
+    OUTPUT_VARIABLE SVR_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  # (MSYS2's git doesn't read Git for Windows' settings: line endings alone aren't changes)
+  execute_process(COMMAND git -C "${SVR_PORT}" -c core.autocrlf=true status --porcelain --untracked-files=no
+    OUTPUT_VARIABLE SVR_DIRTY OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(SVR_COMMIT AND SVR_DIRTY)
+    string(APPEND SVR_COMMIT " + local changes")
+  endif()
+endif()
+if(NOT SVR_COMMIT)
+  set(SVR_COMMIT "unknown")
+endif()
+message(STATUS "svr2011: version ${SVR_VERSION}, build ${SVR_COMMIT}")
+set_source_files_properties(${SVR_PORT}/src/svr2011_app.cpp ${SVR_PORT}/src/match_record.cpp PROPERTIES
+  COMPILE_DEFINITIONS "SVR2011_BUILD_COMMIT=\"${SVR_COMMIT}\"")
 add_executable(svr2011 ${SVR_SOURCES} $<TARGET_OBJECTS:svr2011_recomp>)
 target_include_directories(svr2011 PRIVATE
   ${SVR_PORT} ${SVR_PORT}/src ${SVR_PORT}/launcher ${SVR_PORT}/modmaker/svrfmt ${SVR_GENERATED_PARENT} ${SVR_GENERATED} ${SVR_GENERATED}/default ${PLUME_DIR}
@@ -99,7 +119,7 @@ target_include_directories(svr2011 PRIVATE
   ${REXSDK_DIR}/thirdparty/xxHash ${REXSDK_DIR}/thirdparty/stb)
 target_compile_options(svr2011 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${SVR_PORT}/src/compat.h>")
 target_compile_definitions(svr2011 PRIVATE
-  SVR2011_PORT_VERSION="${SVR_VERSION}" SVR2011_BUILD_COMMIT="switch"
+  SVR2011_PORT_VERSION="${SVR_VERSION}"
   PLUME_SWITCH=1)
 if(SVR_NX_REPORTS_LIVE)
   target_compile_definitions(svr2011 PRIVATE SVR_NX_REPORTS_LIVE=1)
