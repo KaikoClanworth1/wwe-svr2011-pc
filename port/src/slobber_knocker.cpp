@@ -395,6 +395,53 @@ REX_HOOK_RAW(sub_82491298) {
   __imp__sub_82491298(ctx, base);
 }
 
+// A superstar more than once in a Royal Rumble wears another attire each time (suggestion 397c76: "to switch
+// attires"). An entrant comes in through sub_8224A908(person, entry): its match slot (sub_82573EC8(entry)) holds at
+// +16 the pick, id * 100 + attire * 10 + kind (sub_828B8190 - superstar_mods.cpp), which the person is built from.
+// Before that, a pick whose superstar an earlier entry already is gets his next attire that is there (sub_828B8190(id,
+// a, 1) answers with a kind only when its file is), one the earlier copies don't wear; none left - unchanged. The 6
+// picks' own attires stay (they come in the same way: a repeat of one of them moves on from it). Offline only: online
+// both games build the people from the host's list, and an attire file one machine lacks would part them.
+namespace svr2011 {
+bool SameTwiceAllowed();
+bool P2POnlineMode();
+}
+REX_EXTERN(__imp__sub_8224A908);
+REX_HOOK_RAW(sub_8224A908) {
+  const uint32_t entry = ctx.r4.u32;
+  const uint32_t slot = entry < 30 && !svr2011::P2POnlineMode() && svr2011::SameTwiceAllowed()
+                            ? Call(ctx, base, sub_82573EC8, entry) : 0;
+  const uint32_t pick = slot ? Rd32(base + slot + 16) : 0, id = pick / 100;
+  if (pick && id && id < 1000) {
+    bool worn[10] = {};
+    uint32_t copies = 0;
+    for (uint32_t j = 0; j < entry; ++j) {
+      const uint32_t other = Call(ctx, base, sub_82573EC8, j);
+      const uint32_t p = other ? Rd32(base + other + 16) : 0;
+      if (p / 100 != id) continue;
+      worn[(p / 10) % 10] = true;
+      ++copies;
+    }
+    const uint32_t own = (pick / 10) % 10;
+    if (copies && worn[own]) {
+      for (uint32_t step = 1; step < 10; ++step) {
+        const uint32_t a = (own + step) % 10;
+        if (worn[a]) continue;
+        PPCContext c = ctx;
+        c.r3.u64 = id, c.r4.u64 = a, c.r5.u64 = 1;
+        sub_828B8190(c, base);
+        const uint32_t next = c.r3.u32;
+        if (next / 100 != id || (next / 10) % 10 != a || next % 10 == 0) continue;  // (no file for that attire)
+        Wr32(base + slot + 16, next);
+        REXLOG_INFO("rumble entrants: entry {} - superstar {} again (copy {}), attire {} -> {}", entry + 1, id,
+                    copies + 1, own, a);
+        break;
+      }
+    }
+  }
+  __imp__sub_8224A908(ctx, base);
+}
+
 // Test aid SVR2011_TEST_RUMBLE_ENTRANTS="<pos>:<id>,<pos>:<id>" (svrtest --rumble): the selection's entrant list
 // (u32[30] at +13544, count +13664 - docs/MATCH_TYPES_RESEARCH.md) as sub_82736020(selection) copies it into the
 // match: those positions (0-29; 0 and 1 start in the ring) get those superstar ids - a Royal Rumble's entrants are
