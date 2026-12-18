@@ -4278,6 +4278,9 @@ REX_HOOK_RAW(sub_82301148) {
   if (list) REXLOG_INFO("match types: the weapon load list has {} models (rule {:02X})", Rd32(base + list), base[0x82E3DE00]);
   const int r = svr2011::g_active_row;
   if (!list || r < 0 || size_t(r) >= svr2011::BackstageRows().size() || Rd32(base + kStoryContext)) return;
+  // (the backstage arena's own load only: g_active_row stays set after its match, so the after-match load - rule 00,
+  // arena 29 - got the row's weapons too, right after the block heap was freed; HCTP's runs crashed there)
+  if (Rd32(base + kLiveSettings + 64) != 78) return;
   const auto& row = svr2011::BackstageRows()[size_t(r)];
   std::vector<int> models = row.load_weapons;
   for (const auto& w : row.weapons) models.push_back(w.model);
