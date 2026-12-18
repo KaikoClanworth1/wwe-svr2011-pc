@@ -12,6 +12,9 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Switch: your own music and movies from mods** - custom entrance music (CREATE AN ENTRANCE > MUSIC > CUSTOM MUSIC), mod superstars' themes, victory tracks, JUKEBOX > MY MUSIC, and .mp4 / .bik movies on the titantron now play on Switch. Before, they didn't play at all, and a mod's sound could even replace the game's own with silence. Songs: .mp3, .m4a, .aac, .flac, .wav, .ogg (not .wma). Movies are shown at 320 x 320; 10-bit .mp4 files need a .bik. Untested on a console - please report how it runs.
 - **Big roster mods in more places** - superstar mods on slots from 322 up can now be picked in CREATE AN ENTRANCE (DOWNLOADED SUPERSTAR) and as Story Designer competitors.
 - **Problem reports always send your newest logs** - before, a player with more than 512 logs sent old ones, so we couldn't see the crash.
+- **Files taken by an antivirus are named** - the Play page now says which program files are missing ("Antivirus may have taken 2 program files: ..."), and **Show files** lists them all with what to do: restore them from the quarantine, add an exclusion, or let the launcher repair them. Problem reports list them too.
+- **Higher frame rates on Android and PC Vulkan (experimental, off by default)** - the in-between frames from 2.2.8 (`native_frame_interp` in svr2011.toml) now work with Vulkan too. On a 120 Hz phone the screen switches to 120 Hz in matches. Tested on one phone (Adreno); weaker phones may not have the room.
+- **Move mods: a warning in the log** when a mod's move sits in a signature or finisher slot but wasn't ported as one, so it won't play there (for example some AnimIT ports). Port it again with a signature / finisher template.
 
 ## 🛠️ Fixes
 - **Crash in a one-superstar select** with a controller and the keyboard both playing - for example Royal Rumble > CHANGE PARTICIPANTS, Universe, or Road to WrestleMania with a Created Superstar.
@@ -20,4 +23,5 @@ Fixes marked "potential" couldn't be fully proven here, so please report it if t
 - **Online said game files were modified when they weren't** - a file the check calls changed is now read again first. On Android, the notice no longer tells you to use Verify game files (Android has no such button); it says to delete the named file and use Install in the launcher.
 - **Rare crash when the game starts**, before the menus.
 - **Android: crash at start on PowerVR phones** (like the moto g54): the graphics driver is now used from one thread on those phones (potential fix). Setting: `native_single_thread`.
+- **Crowd fighting: a wrestler stuck at the edge of the crowd** for minutes in arenas with an open crowd area (like SvR 2008 arenas). He now gets back to ringside, with a short jump.
 - **Android Movie Maker: choppy movies** - .webm / .mkv videos changed picture only every few seconds, and videos with uneven frame times ran out of step. Make those movies again after updating.
