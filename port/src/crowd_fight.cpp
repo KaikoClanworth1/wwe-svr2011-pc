@@ -539,6 +539,19 @@ bool g_in_crowd[8];
 constexpr uint32_t kKeepHold = 6;
 struct KeepHold { uint32_t frames = 0; float x = 0, z = 0; };
 KeepHold g_keep[8];
+// (a step nearer the box is never put back - report c0dcff, 18 Dec: the AI's grid, stretched over the crowd area,
+// sent a CPU back to the ring diagonally over the corner beside the crowd area; put back on the crowd area's edge
+// each time, he took the same way again for minutes. The arena's back - the void - is always away from the box.)
+float g_box_dist[8];
+float BoxDist(float x, float z) {
+  const float dx = std::max(std::fabs(x) - kArenaBox, 0.f), dz = std::max(std::fabs(z) - kArenaBox, 0.f);
+  return std::sqrt(dx * dx + dz * dz);
+}
+// (put back again and again: kStuckTimes within kStuckFrames - led to the strip between the crowd area and the box,
+// the way back to the ring; an episode is logged at its start and once when it ends, kStuckGap frames without)
+constexpr uint32_t kStuckTimes = 3, kStuckFrames = 600, kStuckGap = 300;
+struct Stuck { uint32_t times = 0, first = 0, last = 0, total = 0; };
+Stuck g_stuck[8];
 
 bool InRect(float x, float z, const float r[4]) { return x >= r[0] && x <= r[1] && z >= r[2] && z <= r[3]; }
 
@@ -617,6 +630,8 @@ void CrowdVaultUpdate(PPCContext& ctx, uint8_t* base, uint32_t frames, bool new_
     for (Vault& v : g_vault) v = {};
     std::fill(std::begin(g_in_crowd), std::end(g_in_crowd), false);
     for (KeepHold& k : g_keep) k = {};
+    for (Stuck& k : g_stuck) k = {};
+    std::fill(std::begin(g_box_dist), std::end(g_box_dist), 0.f);
   }
   float a[4];
   if (!g_crowd.load() || !VaultArea(a)) return;
@@ -661,24 +676,42 @@ void CrowdVaultUpdate(PPCContext& ctx, uint8_t* base, uint32_t frames, bool new_
       float bridge[4] = {std::max(a[0], box[0]), std::min(a[1], box[1]), std::max(a[2], box[2]), std::min(a[3], box[3])};
       if (bridge[0] > bridge[1]) bridge[0] = std::min(a[1], box[1]), bridge[1] = std::max(a[0], box[0]);
       if (bridge[2] > bridge[3]) bridge[2] = std::min(a[3], box[3]), bridge[3] = std::max(a[2], box[2]);
+      // (test aid: SVR2011_TEST_KEEP_OLD=1 - as before 18 Dec: every step out put back, never led out)
+      static const bool old = std::getenv("SVR2011_TEST_KEEP_OLD") != nullptr;
+      const float dist = old ? 1e30f : BoxDist(x, z);
+      Stuck& st = g_stuck[i];
+      if (st.times && frames - st.last > kStuckGap) {  // (the episode over)
+        REXLOG_INFO("crowd fight: person {} was put back {} time(s) at the crowd area's edge over {:.1f} s - free since", i, st.total,
+                    float(st.last - st.first) / 60.f);
+        st = {};
+      }
       if (InRect(x, z, box))
         g_in_crowd[i] = false;
       else if (InRect(x, z, a))
         g_in_crowd[i] = true;
-      else if (g_in_crowd[i] && !InRect(x, z, bridge)) {
+      else if (g_in_crowd[i] && !InRect(x, z, bridge) && dist >= g_box_dist[i] - 0.001f) {
         float bx = x, bz = z, best = 1e30f;
-        Nearest(x, z, a, bx, bz, best), Nearest(x, z, bridge, bx, bz, best), Nearest(x, z, box, bx, bz, best);
+        if (st.times && frames - st.first > kStuckFrames) st.times = 0, st.first = frames;
+        if (!st.total) st.first = frames;
+        ++st.times, ++st.total, st.last = frames;
+        const bool lead = !old && st.times >= kStuckTimes;
+        if (lead) {  // (the way out he doesn't find: the strip's nearest point)
+          Nearest(x, z, bridge, bx, bz, best);
+          st.times = 0, st.first = frames;
+        } else {
+          Nearest(x, z, a, bx, bz, best), Nearest(x, z, bridge, bx, bz, best), Nearest(x, z, box, bx, bz, best);
+        }
         StartMotion(ctx, base, f, 0);
         PutBody(base, f, bx, RdF(base + f + 292), bz, RdF(base + f + 276));
         g_keep[i] = {kKeepHold, bx, bz};
-        static uint32_t told = 0, told_at = ~0u;
-        if (told < 40 && frames != told_at && frames % 30 == 0) {
-          told_at = frames;
-          ++told;
-          REXLOG_INFO("crowd fight: person {} kept in: ({:.1f}, {:.1f}) -> ({:.1f}, {:.1f}), motion {}", i, x, z, bx, bz,
-                      Rd32(base + f + 212));
-        }
+        if (st.total == 1 || lead)
+          REXLOG_INFO("crowd fight: person {} {}: ({:.1f}, {:.1f}) -> ({:.1f}, {:.1f}), motion {}", i,
+                      lead ? "led to the way back to the ring" : "kept in", x, z, bx, bz, Rd32(base + f + 212));
+        g_box_dist[i] = BoxDist(bx, bz);
+        v.held = 0;  // (no climb while he's put back)
+        continue;
       }
+      g_box_dist[i] = dist;
     }
     // (Y's hold: kept only while it stays held in the spot, on his feet)
     const uint32_t held = v.held;
