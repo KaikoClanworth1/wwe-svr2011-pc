@@ -384,17 +384,19 @@ final class Receipts {
 
     // The reports blacklist's open check (24 Nov 2026, server/report_blacklist.py; the PC's report_receipts.c
     // receipts_blocked): POST /api/reports/blocked with the account's token -> {report ("1"/"0"), suggestion, message}
-    // ("You have been blacklisted from ... due to <reason>"), or null when the server didn't answer (the form stays
-    // open - the server still refuses a send).
+    // ("You have been blacklisted from ... due to <reason>"), and the dashboard's messages for everyone (2.3.0; "" when
+    // off): [3] Suggestions are closed, and why, [4] what Report a problem says on top}, or null when the server didn't
+    // answer (the form stays open - the server still refuses a send). Signed out it asks too, for the messages.
     static String[] blocked(String server, String token) {
-        if (server == null || server.isEmpty() || token == null || token.isEmpty()) return null;
+        if (server == null || server.isEmpty()) return null;
         if (ReportSend.refuses(server) != null) return null;
         String[] answer = new String[1];
         if (post(server, "/api/reports/blocked", "application/json; charset=utf-8",
-                 "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8), token, answer) != 200) return null;
+                 "{\"app\": \"android\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8), token, answer) != 200) return null;
         String j = answer[0];
         return new String[] {"true".equals(ReportSend.jsonValue(j, "report")) ? "1" : "0",
-                             "true".equals(ReportSend.jsonValue(j, "suggestion")) ? "1" : "0", unescape(j, "message")};
+                             "true".equals(ReportSend.jsonValue(j, "suggestion")) ? "1" : "0", unescape(j, "message"),
+                             unescape(j, "suggestions_closed"), unescape(j, "notice")};
     }
 
     // A string value with its u-escapes read (the server's JSON keeps non-ASCII letters escaped).

@@ -74,6 +74,7 @@
 #include "report_urls.h"
 #include "report_english.h"
 #include "mods_tab.h"
+#include "mod_rows.h"
 #include "report_receipts.h"
 #include "reports_tab.h"
 #include "suggestions_tab.h"
@@ -104,6 +105,7 @@ static void setup_console_progress(int permille, const WCHAR *text);
 #include "caw_import.h"
 #include "caw_edit.h"
 #include "save_cleaner.h"
+#include "junk_tab.h"
 #include "verify.h"
 
 #include <winhttp.h>
@@ -142,7 +144,7 @@ static void setup_console_progress(int permille, const WCHAR *text);
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
-enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_WEEK,
+enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_PAINT, TAB_MOVIES, TAB_ANDROID, TAB_MODS, TAB_MUSIC, TAB_ROSTER, TAB_TEXPACKS, TAB_SETUP, TAB_DISCOVER, TAB_TOOLS, TAB_REPORTS, TAB_SUGGESTIONS, TAB_SWITCH, TAB_SUPPORTERS, TAB_WEEK, TAB_JUNK,
        /* Settings' other pages (TAB_SETTINGS is Display; paint_set_tabs' bar) and the rows every one of them shows */
        TAB_SET_GRAPHICS, TAB_SET_ADVANCED, TAB_SET_GAMEPLAY, TAB_SET_CPU, TAB_SET_CONTROLS, TAB_SET_SYSTEM,
        TAB_SET_COMMON, TAB_COUNT };
@@ -156,6 +158,7 @@ enum { TAB_PLAY, TAB_SETTINGS, TAB_ONLINE, TAB_INSTALL, TAB_DLC, TAB_SAVES, TAB_
 #define ID_SUGGEST_BASE 1450 /* the Suggestions tab's (suggestions_tab.c) */
 #define ID_SUPPORTERS_BASE 1500 /* the Supporters tab's (supporters_tab.c) */
 #define ID_WEEK_BASE 1550 /* Settings -> Universe -> Edit week's page (week_tab.c) */
+#define ID_JUNK_BASE 1620 /* Setup -> This PC -> Remove junk files' page (junk_tab.c) */
 #define ID_SET_BASE 1650 /* Settings' newer rows and the controls editor (settings_page.c) */
 
 enum {
@@ -166,7 +169,7 @@ enum {
     /* settings */
     ID_WINDOWED, ID_FULLSCREEN, ID_RESOLUTION, ID_VSYNC, ID_INPUT, ID_AUDIO, ID_MUTE, ID_SHOWFPS, ID_MSAA, ID_RENDERER, ID_LANGUAGE, ID_FRAMERATE, ID_MUSIC_OPEN, ID_DEFAULTS, ID_SAVE,
     ID_SETTINGS_STATUS, ID_PREPARE, ID_PRIORITY, ID_UNLOCK_ALL, ID_TEXTURES, ID_ARENA_LIGHT, ID_UPSCALE, ID_MATCH_CAMERA, ID_VIBRATION,
-    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_EXTRA_UNIVERSE, ID_EDIT_WEEK, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
+    ID_LIGHT_BEAMS, ID_INFINITE_FIN, ID_CROWD, ID_EXTRA_UNIVERSE, ID_EDIT_WEEK, ID_JUNK_OPEN, ID_FULLSCREEN_EX, ID_RENDER_RES, ID_RES_HINT,
     ID_GFX_PRESET, ID_FAST_START, ID_FAST_LOADS2, ID_CLOSE_ON_PLAY2, ID_PAGE_DEFAULTS, ID_SET_HELP,
     /* online */
     ID_ON_ENABLE, ID_ON_NAME, ID_ON_SERVER, ID_ON_SERVER_KIND, ID_ON_SAVE, ID_ON_STATUS,
@@ -279,6 +282,7 @@ static volatile LONG s_busy, s_cancel;
 static HANDLE    s_game_proc, s_worker;
 static int       s_settings_dirty;
 static int       s_console;               /* --install: print instead of posting */
+static int       s_prepare;               /* --prepare: progress as "progress <0-1> <text>" lines */
 static HANDLE    s_out;
 static uint64_t  s_image_bytes;           /* game bytes on the chosen image, 0 = unknown */
 
@@ -516,6 +520,14 @@ static void post_progress(int permille, const WCHAR *fmt, ...)
         va_start(ap, fmt);
         vswprintf_s(buf, 1024, fmt, ap);
         va_end(ap);
+    }
+    if (s_prepare) {
+        if (fmt) {
+            WCHAR line[1100];
+            swprintf_s(line, 1100, L"progress %.3f %s\n", permille / 1000.0, buf);
+            con_print(line);
+        }
+        return;
     }
     if (s_console) {
         if (fmt) {
@@ -850,7 +862,9 @@ static void progress_tick(Progress *pr, int force)
         else
             swprintf_s(eta, 64, L"  \x2014  %d s left", (int)left + 1);
     }
-    if (s_console)
+    if (s_prepare)
+        post_progress((int)(pr->total ? pr->done * 990 / pr->total : 990), L"Copying the game: %s of %s MB%s", a, b, eta);
+    else if (s_console)
         post_progress(0, L"%3d%%  %s / %s MB  %6.1f MB/s  %s", pct, a, b, speed / 1048576.0, pr->cur ? pr->cur : L"");
     else
         post_progress((int)(pr->total ? pr->done * 990 / pr->total : 990),
@@ -1367,6 +1381,100 @@ static int install_run(InstallJob *job)
                                                     L"copy the port's program files into the folder before playing.");
     }
     return 1;
+}
+
+/* ── --prepare: RecompLauncher's setup step (recomplauncher.json) ──────────
+ * No window and no questions: the game installed from the disc image beside the programs, with "progress" lines.
+ * It runs again after every release, then without the image: what is installed is kept (PREPARED marks a finished
+ * install; a cancelled one has none, and the next run carries on where it stopped). */
+#define PREPARED L"prepared.txt"
+
+static void prepare_verify_progress(uint64_t done, uint64_t total, const WCHAR *file, void *ctx)
+{
+    static ULONGLONG last;
+    const ULONGLONG now = GetTickCount64();
+    (void)file; (void)ctx;
+    if (now - last < 1000)
+        return;
+    last = now;
+    post_progress(total ? (int)(done * 990 / total) : 0, L"Checking the game files");
+}
+
+static void prepare_bundled_progress(int n, int total)
+{
+    post_progress(995, L"Installing the mods that come with the port (%d of %d)", n, total);
+}
+
+/* The player's pick is wrong: RecompLauncher goes back to its row and shows the reason. */
+static int prepare_wrong(const WCHAR *why)
+{
+    con_print(L"wrong-input game ");
+    con_print(why);
+    con_print(L"\n");
+    return 1;
+}
+
+static int prepare_run(const WCHAR *image)
+{
+    static const WCHAR *const own[] = { L"Mods", L"DLC" };   /* (its page has buttons that open them) */
+    WCHAR mark[MAX_PATH], p[MAX_PATH], ver[40], t[600];
+    const WCHAR *done = L"Ready to play";
+    HANDLE h;
+    int i, installed;
+    if (setup_vcrt_system(ver, 40) != SETUP_VCRT_OK) {
+        swprintf_s(t, 600, L"The game needs Microsoft's Visual C++ runtime (x64), version 14.%d or newer.\n"
+                           L"Install it, then press Set Up again: %s\n", SETUP_VCRT_MIN_MINOR, SETUP_VCRT_URL);
+        con_print(t);
+        return 1;
+    }
+    if (!join(mark, s_launcher_dir, PREPARED)) {
+        con_print(L"The game's folder has too long a path. Move it to a shorter one, such as C:\\Games.\n");
+        return 1;
+    }
+    installed = is_game_folder(s_launcher_dir) && !install_missing(s_launcher_dir) &&
+                verify_xex_supported_in(s_launcher_dir) == 1;
+    if (installed && file_exists(mark)) {
+        done = L"Already built";
+    } else if (image && image[0]) {
+        Disc d;
+        int ok;
+        DeleteFileW(mark);
+        ok = file_exists(image);
+        if (!ok)
+            return prepare_wrong(L"This file can't be found. Choose your disc image (.iso).");
+        ok = disc_check(&d, image, t, 600);
+        disc_close(&d);
+        if (!ok)
+            return prepare_wrong(t);
+        wcscpy_s(s_job.image, MAX_PATH, image);
+        wcscpy_s(s_job.target, MAX_PATH, s_launcher_dir);
+        mods_set_bundled_progress(prepare_bundled_progress);
+        if (!install_run(&s_job)) {
+            con_print(s_install_msg);
+            con_print(L"\n");
+            return 1;
+        }
+    } else if (installed) {   /* (installed by hand before, or the mark is gone) */
+        if (!verify_game_files(s_launcher_dir, &s_cancel, prepare_verify_progress, NULL, &s_verify) || s_verify.missing)
+            return prepare_wrong(L"Some of the game's files are missing. Choose your disc image (.iso) to add them again.");
+    } else {
+        return prepare_wrong(L"Choose your " GAME_TITLE L" disc image (.iso).");
+    }
+    mods_set_bundled_progress(prepare_bundled_progress);
+    install_bundled(s_launcher_dir, s_launcher_dir);
+    mods_set_bundled_progress(NULL);
+    for (i = 0; i < 2; i++)
+        if (join(p, s_launcher_dir, own[i]))
+            CreateDirectoryW(p, NULL);
+    WritePrivateProfileStringW(L"Launcher", L"GameFolder", s_launcher_dir, s_launcher_ini);
+    h = CreateFileW(mark, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        con_print(L"The game's folder can't be written to. Is it read-only?\n");
+        return 1;
+    }
+    CloseHandle(h);
+    post_progress(1000, L"%s", done);
+    return 0;
 }
 
 static DWORD WINAPI install_thread(LPVOID unused)
@@ -3343,7 +3451,7 @@ static int settings_page_of(int tab)
 /* The sidebar entry a page belongs to (Setup's steps: Setup). */
 static int nav_tab(int tab)
 {
-    return setup_step(tab) >= 0 ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS
+    return setup_step(tab) >= 0 || tab == TAB_JUNK ? TAB_SETUP : mods_tab_of(tab) >= 0 ? TAB_MODS
            : tab == TAB_WEEK || settings_page_of(tab) >= 0 ? TAB_SETTINGS : tab;
 }
 #define NAV_N    ((int)(sizeof k_nav / sizeof k_nav[0]))
@@ -3375,6 +3483,15 @@ static int card_hidden(const Card *cd)
     return (cd->id == ID_FR_GROUP && s_mods_fold) || (cd->id == ID_ON_MODS_GROUP && s_mods_fold != 1) ||
            (cd->id == ID_ON_NAT_GROUP && s_mods_fold != 2);
 }
+static void card_title(int id, const WCHAR *title)
+{
+    int i;
+    for (i = 0; i < s_ncards; i++)
+        if (s_cards[i].id == id && wcscmp(s_cards[i].title, title)) {
+            wcsncpy_s(s_cards[i].title, 64, title, _TRUNCATE);
+            InvalidateRect(s_wnd, NULL, TRUE);
+        }
+}
 /* Push buttons, drawn by the window (rounded; red for the main actions). */
 typedef struct { HWND h; int primary; } Btn;
 static Btn  s_btns[256];
@@ -3385,7 +3502,8 @@ static int is_primary_id(int id)
 {
     return id == ID_PLAY || id == ID_INSTALL || id == ID_SAVE || id == ID_DLC_INSTALL || id == ID_ON_SIGNIN ||
            id == ID_ON_STEP ||
-           id == ID_MV_CREATE || id == ID_APK_CREATE || id == ID_ADB_INSTALL || id == ID_NX_CREATE || week_is_primary(id);
+           id == ID_MV_CREATE || id == ID_APK_CREATE || id == ID_ADB_INSTALL || id == ID_NX_CREATE || week_is_primary(id) ||
+           junk_is_primary(id);
 }
 
 static LRESULT CALLBACK btn_proc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
@@ -3671,6 +3789,53 @@ static void week_open(void)
 }
 static void week_back(void) { show_tab(TAB_SET_GAMEPLAY); }
 
+static volatile LONG s_mv_busy, s_rep_mods_busy;
+static int s_up_finish;
+static void saves_clean(void);
+/* Remove junk files (junk_tab.c): not while something runs that makes or needs what looks like junk. */
+static int program_running(const WCHAR *exe)
+{
+    PROCESSENTRY32W pe;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    int found = 0;
+    if (snap == INVALID_HANDLE_VALUE)
+        return 0;
+    pe.dwSize = sizeof pe;
+    if (Process32FirstW(snap, &pe))
+        do
+            found = !_wcsicmp(pe.szExeFile, exe);
+        while (!found && Process32NextW(snap, &pe));
+    CloseHandle(snap);
+    return found;
+}
+
+static int junk_busy(WCHAR *why, size_t n)
+{
+    const WCHAR *w = NULL;
+    if (!s_test_run && any_game_running())   /* (a picture for the tests: other test games may run) */
+        w = L"The game is running. Close it first.";
+    else if (!s_test_run && program_running(L"SvR2011 Mod Maker.exe"))
+        w = L"The Mod Maker is open. Close it first.";
+    else if (s_busy || s_bundled_busy || setup_busy())
+        w = L"An install is under way. Look again when it is done.";
+    else if (s_up_busy || s_up_finishing || program_running(L"SvR2011 Updater.exe"))
+        w = L"An update is under way. Look again when it is done.";
+    else if (s_up_finish)
+        w = L"The last update didn't finish. Finish it first (Play page), then look again.";
+    else if (discover_busy())
+        w = L"Discovery is downloading or uploading. Look again when it is done.";
+    else if (mods_preinstall_busy() || mods_working())
+        w = L"The mods are being worked on (Preinstall, Shrink movies or Level music). Look again when that is done.";
+    else if (s_mv_busy)
+        w = L"A movie is being made. Look again when it is done.";
+    else if (s_rep_mods_busy)
+        w = L"A report is being put together. Look again when it is sent.";
+    if (w)
+        wcscpy_s(why, n, w);
+    return w != NULL;
+}
+static void junk_back(void) { show_tab(TAB_SETUP); }
+
 static void show_tab(int t)
 {
     int i, k;
@@ -3734,6 +3899,8 @@ static void show_tab(int t)
         supporters_show();
     if (t == TAB_WEEK)
         week_open();
+    if (t == TAB_JUNK)
+        junk_show(s_game_dir, s_launcher_dir);
     if (t == TAB_SETUP || t == TAB_TOOLS)
         setup_show(s_game_dir, s_launcher_dir);
     if (t == TAB_PLAY && !s_up_busy)
@@ -3868,7 +4035,7 @@ static void on_place(int id, int x, int y, int w, int h)
 #define DISCORD_FORUM L"bug-svr11"
 enum { REP_KIND = 300, REP_AGAIN, REP_WHAT, REP_BEFORE, REP_STATUS,
        REP_CONTACT, REP_ADDPIC, REP_SUMMARY, REP_SEND, REP_COPYID, REP_MATCH, REP_MODS, REP_INCMODS, REP_PROGRESS, REP_INCSAVE,
-       REP_SIGNIN, REP_PIC0 = 340, REP_DEL0 = 350 };
+       REP_SIGNIN, REP_NOTICE, REP_PIC0 = 340, REP_DEL0 = 350 };
 #define WM_APP_REP_SENT (WM_APP + 70)   /* the report window's own: the send finished (s_rep_result) */
 #define WM_APP_REP_MODS (WM_APP + 71)   /* ... the picked match's mods are hashed and checked (lParam: a RepMatch) */
 #define WM_APP_REP_PROGRESS (WM_APP + 72)   /* ... the upload: wParam percent, lParam MB sent x10 */
@@ -3876,6 +4043,8 @@ enum { REP_KIND = 300, REP_AGAIN, REP_WHAT, REP_BEFORE, REP_STATUS,
 static volatile LONG s_rep_blk_busy;      /* (the open check is asking) */
 static int s_rep_blocked;                 /* this account is kept off Report a Problem (s_rep_blk_text says why) */
 static WCHAR s_rep_blk_text[600];
+static WCHAR s_rep_notice[600];           /* the dashboard's words on top of the form ("": none) */
+static int s_rep_dy;                      /* (pixels the notice moved page 1's rows down) */
 static int s_rep_to_suggest;              /* the player said YES: the text went to the Suggestions tab */
 #define REP_DY 122                      /* (page 1's rows below the match and save rows) */
 static ReportMatch s_rep_matches[REPORT_MAX_MATCHES];   /* the picker's matches, newest first */
@@ -4051,6 +4220,7 @@ static void rep_page1(HWND w)
     HWND c;
     int i;
     s_rep_page = 1;
+    s_rep_dy = 0;
     rep_clear(w);
     rep_add(w, L"Static", L"Report a problem", 0, 20, 14, 480, 30, 0, s_big);
     rep_add(w, L"Static", L"Tell us what went wrong. The report also takes your newest game logs, crash reports and "
@@ -4121,6 +4291,61 @@ static void rep_page1(HWND w)
     rep_pics_show(w);
     rep_match_pick(w);
     SetFocus(GetDlgItem(w, REP_WHAT));
+}
+
+/* The dashboard's notice (2.3.0: "I'm taking a break ..."), when the server's answer has one: under the title, the
+   rows below it moved down and the window made taller - or, on a screen with no room for that, in the introduction's
+   place, with a scroll bar. */
+static void rep_notice(HWND w)
+{
+    enum { TOP = 48 };
+    RECT need = { 0, 0, S(452), 0 }, wr, in;
+    MONITORINFO mi;
+    HWND c, next;
+    HDC dc;
+    HFONT old;
+    int grow, h;
+    if (s_rep_page != 1 || s_rep_dy || !s_rep_notice[0] || GetDlgItem(w, REP_NOTICE)) return;
+    dc = GetDC(w);
+    old = (HFONT)SelectObject(dc, s_font);
+    DrawTextW(dc, s_rep_notice, -1, &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(w, dc);
+    grow = need.bottom + S(24);
+    GetWindowRect(w, &wr);
+    h = wr.bottom - wr.top + grow;
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(s_wnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    if (h > mi.rcWork.bottom - mi.rcWork.top) {
+        for (c = GetWindow(w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            RECT r;
+            GetWindowRect(c, &r);
+            MapWindowPoints(NULL, w, (POINT *)&r, 2);
+            if (r.top == S(TOP)) { ShowWindow(c, SW_HIDE); break; }
+        }
+        rep_add(w, L"Edit", s_rep_notice, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 20, TOP, 480, 54,
+                REP_NOTICE, NULL);
+        return;
+    }
+    for (c = GetWindow(w, GW_CHILD); c; c = next) {
+        RECT r;
+        next = GetWindow(c, GW_HWNDNEXT);
+        GetWindowRect(c, &r);
+        MapWindowPoints(NULL, w, (POINT *)&r, 2);
+        if (r.top >= S(TOP)) SetWindowPos(c, NULL, r.left, r.top + grow, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    s_rep_dy = grow;
+    c = rep_add(w, L"Edit", s_rep_notice, ES_MULTILINE | ES_READONLY, 20, TOP, 480, 20, REP_NOTICE, NULL);
+    SetWindowPos(c, NULL, 0, 0, S(480), need.bottom + S(14), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetClientRect(c, &in);
+    InflateRect(&in, -S(8), -S(5));
+    SendMessageW(c, EM_SETRECT, 0, (LPARAM)&in);
+    if (wr.left > -4000) {   /* (on the screen: kept inside it; the capture's window is off it) */
+        if (wr.top + h > mi.rcWork.bottom) wr.top = mi.rcWork.bottom - h;
+        if (wr.top < mi.rcWork.top) wr.top = mi.rcWork.top;
+    }
+    SetWindowPos(w, NULL, wr.left, wr.top, wr.right - wr.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(w, NULL, TRUE);
 }
 
 /* The description from page 1 (s_rep_text, and UTF-8 for report.txt); 0 if "What happened?" is empty. */
@@ -4227,7 +4452,7 @@ static DWORD WINAPI rep_send_thread(LPVOID p)
    long) the summary's full-width place above them, the summary hidden. */
 static void rep_status_wide(HWND w, int wide)
 {
-    SetWindowPos(GetDlgItem(w, REP_STATUS), NULL, S(20), S(wide ? 594 + REP_DY : 640 + REP_DY), S(wide ? 480 : 180),
+    SetWindowPos(GetDlgItem(w, REP_STATUS), NULL, S(20), S(wide ? 594 + REP_DY : 640 + REP_DY) + s_rep_dy, S(wide ? 480 : 180),
                  S(wide ? 40 : 36), SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(GetDlgItem(w, REP_SUMMARY), wide ? SW_HIDE : SW_SHOW);
 }
@@ -4426,7 +4651,8 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         rep_page3(w);
         return 0;
     }
-    if (m == WM_APP_REP_BLOCKED) {   /* (kept off Report a Problem: the admin's words; Send greyed out) */
+    if (m == WM_APP_REP_BLOCKED) {   /* (the open check: the notice; kept off - the admin's words, Send greyed out) */
+        rep_notice(w);
         if (wp && s_rep_page == 1) {
             s_rep_blocked = 1;
             rep_status_wide(w, 1);
@@ -4457,6 +4683,12 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         SetDlgItemTextW(w, REP_STATUS, t);
         return 0;
     }
+    if (m == WM_CTLCOLORSTATIC && GetDlgCtrlID((HWND)lp) == REP_NOTICE) {
+        SetTextColor((HDC)wp, RGB(120, 75, 0));
+        SetBkColor((HDC)wp, RGB(255, 243, 205));
+        SetDCBrushColor((HDC)wp, RGB(255, 243, 205));
+        return (LRESULT)GetStockObject(DC_BRUSH);
+    }
     if (m == WM_CTLCOLORSTATIC && GetDlgCtrlID((HWND)lp) == REP_STATUS) {
         SetTextColor((HDC)wp, s_rep_page == 1 ? RGB(190, 30, 45) : RGB(30, 120, 60));
         SetBkMode((HDC)wp, TRANSPARENT);
@@ -4471,7 +4703,7 @@ static LRESULT CALLBACK rep_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcW(w, m, wp, lp);
 }
 
-/* The blacklist's open check (report_receipts.c receipts_blocked, a thread): the answer to the window. */
+/* The open check (report_receipts.c receipts_forms, a thread): the blacklist and the notice, to the window. */
 typedef struct {
     HWND w;
     WCHAR server[300];
@@ -4481,12 +4713,13 @@ typedef struct {
 static DWORD WINAPI rep_blocked_thread(LPVOID p)
 {
     RepBlockedJob *j = (RepBlockedJob *)p;
-    int report = 0, suggestion = 0;
-    WCHAR msg[600];
-    if (receipts_blocked(j->server, j->token, &report, &suggestion, msg, 600) && report)
-        wcscpy_s(s_rep_blk_text, 600, msg);
-    else
-        report = 0;
+    int report = 0;
+    ReportForms f;
+    if (receipts_forms(j->server, j->token, &f)) {
+        report = f.report;
+        if (report) wcscpy_s(s_rep_blk_text, 600, f.message);
+        wcscpy_s(s_rep_notice, 600, f.notice);
+    }
     InterlockedExchange(&s_rep_blk_busy, 0);
     if (IsWindow(j->w)) PostMessageW(j->w, WM_APP_REP_BLOCKED, (WPARAM)report, 0);
     free(j);
@@ -4499,7 +4732,8 @@ static void rep_blocked_start(HWND w)
     HANDLE t;
     s_rep_blocked = 0;
     s_rep_blk_text[0] = 0;
-    if (!s_online_token[0] || !(j = (RepBlockedJob *)calloc(1, sizeof *j))) return;
+    s_rep_notice[0] = 0;
+    if (!(j = (RepBlockedJob *)calloc(1, sizeof *j))) return;
     j->w = w;
     online_server_text(j->server, 300);
     strcpy_s(j->token, sizeof j->token, s_online_token);
@@ -5029,7 +5263,7 @@ static void build_ui(void)
     HWND h;
     WCHAR v[64];
     int i;
-    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters", L"Week plan", L"Graphics", L"Advanced", L"Gameplay", L"CPU", L"Controls", L"System", L"Settings" };
+    static const WCHAR *names[TAB_COUNT] = { L"Play", L"Settings", L"Online", L"Install", L"DLC", L"Saves", L"Paint Tool", L"Movies", L"Android Install", L"Mods", L"Music", L"Roster", L"Texture packs", L"Setup", L"Discovery", L"Tools", L"Reports", L"Suggestions", L"Switch", L"Supporters", L"Week plan", L"Junk files", L"Graphics", L"Advanced", L"Gameplay", L"CPU", L"Controls", L"System", L"Settings" };
 
     /* The tabs (never shown: the sidebar picks them; --capture and show_tab
        still use its selection). */
@@ -5372,7 +5606,7 @@ static void build_ui(void)
         SS_LEFT, X0, 50, 560, 36, 0);
     add(TAB_SWITCH, L"Button", L"Make the SD card", BS_GROUPBOX, X0, 92, 560, 250, 0);
     add(TAB_SWITCH, L"Static",
-        L"1.  Connect the SD card to this PC. It needs about 6 GB free, plus anything you tick below.\n"
+        L"1.  Connect the SD card to this PC. It needs about 6.5 GB free, plus anything you tick below.\n"
         L"2.  Choose what to add, click Make Switch files, and pick the top of the SD card (or a folder to copy later).\n"
         L"3.  In DBI on the console, open Browse SD card and install svr2011.nsp.",
         SS_LEFT | SS_NOPREFIX, X0 + 16, 114, 528, 76, 0);
@@ -5498,18 +5732,28 @@ static void build_ui(void)
     reports_build(s_wnd, add, TAB_REPORTS, ID_REPORTS_BASE, discover_server, reports_token);
     /* (2.2.2: players looked for Report a problem on this tab and found only the list - the same window as Play's) */
     add(TAB_REPORTS, L"Button", L"Report a problem\x2026", BS_PUSHBUTTON | WS_TABSTOP, 458, 532, 130, 28, ID_REPORT);
+    suggestions_set_panel_title(card_title);
     suggestions_set_sign_in(go_sign_in);   /* (2.2.1: signed out, its Sign in button opens the Online tab) */
     suggestions_build(s_wnd, add, TAB_SUGGESTIONS, ID_SUGGEST_BASE, discover_server, reports_token, test_run_refuses_url,
                       PORT_VERSION);
-    /* (who supports the project: the server's list, read-only; supporting unlocks nothing) */
-    supporters_build(s_wnd, add, TAB_SUPPORTERS, ID_SUPPORTERS_BASE, discover_server, test_run_refuses_url, PATREON_URL,
-                     KOFI_URL, PAYPAL_URL);
+    /* (who supports the project: the server's list, read-only; and how to become VIP) */
+    supporters_build(s_wnd, add, TAB_SUPPORTERS, ID_SUPPORTERS_BASE, discover_server, reports_token, test_run_refuses_url,
+                     PATREON_URL, KOFI_URL, PAYPAL_URL);
     week_build(s_wnd, add, TAB_WEEK, ID_WEEK_BASE, X0, week_back);
+    {
+        const JunkHooks hooks = { junk_busy, reports_done, junk_back, saves_clean };
+        junk_build(s_wnd, add, TAB_JUNK, ID_JUNK_BASE, X0, &hooks);
+    }
     discover_set_ini(s_launcher_ini);
     discover_set_running(any_game_running);   /* (asked before an update from Discovery replaces a mod) */
     mods_set_running(any_game_running);       /* (Preinstall: not while a game holds the files) */
     /* Setup: what's needed, found or missing; the Mod Maker's tools (setup_tab.c) */
     setup_build(s_wnd, add, TAB_SETUP, TAB_TOOLS, ID_SETUP_BASE, setup_go_install);
+    add(TAB_SETUP, L"Button", L"Clean up", BS_GROUPBOX, X0, 256, 560, 104, 0);
+    add(TAB_SETUP, L"Static", L"Old mod copies, leftovers of installs and files older versions of the port left here. It shows what "
+                              L"it found first; your saves, music and settings are never in it.",
+        SS_LEFT | SS_NOPREFIX, X0 + 16, 288, 348, 58, 0);
+    add(TAB_SETUP, L"Button", L"Remove junk files\x2026", BS_PUSHBUTTON | WS_TABSTOP, X0 + 384, 300, 160, 30, ID_JUNK_OPEN);
 
     CheckDlgButton(s_wnd, ID_CLOSE_ON_PLAY,
                    GetPrivateProfileIntW(L"Launcher", L"CloseOnPlay", 0, s_launcher_ini) ? BST_CHECKED : BST_UNCHECKED);
@@ -6201,6 +6445,10 @@ static int saves_backup_to(const WCHAR *suffix, WCHAR *out)
         return 0;
     if (join(mnt, out, L".mount") && dir_exists(mnt))  /* the game's scratch, not saves */
         shell_op(FO_DELETE, mnt, NULL, 0);
+    if (join(mnt, out, L".previous") && dir_exists(mnt))  /* the game's own copy of the last whole save set */
+        shell_op(FO_DELETE, mnt, NULL, 0);
+    if (join(mnt, out, L".aside") && dir_exists(mnt))  /* damaged saves the game put aside */
+        shell_op(FO_DELETE, mnt, NULL, 0);
     return 1;
 }
 
@@ -6251,7 +6499,8 @@ static void saves_clear(const WCHAR *saves)
     if (!join(pat, saves, L"*") || (f = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE)
         return;
     do {
-        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || !wcscmp(fd.cFileName, L".mount"))
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || !wcscmp(fd.cFileName, L".mount")
+                || !wcscmp(fd.cFileName, L".previous") || !wcscmp(fd.cFileName, L".aside"))
             continue;
         if (join(p, saves, fd.cFileName))
             shell_op(FO_DELETE, p, NULL, FOF_ALLOWUNDO);
@@ -6373,7 +6622,8 @@ static void saves_restore(void)
     f = FindFirstFileW(pat, &fd);
     n = 0;
     do {
-        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || !wcscmp(fd.cFileName, L".mount"))
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || !wcscmp(fd.cFileName, L".mount")
+                || !wcscmp(fd.cFileName, L".previous") || !wcscmp(fd.cFileName, L".aside"))
             continue;
         if (join(from, pick, fd.cFileName) && join(to, saves, fd.cFileName) && shell_op(FO_COPY, from, to, 0)
                 && fd.cFileName[0] != L'.')
@@ -9084,6 +9334,11 @@ static DWORD WINAPI up_check_thread(LPVOID arg)
 
 static void up_check(int automatic)
 {
+    if (update_managed(s_launcher_dir)) {
+        set_text(ID_UP_BUTTON, L"Updates are automatic");
+        EnableWindow(ctl(ID_UP_BUTTON), FALSE);
+        return;
+    }
     if (InterlockedCompareExchange(&s_up_busy, 1, 0))
         return;
     s_up_auto_run = automatic;
@@ -9112,6 +9367,8 @@ static int up_finish_run(HWND notify, WCHAR *err, size_t errn)
     remove_tree(work);
     CreateDirectoryW(work, NULL);
     CreateDirectoryW(files, NULL);
+    if (info.size && !update_room(work, UPDATE_NEED(info.size), err, errn))
+        goto done;
     if (!update_download(info.url, zip, notify, WM_APP_UPD_PROGRESS, &s_up_cancel, err, errn))
         goto done;
     if (!unpack(zip, files)) {
@@ -9150,6 +9407,8 @@ static int up_unfinished(void)
 
 static void up_finish(void)
 {
+    if (update_managed(s_launcher_dir))
+        return;
     if (InterlockedCompareExchange(&s_up_busy, 1, 0))
         return;
     InterlockedExchange(&s_up_cancel, 0);
@@ -9189,6 +9448,10 @@ static int up_run_updater(const WCHAR *version, int repair)
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     WCHAR exe[MAX_PATH], cmd[3 * MAX_PATH + 64];
+    if (update_managed(s_launcher_dir)) {
+        up_status(L"RecompLauncher keeps this up to date.");
+        return 0;
+    }
     if (!join(exe, s_launcher_dir, UPDATER_EXE) || !file_exists(exe)) {
         up_status(L"%s is missing beside the launcher: download the newest release from GitHub instead.", UPDATER_EXE);
         return 0;
@@ -9274,6 +9537,10 @@ static void up_check_finished(void)
 {
     WCHAR gv[32];
     s_up_finish = 0;
+    if (update_managed(s_launcher_dir)) {   /* (nothing to finish or repair here: said in the update row) */
+        up_check(1);
+        return;
+    }
     if (up_game_version(gv, 32) && (version_newer(gv, PORT_VERSION) || version_newer(PORT_VERSION, gv))) {
         s_up_finish = 1;
         wcscpy_s(s_up_game_version, 32, !wcscmp(gv, L"1.0.0") ? L"older" : gv);
@@ -9322,6 +9589,14 @@ static void show_missing_files(void)
             fputws(t, f);
             fclose(f);
         }
+        return;
+    }
+    if (update_managed(s_launcher_dir)) {
+        swprintf_s(t, sizeof t / sizeof t[0],
+                   L"%d of the port's program files %s missing or damaged in\n%s:\n%s%s\n\nAntivirus often takes them. "
+                   L"Reinstall the game in RecompLauncher to get them back.",
+                   s_files_bad, s_files_bad == 1 ? L"is" : L"are", s_game_dir, s_files_bad_names, more);
+        MessageBoxW(s_wnd, t, L"Missing program files", MB_OK | MB_ICONWARNING);
         return;
     }
     if (MessageBoxW(s_wnd, t, L"Missing program files", MB_YESNO | MB_ICONWARNING) != IDYES)
@@ -9592,6 +9867,10 @@ static void play_counts(void)
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.')
                 continue;
+            if (!wcscmp(types[t], L"Backstage")) {  /* (a folder without a manifest isn't a mod: mod_rows.h) */
+                swprintf_s(off, MAX_PATH, L"%s\\Mods\\Backstage\\%s", s_game_dir, fd.cFileName);
+                if (!backstage_folder_is_mod(off)) continue;
+            }
             s_mods_n++;
             swprintf_s(off, MAX_PATH, L"%s\\Mods\\%s\\%s\\disabled", s_game_dir, types[t], fd.cFileName);
             if (!file_exists(off))
@@ -9952,7 +10231,7 @@ static void paint_window(HDC dc)
                                                     L"Saves", L"Paint Tool", L"Movies", L"Setup", L"Mods",
                                                     L"Music", L"Roster: sort categories", L"Mods",
                                                     L"Setup", L"Mods", L"Setup", L"Reports", L"Suggestions", L"Setup",
-                                                    L"Supporters", L"Universe week plan", L"Settings", L"Settings", L"Settings",
+                                                    L"Supporters", L"Universe week plan", L"Remove junk files", L"Settings", L"Settings", L"Settings",
                                                     L"Settings", L"Settings", L"Settings", L"Settings" };
     RECT cl, r;
     HBRUSH sb = CreateSolidBrush(C_SIDEBAR);
@@ -10134,7 +10413,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             }
         }
         if (n->idFrom != ID_TAB && n->idFrom != ID_FR_LIST && !texpacks_notify(n) && !discover_notify(n) && !reports_notify(n) &&
-            !suggestions_notify(n)) {
+            !suggestions_notify(n) && !junk_notify(n)) {
             const int r = mods_notify(n);
             if (r == 2 || r == 3) return r == 2;  /* (renaming a background: mods_tab.c) */
         }
@@ -10145,6 +10424,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             mods_command(LOWORD(wp), HIWORD(wp)) || music_command(LOWORD(wp), HIWORD(wp)) ||
             reports_command(LOWORD(wp), HIWORD(wp)) || suggestions_command(LOWORD(wp), HIWORD(wp)) ||
             supporters_command(LOWORD(wp), HIWORD(wp)) || week_command(LOWORD(wp), HIWORD(wp)) ||
+            junk_command(LOWORD(wp), HIWORD(wp)) ||
             roster_command(LOWORD(wp), HIWORD(wp)) || texpacks_command(LOWORD(wp), HIWORD(wp)) ||
             discover_command(LOWORD(wp), HIWORD(wp)) ||
             setup_command(LOWORD(wp), HIWORD(wp)))
@@ -10289,6 +10569,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
                 set_text(ID_SETTINGS_STATUS, L"This page's defaults restored. Press Save or Play to keep them.");
             }
             break;
+        case ID_JUNK_OPEN:
+            show_tab(TAB_JUNK);
+            break;
         case ID_EDIT_WEEK:
             show_tab(TAB_WEEK);
             break;
@@ -10305,6 +10588,16 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (HIWORD(wp) == BN_CLICKED) {
                 s_settings_dirty = 1;
                 set_text(ID_ON_STATUS, L"");
+                /* (Play online on without an account: online can't work - the game said only "the server is not
+                   available". The account box says so and takes the cursor; the game says it too.) */
+                if (LOWORD(wp) == ID_ON_ENABLE && IsDlgButtonChecked(s_wnd, ID_ON_ENABLE) == BST_CHECKED
+                        && !s_online_token[0]) {
+                    if (s_on_mode == ON_FORGOT)
+                        s_on_mode = ON_SIGNIN;
+                    online_account_show();
+                    online_note(L"Online needs an account: sign in here, or create one.");
+                    SetFocus(ctl(ID_ON_NAME));
+                }
             }
             break;
         case ID_ON_NAME: case ID_ON_SERVER: case ID_ON_PEERS:
@@ -10657,6 +10950,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_APP_DISCOVER:
         discover_message(m, wp, lp);
         return 0;
+    case WM_APP_JUNK:
+        junk_message(m, wp, lp);
+        return 0;
     case WM_APP_REPORTS:
         reports_message(m, wp, lp);
         return 0;
@@ -10853,6 +11149,17 @@ static void setup_console_progress(int permille, const WCHAR *text)
 }
 
 /* --install: print to the console the launcher was started from. */
+/* path lies in dir (not dir itself), written out in full. */
+static int path_inside(const WCHAR *dir, const WCHAR *path)
+{
+    WCHAR p[MAX_PATH];
+    size_t n = wcslen(dir);
+    const DWORD k = GetFullPathNameW(path, MAX_PATH, p, NULL);
+    while (n && dir[n - 1] == L'\\')
+        n--;
+    return k && k < MAX_PATH && n && !_wcsnicmp(p, dir, n) && p[n] == L'\\' && p[n + 1];
+}
+
 static void console_setup(void)
 {
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -10914,8 +11221,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 (h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE)
                 continue;
             do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && join(f, dir, fd.cFileName))
-                    DeleteFileW(f);
+                /* (only <program>.exe.old / .dll.old with the new <program> beside it: a player's own notes.old went too
+                   until 2.3.0) */
+                const size_t n = wcslen(fd.cFileName);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n < 9 || !join(f, dir, fd.cFileName))
+                    continue;
+                f[wcslen(f) - 4] = 0;
+                if ((_wcsicmp(f + wcslen(f) - 4, L".exe") && _wcsicmp(f + wcslen(f) - 4, L".dll")) || !file_exists(f))
+                    continue;
+                f[wcslen(f)] = L'.';   /* (its .old again) */
+                DeleteFileW(f);
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
@@ -10939,6 +11254,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         wprintf(L"system runtime: %s %s\n", st == SETUP_VCRT_OK ? L"ok" : st == SETUP_VCRT_OLD ? L"older than needed"
                                                                        : L"missing", ver);
         return st == SETUP_VCRT_OK ? 0 : 3;
+    }
+
+    /* --prepare [--game=<disc image>]: RecompLauncher's setup step (prepare_run) */
+    if (argv && argc >= 2 && !wcscmp(argv[1], L"--prepare")) {
+        s_console = s_prepare = 1;
+        console_setup();
+        return prepare_run(argc >= 3 && !wcsncmp(argv[2], L"--game=", 7) ? argv[2] + 7 : NULL);
     }
 
     /* --install <image> <folder>: install without a window (tests). */
@@ -11295,6 +11617,57 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             wprintf(L"cleaned %d\n", n);
         return n < 0;
     }
+    /* --junk <game folder> [<launcher folder>]: Remove junk files' list, nothing changed (docs/JUNK_FILES.md 7).
+       --junk-clean: cleans what is ticked, for tests only: the game folder has a .svr2011_test file, and it, the
+       launcher folder and each thing lie in the test's own work folder (SVR2011_TEST_JUNK_WORK, itself with the
+       test's .junk_test file). */
+    if (argv && argc >= 3 && (!wcscmp(argv[1], L"--junk") || !wcscmp(argv[1], L"--junk-clean"))) {
+        const WCHAR *launcher = argc >= 4 ? argv[3] : NULL;
+        static WCHAR t[1200];
+        WCHAR err[200] = L"", mark[MAX_PATH], work[MAX_PATH] = L"";
+        JunkList jl;
+        JunkPlan plan;
+        int i;
+        const int clean = !wcscmp(argv[1], L"--junk-clean");
+        console_setup();
+        if (clean) {
+            WCHAR env[MAX_PATH];
+            const DWORD k = GetEnvironmentVariableW(L"SVR2011_TEST_JUNK_WORK", env, MAX_PATH);
+            if (!k || k >= MAX_PATH || !GetFullPathNameW(env, MAX_PATH, work, NULL) || wcslen(work) < 8 || !join(mark, work, L".junk_test") ||
+                !file_exists(mark) || !path_inside(work, argv[2]) || (launcher && !path_inside(work, launcher)) ||
+                !join(mark, argv[2], L".svr2011_test") || !file_exists(mark)) {
+                wprintf(L"refused: not in this test's work folder\n");
+                return 2;
+            }
+        }
+        if (!junk_scan(argv[2], launcher, NULL, &jl, err, 200)) {
+            wprintf(L"%s\n", err);
+            return 1;
+        }
+        for (i = 0; i < jl.n; i++)
+            wprintf(L"%d\t%s\t%llu\t%s\t%s\t%s\n", jl.items[i].group + 1, jl.items[i].ticked ? L"ticked" : L"not ticked", jl.items[i].size,
+                    jl.items[i].path, jl.items[i].name, jl.items[i].why);
+        for (i = 0; i < jl.n; i++) {   /* (a row of many files: each) */
+            const WCHAR *f;
+            for (f = jl.items[i].files; f && *f; f += wcslen(f) + 1) wprintf(L"file\t%s\\%s\n", jl.items[i].path, f);
+        }
+        wprintf(L"left alone: %d\t%s\t%s\n", jl.left_alone, jl.left_first, jl.left_why);
+        for (i = 0; clean && i < jl.n; i++)
+            if (!path_inside(work, jl.items[i].path)) {
+                wprintf(L"refused: %s is outside the work folder\n", jl.items[i].path);
+                return 2;
+            }
+        junk_plan(&jl, &plan);
+        junk_question(&plan, t, 1200);
+        wprintf(L"question: %s\n", t);
+        if (clean && plan.n) {
+            JunkResult res;
+            junk_clean(argv[2], launcher, NULL, &jl, NULL, 0, &res);
+            wprintf(L"gone %d, stayed %d (%s: %s), superstars %d\n", res.gone, res.stayed, res.first_stayed, res.first_why, res.stars);
+        }
+        junk_free(&jl);
+        return 0;
+    }
     if (argv && argc >= 3 && !wcscmp(argv[1], L"--edit-caw")) {   /* <saves folder> [<file> key=value...] */
         static const char *const keys[7] = { "grapple", "submission", "speed", "technical", "durability",
                                              "charisma", "strikes" };   /* (kCawRatingNames' order) */
@@ -11433,6 +11806,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         LocalFree(argv);
         return ok ? 0 : 1;
     }
+    /* Tests: --mods-list <game folder> [<mod's folder> on|off] - the Mods tab's list printed, that switch clicked first. */
+    if (argv && argc >= 3 && !wcscmp(argv[1], L"--mods-list")) {
+        console_setup();
+        mods_print(argv[2], argc >= 5 ? argv[3] : NULL, argc >= 5 && !wcscmp(argv[4], L"on"));
+        LocalFree(argv);
+        return 0;
+    }
     /* Tests: --preinstall <game folder> - the Mods tab's Preinstall (the steps printed; 0 = finished). */
     if (argv && argc >= 3 && !wcscmp(argv[1], L"--preinstall")) {
         int r;
@@ -11546,7 +11926,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return 0;
     }
     if (argv && argc >= 4 && !wcscmp(argv[1], L"--capture")) {
-        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters", L"week", L"settings-graphics", L"settings-advanced", L"settings-gameplay", L"settings-cpu", L"settings-controls", L"settings-system", L"settings-common" };
+        static const WCHAR *names[TAB_COUNT] = { L"play", L"settings", L"online", L"install", L"dlc", L"saves", L"paint", L"movies", L"android", L"mods", L"music", L"roster", L"texpacks", L"setup", L"discover", L"tools", L"reports", L"suggestions", L"switch", L"supporters", L"week", L"junk", L"settings-graphics", L"settings-advanced", L"settings-gameplay", L"settings-cpu", L"settings-controls", L"settings-system", L"settings-common" };
         int i;
         const WCHAR *p = argv[2];
         /* A comma list: each tab is shown in turn (after 300 ms), the last captured. */
@@ -11809,6 +12189,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                    (s_cur_tab == TAB_DISCOVER && GetTickCount64() - t0 < 4000) ||   /* (its list and pictures) */
                    (s_cur_tab == TAB_MODS && getenv("SVR2011_MODS_UPDATE") && GetTickCount64() - t0 < 60000 &&
                     (GetTickCount64() - t0 < 3000 || discover_busy())) ||   /* (an update from Installed Mods) */
+                   (s_cur_tab == TAB_JUNK && junk_working() && GetTickCount64() - t0 < 20000) ||
                    (s_cur_tab == TAB_REPORTS && reports_test_state(NULL, NULL, 0) && GetTickCount64() - t0 < 10000) ||
                    (s_cur_tab == TAB_SUGGESTIONS && suggestions_test_state(NULL, NULL, 0) && GetTickCount64() - t0 < 10000) ||
                    (s_cur_tab == TAB_SUPPORTERS && supporters_test_state(NULL, NULL, 0) && GetTickCount64() - t0 < 10000))
@@ -11907,7 +12288,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             FILE *f = NULL;
             swprintf_s(log, MAX_PATH, L"%s.discover.txt", capture_file);
             _wfopen_s(&f, log, L"w, ccs=UTF-8");
-            while (getenv("SVR2011_DISCOVER_DOWNLOAD") && !discover_test_state(NULL, NULL, NULL, 0) &&
+            while ((getenv("SVR2011_DISCOVER_DOWNLOAD") || getenv("SVR2011_DISCOVER_SEND")) && !discover_test_state(NULL, NULL, NULL, 0) &&
                    GetTickCount64() - t0 < 15000)   /* (it starts when the mod's page is in) */
                 if (MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT) == WAIT_OBJECT_0)
                     while (PeekMessageW(&pm, NULL, 0, 0, PM_REMOVE)) {
@@ -11950,6 +12331,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             discover_test_state(&permille, &owner, line, 400);
             if (f) {
                 fwprintf(f, L"end: %s\nDelete shown: %s\n", line, owner ? L"yes" : L"no");
+                discover_test_kinds(f);
                 fclose(f);
             }
         }

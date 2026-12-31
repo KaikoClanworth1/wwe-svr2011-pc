@@ -36,6 +36,7 @@
 #include <rex/ppc.h>
 
 #include "generated/default/svr2011_init.h"
+#include "backstage_normal.h"
 #include "superstar_mods.h"
 #include "../modmaker/svrfmt/bytes.h"
 

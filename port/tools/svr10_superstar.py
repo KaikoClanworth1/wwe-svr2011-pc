@@ -355,8 +355,7 @@ def theme10(pac10, music, out_mp3):
     open(raw, 'wb').write(data)
     # Mod themes play through the port's XMP player, about 7 dB louder than the game's own Wwise
     # themes: bring each to THEME_LUFS integrated with one linear gain (dynamics kept).
-    src = loudness(raw)
-    gain = THEME_LUFS - src
+    gain, src = level_gain(raw)
     subprocess.run([ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-i', raw, '-af', 'volume=%.2fdB' % gain,
                     '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True)
     try:
@@ -371,13 +370,36 @@ THEME_LUFS = -24.0
 
 
 def loudness(path):
-    """integrated loudness (LUFS) by ffmpeg's EBU R128 meter"""
+    """integrated loudness (LUFS) by ffmpeg's EBU R128 meter; -inf when it could not be measured (ffmpeg failed, or
+    gave no reading). Main, 30 Dec: a failed run on the phone read as -70 LUFS and the theme came out 46 dB too loud -
+    so never level a song by `target - loudness(...)` yourself: level_gain() below."""
     r = subprocess.run([ffmpeg(), '-hide_banner', '-nostats', '-i', path, '-af', 'ebur128', '-f', 'null', '-'],
                        capture_output=True, text=True, errors='replace')
     m = re.findall(r'I:\s+(-?[0-9.]+) LUFS', r.stderr)
-    if not m:
-        raise SystemExit('no loudness for ' + path)
+    if r.returncode or not m:
+        return float('-inf')
     return float(m[-1])
+
+
+QUIET_LUFS, MOST_GAIN = -60.0, 12.0
+
+
+def level_gain(path, target=None):
+    """-> (the gain in dB that brings `path` to `target` LUFS, its measured level). No reading, or one under
+    QUIET_LUFS (silence, a placeholder, a failed measurement): the level is left as it is, gain 0. Never more than
+    MOST_GAIN up. Both cases say so on stderr (the converters' log)."""
+    target = THEME_LUFS if target is None else target
+    src = loudness(path)
+    if not src > QUIET_LUFS:
+        print('warning: the loudness of %s could not be measured (%s): its level is left as it is' %
+              (os.path.basename(path), 'no reading' if src == float('-inf') else '%.1f LUFS' % src), file=sys.stderr)
+        return 0.0, src
+    gain = target - src
+    if gain > MOST_GAIN:
+        print('warning: %s is very quiet (%.1f LUFS): raised by %.0f dB only, not %.1f' %
+              (os.path.basename(path), src, MOST_GAIN, gain), file=sys.stderr)
+        gain = MOST_GAIN
+    return gain, src
 
 
 # --------------------------------------------------------------------------- model

@@ -280,6 +280,41 @@ static int write_file(const WCHAR *path, const uint8_t *data, size_t n)
     return done == n;
 }
 
+long long unzip_total(const WCHAR *zip)
+{
+    HANDLE f = CreateFileW(zip, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL), map = NULL;
+    LARGE_INTEGER size;
+    const uint8_t *z = NULL;
+    long long total = -1;
+    size_t n, i;
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    if (GetFileSizeEx(f, &size) && size.QuadPart >= 22 && size.QuadPart <= 0xFFFFFFFFll
+            && (map = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL)) != NULL
+            && (z = (const uint8_t *)MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)) != NULL) {
+        n = (size_t)size.QuadPart;
+        for (i = n - 22;; i--) {
+            if (rd32(z + i) == 0x06054b50) {
+                uint32_t left = rd16(z + i + 10);
+                size_t at = rd32(z + i + 16);
+                for (total = 0; left > 0 && at + 46 <= n && rd32(z + at) == 0x02014b50; left--) {
+                    total += rd32(z + at + 24);
+                    at += 46 + rd16(z + at + 28) + rd16(z + at + 30) + rd16(z + at + 32);
+                }
+                break;
+            }
+            if (i == 0 || n - i > 22 + 65535)
+                break;
+        }
+    }
+    if (z)
+        UnmapViewOfFile(z);
+    if (map)
+        CloseHandle(map);
+    CloseHandle(f);
+    return total;
+}
+
 int unzip_file(const WCHAR *zip, const WCHAR *to)
 {
     HANDLE f, map = NULL;

@@ -1,6 +1,6 @@
 """HCTP backstage room -> map viewer (glb + self-contained HTML).
 
-    python room_view.py <stage dir, e.g. ...\_unpacked\bg\stg_0030> <out base>
+    python room_view.py <stage dir, e.g. <unpacked>/bg/stg_0030> <out base>
 
 Shows: the room models (world space), props placed by 50100/10000 (type < 200 ->
 model 1200+type), gimmick records (types >= 200) and 50000 weapon spots as

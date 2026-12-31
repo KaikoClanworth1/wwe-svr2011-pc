@@ -18,7 +18,7 @@ import java.io.IOException;
 
 final class NoMedia {
     static final String kName = ".nomedia";
-    static final String[] kFolders = {"Custom Movies", "Mods", "movies", "UserData", "Music"};
+    static final String[] kFolders = {"Custom Movies", "Mods", "movies", "UserData", "Music", "Sounds"};
 
     private NoMedia() {}
 

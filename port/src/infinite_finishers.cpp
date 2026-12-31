@@ -17,6 +17,7 @@
 #include <rex/logging.h>
 
 #include "p2p.h"
+#include "recomp_launcher.h"
 #include "../modmaker/svrfmt/bytes.h"
 
 REXCVAR_DEFINE_BOOL(infinite_finishers, false, "Gameplay",
@@ -42,6 +43,7 @@ void InfiniteFinishersMeterSet(uint32_t stats) {
 void InfiniteFinishersMeterWritten(uint8_t* base, uint32_t stats) {
   if (!stats || !InfiniteFinishersOn()) return;
   const float m = svrfmt::RdF(base + stats + 144);
+  recomp_launcher::Casual("infinite_finishers");  // (its achievements aren't Ranked ones)
   std::lock_guard lock(g_mutex);
   if (m >= 1.0f) {
     if (g_full.insert(stats).second) REXLOG_INFO("[svr2011] infinite finishers: stats {:08X} full - stays full this match", stats);

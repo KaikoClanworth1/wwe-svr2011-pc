@@ -5,7 +5,13 @@
 // 69 signature, 22 pin, 11 grapple, 106 strike ...). A state's runner is sub_82859E20 (its +32: the four slots,
 // +56 the unit, whose +0 is the AI object of sub_8280CFD0, whose +0 is the character); an action starts in
 // sub_8285A8C8 (+12 its number). SVR2011_TEST_JUDE_LOG=1 logs each state a CPU enters and each action, and once a
-// second each wrestler's stats block (character +2572) for the momentum fields. Reads only.
+// second each wrestler's stats block (character +2572) for the momentum fields, the live rules, both men's health and
+// motion, and the place in the AI's table of rolls. Reads only.
+//
+// SVR2011_TEST_CPU_HOLD=<seconds>: from that match clock on, the CPU's next grapple on a man who is down, or its next
+// strike / grapple at arm's length, is the strong grapple (19) its own machines pick there one time in twenty, until a
+// hold is on (its action 42) - once a match. Only the number in the state's own copy changes: the condition beside it,
+// and all that follows, are the game's. Offline only.
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +22,8 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc.h>
+
+#include "p2p.h"
 
 #include "generated/default/svr2011_init.h"
 
@@ -37,6 +45,69 @@ float RF(const uint8_t* base, uint32_t a) {
   return f;
 }
 bool Ptr(uint32_t p) { return p >= 0x40000000u && p < 0xF0000000u && !(p & 3); }
+
+constexpr uint32_t kLive = 0x82E3DE00, kChars = 0x82E3CC50, kFrames = 0x82E3CD0C, kRolls = 0x82EE6A2C;
+
+// The people's health (stats +56 now, +64 at the bell: four each), motion, and once a match what they were built from.
+void MenLine(const uint8_t* base) {
+  static uint32_t last = 0;
+  static bool built = false;
+  const uint32_t frames = R32(base, kFrames);
+  if (frames < last) built = false;
+  last = frames;
+  std::string s;
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t ch = R32(base, kChars + 4 * i), stats = Ptr(ch) ? R32(base, ch + 2572) : 0;
+    if (!Ptr(stats)) continue;
+    s += fmt::format(" | person {} motion {} health", i, R32(base, ch + 212));
+    for (uint32_t o = 56; o < 72; o += 2) s += fmt::format("{}{}", o == 64 ? " of " : " ", R16(base, stats + o));
+  }
+  REXLOG_INFO("[svr2011] jude: frame {} rules {:08X} {:08X} {:08X}, +44 {:08X}, teams {:08X}, result {}, mode {}, difficulty {}, roll {}{}", frames,
+              R32(base, kLive), R32(base, kLive + 4), R32(base, kLive + 8), R32(base, kLive + 44), R32(base, kLive + 276), R32(base, kLive + 288),
+              R32(base, kLive + 10416), base[kLive + 10342], base[kRolls], s);
+  if (built) return;
+  built = true;
+  const uint32_t holder = R32(base, 0x82EDEA88), people = Ptr(holder) ? R32(base, holder) : 0;
+  const auto sum = [&](uint32_t a, uint32_t n) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < n; ++i) h = (h ^ base[a + i]) * 16777619u;
+    return h;
+  };
+  for (uint32_t i = 0; i < 2 && Ptr(people); ++i) {
+    const uint32_t p = people + 1952 * i;
+    std::string r;
+    for (uint32_t o = 0; o < 8; ++o) r += fmt::format(" {}", base[p + o]);
+    REXLOG_INFO("[svr2011] jude: person {} built from: ratings{}, record {:08X}, moves {:08X}, abilities {:08X}", i, r, sum(p, 260), sum(p + 260, 1464),
+                sum(p + 1728, 224));
+  }
+}
+
+// SVR2011_TEST_CPU_HOLD (see the top).
+int HoldFrom() {
+  static const int s = [] {
+    const char* v = std::getenv("SVR2011_TEST_CPU_HOLD");
+    return v && *v ? std::atoi(v) : -1;
+  }();
+  return s;
+}
+std::atomic<bool> g_held{false};  // (this match's hold has begun)
+void WantHold(uint8_t* base, uint32_t st) {
+  static uint32_t last = 0;
+  const uint32_t frames = R32(base, kFrames);
+  if (frames < last) g_held = false;
+  last = frames;
+  if (HoldFrom() < 0 || g_held || frames < uint32_t(HoldFrom()) * 60 || svr2011::P2PMatchLobby().in) return;
+  for (uint32_t k = 0; k < 4; ++k) {
+    uint8_t* const slot = base + st + 32 + k * 6;
+    const uint32_t t = R16(base, st + 32 + k * 6), a = R16(base, st + 34 + k * 6);
+    // (condition 6, he is down: 15 / 20 / 21; condition 102, at arm's length: 11 / 106 - where the machines have 19 too)
+    if ((a == 6 && (t == 15 || t == 20 || t == 21)) || (a == 102 && (t == 11 || t == 106))) {
+      slot[0] = 0, slot[1] = 19;
+      REXLOG_INFO("[svr2011] jude: test - frame {}: action {} with condition {} is the strong grapple 19 now", frames, t, a);
+      return;
+    }
+  }
+}
 
 // The person (0-5 wrestlers) of a unit, or -1.
 int PersonOfUnit(const uint8_t* base, uint32_t unit) {
@@ -75,6 +146,7 @@ void StatsLine(const uint8_t* base, uint32_t unit) {
   const uint32_t frames = R32(base, 0x82E3CD0C);
   if (frames - last[person] < 60) return;
   last[person] = frames;
+  MenLine(base);  // (rules +1 pins, +7 submissions; the result is 0 while the match runs)
   const uint32_t stats = R32(base, ch + 2572);
   std::string s;
   if (Ptr(stats))
@@ -90,6 +162,7 @@ REX_EXTERN(__imp__sub_82859E20);
 REX_HOOK_RAW(sub_82859E20) {
   const uint32_t st = ctx.r3.u32;
   if (On() && Ptr(st)) StatsLine(base, R32(base, st + 56));
+  if (HoldFrom() >= 0 && Ptr(st) && R32(base, st + 60) == 0) WantHold(base, st);
   if (On() && Ptr(st) && R32(base, st + 60) == 0) {
     std::string s;
     for (uint32_t k = 0; k < 4; ++k) {
@@ -105,6 +178,8 @@ REX_HOOK_RAW(sub_82859E20) {
 REX_EXTERN(__imp__sub_8285A8C8);
 REX_HOOK_RAW(sub_8285A8C8) {
   const uint32_t act = ctx.r3.u32;
+  if (HoldFrom() >= 0 && Ptr(act) && R32(base, act + 12) == 42 && !g_held.exchange(true))
+    REXLOG_INFO("[svr2011] jude: test - frame {}: a hold is on (person {})", R32(base, kFrames), PersonOfUnit(base, R32(base, act)));
   if (On() && Ptr(act)) {
     static std::atomic<int> dumped{0};
     std::string s;

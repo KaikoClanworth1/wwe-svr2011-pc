@@ -34,6 +34,7 @@
 #include <rex/ppc.h>
 #include <rex/system/xmemory.h>
 
+#include "guest_mem.h"
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
 
@@ -75,7 +76,7 @@ svr2011::MissingLogoHandler g_missing = nullptr;  // (online.cpp: fetches it)
 std::map<uint32_t, std::array<uint64_t, kMaxHigh>> g_built;  // render object -> hashes
 thread_local int t_preview_index = -1;
 
-uint8_t* Ptr(uint8_t* base, uint32_t addr) { return base + addr; }
+uint8_t* Ptr(uint8_t* base, uint32_t addr) { return svr2011::GuestMem(base, addr); }  // (pictures: the editor's full heap gives fallback memory)
 uint8_t Rd8(uint8_t* base, uint32_t addr) { return base[addr]; }
 using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr32;
 
@@ -516,8 +517,9 @@ REX_HOOK_RAW(sub_828E9A58) {
   const uint32_t palette = mask ? Rd32(base, mask + 104) : 0;
   if (!palette) return;
   bool changed = false;
+  uint8_t* const colours = Ptr(base, palette);
   for (uint32_t k = 0; k < 256; ++k)
-    if (base[palette + k * 4]) base[palette + k * 4] = 0, changed = true;
+    if (colours[k * 4]) colours[k * 4] = 0, changed = true;
   static int logged = 0;
   if (changed && ++logged <= 5) REXLOG_INFO("caw logos: logo mask {} cleared - logos show anywhere", n);
 }

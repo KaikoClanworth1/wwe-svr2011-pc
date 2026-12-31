@@ -17,6 +17,8 @@
 
 #include "frame_rate.h"
 #include "frame_stats.h"
+#include "match_hud.h"
+#include "menu_hooks.h"
 #include "free_cam.h"
 #include "native/native_renderer.h"
 #include "net_sim.h"
@@ -37,6 +39,8 @@ namespace {
 FpsOverlay* g_overlay = nullptr;     // lives for the whole run
 std::atomic<int> g_level{0};         // 0 off, 1 the frame rate, 2 everything
 std::atomic<int> g_corner{0};
+ImFont* g_credit_font = nullptr;
+ImVec2 g_overlay_size{0, 0};          // the performance overlay's, from the last frame
 std::mutex g_notice_mutex;
 std::string g_notice;
 std::chrono::steady_clock::time_point g_notice_until;
@@ -65,6 +69,7 @@ static void DrawNotice(ImGuiIO& io) {
     ImGui::PushTextWrapPos(io.DisplaySize.x * 0.88f);
     ImGui::TextUnformatted(text.c_str());
     ImGui::PopTextWrapPos();
+    svr2011::HudShot("notice " + text, ImGui::GetWindowDrawList());
   }
   ImGui::End();
 }
@@ -204,12 +209,35 @@ static void DrawPing(ImGuiIO& io) {
   ImGui::End();
 }
 
+// "By Kaiko Clanworth" on the main menu (the user, 25 Dec): bottom right of the menus' 16:9 picture, in the strip under
+// the game's own bar. Beside the performance overlay when that has the corner, and clear of the touch controls.
+static void DrawCredit(ImGuiIO& io) {
+  if (!MainMenuOnScreen()) return;
+  static const char kCredit[] = "By Kaiko Clanworth";
+  const float w = io.DisplaySize.x, h = io.DisplaySize.y;
+  const float gw = std::min(w, h * 16.0f / 9.0f), gh = gw * 9.0f / 16.0f, k = gh / 720.0f;
+  ImFont* font = g_credit_font ? g_credit_font : ImGui::GetFont();
+  const float size = 20.0f * k;
+  const ImVec2 text = font->CalcTextSizeA(size, FLT_MAX, 0.0f, kCredit);
+  const float y = (h + gh) * 0.5f - 18.0f * k - text.y;
+  float right = (w + gw) * 0.5f - 24.0f * k;
+  right = std::min(right, w - TouchControlsSideInset(true, y, y + text.y) - 6.0f * k);
+  if (g_level.load(std::memory_order_relaxed) && g_corner.load(std::memory_order_relaxed) == 3 &&
+      y + text.y > h - 6.0f - g_overlay_size.y)
+    right = std::min(right, w - g_overlay_size.x - 18.0f * k);
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();  // (under the port's own pages)
+  const ImVec2 at(right - text.x, y);
+  dl->AddText(font, size, ImVec2(at.x + 1.5f * k, at.y + 1.5f * k), IM_COL32(0, 0, 0, 200), kCredit);
+  dl->AddText(font, size, at, IM_COL32(255, 255, 255, 230), kCredit);
+}
+
 void FpsOverlay::OnDraw(ImGuiIO& io) {
   DrawNativeFailure(io);
   DrawPipelineProgress(io);
   if (UiHidden()) return;  // (free camera F7: free_cam.h)
   DrawNotice(io);
   DrawPing(io);
+  DrawCredit(io);
   const int level = g_level.load(std::memory_order_relaxed);
   if (!level) return;
   const FrameTiming t = GetFrameTiming();
@@ -269,6 +297,7 @@ void FpsOverlay::OnDraw(ImGuiIO& io) {
     }
 #endif
     last_h = ImGui::GetWindowHeight();
+    g_overlay_size = ImGui::GetWindowSize();
   }
   ImGui::End();
 }
@@ -290,6 +319,8 @@ void SetPerfOverlayLevel(int level) { g_level = std::clamp(level, 0, 2); }
 int PerfOverlayLevel() { return g_level.load(); }
 void SetPerfOverlayCorner(int corner) { g_corner = std::clamp(corner, 0, 3); }
 int PerfOverlayCorner() { return g_corner.load(); }
+
+void SetCreditFont(ImFont* font) { g_credit_font = font; }
 
 void ShowNotice(const std::string& text, float seconds) {
   std::lock_guard lock(g_notice_mutex);

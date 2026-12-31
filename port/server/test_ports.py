@@ -1,10 +1,11 @@
 """Tests Kaiko's Ports (ports.py: the start page, the other ports, their reports) on a private core + storage node it
-starts itself on 127.0.0.1 (ports 8591 / 8592), with fresh data in --work, deleted at the end:
+starts itself on 127.0.0.1 (ports 8591 - 8593, the last a pretend GitHub), with fresh data in --work, deleted at the end:
     python test_ports.py --work <an empty scratch folder>
 Never the live server. Sign-ins and senders are told apart with X-Forwarded-For, as nginx sets it."""
 import argparse
 import base64
 import http.client
+import http.server
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import zipfile
@@ -20,7 +22,7 @@ import zipfile
 import reports
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORE, NODE, BASE, ADMIN = 8591, 8592, "/svr", "/svr-admin"
+CORE, NODE, GITHUB, BASE, ADMIN = 8591, 8592, 8593, "/svr", "/svr-admin"
 PASSWORD = "pw-" + secrets.token_hex(8)
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 40
@@ -105,17 +107,19 @@ def sign_in(ip):
 def access():
     """Everything of the admin's is closed without a session, whatever the headers say."""
     gets = ["/api/admin/ports", "/api/admin/ports/svr11/picture", "/api/admin/port/x1/reports", "/api/admin/port/x1/report/a",
-            "/api/admin/port/x1/report/a/report.json", "/svr11/api/admin/reports", "/api/admin/reports"]
+            "/api/admin/port/x1/report/a/report.json", "/svr11/api/admin/reports", "/api/admin/reports",
+            "/api/admin/port/x1/issues"]
     posts = ["/api/admin/ports/add", "/api/admin/ports/code", "/api/admin/ports/code/a/cancel", "/api/admin/ports/x1/edit",
              "/api/admin/ports/x1/remove", "/api/admin/ports/x1/picture", "/api/admin/port/x1/report/a/mark",
-             "/api/admin/port/x1/report/a/delete", "/svr11/api/admin/settings"]
+             "/api/admin/port/x1/report/a/delete", "/svr11/api/admin/settings",
+             "/api/admin/ports/sync", "/api/admin/port/x1/issues/check"]
     fake = {"X-Portal-Role": "admin", "Cookie": "svr_admin=nope"}
     for p in gets:
         for h in ({}, fake):
             check("GET %s without a session -> 401" % p, req("GET", ADMIN + p, None, h, "203.0.113.5")[0] == 401)
     for p in posts:
         check("POST %s without a session -> 401" % p, req("POST", ADMIN + p, {}, fake, "203.0.113.5")[0] == 401)
-    for p in ("/", "/svr11/", "/x1/"):
+    for p in ("/", "/svr11/", "/x1/", "/svr11-issues/"):
         st, h, _ = req("GET", ADMIN + p, None, {}, "203.0.113.5")
         check("the page %s%s without a session -> the sign-in" % (ADMIN, p), st == 303 and
               h.get("location") == ADMIN + "/login", "%d %s" % (st, h.get("location")))
@@ -365,6 +369,146 @@ def hand_edit(adm, work):
                                                      "192.0.2.10")[0] == 200)
 
 
+class FakeGitHub(http.server.BaseHTTPRequestHandler):
+    """Only what issues.py asks for: a repository's issues and comments, with since, pages and the hourly limit."""
+    issues, comments, asked, mode = [], [], [], ["ok"]
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        self.asked.append((u.path, q, dict(self.headers)))
+        status, rows, left = 200, {"message": "no"}, "50"
+        if self.mode[0] == "limit":
+            status, left = 403, "0"
+        elif u.path in ("/repos/kaiko/one/issues", "/repos/kaiko/one/issues/comments"):
+            rows = [x for x in (self.comments if u.path.endswith("comments") else self.issues) if x["updated_at"] >= q.get("since", "")]
+            n = (int(q["page"]) - 1) * int(q["per_page"])
+            rows = sorted(rows, key=lambda x: x["updated_at"], reverse=True)[n:n + int(q["per_page"])]
+        else:
+            status = 410 if "off" in u.path else 404
+        data = json.dumps(rows).encode()
+        self.send_response(status)
+        for k, v in (("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-RateLimit-Remaining", left),
+                     ("X-RateLimit-Reset", str(int(time.time()) + 3))):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def iso(back=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - back))
+
+
+def gh_issue(n, title, back, state="open", comments=0, who="player%d", by="NONE", **kw):
+    return dict({"number": n, "title": title, "body": "It <b>breaks</b>.", "state": state, "state_reason": None, "comments": comments,
+                 "user": {"login": who % n if "%" in who else who}, "author_association": by, "labels": [{"name": "bug"}],
+                 "created_at": iso(back + 100), "updated_at": iso(back)}, **kw)
+
+
+def gh_comment(cid, n, text, by, back):
+    return {"id": cid, "issue_url": "http://x/repos/kaiko/one/issues/%d" % n, "body": text, "user": {"login": "c%d" % cid},
+            "author_association": by, "created_at": iso(back), "updated_at": iso(back)}
+
+
+def until(fn, seconds=12):
+    end = time.time() + seconds
+    while time.time() < end:
+        got = fn()
+        if got:
+            return got
+        time.sleep(0.2)
+    return None
+
+
+def elsewhere(adm, work):
+    """GitHub's issues and RecompLauncher's reports: copied, kept up to date, shown to the admin only."""
+    g = FakeGitHub
+    def admin(path, body=None):
+        return js("GET" if body is None else "POST", ADMIN + "/api/admin/" + path, body, adm, "192.0.2.10")
+    def card(pid):
+        return next(p for p in admin("ports")[1]["ports"] if p["id"] == pid)
+
+    check("no repository set: GitHub is never asked", not g.asked)
+    g.issues[:] = [gh_issue(n, "Old %d" % n, 90000 + n, "closed") for n in range(10, 160)] + [
+        gh_issue(1, "Crash on level 2", 5000, comments=2), gh_issue(2, "Black screen", 6000, comments=1),
+        gh_issue(3, "A change", 100, pull_request={"url": "x"}), gh_issue(4, "To do", 7000, who="kaiko", by="OWNER")]
+    g.comments[:] = [gh_comment(1, 1, "Which version?", "OWNER", 5500), gh_comment(2, 1, "1.0.2", "NONE", 5000),
+                     gh_comment(3, 2, "Fixed in the next one.", "OWNER", 6000)]
+    for bad in ("one", "https://example.com/a/b", "a/b/c", "a/..", "../x"):
+        check("GitHub set to %s -> 400" % bad, admin("ports/one/edit", {"github": bad})[0] == 400)
+    check("RecompLauncher set to nonsense -> 400", admin("ports/one/edit", {"recomp": "a b"})[0] == 400)
+    check("a repository's address is taken", admin("ports/one/edit", {"github": "https://github.com/kaiko/one/issues",
+          "recomp": "https://recomplauncher.com/game/one-pc"})[0] == 200 and (card("one")["github"], card("one")["recomp"]) == ("kaiko/one", "one-pc"))
+    got = until(lambda: (lambda d: d["github"] if d["github"]["checked"] else None)(admin("port/one/issues")[1])) or {"issues": []}
+    by = {i["number"]: i for i in got["issues"]}
+    check("every issue came, over two pages, without the pull request", len(by) == 153 and 3 not in by, len(by))
+    check("a player wrote last -> waiting; we did, or it is ours -> not", [by[n]["waiting"] for n in (1, 2, 4)] == [True, False, False] if 1 in by else False)
+    check("its comments, in order", [c["text"] for c in by[1]["comments"]] == ["Which version?", "1.0.2"])
+    check("text as it was written (the page shows it as text)", by[1]["body"] == "It <b>breaks</b>.")
+    check("no key or cookie goes to GitHub", not any(k.lower() in ("authorization", "cookie") for a in g.asked for k in a[2]))
+    e = card("one")["elsewhere"]["github"]
+    check("the card: 3 open, 1 waiting", e == {"open": 3, "waiting": 1}, e)
+    before = len(g.asked)
+    g.issues[-4] = gh_issue(1, "Crash on level 2", 0, "closed", comments=3)
+    g.comments.append(gh_comment(4, 1, "Works now.", "NONE", 0))
+    now_ = until(lambda: next((i for i in admin("port/one/issues")[1]["github"]["issues"] if i["number"] == 1 and not i["open"]), None))
+    check("a closed issue and its new comment follow", now_ and len(now_["comments"]) == 3 and not now_["waiting"])
+    check("... by asking only for what changed", all("since" in a[1] for a in g.asked[before:]))
+    check("... and the others stay", len(admin("port/one/issues")[1]["github"]["issues"]) == 153)
+    for repo, words in (("kaiko/off", "switched off"), ("kaiko/gone", "no public repository")):
+        admin("ports/two/edit", {"github": repo})
+        check("%s: the page says why" % repo, until(lambda: words in admin("port/two/issues")[1]["github"]["error"]))
+    admin("ports/two/edit", {"github": ""})
+    check("an empty GitHub field switches it off", admin("port/two/issues")[1]["github"] is None)
+    g.mode[0] = "limit"
+    check("GitHub's limit: said, the copy stays", until(lambda: (lambda d: d["error"] and d["resting"] and len(d["issues"]) == 153)(
+        admin("port/one/issues")[1]["github"])))
+    n = len(g.asked)
+    time.sleep(2)
+    check("... and it isn't asked meanwhile", len(g.asked) == n, len(g.asked) - n)
+    g.mode[0] = "ok"
+    check("... then it goes on", until(lambda: not admin("port/one/issues")[1]["github"]["error"], 15))
+
+    def push(key, body, ip=None):
+        return js("POST", BASE + "/api/ports/recomplauncher", body, {"X-Sync-Key": key}, ip or new_ip())
+    row = {"id": 7, "app": "one-pc", "verdict": "issues", "note": "No sound <i>at all</i>", "version": "1.0", "sys": "windows", "specs": "RTX 5080",
+           "user": "Sam", "problems": {"sound": "bad"}, "log": True, "when": "2026-12-24T10:00:00Z", "replies": []}
+    check("no sync key made: refused", push("", {"reports": [row]})[0] == 403)
+    key = admin("ports/sync", {"on": True})[1].get("key", "")
+    check("a sync key", key.startswith("RL-") and len(key) > 40)
+    check("only its hash is kept", key not in open(os.path.join(work, "core", "ports.json"), encoding="utf-8").read())
+    check("a wrong key -> 403", push("RL-wrong", {"reports": [row]})[1].get("code") == "bad_key")
+    rows = [row, dict(row, id=8, replies=[{"dev": True, "name": "Kaiko", "text": "Try 1.1", "when": "2026-12-24T11:00:00Z"}]),
+            dict(row, id=9, devFixed="next"), dict(row, id=10, note="", problems={}), dict(row, id=11, noReply=True),
+            dict(row, id=12, app="other-pc"), {"id": "x"}, "junk"]
+    st, d = push(key, {"reports": rows})
+    check("the browser's reports are taken, junk left out", st == 200 and d["reports"] == 6, d)
+    got = admin("port/one/issues")[1]["recomp"]
+    check("port one's own five, each with its state", {r["id"]: r["state"] for r in got["reports"]} == {
+        7: "reply", 8: "answered", 9: "fixed", 10: "none", 11: "noreply"}, got["reports"] and [(r["id"], r["state"]) for r in got["reports"]])
+    check("the card: 5 reports, 1 waiting", card("one")["elsewhere"]["recomp"] == {"all": 5, "waiting": 1})
+    lst = admin("ports")[1]
+    check("a game no port has is named", lst["strays"] == [{"app": "other-pc", "reports": 1}], lst["strays"])
+    check("an empty or unreadable list doesn't replace the copy", push(key, {"reports": []})[0] == 400 and push(key, {"reports": ["?"]})[0] == 400
+          and len(admin("port/one/issues")[1]["recomp"]["reports"]) == 5)
+    check("the sync key opens nothing else", req("GET", ADMIN + "/api/admin/ports", None, {"X-Sync-Key": key}, "203.0.113.5")[0] == 401)
+    check("too large -> 413", push(key, {"reports": [dict(row, note="x" * (8 << 20))]})[0] in (413, 0))
+    ip = new_ip()
+    check("wrong keys from one address: the 11th -> 429", [push("RL-no", {}, ip)[0] for _ in range(11)][-1] == 429)
+    new = admin("ports/sync", {"on": True})[1]["key"]
+    check("a new key ends the old one", push(key, {"reports": [row]})[0] == 403 and push(new, {"reports": rows})[0] == 200)
+    check("switched off: refused, the copy stays", admin("ports/sync", {"on": False})[0] == 200 and push(new, {"reports": rows})[0] == 403 and
+          len(admin("port/one/issues")[1]["recomp"]["reports"]) == 5)
+    st, _, page = req("GET", ADMIN + "/svr11-issues/", None, adm, "192.0.2.10")
+    check("SvR 2011's page for them", st == 200 and b'name="only-issues" content="1"' in page and b'name="port" content="svr11"' in page)
+    check("... with its RecompLauncher id known already", admin("port/svr11/issues")[1]["recomp"]["app"] == "wwe-svr2011-pc")
+    check("a port that isn't there -> 404", admin("port/nope/issues")[0] == 404)
+    return key, new
+
+
 def node_down(adm, node):
     """The storage node gone: the page still opens, ports get a plain answer."""
     node.kill()
@@ -373,6 +517,7 @@ def node_down(adm, node):
     check("the node down: the cards without counts, and why", st == 200 and len(d["ports"]) >= 4 and d["error"] and
           d["ports"][0]["counts"] is None, d.get("error"))
     st, d = post("/api/reports?port=one", report())
+    check("... the issues from elsewhere still show", js("GET", ADMIN + "/api/admin/port/one/issues", None, adm, "192.0.2.10")[1].get("recomp"))
     check("a report then -> 503 storage_down", st == 503 and d.get("code") == "storage_down", d)
 
 
@@ -399,13 +544,16 @@ def main():
     open(key, "w").write(secrets.token_hex(32))
     subprocess.run([sys.executable, os.path.join(HERE, "server.py"), "--set-admin-password", "--data", os.path.join(work, "core")],
                    input=PASSWORD + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
+    github = http.server.ThreadingHTTPServer(("127.0.0.1", GITHUB), FakeGitHub)
+    threading.Thread(target=github.serve_forever, daemon=True).start()
     said = {n: open(os.path.join(work, n, "said.txt"), "w") for n in ("core", "node")}  # (aiohttp's tracebacks go there)
     args = [sys.executable, os.path.join(HERE, "server.py"), "--host", "127.0.0.1", "--storage-key", key]
     node = subprocess.Popen(args + ["--role", "storage", "--port", str(NODE), "--data", os.path.join(work, "node"), "--log",
                                     os.path.join(work, "node", "log.txt")], stdout=said["node"], stderr=subprocess.STDOUT)
     core = subprocess.Popen(args + ["--role", "core", "--port", str(CORE), "--data", os.path.join(work, "core"), "--base", BASE,
                                     "--storage-url", "http://127.0.0.1:%d" % NODE, "--log", os.path.join(work, "core", "log.txt")],
-                            stdout=said["core"], stderr=subprocess.STDOUT)
+                            stdout=said["core"], stderr=subprocess.STDOUT, env=dict(
+                                os.environ, SVR2011_GITHUB_API="http://127.0.0.1:%d" % GITHUB, SVR2011_GITHUB_EVERY="1", SVR2011_GITHUB_TICK="0.3"))
     try:
         if not (up(NODE, "/__health", node) and up(CORE, "/__health", core)):
             raise SystemExit("the private servers didn't start (see the logs in %s)" % work)
@@ -419,12 +567,14 @@ def main():
         refusals(adm)
         cli(work, got[0], got[1], got[3])
         removal(adm, got[0])
+        keys = elsewhere(adm, work)
         hand_edit(adm, work)
         node_down(adm, node)
         for name in ("core", "node"):
             log = "".join(open(os.path.join(work, name, f), encoding="utf-8", errors="replace").read() for f in ("log.txt", "said.txt"))
             check("no traceback in the %s's log" % name, "Traceback" not in log)
             check("no one-time code in the %s's log" % name, not re.search(r"KP(-[A-Z2-7]{4}){6}", log))
+            check("no sync key in the %s's log" % name, not any(k in log for k in keys))
     finally:
         for p in (core, node):
             if p.poll() is None:

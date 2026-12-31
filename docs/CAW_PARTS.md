@@ -143,12 +143,68 @@ What the game needs of a part, each found by a crash or a part that didn't show:
 - **Two meshes:** the game walks a model's meshes past the last (`sub_82700FB0`), so the template's count is kept: an unused mesh is one tiny triangle.
 - **The model's third entry (22xx):** for each editor vertex (20xx), the in-game model's (21xx) (mesh, 0, vertex) that places it, once skinned (`sub_828F1050`).
   Stock: exact to 1e-6. With one vertex order in both models: (mesh, 0, i).
-- **Bones:** the in-game model's weight blocks aren't plain weights (a vertex's add up to anything from 0 to 2.8), and copying them to other vertices threw
-  the part off the head. A part is rigid: one bone at 1.0, the in-game template's main one (33; the editor's 79 isn't in a match, and the part vanishes).
-  So a part doesn't follow the face's shape sliders the way stock glasses do.
+- **Bones:** a mesh's weights are plain weights, stored vertex after vertex: `weight block count` (mesh +5C) entries of 8 bytes for
+  the first vertex, then the second's, and so on (unused entries: bone 255 at 0.0). Read that way every vertex of the T-shirts checked
+  adds up to exactly 1.0. (Read block after block, as `jboy.py`'s `weights` list is laid out, the sums run from 0 to 2.8 and weights
+  copied to other vertices throw the part off the head: that was the reading, not the data. `svr11_build.py` writes them the right way.)
+  The glasses of `caw_part.py` are still rigid: one bone at 1.0, the in-game template's main one (33; the editor's 79 isn't in a match).
 
 **A saved CAW keeps the part's numbers:** with no overlay (mod and index gone, another machine) `/ED18/T054` was in no pac and the game crashed. A name no pac answers now gets the category's first part
 (`CawPartsMissing`), and a record past the list the first record (`sub_828DDC00`, in caw_logos.cpp).
+
+## Clothing (`tools/caw_cloth.py`)
+
+Read from the disc (29 Dec); in a game only once the test row with `cl_test` / `cl_tool` is played - until then "potential".
+
+- **Cuts.** A clothing record's model entry holds several models, told apart by the last two digits (`20xx` editor, `21xx` in-game,
+  `22xx` the list tying the two): men's T-shirts (22) and women's shirts (21) have ten (`02 46 58 59 60 61 62 63 64 65`) or five
+  (`02 62 63 64 65`); `02` is the whole shirt, the others the same shirt without sleeves or with other hems (most vertices at the very
+  same places). Jackets (24) one (`17`), singlets (25) `02 03 16` (some more), legwear (31, 32) `03 16`.
+  What the lists hold, by gender flag and how far the cloth reaches (the game's own menu names aren't read): 22 men's tops (66
+  records), 21 women's tops (46), 11 more women's tops (13, 8 without a model), 24 jackets and coats (54 men's, 33 women's), 25
+  one-pieces (26 men's, 35 women's, 42 without a model), 31 men's legwear (54: shorts 0-8, knee length 9-20, long trousers from
+  21, e.g. 22), 32 women's legwear (27: skirts and short ones 0-9 and 12-13, longer 10-11 and 14-20, long trousers 21-25). Which cut the game
+  draws when isn't read yet (by what else is worn, as it looks).
+- **The two halves** of a cut have the same places: through the `22xx` list each `20xx` vertex is on its `21xx` vertex within 0.0004
+  units. What they are, by their node tables and texture lists (the names "editor" and "in-game" above are the other way about, or
+  at least not the whole of it; which is drawn where is for the test row):
+  - `20xx` is on the superstar skeleton (the faces part 04, entry 2001, has its table: root, koshi, mune, ... kubi, atama; 113
+    nodes; a palette value is the node's index + 1, so the glasses' 79 is atama) and names the finished superstar's textures
+    (`all0`, `all1`). Its UVs are places on those sheets: a `u_body` texture is all0's right upper quarter (u / 2 + 0.5, v / 2),
+    `l_arm` (u / 4 + 0.25, v / 2 + 0.5), `r_arm` (u / 4, v / 2 + 0.5); a jacket's own texture keeps its UVs.
+  - `21xx` is on the body-shape skeleton (04's entry 2101: root, trunk_base, chest_base, neck, r_forearm, head_base = node 32, the
+    glasses' 33, thighs, calves and k_ bones; 149 or 101 nodes) and names the part's own textures (`u_body`, `l_arm`, `r_arm`,
+    `bottoms`, `jacket`), one mesh per texture and kind. Its UVs are the part's TGAs'.
+  - So, as read: the body sliders shape the `21xx` model, the list gives each `20xx` vertex that place, and the `20xx` model bends.
+- **Nodes.** T-shirts and shirts have none. Jackets, singlets and trousers have a node tree in one or both halves (101 to 115 nodes).
+- **Textures.** Up to four colour textures (`1000`, `1003`, `1004`, `1016`, `1019`, `1020`) with a normal map each (`11xx`).
+- **The tool** keeps skeleton, weights, nodes, lists and mesh layout of a stock part and moves only its vertices (and replaces
+  textures): `export` writes the cuts that are shapes of their own as one OBJ, `make` takes the reshaped OBJ (same vertices, moved),
+  and gives every model of the part the same moves (by place; the four nearest for vertices the OBJ hasn't). See its head comment.
+- **A shape with vertices of its own** (an OBJ with other counts, or `--model`, a JSON as an FBX reader gives): each object, named
+  after the exported mesh whose texture and kind it has, becomes that mesh in both models. Weights on both skeletons come from the
+  three stock vertices nearest to each vertex; the `20xx` UVs from the object's UVs by the sheet rule above; the list is written
+  anew. The shorter cuts are the shape without what those cuts leave out of the stock shirt, moved as they move it. Checked offline
+  only: the stock shirt put through it comes back with every vertex at its place, with its UVs and weights, in the biggest cut and
+  the plain shorter ones; the three tucked-in cuts of a T-shirt (46, 58, 59) end a little higher than stock (they have a mesh of
+  their own at the hem). A cut that is a shape of its own and not the biggest (the skin under shorts) stays stock.
+- **No shape keys for the body sliders** in the exports: how a slider moves the body-shape skeleton's bones is in the editor's code,
+  not in the part data, and isn't read. A part with stock weights should follow the sliders in the game by itself (for the row).
+- `export` also writes `cloth_model.json` for the Mod Maker's FBX writer: the meshes of `shape.obj` under the same names, with
+  the superstar skeleton's nodes and each vertex's weights by bone name. Version 2 adds `shape_nodes` (the body-shape skeleton)
+  and per mesh `shape_bones` / `shape_weights` (the 21xx model's own weights).
+- **Shape keys** (to look at, not read back): `export --body <game>/Mods/.convert/caw_body.txt` gives each mesh `shapes`: the same
+  vertices as they lie on other bodies (taller, shorter, bigger, smaller), which the Mod Maker writes into the FBX as shape keys.
+  The numbers are the game's, so they come from the maker's own game (`port/src/caw_body.cpp`): while the folder `Mods/.convert`
+  is there, the game notes for every part a superstar wears in CREATE A SUPERSTAR where its shaping model's vertices are, and
+  keeps the tallest, shortest, widest and narrowest body seen. So: wear the template, open BODY, move each slider to both ends.
+  The tool finds the template's own lists in the file, works out each body-shape bone's move from the vertices (least squares
+  over the 21xx weights) and poses the exported meshes with it. A part not worn then has no shapes; `cloth.json` says what came
+  of it (`shape_keys`, `shape_keys_note`). A body is whatever the sliders showed at that moment: "taller" is the tallest body
+  seen, with the other sliders as they stood. `--keys <json>` takes bone moves ready made instead. **Not played:** whether the
+  game redoes that copy when a slider moves is the first thing the test has to show.
+- The reference cut (the one the others are made from, `reference_cut` in `cloth.json`) is the biggest cut drawn with a colour
+  texture of the part's own: for trousers the cloth, not the bigger skin cut under it. It is always in `shape.obj`.
 
 ## Open
 

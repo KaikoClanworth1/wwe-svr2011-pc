@@ -309,6 +309,13 @@ static int api_fails(WCHAR *err, size_t errn)
     return 1;
 }
 
+int update_managed(const WCHAR *dir)
+{
+    WCHAR v[8], p[MAX_PATH];
+    return (GetEnvironmentVariableW(L"RECOMPLAUNCHER", v, 8) == 1 && v[0] == L'1') ||
+           (dir && dir[0] && join(p, dir, L"recompdata") && dir_exists(p));
+}
+
 int update_check(UpdateInfo *out, WCHAR *err, size_t errn)
 {
     WCHAR api_err[400] = L"";
@@ -344,6 +351,15 @@ static void notify_progress(uint64_t done, uint64_t total, void *ctx)
     if (!n->notify || !total) return;
     pct = (int)(done * 100 / total);
     if (pct != n->last) { n->last = pct; PostMessageW(n->notify, n->msg, (WPARAM)pct, 0); }
+}
+
+int update_room(const WCHAR *dir, unsigned long long need, WCHAR *err, size_t errn)
+{
+    ULARGE_INTEGER room;
+    if (!GetDiskFreeSpaceExW(dir, &room, NULL, NULL) || room.QuadPart >= need) return 1;
+    swprintf_s(err, errn, L"Not enough free disk space: the update needs about %llu MB in %s, there is %llu MB. Nothing was "
+                          L"changed.", (need + (1u << 20) - 1) >> 20, dir, (unsigned long long)(room.QuadPart >> 20));
+    return 0;
 }
 
 int update_download(const WCHAR *url, const WCHAR *path, HWND notify, UINT msg, volatile LONG *cancel,

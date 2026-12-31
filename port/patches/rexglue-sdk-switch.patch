@@ -177,22 +177,42 @@ diff --git a/include/rex/ppc/context.h b/include/rex/ppc/context.h
 index 0ede542..4633908 100644
 --- a/include/rex/ppc/context.h
 +++ b/include/rex/ppc/context.h
-@@ -177,6 +177,14 @@ struct FPSCRRegister {
+@@ -177,6 +177,34 @@ struct FPSCRRegister {
      setcsr(csr);
    }
  
 +#ifdef __SWITCH__
 +  // Every change between the guest's vector and float code is an msr fpcr, which
-+  // serializes. Here the mode stays as it starts: denormals kept.
-+  inline void enableFlushModeUnconditional() noexcept {}
-+  inline void disableFlushModeUnconditional() noexcept {}
-+  inline void enableFlushMode() noexcept {}
-+  inline void disableFlushMode() noexcept {}
++  // serializes. So the mode stays as it starts, denormals kept, except while
++  // flush_denormals is set: an online match must have the PC's bits.
++  // In assembly, the rare part out of the way: a branch the compiler sees here
++  // changes the shape of every function with vector code, and their profile
++  // (PGO) is then left out without a word. (Bit 24 FZ, bit 19 FZ16: FlushMask;
++  // cbnz reaches 1 MB, tbnz 32 KB. The byte tested has FZ, else 0.)
++  static inline bool flush_denormals = false;
++  inline void enableFlushMode() noexcept {
++    uint32_t t;
++    __asm__ __inline__ __volatile__(
++        "ldrb %w0, %2\n\tcbnz %w0, 2f\n1:\n\t.subsection 1\n2:\tldr %w0, %1\n\ttbnz %w0, #24, 3f\n\t"
++        "orr %w0, %w0, #0x1000000\n\torr %w0, %w0, #0x80000\n\tstr %w0, %1\n\tmsr fpcr, %x0\n3:\tb 1b\n\t.previous"
++        : "=&r"(t), "+m"(csr)
++        : "m"(flush_denormals));
++  }
++  inline void disableFlushMode() noexcept {
++    uint32_t t;
++    __asm__ __inline__ __volatile__(
++        "ldrb %w0, %2\n\tcbnz %w0, 2f\n1:\n\t.subsection 1\n2:\tldr %w0, %1\n\tbic %w0, %w0, #0x1000000\n\t"
++        "bic %w0, %w0, #0x80000\n\tstr %w0, %1\n\tmsr fpcr, %x0\n\tb 1b\n\t.previous"
++        : "=&r"(t), "+m"(csr)
++        : "m"(reinterpret_cast<const uint8_t*>(&csr)[3]));
++  }
++  inline void enableFlushModeUnconditional() noexcept { enableFlushMode(); }
++  inline void disableFlushModeUnconditional() noexcept { disableFlushMode(); }
 +#else
    inline void enableFlushModeUnconditional() noexcept {
      csr |= FlushMask;
      setcsr(csr);
-@@ -200,6 +208,7 @@ struct FPSCRRegister {
+@@ -200,6 +228,7 @@ struct FPSCRRegister {
        setcsr(csr);
      }
    }

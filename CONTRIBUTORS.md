@@ -10,6 +10,10 @@
 
 - [Pull request #3](https://github.com/KaikoClanworth1/wwe-svr2011-pc/pull/3), groundwork for peer-to-peer online sessions: the layouts of the game's Xbox LIVE session messages (XGI) and the idea of one session object per session. The port's online matches (`port/src/p2p.cpp`) are built on them.
 
+## Chanakya (kan123ind): contributor
+
+- [Pull request #69](https://github.com/KaikoClanworth1/wwe-svr2011-pc/pull/69), match tools for the port: the rules and screens of more match types. The port's own versions (`port/src/match_tools.cpp` and the files it names) are based on them, with the author's permission.
+
 ## Claude Code (Anthropic): AI coding assistant
 
 This port was made with [Claude Code](https://claude.com/claude-code). Claude Code wrote most of this repository's code and docs, working under the project lead's direction:

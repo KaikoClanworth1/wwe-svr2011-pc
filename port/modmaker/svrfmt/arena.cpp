@@ -1,4 +1,5 @@
 #include "arena.h"
+#include "arena_stage.h"
 
 #include <algorithm>
 #include <string>
@@ -165,8 +166,8 @@ std::vector<std::string> Arena::FitFile(const std::vector<std::string>& keep) {
       if (m.added) unpacked += JboyWrite(m.model).size();
     const size_t file = Save().size();
     const size_t file_budget = file_max && StageLast() ? std::max(file_max, original_file) : original_file;
-    const size_t unpacked_budget =
-        original_file ? size_t(double(original_unpacked) * double(file_budget) / double(original_file)) : original_unpacked;
+    const size_t unpacked_budget = UnpackedFor(file_budget);
+    saved_unpacked = unpacked;
     if (file <= size_t(file_budget * fit_margin) && unpacked <= size_t(unpacked_budget * fit_margin)) break;
     BundleTexture* big = nullptr;
     ArenaTextureSet* set = nullptr;
@@ -188,6 +189,10 @@ std::vector<std::string> Arena::FitFile(const std::vector<std::string>& keep) {
   return reduced;
 }
 
+size_t Arena::UnpackedFor(size_t file) const {
+  return original_file ? size_t(double(original_unpacked) * double(file) / double(original_file)) : original_unpacked;
+}
+
 bool Arena::StageLast() const {
   // (EpacWrite lays the entries out in group / entry order)
   return group + 1 == epac.groups.size() && entry + 1 == epac.groups[group].entries.size();
@@ -195,6 +200,59 @@ bool Arena::StageLast() const {
 
 bool ArenaNeedsNew(const Arena& a, size_t saved_size) {
   return (a.original_file && saved_size > a.original_file) || GeometryOf(a).OverStock();
+}
+
+std::string ArenaNeeds(const Arena& a, size_t saved_size, const char* big_model) {
+  const bool pictures = a.original_file && a.saved_unpacked > a.UnpackedFor(std::max(kArenaFileMax, a.original_file));
+  if (GeometryOf(a).Over() || saved_size > std::max(kArenaFileMax, a.original_file) || pictures) return kArenaNeedsBig;
+  return ArenaNeedsNew(a, saved_size) ? big_model : "";
+}
+
+size_t ArenaMemoryOf(const Bytes& pac) {
+  Epac e;
+  if (!EpacRead(pac, e)) return 0;
+  size_t models = 0, pictures = 0;
+  for (const auto& g : e.groups)
+    for (const auto& x : g.entries) {
+      std::vector<PachEntry> kids;
+      const Bytes stage = g.type.rfind("STG", 0) == 0 ? Unpack(x.data) : Bytes();
+      if (!IsPach(stage) || !PachRead(stage, kids)) continue;
+      for (const auto& k : kids) {
+        const Bytes raw = Unpack(k.data);
+        if (IsJboy(raw)) models += raw.size();
+        else if (k.id == 0x190) pictures += raw.size();
+      }
+    }
+  return ArenaMemory(models, pictures);
+}
+
+std::string ArenaBigWarning(const ArenaGeometry& g, size_t saved_size, size_t memory) {
+  const auto count = [](size_t n) {
+    std::string s = std::to_string(n);
+    for (int at = int(s.size()) - 3; at > 0; at -= 3) s.insert(size_t(at), ",");
+    return s;
+  };
+  const struct { size_t is, any, pc; const char* what; } kinds[] = {
+      {g.verts, kMaxArenaVertsNew, kPcArenaVerts, " points"},
+      {g.indices, kMaxArenaIndicesNew, kPcArenaIndices, " triangle corners"},
+      {g.meshes, kMaxArenaMeshesNew, kPcArenaMeshes, " pieces"},
+      {saved_size >> 20, kArenaFileMax >> 20, kPcArenaFile >> 20, " MB"},
+  };
+  for (const auto& k : kinds)
+    if (k.is > k.pc)
+      return "Bigger than " + count(k.pc) + k.what + " (it has " + count(k.is) +
+             "): the game has no room for it on any device and plays its own arena instead.";
+  if (memory > kArenaMemoryMax)
+    return "Its models and pictures take " + count(memory >> 20) + " MB of the game's memory, there is room for " + count(kArenaMemoryMax >> 20) +
+           " MB: the game has no room for it on any device and plays its own arena instead.";
+  if (memory > kArenaMemoryAny)
+    return "Its models and pictures take " + count(memory >> 20) + " MB of the game's memory, over " + count(kArenaMemoryAny >> 20) +
+           " MB: it may not load on phones, the Switch and older PCs.";
+  for (const auto& k : kinds)
+    if (k.is > k.any)
+      return "Bigger than " + count(k.any) + k.what + " (it has " + count(k.is) +
+             "): it may run slowly or not load on phones, the Switch and older PCs.";
+  return "";
 }
 
 ArenaGeometry GeometryOf(const Arena& a) {
@@ -616,6 +674,91 @@ std::string ArenaStageKey(const Arena& a, std::string& warn) {
                 nearer_flat ? up : std::fabs(up - 18.1f));
   warn = b;
   return nearer_flat ? "flat" : "raised";
+}
+
+std::string ArenaStageLineFromCollision(const Arena& a) {
+  StageFloor f;
+  if (!StageFloorFromCollision(a.epac, f) || f.height < 1) return "";
+  if (std::fabs(f.height - 18.1f) <= 1.0f) return "raised";
+  char b[64];
+  const float h = std::min(f.height, 40.0f);
+  if (f.start <= 0 && f.end <= 0) {
+    std::snprintf(b, sizeof b, "%.1f", h);
+    return b;
+  }
+  const float z0 = std::clamp(f.start, 65.0f, 290.0f), z1 = std::clamp(f.end, z0 + 10, 300.0f);
+  std::snprintf(b, sizeof b, "%.1f %.0f %.0f", h, z0, z1);
+  return b;
+}
+
+std::string ArenaStageLine(const Arena& a, float* off) {
+  if (off) *off = 0;
+  // the floor's height at three places across the aisle, the middle one of them, every 5 from z 65 to 320
+  constexpr int kPlaces = 52;
+  constexpr float kAcross[3] = {-6, 1, 6};
+  float top[kPlaces][3];
+  for (auto& row : top)
+    for (float& t : row) t = -1;
+  for (const auto& am : a.models)
+    for (const auto& me : am.model.meshes)
+      for (const auto& st : me.strips)
+        for (const auto& t : StripToTriangles(st.indices)) {
+          if (t[0] >= me.verts.size() || t[1] >= me.verts.size() || t[2] >= me.verts.size()) continue;
+          const float* p[3] = {me.verts[t[0]].pos, me.verts[t[1]].pos, me.verts[t[2]].pos};
+          bool in = true;
+          for (const float* q : p) in &= q[1] > -42.0f && q[1] < 0.5f;
+          if (!in) continue;
+          const float ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2];
+          const float vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+          const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const float nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+          if (nl < 1e-6f || std::fabs(ny) / nl < 0.7f || std::fabs(ny) < 1e-6f) continue;  // (walls)
+          for (int i = 0; i < kPlaces; ++i)
+            for (int k = 0; k < 3; ++k) {
+              const float x = kAcross[k], z = 65 + 5 * float(i), det = ux * vz - vx * uz;
+              const float b1 = ((x - p[0][0]) * vz - vx * (z - p[0][2])) / det;
+              const float b2 = (ux * (z - p[0][2]) - (x - p[0][0]) * uz) / det;
+              if (b1 < 0 || b2 < 0 || b1 + b2 > 1) continue;
+              top[i][k] = std::max(top[i][k], -(p[0][1] + b1 * uy + b2 * vy));
+            }
+        }
+  float h[kPlaces];  // (-1: no floor there)
+  std::vector<float> back;
+  for (int i = 0; i < kPlaces; ++i) {
+    std::sort(top[i], top[i] + 3);
+    h[i] = top[i][1];
+    if (65 + 5 * i >= 250 && h[i] > -1) back.push_back(h[i]);
+  }
+  if (back.size() < 5) return "";
+  std::nth_element(back.begin(), back.begin() + int(back.size() / 2), back.end());
+  const float stage = back[back.size() / 2];  // (the middle one: lamps and gates stand on it)
+  if (stage < 3) return "flat";
+  const auto miss = [&](float up, float z0, float z1, float* most) {  // (what stands more than 3 above the stage is no floor)
+    float sum = 0;
+    for (int i = 0; i < kPlaces; ++i) {
+      if (h[i] <= -1 || h[i] > stage + 3) continue;
+      const float d = std::fabs(h[i] - up * std::clamp((65 + 5 * float(i) - z0) / (z1 - z0), 0.0f, 1.0f));
+      sum += d;
+      if (most) *most = std::max(*most, d);
+    }
+    return sum;
+  };
+  float most = 0;
+  miss(18, 90, 238, &most);
+  if (most <= 1.5f) {
+    if (off) *off = most;
+    return "raised";
+  }
+  float best = 1e9f, start = 90, end = 238;
+  for (float z0 = 65; z0 <= 200; z0 += 5)
+    for (float z1 = z0 + 10; z1 <= 300; z1 += 5)
+      if (const float m = miss(stage, z0, z1, nullptr); m < best) best = m, start = z0, end = z1;
+  most = 0;
+  miss(stage, start, end, &most);
+  if (off) *off = most;
+  char b[64];
+  std::snprintf(b, sizeof b, "%.1f %.0f %.0f", std::min(stage, 40.0f), start, end);
+  return b;
 }
 
 }  // namespace svrfmt

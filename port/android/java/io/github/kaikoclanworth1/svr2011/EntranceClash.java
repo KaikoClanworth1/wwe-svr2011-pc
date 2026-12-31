@@ -117,7 +117,8 @@ final class EntranceClash {
         } else if (pacIs(l.pac, "evt\\winning") && (g.equals("EVPA") || g.equals("EVTA"))) {
             l.kind = kVictory;
             l.base = l.num;
-        } else if (pacIs(l.pac, "prtcls.pac") && (g.equals("PCE6") || g.equals("LPE6")) && name.length() == 4) {
+        } else if (((pacIs(l.pac, "prtcls.pac") && (g.equals("PCE6") || g.equals("LPE6")))
+                || (pacIs(l.pac, "gm.pac") && g.equals("GMEV"))) && name.length() == 4) {
             l.kind = kEntrance;
             l.base = l.num;
             l.pyro = true;

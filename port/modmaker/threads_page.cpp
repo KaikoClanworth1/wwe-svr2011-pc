@@ -712,7 +712,7 @@ void ThreadsDraw() {
   ImGui::EndDisabled();
   ImGui::Spacing();
   const float list_w = 470 * g_scale;
-  ImGui::BeginChild("parts", ImVec2(list_w, 0), false);
+  BeginPane("parts", ImVec2(list_w, 0), false);
   for (int k = 0; k < kParts; ++k) {
     Part& p = g.parts[k];
     if (!p.used) continue;
@@ -759,7 +759,7 @@ void ThreadsDraw() {
   }
   const ImVec2 room = ImGui::GetContentRegionAvail();
   char_preview::Draw(room.x, std::max(200.0f * g_scale, room.y));
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginGroup();
   Tools();

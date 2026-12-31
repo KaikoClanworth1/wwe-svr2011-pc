@@ -210,6 +210,30 @@ old exported move pack hides a mod's fixed motions that way.
    - The DLC's `misc.pac` is not copied (one with the packs' records crashed
      the pac loading); its MOVS/WAZE gets the packs' records as it loads.
 
+### Two packs on one move id
+
+Written for 2.3.0 (suggestion eef8df); potential until its rows have run.
+
+Packs from different makers can use the same move id. Before, the first pack read was used and the other pack's move
+played as the first's. Now, at a merge, the game looks for an id that two packs both have motions for:
+
+- The same bank and key with different data in the two packs: two different moves. One pack having more banks or
+  tracks of the same move is still the same move, and copies stay as they are.
+- The pack that held the id first keeps it (with no record yet: the first read, `Mods\Moves` before the superstar
+  mods, A-Z). A saved move-set that names the id keeps the move it played.
+- The other pack's move gets a free id: a record 2011 keeps without motions, the same rule as the tools
+  (`moves_port.py` `Game11.free_ids`; the list is `src/move_free_ids.inc`, 988 ids). It stays below the last id of the
+  banks it goes into, in the 9000s for a taunt or a streamed motion, and in its own thousand from 16000 up.
+- Everything in that pack that names the id is read with the new one: motions, `waze` / `wazecopy` / `wazename`,
+  `exh` / `evt` / `mbd` records, a follow-up to it in the pack's own motions, and a superstar mod's own moves list.
+  The mod's files are not written.
+- `Mods\move_ids.txt` keeps it: `hold <pack> <id> <hash>` and `move <pack> <id> <new id> <hash>`, tab separated.
+  A pack's new version, or a pack switched off, keeps its lines. No clash: no file.
+- A superstar mod without a pack of its own that names such an id plays the holder's move, and the log says so.
+- A saved move-set of the moved mod's own superstar gets the new id put in, like `renumbered=`.
+- No free id (a submission, 21000-21499, has none): as before, the first pack's plays, and the start-up list says so.
+- Online: the new ids are part of the pack's key. Two games that came to different ids have different packs.
+
 ## Tests
 
 - **`SVR2011_TEST_MOVE_LOG=<id>,...`:** logs the motion lookups

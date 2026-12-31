@@ -20,10 +20,9 @@ def with_dummies(recs):
     out = []
     for r in recs:
         while (len(out) & 0xFF) == 0xFF:
-            d = recs[0].copy()
-            M = d[:16].reshape(4, 4).copy()
-            M[3, 1] -= DUMMY_Y           # far below the world
-            d[:16] = M.flatten()
+            # far below the world: moved in world y (moving the record's own translation y moved a wall's copy
+            # sideways - then it was no dummy, sat in the cells and its index, ending in 0xFF, broke the BPE)
+            d = s8.hmd_move(recs[0], np.eye(3), np.array([0.0, DUMMY_Y, 0.0]))
             d[22] = 0.0                  # (marker: radius 0)
             out.append(d)
         out.append(r)

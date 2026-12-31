@@ -396,6 +396,23 @@ A No DQ match with weapons already lying in and around the ring at the bell.
 
 **Test aids:** `SVR2011_TEST_SK_LOG=1`, `SVR2011_TEST_SK_BEAT=<s>` (the opponent loses), `SVR2011_TEST_SK_LOSE=<s>` (player 1 loses).
 
+## Slobber Knocker: Anywhere (all six rooms played by a script, the men beaten by the test)
+
+HCTP's backstage one (`re_play_rules.md` 12.1c): 1 against 4 in each of six HCTP rooms (35, 33, 34, 31, 30, 32), one man at a time, 24 in all, against the clock. All of it is in `hctp/slobber_anywhere.cpp`.
+
+**Menu:** HANDICAP, right under SLOBBER KNOCKER; the list then has 14 rows, the most it shows. Picked as a ONE ON ONE (0x1B) in room 35. Only with HCTP's rooms and the tables from the maker's disc (`slobber.txt` in the room package), one player, offline.
+
+**From room to room** (read in the game's code):
+- Each room is a match of its own: rule 0x70 shaped like the 6-man battle royal 0x23, five people, the player team 0 and the four others team 1.
+- At the gate, under black, the match's flow object (vtable 0x82008E28 for a match from the menus, else 0x82008BC8; same phase numbers) goes down the way of the game's QUIT (seen in all rooms, 1.3 s): `sub_82322628` (no winner, a fade, 0x82E3BCC0 = 2), then phase 15, which goes to 18 and to the end, past the results and their menu. Phase 13 (`sub_822FF268`) is no teardown: it goes 13, 9, 10, 11 and starts the match again in the same scene (seen).
+- `sub_82165290` then says what comes next (`sub_821653C0` acts on it: 1 nothing, 2 the match again, 4 the menus): 2, and in the place of the game's restart `sub_82197C98` the next room is set up and loaded by `sub_82197C40`. The restart itself would put the people of the last match back (copy at set-up +1720); `sub_82197C40` keeps the new ones and loads, and is what the menus' start `sub_82575250` runs. RESTART MATCH (`sub_822FF280` in both flows, phase 30 in the second) goes the same way, to room 35.
+- Health, meter, clock and the held weapon are carried over by us.
+- Waiting men: state 1, role 3, +476 = 0, far off. The match's box follows everybody: `sub_8224F7B0` moves its middle each update towards the half between the smallest and largest place of all nine men (`sub_8224F338` x, `sub_8224F4C8` z), but for those of role 1 or with byte +1632; so the waiting men have role 1 during that call. They are also left out of the clamp `sub_821E5408`. A beaten one: state 4, lost 0, before the judge.
+
+**Its end, as HCTP's:** a time among the ten best asks for a name (up to 21 characters, four sets, LB / RB), then the table; any other win and a lost match show the table alone. Our own: the banner before it, a time kept without a name after 60 s with nobody there, and the file, `Saves/.info/anywhere_times.txt`, never the save.
+
+**Test aids:** `SVR2011_TEST_MODE=anywhere`, `SVR2011_TEST_ANYWHERE_BEAT=<n>` (each man is beaten n updates after he came, the player is sent through each gate; such times count for the table like any other). `SVR2011_TEST_ANYWHERE_WAY=<a digit for each gate, the last for all that follow>`: 1 as QUIT does (without the variable too), 2 by way of a win and the results (each room is then booked in WWE Universe by `sub_825B5A98`, which QUIT's result 13 stops), 3 straight to phase 17.
+
 ## Match Creator unlocks (done, first set)
 
 **MATCH CREATOR pages:**
@@ -581,6 +598,20 @@ A No DQ match with weapons already lying in and around the ring at the bell.
 - HUD: "N LEFT    NEXT ENTRANT m:ss".
 - Tested: CPU vs CPU, 330 s with a forced fall every 35 s: four eliminations, the entrants in on time, the judge ended the match (winner 5); the EXTREME RULES one 150 s. Test aids `SVR2011_TEST_MODE=gauntlet_eliminator` / `gauntlet_eliminator_er`, `SVR2011_TEST_GE_BEAT=<s>`, `SVR2011_TEST_GE_LOG=1`.
 
+## Gauntlet Turmoil (not run in the game yet)
+
+Based on Chanakya's match tools (the rule; built on the port's own Gauntlet Eliminator).
+
+**Menu:** HANDICAP -> GAUNTLET TURMOIL, after G. ELIMINATOR: EXTREME RULES. Switch mod `gauntlet_turmoil`.
+
+**How:** the Gauntlet Eliminator without its timer. The waiting entrants' times (info +40) are held at 0x7000; when one is left in the ring - or nobody, two beaten at once - the next comes in 3 s later. Eliminations, the last fall and the HUD ("N LEFT") are the Eliminator's. Test aids: `SVR2011_TEST_MODE=gauntlet_turmoil`, and the Eliminator's `SVR2011_TEST_GE_BEAT` / `SVR2011_TEST_GE_LOG`.
+
+## The menus' limits (read from the code, 24 Dec 2026)
+
+- A row that opens a list: `sub_82BAA050` takes the first group whose first row has depth (+0x16) one more than the row's and hangs from its node (+0x38). Two lists under one node at one depth: only the first ever opens.
+- No limit on the number of groups there: `sub_82BAA378` sizes the index by the highest group. (A limit of about 0x60 was reported from outside; not found in these functions.)
+- `match_types.cpp` `CheckMenu` logs the highest group and node each time the table is read, and warns of lists that never open, nodes out of order and lists of more than 14 rows. With every switch on: highest group 3D, node 139; ONE ON ONE had 15 rows (MATCH CREATOR was the one out of sight) until MORE MATCHES.
+
 ## Steel Cage / Inferno: Weapons Inside (done)
 
 **Menu:** each STEEL CAGE row (0x3C-0x3F) and INFERNO MATCH (0x51) becomes a submenu: the match, then WEAPONS INSIDE. Switch mods `cage_weapons`, `inferno_weapons`. Same machinery as HELL IN A CELL: TABLES & LADDERS (`kStructures` in `match_types.cpp`).
@@ -609,6 +640,124 @@ Under the `three_stages_of_hell` switch mod.
 - FINISHERS (the port's): a pin or submission counts only within 10 s after a finisher or signature move's cinematic (the world held: `frame_rate.cpp`'s paused round calls `ThreeStagesCinematic`); any other fall is taken back. It does NOT check who did the move: during the cinematic both people play the same paired motion and point at each other (+96), and no attacker / defender field showed in their first 0x3000 bytes.
 - Test aids: `SVR2011_TEST_3S_SET=<0-4>` (with `SVR2011_TEST_MODE=three_stages`, and `SVR2011_TEST_RULE` the set's match), `SVR2011_TEST_3S_STAGE=<0-2>` (start at that stage), `SVR2011_TEST_PAUSE_LOG=1` (the world held), `SVR2011_TEST_CHAR_DUMP=<file>` (the first two people every 6 updates).
 
+## Three Stages of Hell: pick the falls (not run in the game yet)
+
+Based on Chanakya's match tools (the choice of falls); offline only.
+
+**Menu:** the last rows of each THREE STAGES OF HELL list: PICK THE FALLS (the mode's normal ring), and in one on one, two on two, triple threat and fatal-4-way PICK THE FALLS: TLC (0x48-0x4B) and PICK THE FALLS: CELL (0x31-0x34) - sets 6-8. Switch mod `three_stages_pick`. With the cursor on such a row a panel at the top shows the three falls: X the next fall, LB / RB (or a click / tap on the arrows) its rule; A plays. The buttons are kept from the game meanwhile. Kept in the setting `three_stages_falls`.
+- Falls: NORMAL, FALLS COUNT ANYWHERE, LAST MAN STANDING, NO DISQUALIFICATION, FINISHERS, SUBMISSION, RANDOM; TLC adds TABLE, TLC, LADDER; the cell has NORMAL, LAST MAN STANDING, FINISHERS, SUBMISSION, RANDOM. No FIRST BLOOD (see the sets above). RANDOM is drawn as the match is set up, not one of the other falls while there is another; a REMATCH keeps it.
+- In the TLC match a NORMAL fall is a pin or give up (its own rule is the prize), and every fall keeps TLC's own byte (+24), as the TABLE and LADDER ones do.
+- To check in the game: the panel's place; LAST MAN STANDING as fall 1 or 2 (it ends from its own count, not the falls judge); a pin or a LAST MAN STANDING count in the TLC match with +24 on.
+- Test aids: `SVR2011_TEST_3S_SET=<6-8>` and `SVR2011_TEST_3S_FALLS=<9 numbers>`, as the setting ("0,1,2;7,0,9;0,6,2": the `Kind` numbers in `three_stages.cpp`, 11 RANDOM).
+
+## Defeat the Clock, and MORE MATCHES (not run in the game yet)
+
+Based on Chanakya's match tools (the rule, the times, the best time); offline only.
+
+**Menu:** ONE ON ONE's last row, MATCH CREATOR, becomes MORE MATCHES: I QUIT (below), DEFEAT THE CLOCK, FALLS COUNT ANYWHERE (moved: as a 15th row it pushed MATCH CREATOR out of sight), MATCH CREATOR. Further one on one matches go in `kMoreRows`; with none of them switched on the list is as before. Switch mod `defeat_clock`. The row's panel (`menu_panel.h`): LB / RB the time - YOUR BEST TIME (5:00 until there is one), 2, 3, 4, 5, 7, 10 or 15 minutes.
+
+**How (`defeat_clock.cpp`):** a normal one on one (rule 0x00). The time is the match's frame count (0x82E3CD0C / 60), so a pause stops it and a REMATCH starts it over. At 0:00 player 1's lost byte (+447) is set, beaten by the opponent (+448): the game's own end follows. A win in time shows its time; faster than the best (`defeat_clock_best`), it is the new one. The last 30 s are red.
+- To check in the game: MATCH CREATOR opens from the submenu and B comes back; the clock's start against the bell; time running out while someone is pinned or held.
+- Test aids: `SVR2011_TEST_MODE=defeat_clock`, `SVR2011_TEST_CLOCK=<seconds>`.
+
+## I Quit (not run in the game yet)
+
+Based on Chanakya's match tools (the question, its numbers and motions, what makes the asker the winner); one on one, offline only.
+
+**Menu:** ONE ON ONE -> MORE MATCHES -> I QUIT. Switch mod `i_quit`.
+
+**How (`iquit.cpp`):** the game's SUBMISSION match (rule 0x43) with rope breaks (+3), count-out (+5), +10 and disqualification (+27) off in the live rules. Its own submission holds still win.
+- Asking: by an opponent who is down (motion 430-448) within 45 units, both in the ring: a player with the pin button (B, on any controller; the game doesn't get it, so no pin), a CPU after 2.5 s. Against a CPU, against a player, and CPU against CPU.
+- Meanwhile the one who is down is kept in the lying motion, the referee beside them (place +288 and its copies +0xF90, +0xFD0) in motion 203, the asker in 20500. A bar shows the pressure: a player holds out by mashing the face buttons, a CPU gives in more readily each time. Full: lost byte 1, by the asker, with the two set as each other's partner (+96) and target (+2224). 6 s: NO, and no question for 12 s.
+- It stops at once when the match is over, either of the two is beaten or out of the ring, the asker goes down, or somebody comes into the match.
+- Time and the CPU's answer come from the match's frame count, and the buttons are taken after the match recording has them: a replay goes the same way.
+- To check in the game: the referee's place and motion, how the three go on after a NO and after a stop, the rule's name on the VS screen (SUBMISSION).
+- Test aids: `SVR2011_TEST_MODE=iquit`, `SVR2011_TEST_IQUIT_ASK=1` (a CPU asks at once, from any distance).
+
+## King of the Ring (not run in the game yet)
+
+Based on Chanakya's match tools (the tournament and its bracket); offline only.
+
+**Menu:** ONE ON ONE -> MORE MATCHES -> KING OF THE RING. Switch mod `king_of_the_ring`. The row's panel: 4, 8 or 16 superstars; with a tournament going on, its next match, or START A NEW ONE.
+
+**How (`king_of_the_ring.cpp`):** each round is a normal one on one (rule 0x00) from the row, with MYSTERY OPPONENT's way of filling in the COM panel and slot 1 (`mystery_opponent.cpp`, `MysteryGiven`), without its secrecy.
+- The player picks their superstar each round, and whoever they pick has their place: a Created Superstar's data is made by the select screen, so it can't be filled in. If that superstar is elsewhere in the bracket, the two change places.
+- The opponent's name covers the COM panel and their half of the versus screen; the bracket covers the loading screen.
+- Read from the lost bytes (+447), one result per set-up (a REMATCH doesn't count again): a win draws the other matches and goes on, a loss draws the rest. Both beaten: no winner, the match is played again; leaving the match as well.
+- Kept in `king_of_the_ring_state` (ids, a round between semicolons). Superstars no longer installed are replaced.
+- To check in the game: back out of the COM panel and pick someone else; a Created Superstar; a title at stake; the loading screen's end with entrances off; no winner by a double count-out.
+- Test aids: `SVR2011_TEST_MODE=king`, `SVR2011_TEST_KING=<4, 8 or 16>`.
+
+## Random superstar, THEME ON ENTRY, CROWD BUILDS UP (not run in the game yet)
+
+Based on Chanakya's match tools; offline only.
+- **Random superstar (`random_pick.cpp`, setting `random_superstar_button`, on):** BACK at character select opens the "M" tile's list with one random superstar in it. A takes them, BACK draws another, B goes back. Needs `managers_tile`. To check: BACK does nothing else on that screen; the hint's place.
+- **THEME ON ENTRY (`match_sounds.cpp`, `match_entry_theme`, OPTIONS -> GAME, off):** 5, 10 or 15 s of the theme for whoever comes into a running match, once a match. A theme of the game's own through its music manager (`sub_825F1718`, `sub_8261F040`, stopped by `sub_8261F838`), a mod's as a host sound. Not at a tag, and not when the game posts a `Play_MUS_` event for them within half a second.
+- **CROWD BUILDS UP (`match_crowd`, OPTIONS -> GAME, off):** the game's own cheers on the crowd's sound object (0xBC3), 22 s down to 6 s apart: from 0.12 to 0.6 in eight minutes, a near fall adds 0.22.
+
+## Team and handicap matches (not run in the game yet)
+
+Based on Chanakya's match tools (which teams on which match, which option bytes, and which combinations fail); offline only.
+
+**Menu:** MATCH CREATOR becomes MORE MATCHES in the lists (`kTeamRows` in `team_matches.h`; switch mod `team_matches`, off: the lists are as before). The first 21 rows, more below:
+- FATAL-4-WAY: 5-WAY, 5-WAY LADDER, 5-WAY CELL;
+- 6-MAN: 2 VS 2 VS 2, the same with CELL and LADDER, 3 VS 3 CELL, 3 VS 3 LADDER;
+- HANDICAP: 1 ON 2 and 1 ON 3 with TABLE, LADDER, TLC, CELL; 1 ON 4, 1 ON 4 LADDER / CELL; 2 ON 3 LADDER / CELL.
+
+**How (`ShapeTeams`):** the played rule's record gets its number of people (+0; option +34) and each slot's place, team and kind, and goes back at the next set-up (`RestoreRule`). Tag matches (0x08, 0x13) become tornado: option +14 and +58 0, +36 1. 5-WAY takes the option rules of the fatal-4-way (0x0E, +1..+32) but for +11 and +31, the select screen's CONTROL PARTNER (YES there leaves the select screen without a cursor). Five people in the 6-person Ladder (0x4C) or cell (0x35): the select fields (+20, +24, +36, +44, +52, +64) of 0x13, the game's five-person tag.
+- The author's runs: 2 VS 2 VS 2 and its CELL, 3 VS 3 CELL and LADDER, 1 ON 2 TABLE and LADDER, 1 ON 4 and its LADDER and CELL, 2 ON 3 LADDER, 5-WAY. The others follow the same pattern and nobody has run them. None have run in the port's own version.
+- **A row is offered only once it has run to its end in the game** (`proven` in `kTeamRows`, false for all now); `SVR2011_TEST_TEAM_ROWS=1` shows them all.
+- To check in the game: partners not hitting each other in the ones made from triple threat and fatal-4-way (option +35, free for all, stays on), who wins a CELL or TLC match for a team, the 5-person select screens on 0x4C / 0x35.
+- Test aid: `SVR2011_TEST_MODE=team` with `SVR2011_TEST_TEAM=<0-95>` (the row of `kTeamRows`), or a list `53,25,69`: one row after the other, a match each time the menus set one up. `SVR2011_TEST_MODE_ONCE=1`: only the first match. `SVR2011_TEST_TEAM_ROWS=1`: every row in the menus, and the blows that hurt a partner in the log ("team rows: ...").
+
+### Every size and every kind (28 December 2026)
+
+At most six people. **G** the game's own row, **21** one of the first 21 team rows, **N** new (28 December; written, not run), **-** not made (why: below).
+
+| people | normal | table | ladder | TLC | cell | cage | chamber | extreme rules | no DQ | submission | last man | inferno |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 v 1 | G | G | G | G | G | G | N | G | - | G | G | G |
+| 2 v 2 | G | G | G | G | G | G | N | G | - | N | N | - |
+| 3-way | G | G | G | G | G | G | N | G | - | N | N | N |
+| 4-way | G | G | G | G | G | G | N | G | - | N | N | N |
+| 5-way | 21 | N | 21 | N | 21 | N | N | - | N | N | - | - |
+| 6-way | N | N | G | N | G | N | G | - | N | N | - | - |
+| 3 v 3 | G | N | 21 | N | 21 | N | G | - | N | N | - | - |
+| 2 v 2 v 2 | 21 | N | 21 | N | 21 | N | N | - | N | N | - | - |
+| 1 v 2 | G | 21 | 21 | 21 | 21 | N | N | N | - | N | N | - |
+| 1 v 3 | G | 21 | 21 | 21 | 21 | N | N | N | - | N | N | - |
+| 1 v 4 | 21 | N | 21 | N | 21 | N | N | - | N | N | - | - |
+| 2 v 3 | G | N | 21 | N | 21 | N | N | - | N | N | - | - |
+| 1 v 5 | N | N | N | N | N | N | N | - | N | N | - | - |
+| 2 v 4 | N | N | N | N | N | N | N | - | N | N | - | - |
+
+- LAST MAN for five and six: not made, it never ended with six in Three Stages of Hell. INFERNO in teams: tag matches crashed with its ring in MATCH CREATOR. EXTREME RULES for five and six: the match's weapon models (option +56) crashed with six people in October (`sub_824186E8`); NO DQ stands in, without the weapons. Fewer people have EXTREME RULES and need no NO DQ.
+- **TABLE and TLC for five and six are the risky ones**: these matches hold four, and six people froze or crashed the author's version within 80 s. That was without the port's bigger heaps, so they are written and must be played before anybody gets them.
+- **CAGE for five and six** is a risk too: the author counts it among the matches that handle four, but never tried it. The author also found that six people on a four-person match made the select screen wait for picks without a place; these rows borrow the select screen of a match with as many people (not tried).
+
+**How:** `team_matches.h` makes the rows from two lists, the teams (`kTeamShapes`) and the kinds (`kTeamKinds`). A row plays the game's own rule of that kind for as many people, or the four-person one; the submission, last man and inferno options are those of the one on one matches 0x43, 0x3B, 0x51. The first 21 keep their numbers.
+- **Start places** (`sub_822AD738`): five and six people in 0x08, 0x13, 0x3F, 0x47, 0x4B start on the battle royal's six places; the referee keeps his own.
+- **Chamber**: `sub_828BB4C8` deals six entry numbers. The empty slots get the last ones, so nobody waits for a pod of a missing person, and `sub_822D4D70` stops after the last pod with somebody in it. With teams the first two are opponents. The game's team chamber ends when one team is out (live +11 or +36); with three teams both are off for the judge until one team is left.
+- **Menus**: in MORE MATCHES each team shape with more than one row is a list of its own (at most 9 rows, a list shows 14).
+
+**Test rows** (`SVR2011_TEST_MODE=team`, `SVR2011_TEST_TEAM=<row>`), each to its end; what each proves:
+
+| row | match | proves |
+|---|---|---|
+| 53 | 2 v 2 v 2 CHAMBER | three teams: goes on after the first team is out, the starters are opponents, ends with one team |
+| 25 | 3-WAY CHAMBER | fewer than six: one pod opens, the others stay shut, it ends |
+| 69 | 1 ON 4 CHAMBER | five people, uneven teams, the 5-person select screen on the chamber |
+| 47 | 3 VS 3 CAGE | six in the cage, the start places, who wins by getting out |
+| 91 | 2 ON 4 CELL | uneven six in the cell, partners not hitting each other |
+| 45 | 3 VS 3 TABLE | six with tables: does it freeze |
+| 46 | 3 VS 3 TLC | six with everything: does it freeze (the biggest of all) |
+| 44 | 6-WAY SUBMISSION | six for themselves on the tag rule, the start places, the submission options |
+| 65 | 1 ON 3 LAST MAN | the last man options with teams, that it ends |
+| 32 | 4-WAY INFERNO | four with the fire |
+| 58 | 1 ON 2 EXTREME RULES | teams on the extreme rules match |
+
+And once through the menus with `SVR2011_TEST_TEAM_ROWS=1`: 6-MAN -> MORE MATCHES -> 3 VS 3 -> CAGE, B back up to PLAY, no "match types: menu" warning in the log. If 45 or 46 fails, the table and TLC rows for five and six go (33, 34, 40, 41, 45, 46, 50, 51, 66, 67, 72, 73, 79, 81, 88, 90).
+
 ## Online Player Match: match types (2026-10-09)
 
 **The online CREATE SESSION -> MATCH TYPE screen** (native code; its data static in the image):
@@ -617,6 +766,7 @@ Under the `three_stages_of_hell` switch mod.
 - Names: rule record +60 through the string lookup (`sub_82520270`).
 - Not used by it: the people lists at 0x8201C488 (`sub_82470818`) and the Match Creator families.
 - The session carries the rule (property 0x1000000C), so a joiner plays it as any rule.
+- **Men or women (30 Dec 2026):** the lobby's wrestler list has a filter of its own, `sub_824C42C0`, called from the list's making `sub_824C48C0` - not `sub_82734560`, where the port's mixed-gender hook sits, so that option has no effect online. The session's setting is +96 of its settings: 0 men, 1 women, anything else the rule record's own class (+64 / +65). CREATE SESSION > MATCH RULES > GENDER (`sub_825232A0`, texts 20033 / 20034 / 20035) steps between 0 and 1 only. Byte 62 of the rule's 64-byte entry (table at `*(0x82EDE954)` + 11900) holds the default in its low 7 bits and 0x80 = the row is locked; 2 stands there for one rule, 07 MIXED TAG, locked. Seen on the screen and played with two divas (test row WOM): 3600 clocks the same on both sides.
 
 **FIRST BLOOD online (done):** types 3 and 0xB get 0x29 / 0x2A before EXTREME RULES MATCH (lists copied to port memory; the image's records made writable for the two words). Switch mod `online_first_blood`. Tested: listed, picked, session created, lobby "FIRST BLOOD".
 
@@ -633,6 +783,7 @@ Under the `three_stages_of_hell` switch mod.
 The live rules are the first 64 bytes of the match struct at 0x82E3DE00 (built by `sub_828C48E8`, which masks every byte with 0x7F at its end: live bytes never hold the 0x80 lock bit).
 - **+27 DISQUALIFICATION** (0 off). The referee's DQ count (`sub_822473B0`, `sub_82246BF0`) runs only when it is non-zero. Writing the record's locked value 0x80 after the mask left DQ on, and the pause menu's MATCH RULES row showed "Press Start Button" (its ON/OFF string table indexed past its end).
 - **+4 RING OUT: no exiting** (1), **+5 count-out** (0 off, else the count). Not DQ, as older notes here said.
+- **+7 GIVE UP** (0 off, 1 counts; MATCH CREATOR's +25). `sub_821F24A8` ("does he give up") says no without it; `sub_822461E8`, the AI (`sub_8280A9C0` ...) and the pause menu's MATCH RULES (`sub_82433718`) read it too. Seen 1 in the logs of rules 00, 03, 43 and 52, 0 in SPECIAL REFEREE ONE ON ONE (53): with a player as the referee the port sets it to 1 (`special_referee.cpp`, 28 Dec, not played yet).
 - **+3 rope breaks**, +37 elimination, +1 pin / give up, +8 time limit, +2 K.O.
 - MATCH CREATOR rows (saved record): +15 DQ -> live +27, +16 rope breaks -> +3, +17 ring out / count-out -> +4/+5.
 - The rule record (100 bytes) +8: 2 where everyone is legal (triple threat, fatal-4-way, tornado 0x0F, 2 on 2 Extreme Rules 0x4E), 0 in tag rules - and 0 in the tornado 6-man 0x0B too: tag against tornado is in the option record (0x08 vs 0x0B, 0x03 vs 0x09: +13 0 -> 0x80, +29 0 -> 1, +37 0 -> 0x81). B11's +8 alone left 6-MAN WEAPONS EVERYWHERE a tag match (2.1.5 report).
@@ -643,5 +794,10 @@ The live rules are the first 64 bytes of the match struct at 0x82E3DE00 (built b
 - **Menu**: the cut CHAMPIONSHIP SCRAMBLE record of PLAY (label 0xA038, group 2, node 0x10) carries the section; its rows are a new group at the table's end (`kSgrModes`, match_types.cpp). Sizes not proven yet show only with `SVR2011_TEST_SGR_ALL=1`.
 - **Rules**: one on one is the game's own 0x53. Other sizes play their usual rule with one more person, kind 1. Every referee skips the normal one: `sub_828BAD18` leaves him out whenever a filled slot has kind 1.
 - **Six people at most.** `sub_827374A0` (the set-up) has 6 records; TAG TEAM's rule keeps 2 manager places (+79), so with a referee it wrote past them and never ended: +79 is 0 there. The in-match person records (`sub_8224CAB8`) are 6 too, while a run-in takes the first free place of 9 (`sub_822F6018`, up to two at once). The game lets allies run in (`sub_82241978` -> `sub_822422A0`) only while the option record's people count (+34) plus the scenes' people is 4 or less: the referee must be counted there. Story scenes add people too, so a SPECIAL REFEREE match has none (`ExtraUniverseScenesOff`).
-- **Select screens** by the rule's +52: 6 TRIPLE THREAT (panel 0 middle, 1 left, 2 right), 9 FATAL-4-WAY, 4 CHAMPIONSHIP SCRAMBLE, 11 the 2 on 3. `sub_82451EF8` puts player 1 on panel 0; YOU REFEREE moves it to the referee's panel. Whoever's controller is on that panel referees.
+- **Select screens** by the rule's +52: 6 TRIPLE THREAT (panel 0 middle, 1 left, 2 right), 9 FATAL-4-WAY, 4 CHAMPIONSHIP SCRAMBLE, 11 the 2 on 3. `sub_82451EF8` puts player 1 on panel 0. Whoever's controller is on the referee's panel referees (28 Dec: the YOU REFEREE rows, which only started player 1 there, are gone; in the user's game player 1 refereed from the plain ONE ON ONE and TAG TEAM rows).
 - **A player referee counts with A**, one number a press.
+- **A player referee's calls (28 Dec, `special_referee.cpp`; read from the code, not played yet).** Five seconds each, match frames, still while a pin or count-out is counted; in the order of the button A:
+  - a tap (`sub_822127E8`): A ends the match, not pressing lets it go on;
+  - a foul (`sub_82212410`, unforced; with a player referee the game drops it): A disqualifies, the game's own forced foul. A blow at the referee (`sub_8221E398`) the same; the game's own disqualification at 5 in a row or 10 in all stays. The nearest offender is meant. Nothing without the DISQUALIFICATION rule (+27);
+  - somebody near him in the ring who isn't in the match now: A sends a partner to his corner's apron (7012), a manager or a run-in out of the ring (move 5 / 717) and away (+1520 / +1521).
+  - Y in a submission hold: a tap that never came (`sub_82218368`: may give up 1, what is left 0).

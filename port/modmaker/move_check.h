@@ -51,6 +51,10 @@ struct IdUser {
   std::vector<std::string> rows;  // its record and motion lines for the id, sorted
 };
 std::map<int, std::vector<IdUser>> InstalledIds();
+// Move ids two installed packs both use for different moves, as the game settled them (Mods\move_ids.txt, written by
+// the game: src/move_packs.cpp MovedIds): a line each for the mod doctor - which pack's move plays where, and the
+// superstar mods without a pack of their own whose moves list names such an id (they play the holder's move).
+std::vector<std::string> SharedIdNotes();
 // Its plain-text report (for a bug report: what it is, its tracks, the check).
 std::string Report(const Info& info);
 // The Moves / Installed pages' panel: the inspector and the check, collapsed, with Export report.

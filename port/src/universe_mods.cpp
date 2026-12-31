@@ -284,7 +284,18 @@ int64_t UniverseModPair(uint8_t* base, uint32_t table, uint32_t a, int64_t place
   return off == 0xFFFFFFFFu ? -1 : int64_t(int32_t(off));
 }
 
-void UniverseModsReset() {
+void UniverseModsReset(uint8_t* base, uint32_t universe) {
+  // (a load or save builds save images of its own, sub_824885F8 -> sub_825B6C60: those aren't the running Universe, and a
+  // load that fails or is cancelled would leave its mods cleared, for the next save to write)
+  const uint32_t p = P(base);
+  if (p && universe != p) {
+    static int told = 0;
+    if (told < 8) {
+      ++told;
+      REXLOG_INFO("[svr2011] universe mods: a save image's reset ({:08X}, running {:08X}): the side table stays", universe, p);
+    }
+    return;
+  }
   Clear();
   REXLOG_INFO("[svr2011] universe mods: Universe reset - the mods' side table cleared");
 }
@@ -469,6 +480,7 @@ void UniverseTeamsTick(uint8_t* base) {
 }
 
 void UniverseModsTick(uint8_t* base) {
+  UniverseModIdsTick(base);  // (universe_ids.h: the boot save, the load's late write)
   static uint32_t frames = 0;
   if (!g_entries || g_ids.empty() || !g_loaded || ++frames % 60) return;  // (about once a second; never before a load:
   // the file would lose what it holds)

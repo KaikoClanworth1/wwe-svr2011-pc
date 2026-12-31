@@ -23,11 +23,20 @@
 // untiled, with 16-bit words byte-swapped.
 #include "backgrounds_page.h"
 #include "arena_lights.h"
+#include "backstage_access.h"
+#include "backstage_rows.h"
+#include "mod_folder.h"
 #include "no_mods.h"
+#include "online_rooms.h"
 #include "weapon_mods.h"
 #include "arena_mods.h"
+#include "arena_room.h"
+
+#include "p2p.h"
 #include "crowd_off.h"
 #include "move_packs.h"
+#include "guest_mem.h"
+#include "fps_overlay.h"
 #include "ring_rules.h"
 
 #include <algorithm>
@@ -45,14 +54,18 @@
 #include <filesystem>
 #include <memory>
 #include <map>
+#include <locale>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <atomic>
+#include <bit>
 #include <cfloat>
 
 #include <fmt/format.h>
@@ -172,37 +185,61 @@ bool CopyBig(const fs::path& from, const fs::path& to) {
   return ok;
 }
 
-// overlay/<name> := link to (or copy of) what Served says.
-bool Place(const fs::path& requested, const std::string& name) {
-  const fs::path source = Served(requested, name);
-  std::error_code ec;
+// The finished file `made` in place of overlay/<name>, whole or not at all: until then the old one stays (nothing is written through it -
+// it may be a hard link to an original).
+bool SwapIn(const fs::path& made, const std::string& name, const fs::path& source) {
   const fs::path dst = g_overlay / name;
-  // An overlay entry may be a hard link to an original: never write through
-  // it. If it cannot be removed, give up instead of copying over it.
-  fs::remove(dst, ec);
-  if (fs::exists(dst, ec)) {
-    REXLOG_WARN("[svr2011] arena mods: cannot replace {}", name);
-    return false;
+  std::error_code ec, e1, e2;
+  const auto want = fs::file_size(source, e1);
+  std::string why;
+  if (const auto got = fs::file_size(made, e2); e1 || e2 || got != want) {
+    why = "not whole";
+  } else {
+    fs::rename(made, dst, ec);
+    if (ec) {  // (a file system that doesn't rename over a file, the Switch's card: the old one aside, and back if the new one still can't go there)
+      const fs::path old = g_overlay / (name + ".old");
+      fs::remove(old, e1), fs::rename(dst, old, e1);
+      const bool aside = !e1;
+      ec.clear(), fs::rename(made, dst, ec);
+      if (ec && aside) fs::rename(old, dst, e1);
+      else fs::remove(old, e1);
+    }
+    if (ec) why = ec.message();
+    else if (fs::file_size(dst, e2) != want || e2) why = "not whole once in place";
   }
-  fs::create_hard_link(source, dst, ec);
+  fs::remove(made, e1);  // (two links to one file: the rename leaves both)
+  if (why.empty()) return Refresh(name), true;
+  REXLOG_WARN("[svr2011] arena mods: cannot place {} ({})", name, why);
+  return false;
+}
+fs::path MadeAs(const std::string& name) { return g_overlay / (name + ".new"); }
+
+// overlay/<name> := link to (or copy of) what Served says. False: it is as it was.
+bool Place(const fs::path& requested, const std::string& name) {
+  const fs::path before = g_placed[name];
+  const fs::path source = Served(requested, name), made = MadeAs(name);
+  std::error_code ec;
+  fs::remove(made, ec);
+  fs::create_hard_link(source, made, ec);
   if (ec) {
     ec.clear();
 #if defined(__SWITCH__)
-    if (!CopyBig(source, dst)) ec = std::make_error_code(std::errc::io_error);  // (dst was removed above)
+    if (!CopyBig(source, made)) ec = std::make_error_code(std::errc::io_error);  // (`made` was removed above)
 #else
-    fs::copy_file(source, dst, fs::copy_options::none, ec);  // (never over an entry: it could be a link)
+    fs::copy_file(source, made, fs::copy_options::none, ec);  // (never over an entry: it could be a link)
 #endif
-    if (ec) {
-      REXLOG_WARN("[svr2011] arena mods: cannot place {} ({})", name, ec.message());
-      return false;
-    }
     // (no hard links on a phone's shared storage: with the source's time, the next start knows this copy)
     std::error_code time_ec;
-    const auto when = fs::last_write_time(source, time_ec);
-    if (!time_ec) fs::last_write_time(dst, when, time_ec);
+    if (const auto when = fs::last_write_time(source, time_ec); !ec && !time_ec) fs::last_write_time(made, when, time_ec);
   }
-  Refresh(name);
-  return true;
+  if (ec) {
+    REXLOG_WARN("[svr2011] arena mods: cannot place {} ({})", name, ec.message());
+    fs::remove(made, ec);
+  } else if (SwapIn(made, name, source)) {
+    return true;
+  }
+  g_placed[name] = before;  // (a copy with fewer people that comes later isn't put there either)
+  return false;
 }
 
 // The overlay mirrors pac/bg, then \PAC\BG is linked to it (once).
@@ -562,7 +599,7 @@ void LoadCustomArenas() {
   if (!fs::is_directory(dir, ec)) return;
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.is_directory() && fs::exists(e.path() / "arena.pac", ec) && !fs::exists(e.path() / "disabled", ec))
+    if (svr2011::IsModOn(e) && fs::exists(e.path() / "arena.pac", ec))
       folders.push_back(e.path());  // ("disabled": turned off in the launcher's Mods tab)
   folders = InInstallOrder(dir, folders);
   for (const auto& f : folders) {
@@ -623,6 +660,9 @@ void LoadCustomArenas() {
     g_customs.push_back(std::move(c));
   }
   REXLOG_INFO("[svr2011] arena mods: {} custom arenas", g_customs.size());
+  std::vector<std::string> files;
+  for (const auto& c : g_customs) files.push_back((g_game / fs::u8path(c.file)).string());
+  svr2011::MeasureArenasAhead(std::move(files));
   LayOutPages();
 }
 
@@ -875,6 +915,72 @@ int StageRaised(const CustomArena& c) {
   return raised;
 }
 
+// A raised stage of another height than the 2011 arenas' (18 up: 1.8 m): the manifest's
+//   stage=<height> [<z where the ramp starts> <z where it ends>]
+// in units of 10 cm, the third form of stage=flat / stage=raised. The people then walk at that height behind the ramp's end,
+// and on a straight ramp before it; without the two places it is the game's own ramp, z 90 to 238. The height 1 to 40; the
+// ramp from 65 (nearer is ringside: the game has no left and right here, everybody beside the ramp would rise too) to 300,
+// 10 long at least. A wrong height leaves the line out, a wrong ramp only the ramp. The line makes the stage raised by itself.
+// The entrances only: in the match the ground is the arena's collision, which must be raised to the same height by its maker.
+// (Online the arena mods' compare counts this line like every manifest line but the per-PC ones: online_files.cpp.)
+// On for everybody since 30 Dec: entrances, a Rumble's entrants and eliminated men, a gauntlet's losers and the attack before the bell seen in games on stages 9.4 (all of them) and 18.1 high (entrances).
+// Who comes in during the match (a Royal Rumble's entrants, a run-in, an ally) walks on it too: StageWalkIn below.
+constexpr bool kStageHeightForAll = true;
+constexpr float kGameStage = 18.0f, kGameRamp = 90.0f, kGameRampEnd = 238.0f;
+bool StageHeightOn() {
+  static const bool on = kStageHeightForAll || std::getenv("SVR2011_TEST_STAGE_HEIGHT") != nullptr;
+  return on;
+}
+struct StageLine {
+  float height, start, end;
+  float At(float z) const { return -height * std::clamp((z - start) / (end - start), 0.0f, 1.0f); }  // (y down)
+};
+// The arena's own line, nullptr without one. It stays valid: the ground's hooks keep it.
+const StageLine* StageLineOf(const CustomArena& c) {
+  if (!StageHeightOn()) return nullptr;
+  static std::mutex mu;
+  static std::map<std::string, std::unique_ptr<StageLine>> known;  // (by its file)
+  std::lock_guard lock(mu);
+  if (const auto it = known.find(c.file); it != known.end()) return it->second.get();
+  std::unique_ptr<StageLine>& line = known[c.file];
+  for (size_t at = 0; at < c.manifest.size();) {
+    size_t end = c.manifest.find('\n', at);
+    if (end == std::string::npos) end = c.manifest.size();
+    if (c.manifest.compare(at, 6, "stage=") == 0 && at + 6 < end && c.manifest[at + 6] >= '0' && c.manifest[at + 6] <= '9') {
+      std::istringstream in(c.manifest.substr(at + 6, end - at - 6));
+      in.imbue(std::locale::classic());
+      std::vector<float> v;
+      for (float f; in >> f;) v.push_back(f);
+      std::string rest;
+      in.clear(), in >> rest;
+      if (v.empty() || !(v[0] >= 1 && v[0] <= 40)) {
+        REXLOG_WARN("[svr2011] arena mods: {} - the height in stage= must be 1 to 40 (units of 10 cm): left out", c.name);
+        return nullptr;
+      }
+      line = std::make_unique<StageLine>(StageLine{v[0], kGameRamp, kGameRampEnd});
+      if (v.size() == 3 && rest.empty() && v[1] >= 65 && v[2] <= 300 && v[2] - v[1] >= 10)
+        line->start = v[1], line->end = v[2];
+      else if (v.size() != 1 || !rest.empty())
+        REXLOG_WARN("[svr2011] arena mods: {} - the ramp in stage= must be two places from z 65 to 300, the first 10 or more "
+                    "before the second: the game's own ramp", c.name);
+      REXLOG_INFO("[svr2011] arena mods: {} - its entrance stage is walked {:.1f} up, the ramp from z {:.0f} to {:.0f}", c.name,
+                  line->height, line->start, line->end);
+      // (30 Dec: 9.6 written for a floor 18.1 up had both men in it to the waist)
+      svrfmt::Bytes d;
+      svrfmt::Epac e;
+      svrfmt::StageFloor floor;
+      if (svrfmt::ReadFile((g_game / c.file).string(), d) && svrfmt::EpacRead(d, e) && svrfmt::StageFloorFromCollision(e, floor) &&
+          std::fabs(floor.height - line->height) > 1.0f)
+        REXLOG_WARN("[svr2011] arena mods: {} - stage={:.1f}, but the arena's own floor is {:.1f} up (its ramp z {:.0f} to {:.0f}): "
+                    "superstars {} on their way to the ring", c.name, line->height, floor.height, floor.start, floor.end,
+                    line->height < floor.height ? "sink into it" : "float above it");
+      return line.get();
+    }
+    at = end + 1;
+  }
+  return nullptr;
+}
+
 // what the last pick (A) or the screen's opening left chosen (B restores it)
 const void* g_committed_custom = nullptr;
 int g_committed_host = -1;
@@ -1103,7 +1209,7 @@ void ReadLoadingPictures() {
 bool AnySuperstarLoading() {
   std::error_code ec;
   for (const auto& d : fs::directory_iterator(g_game / "Mods" / "Superstars", ec)) {
-    if (!d.is_directory(ec)) continue;
+    if (!svr2011::IsModFolder(d)) continue;
     if (fs::exists(d.path() / "load.dds", ec)) return true;
     svrfmt::Bytes man;
     if (svrfmt::ReadFile((d.path() / "manifest.txt").string(), man) &&
@@ -1177,8 +1283,14 @@ std::string g_show_load_file;
 const CustomArena* g_swaps_arena = nullptr;   // (SetDecodeSwaps' last arena and host: rebuilt with g_star_load)
 int g_swaps_host = -1;
 
+// The VS screen of a match on an HCTP backstage row: its own pictures (the row's vs/<name>.dds, e.g. bstage_BG07, the
+// parking lot behind the two names) in the backstage theme, M66. (nullptr: any other match, or a row without pictures)
+constexpr int kBackstageTheme = 66;
+const CustomArena* g_backstage_vs_now = nullptr;
+
 void SetDecodeSwaps(const CustomArena* c, int host) {
   g_swaps_arena = c, g_swaps_host = host;
+  if (g_backstage_vs_now) c = g_backstage_vs_now, host = kBackstageTheme;
   auto t = std::make_shared<DecodeSwaps>();
   // (the superstar's wins, then the show's, then the arena's)
   const svrfmt::Bytes& load_pic = !g_star_load.empty() ? g_star_load : !g_show_load.empty() ? g_show_load : c ? c->load : g_star_load;
@@ -1468,7 +1580,29 @@ std::string TitantronFile(const CustomArena& c) {
 // Custom arena c picked on the tile of arena `tile` (nullptr: none): it plays as its base arena (the tile's when it
 // has none) - that arena's file is c's, and a match on the tile plays as that arena (g_plays_as).
 int g_redirected_file = -1;  // (the arena whose file is the custom one: its base)
-void PointAt(const CustomArena* c, int tile) {
+const CustomArena* g_too_big = nullptr;  // (the one asked for on g_redirected_host's tile that this device has no room for)
+
+// c isn't put in place: this device has no room for it (arena_room.h). Its base arena is played as the game has it; online the
+// tile's own - the others get no custom arena from this game then, and play the tile's.
+bool TurnedAway(const CustomArena* c, int tile, int as) {
+  const std::string why = svr2011::ArenaTooBig((g_game / fs::u8path(c->file)).string());
+  if (why.empty()) return false;
+  const bool online = g_tiles == g_online_tiles || svr2011::P2PMatchLobby().in;
+  g_too_big = c, g_redirected_custom = nullptr;
+  SetDecodeSwaps(nullptr, -1);
+  svr2011::SetRingRules(std::string());
+  g_redirected_host = tile, g_redirected_file = online ? tile : as;
+  if (!online && as != tile) g_plays_as[tile] = as + 1;
+  svr2011::ShowNotice(c->name + " is too big for this device (" + why + "). The game's own arena is played.", 8.0f);
+  REXLOG_WARN("[svr2011] arena mods: {} is too big for this device ({}) - the game's own arena {} is played", c->name, why,
+              g_redirected_file);
+  return true;
+}
+
+// False: its file couldn't be put in place, or this device has no room for it - no custom arena then.
+bool PointAt(const CustomArena* c, int tile) {
+  if (c && c == g_too_big && tile == g_redirected_host) return false;  // (asked again: as it is)
+  g_too_big = nullptr;
   if (g_redirected_file >= 0) svr2011::RedirectArena(g_redirected_file, "");
   if (g_redirected_host >= 0) g_plays_as[g_redirected_host] = 0;
   g_redirected_custom = c;
@@ -1476,10 +1610,18 @@ void PointAt(const CustomArena* c, int tile) {
   const int as = c ? (c->base_arena >= 0 ? c->base_arena : tile) : -1;
   SetDecodeSwaps(c, as);
   svr2011::SetRingRules(c ? c->manifest : std::string());
-  if (!c || tile < 0) return;
-  svr2011::RedirectArena(as, TitantronFile(*c));
+  if (!c || tile < 0) return true;
+  if (TurnedAway(c, tile, as)) return false;
+  if (!svr2011::RedirectArena(as, TitantronFile(*c))) {
+    g_redirected_custom = nullptr;
+    SetDecodeSwaps(nullptr, -1);
+    svr2011::SetRingRules(std::string());
+    svr2011::ShowNotice(c->name + " can't be played: its file couldn't be put in place (is the drive full?). The game's own arena is played.", 8.0f);
+    return false;
+  }
   g_redirected_host = tile, g_redirected_file = as;
   if (as != tile) g_plays_as[tile] = as + 1;  // (+1: 0 is none - a base of 0, SmackDown, is 1)
+  return true;
 }
 
 // The custom arena on the tile under the cursor is the one played.
@@ -1487,8 +1629,15 @@ void FollowCursor(int row, int col) {
   const CustomArena* c = row < 4 ? CustomAt(row * 5 + col) : nullptr;
   g_cursor_custom = c ? int(c - g_customs.data()) : -1;
   const int tile = c ? g_tiles[row * 5 + col].arena : -1;
+  static const CustomArena* failed = nullptr;  // (not tried again every frame the cursor stays there)
+  static int failed_tile = -1;
+  if (c && c == failed && tile == failed_tile) return;
+  failed = nullptr;
   if (c == g_redirected_custom && tile == g_redirected_host) return;
-  PointAt(c, tile);
+  if (!PointAt(c, tile)) {
+    failed = c, failed_tile = tile;
+    return;
+  }
   if (c)
     REXLOG_INFO("[svr2011] arena select: {} on {} (arena {}, plays as arena {})", c->name, g_tiles[row * 5 + col].banner,
                 tile, g_redirected_file);
@@ -1508,6 +1657,8 @@ void FollowCursor(int row, int col) {
 // in the full pass, not in repeat runs of the same files. It has two valid
 // states: anything else is reset to 0, logged once per match with the arena and
 // the crowd frame count.
+constexpr float kStockReach = 1500.0f, kSeesFar = 900.0f;
+std::atomic<float> g_arena_far{0.0f};  // (the match's arena reaches farther than the game's own: how far to see; 0 none)
 std::atomic<int> g_crowd_arena{-1};
 std::atomic<uint32_t> g_crowd_frames{0};
 std::atomic<bool> g_crowd_guard_logged{false};
@@ -1530,10 +1681,97 @@ REX_HOOK_RAW(sub_8217D070) {
   __imp__sub_8217D070(ctx, base);
 }
 
+// The far crowd's seating areas (the arena file's texts 21200, or 21201 / 21202 and 21203 / 21204: a line an area). The maker
+// sub_8217DCE8 reads them without a check into
+// - the area list *0x82DEA2F8 (6448 bytes): 128 places of 48 bytes from +32, two "in the picture" bytes each from +6176, the
+//   count at +6432. The 129th line writes over those bytes, the 134th over the count, and the next one is written far away:
+//   the crash of a 396-area arena (sub_82178390, 28 Dec). A place is a LINE - a mirrored one (the second text) counts once:
+//   a seat keeps its line's number in 7 bits and "mirrored" in the 8th, so a bigger list wouldn't help;
+// - the seats' list for the making, 12000 places (a mirrored line's seats once);
+// - the 20 sections of 768 places, dealt round: 15360 (a mirrored line's seats twice).
+// Stock: 8 + 94 lines, about 10,650 people. A line past one of these is left out here, one log line for the arena.
+constexpr int kCrowdLines = 128;
+constexpr int64_t kCrowdSeats = 12000 - 100, kCrowdDealt = 20 * 768 - 200;  // (a little under: our sum may round a row otherwise)
+
+struct CrowdAreas {
+  uint32_t first_reader = 0;
+  int lines = 0, left_out = 0;
+  int64_t seats = 0, dealt = 0;
+};
+thread_local CrowdAreas* t_crowd_areas = nullptr;  // (set while the maker runs)
+
+REX_EXTERN(__imp__sub_826A9090);
+
+// How many people the maker will put on the line just read: its own sum (rows from the back edge's end to the front edge's, a
+// row's people from the two edges' lengths). < 0: no sensible number.
+int64_t CrowdSeatsOf(PPCContext& ctx, uint8_t* base, uint32_t reader, bool one_text) {
+  const auto constant = [&](uint32_t a) { return double(svrfmt::BeF(base + 0x82000000u + a)); };
+  double v[12];
+  const double scale = constant(7768);
+  for (uint32_t i = 0; i < 12; ++i) {
+    PPCContext c = ctx;
+    c.r3.u64 = reader, c.r4.u64 = i;
+    __imp__sub_826A9090(c, base);  // (field i as a number)
+    v[i] = c.f1.f64 * scale;
+  }
+  const auto apart = [&](int a, int b) {
+    const double x = v[3 * a] - v[3 * b], y = v[3 * a + 1] - v[3 * b + 1], z = v[3 * a + 2] - v[3 * b + 2];
+    return std::sqrt(x * x + y * y + z * z);
+  };
+  double along, deep;  // (people a unit along a row, rows a unit)
+  if (one_text) {
+    along = constant(9220), deep = constant(9224);
+  } else {
+    const bool wide = base[0x82E3DE06u] != 0;  // (a match set-up with the people further apart)
+    along = 1.0 / constant(wide ? 9192 : 9212), deep = 1.0 / constant(wide ? 9196 : 9216);
+  }
+  // (an area wholly at x > 0 is turned round first: its depth is then taken at the other end)
+  const bool turned = v[0] > 0 && v[3] > 0 && v[6] > 0 && v[9] > 0;
+  const double back = apart(0, 1) * along + 1, front = apart(2, 3) * along + 1, rows = (turned ? apart(1, 3) : apart(0, 2)) * deep + 1;
+  if (!(back < 1e6 && front < 1e6 && rows < 1e5)) return -1;
+  const int n = int(rows), b = int(back), f = int(front);
+  int64_t seats = 0;
+  for (int i = 0; i < n; ++i) seats += int64_t(double(i) * f / n + double(n - i) * b / n + 0.5);
+  return seats;
+}
+
+// The text reader's next line (r3 the reader; the fields' number, -1 at the end): inside the maker only lines that fit.
+REX_EXTERN(__imp__sub_826A8C98);
+REX_HOOK_RAW(sub_826A8C98) {
+  CrowdAreas* const a = t_crowd_areas;
+  if (!a) return __imp__sub_826A8C98(ctx, base);
+  const uint32_t reader = ctx.r3.u32;
+  if (!a->first_reader) a->first_reader = reader;
+  // (the settings' stage *0x82DE9CE0: +636 / +640 the pair of texts; without both the single one at +632)
+  const uint8_t* stage = base + svrfmt::Be32(base + 0x82DE9CE0u);
+  const bool one_text = !svrfmt::Be32(stage + 636) && !svrfmt::Be32(stage + 640), mirrored = reader != a->first_reader;
+  for (;;) {
+    ctx.r3.u64 = reader;
+    __imp__sub_826A8C98(ctx, base);
+    if (ctx.r3.s32 == -1) return;
+    if (a->lines < kCrowdLines) {
+      const int64_t seats = CrowdSeatsOf(ctx, base, reader, one_text), dealt = mirrored ? 2 * seats : seats;
+      if (seats >= 0 && a->seats + seats <= kCrowdSeats && a->dealt + dealt <= kCrowdDealt) {
+        ++a->lines, a->seats += seats, a->dealt += dealt;
+        return;
+      }
+    }
+    ++a->left_out;
+  }
+}
+
 REX_EXTERN(__imp__sub_8217DCE8);
 REX_HOOK_RAW(sub_8217DCE8) {
   CrowdIndexGuard(base, "the crowd renderer");
+  CrowdAreas areas;
+  t_crowd_areas = &areas;
   __imp__sub_8217DCE8(ctx, base);
+  t_crowd_areas = nullptr;
+  if (areas.left_out)
+    REXLOG_WARN("[svr2011] crowd areas: {} of this arena's {} seating areas left out - the game has room for {} lines and {} people "
+                "({} lines, {} people used)", areas.left_out, areas.lines + areas.left_out, kCrowdLines, kCrowdSeats, areas.lines, areas.dealt);
+  else
+    REXLOG_INFO("[svr2011] crowd areas: {} lines, {} people", areas.lines, areas.dealt);
 }
 
 // The live match settings' arena (0x82E3DE00 +0x40) holds the tile's number from the pick until the match record
@@ -1596,6 +1834,7 @@ REX_HOOK_RAW(sub_82773F00) {
     }
     // (for reports: a custom arena chosen whose file the match doesn't load - the stock arena plays)
     bool all_off = false;
+    g_arena_far = 0.0f;
     if (const auto* c = static_cast<const CustomArena*>(g_redirected_custom); c && g_redirected_file >= 0) {
       if (as != g_redirected_file && svr2011::ArenaNumberFor(g_redirected_file) != as) {
         REXLOG_WARN("[svr2011] arena mods: {} chosen (arena {} plays as {}), but the match is in arena {} (as {}) - not it",
@@ -1603,6 +1842,8 @@ REX_HOOK_RAW(sub_82773F00) {
       } else {
         REXLOG_INFO("[svr2011] arena mods: the match plays {} (BG{:02})", c->name, g_redirected_file);
         all_off = CrowdAllOff(*c);
+        if (const float reach = svr2011::MeasureArena((g_game / fs::u8path(c->file)).string()).reach; reach > kStockReach)
+          g_arena_far = std::min(reach + kStockReach, 60000.0f);
         StageRaised(*c);  // (read and logged here once; the sub_82185258 hook asks it per call - cached)
       }
     }
@@ -1613,6 +1854,54 @@ REX_HOOK_RAW(sub_82773F00) {
   __imp__sub_82773F00(ctx, base);
 }
 
+// How far the camera sees. Before each picture of a match sub_822B1928(frustum, far or < 0) makes what is in sight from the current 3D
+// camera (sub_826D85D8: near +436, far +440, field of view +448); the picture itself is made from the same camera after it. The game's
+// far is made for its own arenas, which reach about 1,500 from the ring. While a custom arena that reaches farther is loaded, a camera
+// that sees that far at all (not a shadow's) gets a far of its own, and its old one back with the next arena.
+// (test aid SVR2011_TEST_ARENA_FAR=<far>, 0 = never)
+REX_EXTERN(__imp__sub_822B1928);
+REX_EXTERN(sub_826D85D8);
+REX_HOOK_RAW(sub_822B1928) {
+  static const float test = [] { const char* v = std::getenv("SVR2011_TEST_ARENA_FAR"); return v && *v ? float(std::atof(v)) : -1.0f; }();
+  static std::mutex mutex;
+  static std::map<uint32_t, std::pair<float, float>> raised;  // (camera: its own far, ours)
+  static std::atomic<bool> any{false};
+  const float want = test >= 0 ? test : g_arena_far.load(std::memory_order_relaxed);
+  if (want > 0 || any.load(std::memory_order_relaxed)) {
+    const auto rd = [&](uint32_t a) { return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3]; };
+    const auto rdf = [&](uint32_t a) { const uint32_t v = rd(a); float f; std::memcpy(&f, &v, 4); return f; };
+    const auto wrf = [&](uint32_t a, float f) {
+      uint32_t v;
+      std::memcpy(&v, &f, 4);
+      base[a] = uint8_t(v >> 24), base[a + 1] = uint8_t(v >> 16), base[a + 2] = uint8_t(v >> 8), base[a + 3] = uint8_t(v);
+    };
+    PPCContext c = ctx;
+    c.r3.u64 = rd(0x82EDC0A8);
+    sub_826D85D8(c, base);
+    if (const uint32_t camera = c.r3.u32; camera >= 0x10000) {
+      const uint32_t at = camera + 440;
+      std::lock_guard<std::mutex> lock(mutex);
+      const float was = rdf(at);
+      const auto it = raised.find(camera);
+      if (it != raised.end() && was != it->second.second) raised.erase(it);  // (the game set it anew)
+      else if (it != raised.end() && want != was) wrf(at, it->second.first), raised.erase(it);
+      const float now = rdf(at), asked = float(ctx.f1.f64);
+      static int told = 0;
+      if (want > 0 && now >= kSeesFar && now < want) {
+        raised[camera] = {now, want};
+        wrf(at, want);
+        if (told < 6) { ++told; REXLOG_INFO("[svr2011] arena mods: camera {:08X} sees {:.0f} far now, it was {:.0f} (near {:.2f}, asked {:.0f})", camera, want, now, rdf(at - 4), asked); }
+      } else if (want > 0 && now != want && told < 6) {
+        ++told;
+        REXLOG_INFO("[svr2011] arena mods: camera {:08X} keeps its far {:.0f} (near {:.2f}, asked {:.0f})", camera, now, rdf(at - 4), asked);
+      }
+      if (want > 0 && asked >= kSeesFar && asked < want) ctx.f1.f64 = double(want);
+      any = !raised.empty();
+    }
+  }
+  __imp__sub_822B1928(ctx, base);
+}
+
 // Is the arena being played one whose entrance stage is raised? (sub_82185258: its misc.pac STG record's +31 - the
 // entrances, the walk-out and character code ask it; 20 callers.) A custom arena's own answer when it has one
 // (StageRaised above), else the base arena's.
@@ -1621,23 +1910,175 @@ REX_EXTERN(__imp__sub_82185258);
 // late) and kept across matches, so the answer comes from the live settings' arena (0x82E3DE40, the number the game
 // reads the record by) each time: the custom arena's when that arena's file is the custom one (or it is the tile it
 // was picked on, before LiveArenaPlaysAs), else the base's.
+// A stage with a height of its own (StageLineOf): the ground is worked out anew from z where the game's own answer is its
+// floor, ramp or stage - under a man (sub_82299FC0, sub_822F7098), at a place (sub_825B7CE8) and in the entrances
+// (sub_82768960: that ground above the ring's mat, 12; sub_82768918: the stage's height). No number of the game's is written:
+// its -18 (0x82003650) is half the ring's width elsewhere.
+// Only while an entrance runs (the game's entrance object is there: the same moment on every PC). In the match the arena's
+// collision has the floor's height: with the line in it too, the men were drawn above a stage 9.4 up (30 Dec, rows 130 to 133).
+std::atomic<const StageLine*> g_stage_line{nullptr};
+std::atomic<uint32_t> g_stage_said[5];  // (how often each of the five answered in this entrance)
+// Or while somebody is in a scene before the bell (motions 32100 to 32119: the attack as the entrances end, from the stage
+// into the ring). It plays with the entrance object already gone and doesn't ask the collision either: the man coming down
+// ran in the stage up to his thighs (30 Dec, row 134, stage95 9.4 up).
+bool EntranceRuns(const uint8_t* base) {
+  const auto rd = [&](uint32_t a) { return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3]; };
+  if (rd(0x82EDE664)) return true;
+  return svr2011::SceneBeforeBellRuns() && !rd(0x82E3CD0C);  // (ring_rules.h; the match's clock not begun)
+}
+const StageLine* StageLineNow(const uint8_t* base) {
+  const StageLine* line = g_stage_line.load(std::memory_order_acquire);
+  return line && EntranceRuns(base) ? line : nullptr;
+}
+float GameStageAt(float z) { return -kGameStage * std::clamp((z - kGameRamp) / (kGameRampEnd - kGameRamp), 0.0f, 1.0f); }
+
+uint32_t RdStage(const uint8_t* base, uint32_t a) {
+  return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3];
+}
+void WrStage(uint8_t* base, uint32_t a, float v) {
+  const uint32_t w = std::bit_cast<uint32_t>(v);
+  base[a] = uint8_t(w >> 24), base[a + 1] = uint8_t(w >> 16), base[a + 2] = uint8_t(w >> 8), base[a + 3] = uint8_t(w);
+}
+
+// (the entrances' and the places' functions: only the game's own stage answer for that z is replaced; any other stays, told once)
+void StageAt(PPCContext& ctx, const uint8_t* base, float z, float mat, int which, const char* who) {
+  const StageLine* line = StageLineNow(base);
+  if (!line) return;
+  const float game = GameStageAt(z) - mat;
+  if (std::fabs(float(ctx.f1.f64) - game) < 0.05f) {
+    ctx.f1.f64 = double(line->At(z) - mat);
+    ++g_stage_said[which];
+    return;
+  }
+  static std::atomic<bool> told[2];
+  if (!told[mat != 0].exchange(true))
+    REXLOG_WARN("[svr2011] arena mods: {} says {:.2f} at z {:.1f}, not the stage's {:.2f} - left as it is", who, ctx.f1.f64, z, game);
+}
+// (a man: the same calls also know the mat, the chamber's floor and what a man stands on - those answers stay)
+void StageUnder(PPCContext& ctx, uint8_t* base, uint32_t man, int which) {
+  const StageLine* line = StageLineNow(base);
+  if (!line || !man || base[man + 444] != 1) return;
+  const auto rd = [&](uint32_t a) { return uint32_t(base[a]) << 24 | uint32_t(base[a + 1]) << 16 | uint32_t(base[a + 2]) << 8 | base[a + 3]; };
+  const uint32_t at = rd(man + 304);
+  if (at < 0x10000) return;
+  const float z = std::bit_cast<float>(rd(at + 8));
+  if (z > std::min(line->start, kGameRamp) && std::fabs(float(ctx.f1.f64) - GameStageAt(z)) < 0.05f)
+    ctx.f1.f64 = double(line->At(z)), ++g_stage_said[which];
+}
+REX_EXTERN(__imp__sub_82299FC0);
+REX_HOOK_RAW(sub_82299FC0) {
+  const uint32_t man = ctx.r3.u32;
+  __imp__sub_82299FC0(ctx, base);
+  StageUnder(ctx, base, man, 0);
+}
+// Who comes in during the match: his ground doesn't come from the collision but from a helper of his own (sub_822F7160 makes
+// it; its update sub_822F7240 writes his +292 each frame from sub_822F7098, until his motion changes). It is made for a Royal
+// Rumble's entrant (sub_822A4110, only when the arena is raised) and a run-in or an ally (sub_82249588, sub_822F6368), for
+// nobody else, and knows 0 or the game's own 18. The two that set a place on the stage besides (+292 = -18): the Rumble's
+// entrant at z 330, the next man of rules 82 / 88 at z 270. The same on every PC: the match's data and the manifest only.
+static thread_local bool t_stage_walk_in = false;  // (sub_82185258 says raised while such a man is set up)
+static std::atomic<bool> g_walk_in_told{false};
+static void StageWalkInSaid(float z, float y) {
+  if (!g_walk_in_told.exchange(true))
+    REXLOG_INFO("[svr2011] arena mods: a man who comes in during the match walks at the stage's own height ({:.1f} at z {:.0f})", y, z);
+}
+REX_EXTERN(__imp__sub_822F7098);
+REX_HOOK_RAW(sub_822F7098) {
+  const uint32_t man = ctx.r4.u32;
+  __imp__sub_822F7098(ctx, base);
+  if (const StageLine* line = g_stage_line.load(std::memory_order_acquire); line && !EntranceRuns(base)) {
+    if (!man || base[man + 444] != 1) return;
+    const uint32_t at = RdStage(base, man + 304);
+    if (at < 0x10000) return;
+    const float z = std::bit_cast<float>(RdStage(base, at + 8));
+    ctx.f1.f64 = double(line->At(z));
+    if (z > line->start) StageWalkInSaid(z, line->At(z));
+    return;
+  }
+  StageUnder(ctx, base, man, 1);
+}
+REX_EXTERN(__imp__sub_825B7CE8);
+REX_HOOK_RAW(sub_825B7CE8) {  // (f1 a place's z)
+  const float z = float(ctx.f1.f64);
+  __imp__sub_825B7CE8(ctx, base);
+  StageAt(ctx, base, z, 0.0f, 2, "a place's ground (sub_825B7CE8)");
+}
+REX_EXTERN(__imp__sub_82768960);
+REX_HOOK_RAW(sub_82768960) {  // (f1 a place's z)
+  const float z = float(ctx.f1.f64);
+  __imp__sub_82768960(ctx, base);
+  StageAt(ctx, base, z, 12.0f, 3, "an entrance's ground (sub_82768960)");
+}
+REX_EXTERN(__imp__sub_82768918);
+REX_HOOK_RAW(sub_82768918) {
+  __imp__sub_82768918(ctx, base);
+  if (const StageLine* line = StageLineNow(base); line && ctx.f1.f64 < 0) ctx.f1.f64 = double(-line->height), ++g_stage_said[4];
+}
+
+// (round sub_82249588, crowd_fight.cpp: the next man of rules 82 / 88, put to wait at z 270)
+bool svr2011::StageWalkInBegin() { return std::exchange(t_stage_walk_in, StageHeightOn()); }
+void svr2011::StageWalkInEnd(uint8_t* base, uint32_t man, bool was) {
+  t_stage_walk_in = was;
+  const StageLine* line = StageHeightOn() ? g_stage_line.load(std::memory_order_acquire) : nullptr;
+  if (line && std::bit_cast<float>(RdStage(base, man + 292)) == -kGameStage)
+    WrStage(base, man + 292, line->At(std::bit_cast<float>(RdStage(base, man + 296))));
+}
+
+// (a Royal Rumble's entrant: r3 +32 the man; his +292 and his place's y both have the game's 18 in them)
+REX_EXTERN(__imp__sub_822A4110);
+REX_HOOK_RAW(sub_822A4110) {
+  const uint32_t task = ctx.r3.u32;
+  if (!StageHeightOn()) return __imp__sub_822A4110(ctx, base);
+  const bool was = std::exchange(t_stage_walk_in, true);
+  __imp__sub_822A4110(ctx, base);
+  t_stage_walk_in = was;
+  const StageLine* line = g_stage_line.load(std::memory_order_acquire);
+  const uint32_t man = RdStage(base, task + 32), at = man >= 0x10000 ? RdStage(base, man + 304) : 0;
+  if (!line || at < 0x10000 || std::bit_cast<float>(RdStage(base, man + 292)) != -kGameStage) return;
+  const float y = line->At(std::bit_cast<float>(RdStage(base, man + 296)));
+  WrStage(base, man + 292, y);
+  WrStage(base, at + 4, std::bit_cast<float>(RdStage(base, at + 4)) + kGameStage + y);
+}
+
+// (who is eliminated in a Royal Rumble and walks out up the ramp: on a stage that isn't raised the game takes him off the
+// collision - +144 of his two bodies - and he walked at 0, in the stage: 30 Dec, row 150)
+REX_EXTERN(__imp__sub_822F4478);
+REX_HOOK_RAW(sub_822F4478) {
+  const bool was = svr2011::StageWalkInBegin();
+  __imp__sub_822F4478(ctx, base);
+  t_stage_walk_in = was;
+}
+
 REX_HOOK_RAW(sub_82185258) {
   __imp__sub_82185258(ctx, base);
   const uint8_t* q = base + 0x82E3DE40;
   const int arena = int(uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]);
   const auto* c = static_cast<const CustomArena*>(g_redirected_custom);
   int own = -1;
+  const StageLine* line = nullptr;
   if (c && g_redirected_file >= 0 && (arena == g_redirected_file || arena == g_redirected_host)) {
     // (20 callers, some per frame: the last custom arena's answer kept here - StageRaised locks and looks up by file)
     static std::atomic<const void*> cached_for{nullptr};
     static std::atomic<int> cached{-1};
+    static std::atomic<const StageLine*> cached_line{nullptr};
     if (cached_for.load(std::memory_order_acquire) == c) {
       own = cached.load(std::memory_order_relaxed);
+      line = cached_line.load(std::memory_order_relaxed);
     } else {
       own = StageRaised(*c);
+      line = StageLineOf(*c);
+      cached_line.store(line, std::memory_order_relaxed);
       cached.store(own, std::memory_order_relaxed);
       cached_for.store(c, std::memory_order_release);
     }
+  }
+  if (g_stage_line.load(std::memory_order_relaxed) != line) g_stage_line.store(line, std::memory_order_release);
+  if (line && (t_stage_walk_in || EntranceRuns(base))) {
+    own = 1;  // (raised for the entrance; the match goes by the collision, as without the line)
+  } else if (g_stage_said[0] | g_stage_said[1] | g_stage_said[2] | g_stage_said[3] | g_stage_said[4]) {
+    REXLOG_INFO("[svr2011] arena mods: the entrances walked at the stage's own height - under a man {} + {}, a place {}, the entrance {}, "
+                "the stage {} times", g_stage_said[0].exchange(0), g_stage_said[1].exchange(0), g_stage_said[2].exchange(0),
+                g_stage_said[3].exchange(0), g_stage_said[4].exchange(0));
   }
   if (own < 0 || int(ctx.r3.u32 != 0) == own) return;
   static std::atomic<int> told{0};
@@ -1650,21 +2091,23 @@ REX_HOOK_RAW(sub_82185258) {
 REX_EXTERN(__imp__sub_826AEF10);
 REX_HOOK_RAW(sub_826AEF10) {
   if (g_bpe_log) {
-    const uint8_t* s = base + ctx.r3.u32;
+    const uint8_t* s = svr2011::GuestMem(base, ctx.r3.u32);
     const uint32_t size = s[12] | s[13] << 8 | s[14] << 16 | uint32_t(s[15]) << 24;
     REXLOG_INFO("[svr2011] bpe: lr {:08X} src {:08X} dst {:08X} size {:X} end {:08X}", uint32_t(ctx.lr),
                 ctx.r3.u32, ctx.r4.u32, size, ctx.r4.u32 + size);
   }
   const uint32_t src = ctx.r3.u32, dst = ctx.r4.u32;
-  const uint8_t* s = base + src;
+  // (both can be fallback memory from 0xE0000000 up - a file the cache had no room for, a full model heap: guest_mem.h)
+  const uint8_t* s = svr2011::GuestMem(base, src);
+  uint8_t* const d = svr2011::GuestMem(base, dst);
   const uint32_t size = s[12] | s[13] << 8 | s[14] << 16 | uint32_t(s[15]) << 24;
   __imp__sub_826AEF10(ctx, base);
-  if (dst && size) SwapDecoded(base + dst, size);
-  if (dst && size) CardDecoded(base + dst, size);
-  if (dst && size) svr2011::BackgroundsDecoded(base + dst, size);  // (custom menu pictures: backgrounds_page.h)
+  if (dst && size) SwapDecoded(d, size);
+  if (dst && size) CardDecoded(d, size);
+  if (dst && size) svr2011::BackgroundsDecoded(d, size);  // (custom menu pictures: backgrounds_page.h)
   if (dst && size) {  // (an arena's light bank: ARENA BRIGHTNESS, the arena mod's light keys - arena_lights.h)
     const auto* chosen = static_cast<const CustomArena*>(g_redirected_custom);
-    svr2011::ArenaLightsDecoded(base + dst, size, chosen ? chosen->manifest : std::string());
+    svr2011::ArenaLightsDecoded(d, size, chosen ? chosen->manifest : std::string());
   }
 }
 
@@ -1909,16 +2352,37 @@ uint32_t ArenaSelectString(uint32_t caller) {
 // gets a menu row (BACKSTAGE, after its room's row; match_types.cpp) and its
 // bg78 plays only in matches started from that row (UseBackstageRow).
 std::vector<BackstageRow> g_backstage_rows;
+std::vector<CustomArena> g_backstage_vs;  // (one a row: its id and VS pictures only, HCTP rows; the others' stay empty)
+
+// A backstage mod's VS pictures (vs/<name>.dds, DXT5, the size of the theme's own).
+CustomArena ReadBackstageVs(const fs::path& d, int hctp) {
+  CustomArena c;
+  c.id = d.filename().string();
+  std::error_code ec;
+  if (hctp > 0)
+    for (const auto& v : fs::directory_iterator(d / "vs", ec)) {
+      svrfmt::Bytes dds;
+      svrfmt::DdsInfo info;
+      if (v.path().extension() != ".dds" || !svrfmt::ReadFile(v.path().string(), dds)) continue;
+      const bool dxt5 = svrfmt::DdsInfoOf(dds, info) && info.format == svrfmt::DxtFormat::kDxt5;
+      const size_t n = dxt5 ? size_t((info.w + 3) / 4) * ((info.h + 3) / 4) * 16 : 0;
+      if (!n || dds.size() < 128 + n) {
+        REXLOG_WARN("[svr2011] arena mods: {} vs/{} is not a DXT5 picture", c.id, v.path().filename().string());
+        continue;
+      }
+      c.vs.push_back({v.path().stem().string(), Swap16(dds.data() + 128, n)});
+    }
+  return c;
+}
 
 // A weapon in a backstage row's load_weapons= / weapons=: a model number, or a weapon mod's folder (weapon_mods.h,
 // pool=backstage; 0: none such).
-int BackstageWeaponModel(std::string token, const std::string& row) {
+int BackstageWeaponModel(std::string token, const std::string& row, const std::string& dir) {
   while (!token.empty() && token.front() == ' ') token.erase(0, 1);
   while (!token.empty() && token.back() == ' ') token.pop_back();
   if (token.empty()) return 0;
   if (std::all_of(token.begin(), token.end(), [](unsigned char c) { return std::isdigit(c); })) return std::atoi(token.c_str());
-  for (const auto& m : svr2011::WeaponMods())
-    if (m.folder == token && m.backstage) return m.id;
+  if (const int id = svr2011::RoomWeaponId(token, dir)) return id;
   REXLOG_WARN("[svr2011] arena mods: backstage row '{}' - weapon '{}' is no weapon mod for backstage areas: left out", row,
               token);
   return 0;
@@ -1929,27 +2393,30 @@ void LoadBackstage() {
   std::error_code ec;
   if (svr2011::BackstageModsOff()) {  // (no_mods.h: the stock backstage only - each installed one named)
     for (const auto& e : fs::directory_iterator(g_game / "Mods" / "Backstage", ec))
-      if (e.is_directory() && fs::exists(e.path() / "arena.pac", ec))
+      if (svr2011::IsModFolder(e) && fs::exists(e.path() / "arena.pac", ec))
         REXLOG_INFO("[svr2011] arena mods: backstage mod '{}' skipped - backstage mods are off, the stock backstage "
                     "plays", e.path().filename().string());
     return;
   }
   std::vector<fs::path> found;
-  std::vector<fs::path> dirs;
-  for (const auto& e : fs::directory_iterator(g_game / "Mods" / "Backstage", ec))
-    if (e.is_directory() && fs::exists(e.path() / "arena.pac", ec) && !fs::exists(e.path() / "disabled", ec))
-      dirs.push_back(e.path());
-  std::sort(dirs.begin(), dirs.end());
+  std::vector<std::string> left_out;
+  const std::vector<fs::path> dirs = svr2011::BackstageRowDirs(g_game / "Mods", &left_out);
+  for (const auto& what : left_out) REXLOG_WARN("[svr2011] arena mods: backstage left out: {}", what);
   for (const auto& d : dirs) {
     BackstageRow r;
-    r.file = fs::relative(d / "arena.pac", g_game, ec).generic_string();
-    r.dir = d.string();  // (full path)
+    bool access_only = false;  // access_only=1: a set for the way from the ring alone (backstage_choice.cpp ElevenRow)
+    const fs::path data = svr2011::BackstageDataDir(d);  // (its own folder, or its world's)
+    r.file = fs::relative(data / "arena.pac", g_game, ec).generic_string();
+    r.dir = data.string();  // (full path)
+    r.folder = d;
     if (FILE* t = std::fopen((d / "manifest.txt").string().c_str(), "rb")) {
       char line[4096];
       while (std::fgets(line, sizeof line, t)) {
         std::string l = line;
         while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
         if (l.rfind("row=", 0) == 0) r.label = l.substr(4);
+        if (l == "access_only=1") access_only = true;
+        if (l.rfind("menu=", 0) == 0) r.menu = l.substr(5, 24);
         if (l.rfind("area=", 0) == 0) r.area = std::atoi(l.c_str() + 5);
         if (l.rfind("gimmick=", 0) == 0) r.gimmick = l.substr(8);
         if (l.rfind("camera=", 0) == 0) r.camera = float(std::atof(l.c_str() + 7));
@@ -1961,7 +2428,7 @@ void LoadBackstage() {
           std::string v = l.substr(13);
           for (size_t at = 0; at < v.size();) {
             const size_t end = std::min(v.find(',', at), v.size());
-            if (const int m = BackstageWeaponModel(v.substr(at, end - at), r.label); m > 0) r.load_weapons.push_back(m);
+            if (const int m = BackstageWeaponModel(v.substr(at, end - at), r.label, r.dir); m > 0) r.load_weapons.push_back(m);
             at = end + 1;
           }
         }
@@ -1976,14 +2443,14 @@ void LoadBackstage() {
           }
         }
         if (l == "weapons=none") r.no_weapons = true;
-        if (l.rfind("weapons=", 0) == 0) {
+        else if (l.rfind("weapons=", 0) == 0) {
           size_t at = 8;
           while (at < l.size()) {
             const size_t end = std::min(l.find(';', at), l.size());
             BackstageRow::Weapon w{};
             const std::string item = l.substr(at, end - at);
             const size_t comma = item.find(',');
-            w.model = BackstageWeaponModel(item.substr(0, comma), r.label);
+            w.model = BackstageWeaponModel(item.substr(0, comma), r.label, r.dir);
             if (comma != std::string::npos &&
                 std::sscanf(item.c_str() + comma + 1, "%f,%f,%f,%f", &w.x, &w.y, &w.z, &w.yaw) == 4 && w.model > 0 &&
                 w.model < 256)
@@ -1996,7 +2463,10 @@ void LoadBackstage() {
     }
     if (r.label.empty()) {
       found.push_back(d);
-    } else if (r.area >= 0 && r.area < 7 && g_backstage_rows.size() < 8) {
+    } else if (r.area < 0 || r.area >= 7 || g_backstage_rows.size() >= kMaxBackstageRows) {
+      REXLOG_WARN("[svr2011] arena mods: backstage area '{}' ({}) left out: {}", r.label, r.file,
+                  r.area < 0 || r.area >= 7 ? "no room of the game's in its manifest" : fmt::format("there are {} already", kMaxBackstageRows));
+    } else {
       REXLOG_INFO("[svr2011] arena mods: backstage area '{}' ({}; its own row after room {})", r.label, r.file, r.area);
       // Its own gimmicks (cars and their hot spots): gimmick.pac, a small pac
       // with GMGB/<gimmick> (4 chars, e.g. 78P8), mounted as one more pac
@@ -2004,13 +2474,21 @@ void LoadBackstage() {
       // matches (sub_824B0090 below). One mod per entry brings it - the first
       // by folder name, as move_packs.cpp mounts them (HCTP rooms and worlds
       // each have their own entry).
-      static std::set<std::string> have_gm;
-      if (r.gimmick.size() == 4 && fs::exists(d / "gimmick.pac", ec) && have_gm.insert(r.gimmick).second) {
+      // (rows of one world: the same file, the same entry)
+      static std::map<std::string, fs::path> have_gm;
+      if (r.gimmick.size() == 4 && fs::exists(data / "gimmick.pac", ec) && have_gm.try_emplace(r.gimmick, data).first->second == data) {
         REXLOG_INFO("[svr2011] arena mods: {} plays its gimmicks GMGB/{}", r.label, r.gimmick);
-      } else {
-        if (!r.gimmick.empty()) REXLOG_WARN("[svr2011] arena mods: {}: gimmicks ignored", r.label);
-        r.gimmick.clear();
+      } else if (!r.gimmick.empty()) {  // (its hctp.txt names objects by number: without its own it would move the game's)
+        REXLOG_WARN("[svr2011] arena mods: backstage area '{}' ({}) left out: {}", r.label, d.filename().string(),
+                    r.gimmick.size() != 4 ? "its gimmick= is not 4 characters" : !fs::exists(data / "gimmick.pac", ec) ? "no gimmick.pac"
+                    : fmt::format("another area's gimmick.pac has the code {} already", r.gimmick));
+        continue;
       }
+      if (access_only) {  // (no area and no start places: in no menu, and no search for a room to start in takes it)
+        r.area = -1, r.starts.clear();
+        REXLOG_INFO("[svr2011] arena mods: '{}' is for the way backstage from the ring only: no row in a menu", r.label);
+      }
+      g_backstage_vs.push_back(ReadBackstageVs(d, r.hctp));
       g_backstage_rows.push_back(std::move(r));
     }
   }
@@ -2024,14 +2502,36 @@ void LoadBackstage() {
 }
 
 const std::vector<BackstageRow>& BackstageRows() { return g_backstage_rows; }
+const fs::path& BackstageModsRoot() {
+  static const fs::path root = g_game / "Mods";
+  return root;
+}
 
 int g_active_row = -1;
 
-void UseBackstageRow(int i) {
+bool BackstageRowTestAid() { return std::getenv("SVR2011_TEST_BACKSTAGE_ROW") != nullptr; }
+bool BackstageRowsOnline() { return OnlineRoomAgreed() || BackstageRowTestAid(); }
+bool BackstageRowsOffNow() { return P2PMatchLobby().in && !BackstageRowsOnline(); }
+
+bool UseBackstageRow(int i) {
+  if (i >= 0 && BackstageRowsOffNow()) {
+    REXLOG_INFO("[svr2011] arena mods: a backstage mod's area isn't played online");
+    i = -1;
+  }
   if (i >= int(g_backstage_rows.size())) i = -1;
-  if (i == g_active_row) return;
+  // (the file asked for too: a lobby may have put another room's there, online_rooms.cpp)
+  if (i == g_active_row && (i < 0 || ArenaFileNow(78) == g_backstage_rows[size_t(i)].file)) return true;
   g_active_row = i;
-  RedirectArena(78, i < 0 ? "" : g_backstage_rows[size_t(i)].file);
+  const bool placed = RedirectArena(78, i < 0 ? "" : g_backstage_rows[size_t(i)].file);
+  if (!placed && i >= 0) {
+    ShowNotice(g_backstage_rows[size_t(i)].label + " can't be played: its file couldn't be put in place (is the drive full?). The game's own backstage is played.", 8.0f);
+    g_active_row = i = -1;
+    RedirectArena(78, "");  // (another row's may still be there)
+  }
+  // (its VS screen's pictures, or the usual ones again)
+  const CustomArena* vs = i >= 0 && !g_backstage_vs[size_t(i)].vs.empty() ? &g_backstage_vs[size_t(i)] : nullptr;
+  if (vs != g_backstage_vs_now) g_backstage_vs_now = vs, SetDecodeSwaps(g_swaps_arena, g_swaps_host);
+  return placed;
 }
 
 #if defined(__SWITCH__)
@@ -2045,6 +2545,32 @@ void SetMatchLoading(bool loading) { g_match_loading = loading; }
 #endif
 void SetSuperstarLoading(const std::string& file) { StarLoading(file); }
 void SetShowLoading(const std::string& file) { ShowLoading(file); }
+
+bool BigArenaInstalled() {
+  // (only those whose manifest needs 2.3.0 or newer are looked into: every tool writes that for one so big)
+  for (const auto& c : g_customs) {
+    const size_t at = ("\n" + c.manifest).find("\nneeds=");
+    int v[2] = {};
+    if (at == std::string::npos || std::sscanf(c.manifest.c_str() + at + 6, "%d.%d", &v[0], &v[1]) < 2) continue;
+    if (v[0] * 100 + v[1] < 203) continue;
+    const std::string file = (g_game / fs::u8path(c.file)).string();
+    if (ArenaManyPieces(file) && ArenaTooBig(file).empty()) return true;
+  }
+  return false;
+}
+
+std::vector<fs::path> ArenaModTextureFolders() {
+  // (the texture cache may ask before the arenas are listed: the folders themselves)
+  std::vector<fs::path> out;
+  std::error_code ec;
+  const fs::path arenas = rex::filesystem::GetExecutableFolder() / "Mods" / "Arenas";
+  for (fs::directory_iterator it(arenas, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code e2;
+    if (fs::is_regular_file(it->path() / "arena.pac", e2) && fs::is_directory(it->path() / "textures", e2)) out.push_back(it->path() / "textures");
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
 
 std::string ArenaModInUse(int* tile) {
   // (the arena redirected is the one the match loads - the online screen's A
@@ -2062,11 +2588,19 @@ std::string ArenaModManifest() {
   return c && g_redirected_host >= 0 ? c->manifest : std::string();
 }
 
+std::filesystem::path ArenaModFolder() {
+  const auto* c = static_cast<const CustomArena*>(g_redirected_custom);
+  return c && g_redirected_host >= 0 ? (g_game / fs::path(c->file)).parent_path() : std::filesystem::path();
+}
+
 // (tile: the arena of the host's tile - the session's arena; this game finds the mod's base itself, so the pages'
 // order may differ between the two games)
 bool UseArenaMod(const std::string& folder, int tile) {
   static int used = -1;  // (the tile this game plays another's arena on)
   static std::string used_folder;
+  static int64_t failed_at = 0;  // (its file couldn't be put in place: asked again and again - tried again after a while)
+  if (failed_at && folder == used_folder && !folder.empty() && NowMs() - failed_at < 10000) return false;
+  failed_at = 0;
   if (folder == used_folder && (folder.empty() ? used < 0 : tile == used)) return true;  // (as it is)
   used_folder = folder;
   if (folder.empty() || tile < 0 || tile >= 100) {
@@ -2079,7 +2613,10 @@ bool UseArenaMod(const std::string& folder, int tile) {
   }
   for (const auto& c : g_customs) {
     if (c.id != folder) continue;
-    PointAt(&c, tile);
+    if (!PointAt(&c, tile)) {
+      used = -1, failed_at = NowMs();
+      return false;
+    }
     if (used != tile)
       REXLOG_INFO("[svr2011] arena mods: the online session's custom arena {} on arena {} (plays as arena {})", c.name,
                   tile, g_redirected_file);
@@ -2246,18 +2783,30 @@ bool StageChanged(int n) {
   return true;
 }
 
-void RedirectArena(int arena, const std::string& file) {
-  if (!g_fs || arena < 0 || arena >= 100) return;
+std::string ArenaFileNow(int arena) {
+  if (arena < 0 || arena >= 100) return {};
+  std::lock_guard lock(g_mutex);
+  return g_redirect[arena];
+}
+
+bool RedirectArena(int arena, const std::string& file) {
+  if (!g_fs || arena < 0 || arena >= 100) return false;
   const std::string& relative_file = file.empty() ? g_default[arena] : file;
   std::lock_guard lock(g_mutex);
-  if (!PrepareOverlay()) return;
+  // (test aid SVR2011_TEST_PLACE_FAIL=<part of a file's path, e.g. rows/hctpworld, ArenaAccess, Mods/Arenas>: that file can't be put in place)
+  static const std::string test_fail = Env("SVR2011_TEST_PLACE_FAIL");
+  if (!test_fail.empty() && relative_file.find(test_fail) != std::string::npos) {
+    REXLOG_WARN("[svr2011] arena mods: cannot place BG{:02} from {} (SVR2011_TEST_PLACE_FAIL)", arena, relative_file);
+    return false;
+  }
+  if (!PrepareOverlay()) return false;
   char name[16];
   std::snprintf(name, sizeof name, "BG%02d.PAC", arena);
   const fs::path source = relative_file.empty() ? g_game / "pac" / "bg" / name : g_game / fs::u8path(relative_file);
   std::error_code ec;
   if (!fs::exists(source, ec)) {
     REXLOG_WARN("[svr2011] arena mods: {} not found", source.string());
-    return;
+    return false;
   }
   // The file's stage entry (STG/<nnnn>) is looked up by the arena's number
   // when the pacs are mounted from their own tables (a move pack installed:
@@ -2268,7 +2817,6 @@ void RedirectArena(int arena, const std::string& file) {
   // all-digit name): bg78's group is T178 ... TD78 (texture variants) then
   // 0078, and renaming its first entry made two STG/0078 (the match load
   // crashed, every backstage mod).
-  g_number_for[arena] = 0;
   char want[5];
   std::snprintf(want, sizeof want, "%04d", arena);
   char head[0x4000] = {};
@@ -2304,8 +2852,8 @@ void RedirectArena(int arena, const std::string& file) {
       }
     }
   }
+  std::vector<StgEntry> differ;
   {  // the stage entries' sizes against the shipped file's (g_served_stg)
-    std::vector<StgEntry> differ;
     if (!relative_file.empty()) {
       std::vector<char> stock(0x4000);
       size_t got = 0;
@@ -2334,9 +2882,21 @@ void RedirectArena(int arena, const std::string& file) {
                       return uint64_t(0);
                     }());
     }
-    std::lock_guard stg_lock(g_stg_mutex);
-    g_served_stg[arena] = std::move(differ);
   }
+  // (in place: only now is the arena another one)
+  const auto in_place = [&](int number_for) {
+    {
+      std::lock_guard stg_lock(g_stg_mutex);
+      g_served_stg[arena] = std::move(differ);
+    }
+    g_redirect[arena] = relative_file, g_number_for[arena] = number_for;
+    return true;
+  };
+  // (that file is there from before, whole - a second try over it failed: it is what was asked for)
+  const auto there_already = [&] {
+    std::error_code e1, e2;
+    return !relative_file.empty() && g_redirect[arena] == relative_file && fs::file_size(g_overlay / name, e1) == fs::file_size(source, e2) && !e1 && !e2;
+  };
   // The game's own practice ring as it is (the Practice Arena mod: bg29 on
   // SummerSlam's tile): not renamed into the slot. The game draws arena 29
   // its own way, so in another arena's slot (BG04) the match cameras showed
@@ -2358,43 +2918,38 @@ void RedirectArena(int arena, const std::string& file) {
       }
     }
     if (same) {
-      if (!Place(g_game / "pac" / "bg" / name, name)) return;
-      g_redirect[arena] = relative_file;
-      g_number_for[arena] = 29;
+      if (!Place(g_game / "pac" / "bg" / name, name)) return false;
+      in_place(29);
       REXLOG_INFO("[svr2011] arena mods: BG{:02} -> {} (the stock practice ring: a match there plays as arena 29)", arena,
                   relative_file);
-      return;
+      return true;
     }
   }
   const bool renamed = stage_at >= 0;
   if (renamed) {
+    // (a copy of its own, never a link: the rename below would write through it into the original - BG06.PAC was changed so on 2026-10-06)
     std::error_code ec2;
-    const fs::path dst = g_overlay / name;
-    // The entry may be a hard link to the original (pacg): it must be gone
-    // before the copy - an overwrite or the rename below would write through
-    // it into the game's own file (BG06.PAC was changed so on 2026-10-06).
-    fs::remove(dst, ec2);
-    if (fs::exists(dst, ec2)) {
-      REXLOG_WARN("[svr2011] arena mods: cannot replace {}", name);
-      return;
-    }
-    fs::copy_file(source, dst, fs::copy_options::none, ec2);
-    FILE* f = ec2 ? nullptr : std::fopen(dst.string().c_str(), "r+b");
-    if (!f) {
+    const fs::path made = MadeAs(name);
+    fs::remove(made, ec2);
+    fs::copy_file(source, made, fs::copy_options::none, ec2);
+    FILE* f = ec2 ? nullptr : std::fopen(made.string().c_str(), "r+b");
+    bool ok = f && !std::fseek(f, stage_at, SEEK_SET) && std::fwrite(want, 1, 4, f) == 4;
+    if (f) ok = !std::fclose(f) && ok;
+    if (!ok) {
       REXLOG_WARN("[svr2011] arena mods: cannot place {} ({})", name, ec2.message());
-      return;
+      fs::remove(made, ec2);
+      return there_already();
     }
-    std::fseek(f, stage_at, SEEK_SET);
-    std::fwrite(want, 1, 4, f);
-    std::fclose(f);
-    Refresh(name);
+    if (!SwapIn(made, name, source)) return there_already();
+    g_placed[name] = source;
     REXLOG_INFO("[svr2011] arena mods: {} stage STG/{} renamed STG/{} for BG{:02}", relative_file,
                 std::string(head + stage_at, 4), want, arena);
   } else if (!Place(source, name)) {
-    return;
+    return there_already();
   }
-  g_redirect[arena] = relative_file;
+  in_place(0);
   REXLOG_INFO("[svr2011] arena mods: BG{:02} -> {}", arena, relative_file.empty() ? "original" : relative_file);
+  return true;
 }
 
 // Arena memory: the game splits one block (physical 0x03A00000-0x0F000000)
@@ -2445,7 +3000,7 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
   // Test aid: SVR2011_TEST_ARENA_MOD=<custom arena folder> - it is picked from the start, on its base arena's tile
   // (SVR2011_TEST_MATCH arena=<that base> plays it); SVR2011_TEST_ARENA_TILE=<n> - on arena n's tile instead (as on
   // a page where it sits on another arena's tile: SVR2011_TEST_MATCH arena=<n>). Tile 0 crashes at the load with a mod
-  // (FATAL call 0xA9AAAAAA, 2.1.8 too; a real pick on tile 0 plays) - use another tile.
+  // (FATAL call 0xA9AAAAAA, 2.1.8 too; a real pick on tile 0 plays) - so tile 0 is refused: use another tile.
   // Trap (23 Nov): a base-0 mod (it plays as arena 0) can't be tested this way at all - on tile 0 it crashes as
   // above, on any other tile the main menu never comes (plays-as arena 0 set at boot). Players can't hit either: a
   // real pick on the arena select plays, back to the main menu too. So it is refused here: test it with a script
@@ -2462,7 +3017,13 @@ void InstallArenaMods(rex::memory::Memory* memory, rex::filesystem::VirtualFileS
                       c.name);
           continue;
         }
-        PointAt(&c, t && *t ? std::atoi(t) : c.base_arena >= 0 ? c.base_arena : 1);
+        const int tile = t && *t ? std::atoi(t) : c.base_arena >= 0 ? c.base_arena : 1;
+        if (tile == 0) {
+          REXLOG_WARN("[svr2011] arena mods: test - {} not picked: SVR2011_TEST_ARENA_TILE=0 crashes at the load with a "
+                      "mod - give another tile (1, and arena=1 for the match)", c.name);
+          continue;
+        }
+        if (!PointAt(&c, tile)) continue;
         REXLOG_INFO("[svr2011] arena mods: test - {} picked on arena {}'s tile (plays as arena {})", c.name,
                     g_redirected_host, g_redirected_file);
       }
@@ -2698,8 +3259,9 @@ REX_HOOK_RAW(sub_826A7108) {
 // GMGB - the loader unwraps the two-part package only for that group).
 REX_EXTERN(__imp__sub_824B0090);
 REX_HOOK_RAW(sub_824B0090) {
-  const uint32_t out = ctx.r5.u32;
+  const uint32_t kind = ctx.r3.u32, arena = ctx.r4.u32, out = ctx.r5.u32;
   __imp__sub_824B0090(ctx, base);
+  if (out && svr2011::AccessPackageName(kind, arena, reinterpret_cast<char*>(base + out))) return;  // (backstage_access.h)
   const int k = svr2011::g_active_row;
   const auto& rows = svr2011::BackstageRows();
   if (k < 0 || size_t(k) >= rows.size() || rows[size_t(k)].gimmick.size() != 4 || !out) return;

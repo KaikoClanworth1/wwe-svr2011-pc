@@ -194,6 +194,34 @@ void NetPeerName(uint32_t peer, const std::string& name) {
   g_rtts[peer].name = name;
 }
 
+namespace {
+std::atomic<uint32_t> g_match_clock{0};
+}
+void NetMatchClock(uint32_t clock) { g_match_clock = clock; }
+
+bool NetHeldBack(uint32_t peer) {
+  static const std::pair<std::string, uint32_t> who = [] {
+    const char* v = std::getenv("SVR2011_TEST_HOLD_BACK");
+    const std::string s = v ? v : "";
+    const size_t at = s.rfind(',');
+    if (at == std::string::npos || !at || std::atoi(s.c_str() + at + 1) <= 0) {
+      if (!s.empty()) REXLOG_WARN("net sim: SVR2011_TEST_HOLD_BACK is <online name>,<match clock>");
+      return std::make_pair(std::string(), 0u);
+    }
+    return std::make_pair(s.substr(0, at), uint32_t(std::atoi(s.c_str() + at + 1)));
+  }();
+  const uint32_t clock = g_match_clock;
+  if (who.first.empty() || clock < who.second) return false;
+  {
+    std::lock_guard lock(g_rtt_mutex);
+    const auto it = g_rtts.find(peer);
+    if (it == g_rtts.end() || it->second.name != who.first) return false;
+  }
+  static std::atomic<bool> said{false};
+  if (!said.exchange(true)) REXLOG_INFO("net sim: held back from {} ({}) from clock {} on", who.first, Ip(peer), clock);
+  return true;
+}
+
 std::vector<NetLink> NetLinks() {
   const auto now = Clock::now();
   std::vector<NetLink> links;

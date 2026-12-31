@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -147,6 +148,61 @@ std::map<int, std::vector<IdUser>> InstalledIds() {
         std::sort(r.begin(), r.end());
         out[id].push_back({e.path(), star, off, std::move(r)});
       }
+    }
+  }
+  return out;
+}
+
+std::vector<std::string> SharedIdNotes() {
+  std::vector<std::string> out;
+  const fs::path mods = fs::path(g_game) / L"Mods";
+  Bytes t;
+  if (g_game.empty() || !ReadFile(PathStr(mods / L"move_ids.txt"), t)) return out;
+  struct Shared {
+    std::string holder;
+    std::vector<std::pair<std::string, int>> moved;  // (pack, the id its move plays on)
+  };
+  std::map<int, Shared> shared;
+  auto name = [](const std::string& pack) { return pack.substr(pack.find('/') + 1); };
+  std::istringstream in(std::string(t.begin(), t.end()));
+  for (std::string line; std::getline(in, line);) {
+    std::vector<std::string> f;
+    std::istringstream l(line);
+    for (std::string x; std::getline(l, x, '\t');) f.push_back(Trim(x));
+    if (f.size() >= 3 && f[0] == "hold") shared[std::atoi(f[2].c_str())].holder = name(f[1]);
+    else if (f.size() >= 4 && f[0] == "move") shared[std::atoi(f[2].c_str())].moved.push_back({name(f[1]), std::atoi(f[3].c_str())});
+  }
+  for (auto it = shared.begin(); it != shared.end();) it = it->second.moved.empty() ? shared.erase(it) : std::next(it);
+  if (shared.empty()) return out;
+  for (const auto& [id, s] : shared)
+    for (const auto& [pack, to] : s.moved)
+      out.push_back("\"" + s.holder + "\" and \"" + pack + "\" both use move " + std::to_string(id) + " for different moves: \"" + s.holder +
+                    "\"'s plays on " + std::to_string(id) + ", \"" + pack + "\"'s on " + std::to_string(to) + ".");
+  // (superstar mods that are on, without a pack of their own, naming such an id: the game gives them the holder's)
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(mods / L"Superstars", ec)) {
+    std::error_code fe;
+    if (!e.is_directory(fe) || fs::exists(e.path() / L"disabled", fe) || fs::exists(e.path() / L"moves" / L"pack.txt", fe)) continue;
+    Bytes man, list;
+    if (!ReadFile(PathStr(e.path() / L"manifest.txt"), man)) continue;
+    std::string file;
+    std::istringstream ml(std::string(man.begin(), man.end()));
+    for (std::string line; std::getline(ml, line);)
+      if (line.rfind("moves=", 0) == 0) file = Trim(line.substr(6));
+    if (file.empty() || !ReadFile(PathStr(e.path() / fs::u8path(file)), list)) continue;
+    std::set<int> named;
+    std::istringstream ll(std::string(list.begin(), list.end()));
+    for (std::string line; std::getline(ll, line);) {
+      const size_t eq = line.find('=');
+      if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+      if (const int id = int(std::strtol(line.c_str() + eq + 1, nullptr, 0)); shared.count(id)) named.insert(id);
+    }
+    for (const int id : named) {
+      const Shared& s = shared[id];
+      std::string others;
+      for (const auto& [pack, to] : s.moved) others += (others.empty() ? "\"" : ", \"") + pack + "\" (now " + std::to_string(to) + ")";
+      out.push_back(Utf8(e.path().filename().wstring()) + " uses move " + std::to_string(id) + ", which \"" + s.holder + "\" and " + others +
+                    " both carry as different moves. It plays \"" + s.holder + "\"'s. If the other was meant, pick it for this superstar in CREATE A MOVE-SET.");
     }
   }
   return out;

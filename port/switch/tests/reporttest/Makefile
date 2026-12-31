@@ -11,6 +11,6 @@ LIBS := -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx
 $(OUT)/reporttest.nro: $(OUT)/reporttest.elf
 	$(DEVKITPRO)/tools/bin/elf2nro $< $@
 
-$(OUT)/reporttest.elf: main.cpp ../../nx_report.cpp ../../nx_report.h
+$(OUT)/reporttest.elf: main.cpp ../../nx_report.cpp ../../nx_report.h ../../nx_connection.cpp ../../nx_connection.h
 	mkdir -p $(OUT)
-	$(CXX) $(CXXFLAGS) main.cpp ../../nx_report.cpp $(LDFLAGS) $(LIBS) -o $@
+	$(CXX) $(CXXFLAGS) main.cpp ../../nx_report.cpp ../../nx_connection.cpp $(LDFLAGS) $(LIBS) -o $@

@@ -7,7 +7,11 @@ Every other port is a line in <data>/ports.json - never in code, so adding one n
     {"ports": [{"id", "name", "about", "added", "by", "paused", "quota_mb", "day_limit", "english_only", "picture"}],
      "builtin": {"svr11": {"name", "about", "picture"}, ...},     (a built-in card's own words / picture)
      "removed": ["id", ...],                                       (taken off the list; their reports stay)
-     "codes": [{"key", "hash", "made", "until", "by", "note"}]}    (one-time codes: only their SHA-256)
+     "codes": [{"key", "hash", "made", "until", "by", "note"}],    (one-time codes: only their SHA-256)
+     "sync": {"hash", "made", "by"}}                               (the RecompLauncher sync's key: only its SHA-256)
+
+A port or a built-in one may also have "github": "owner/name" and "recomp": "<its id on RecompLauncher>" - where
+players leave issues elsewhere (issues.py: copied here to be read; its KNOWN is used for a port that has none).
 
 and its picture is <data>/port_pictures/<id>.<png|jpg|webp>. The file may be edited by hand while the server runs (it
 is read again when it changed).
@@ -37,6 +41,7 @@ from aiohttp import web
 
 import admin_auth as aa
 import gamespy as gs
+import issues
 import reports
 
 BUILTIN = {
@@ -46,6 +51,7 @@ BUILTIN = {
 }
 RESERVED = set(BUILTIN) | {"svr", "svr2011", "admin", "api", "login", "logout", "ports", "port", "new", "static", "assets"}
 # (names Windows keeps for devices: a port's id is a folder on the storage node)
+RESERVED |= {pid + "-issues" for pid in BUILTIN}  # (a built-in port's issues from elsewhere: a page of its own)
 RESERVED |= {"con", "prn", "aux", "nul"} | {d + str(n) for d in ("com", "lpt") for n in range(10)}
 MAX_PORTS = 50
 MAX_CODES = 10
@@ -100,7 +106,7 @@ class PortList:
 
     @staticmethod
     def _empty():
-        return {"ports": [], "builtin": {}, "removed": [], "codes": []}
+        return {"ports": [], "builtin": {}, "removed": [], "codes": [], "sync": {}}
 
     def _stamp(self):
         try:
@@ -108,6 +114,13 @@ class PortList:
             return st.st_mtime_ns, st.st_size
         except OSError:
             return None
+
+    @staticmethod
+    def _links(p):
+        """Its "github" and "recomp" when it has them ("": switched off), else neither key."""
+        got = {"github": issues.clean_repo(p["github"]) if p.get("github") is not None else None,
+               "recomp": issues.clean_recomp_id(p["recomp"]) if p.get("recomp") is not None else None}
+        return {k: v for k, v in got.items() if v is not None}
 
     def read(self):
         """The file again when it changed. A file that can't be read keeps the list as it was and stops writes (so a
@@ -137,13 +150,15 @@ class PortList:
                         "paused": bool(p.get("paused")), "english_only": bool(p.get("english_only", True)),
                         "quota_mb": max(1, min(10240, int(p.get("quota_mb") or QUOTA_MB))),
                         "day_limit": max(1, min(5000, int(p.get("day_limit") or DAY_LIMIT))),
-                        "picture": str(p.get("picture") or "")})
+                        "picture": str(p.get("picture") or ""), **self._links(p)})
                 for pid, p in (raw.get("builtin") or {}).items():
                     if pid in BUILTIN and isinstance(p, dict):
                         data["builtin"][pid] = {"name": one_line(p.get("name"), 60), "about": one_line(p.get("about"), 200),
-                                                "picture": str(p.get("picture") or "")}
+                                                "picture": str(p.get("picture") or ""), **self._links(p)}
                 data["removed"] = [str(x) for x in raw.get("removed") or []]
                 data["codes"] = [c for c in raw.get("codes") or [] if isinstance(c, dict) and c.get("hash")]
+                sync = raw.get("sync")
+                data["sync"] = sync if isinstance(sync, dict) and sync.get("hash") else {}
                 self.data, self.broken = data, False
             except (OSError, ValueError, TypeError, AttributeError) as e:
                 self.broken = True
@@ -172,10 +187,15 @@ class PortList:
             for pid, b in BUILTIN.items():
                 mine = self.data["builtin"].get(pid, {})
                 out.append({"id": pid, "builtin": True, "url": b["url"], "name": mine.get("name") or b["name"],
-                            "about": mine.get("about") or b["about"], "picture": self.picture(pid)[1]})
+                            "about": mine.get("about") or b["about"], "picture": self.picture(pid)[1],
+                            **{k: mine[k] for k in ("github", "recomp") if k in mine}})
             for p in self.data["ports"]:
                 out.append(dict(p, builtin=False, url=p["id"] + "/", picture=self.picture(p["id"])[1]))
             return out
+
+    def any(self, pid):
+        """A port's entry with its name, a built-in one's too, or None."""
+        return next((c for c in self.cards() if c["id"] == pid), None)
 
     # pictures
     def picture(self, pid):
@@ -257,7 +277,7 @@ class PortList:
     def edit(self, pid, raw, by):
         with self.lock:
             self.read()
-            entry = self._entry(pid)
+            entry, links = self._entry(pid), {}
             if "name" in raw:
                 name = one_line(raw["name"], 60)
                 if not name and pid not in BUILTIN:
@@ -265,6 +285,14 @@ class PortList:
                 entry["name"] = name
             if "about" in raw:
                 entry["about"] = one_line(raw["about"], 200)
+            for k, clean, why in (("github", issues.clean_repo, "GitHub: the repository's address, or owner/name."),
+                                  ("recomp", issues.clean_recomp_id, "RecompLauncher: the game's address there, or its id.")):
+                if k in raw:
+                    got = clean(raw[k])
+                    if got is None:
+                        raise Refused(400, "bad_" + k, why)
+                    links[k] = got
+            entry.update(links)
             if pid not in BUILTIN:
                 for k in ("paused", "english_only"):
                     if k in raw:
@@ -329,6 +357,35 @@ class PortList:
     def _hash(code):
         return hashlib.sha256("".join(c for c in str(code or "").upper() if c.isalnum()).encode("utf-8")).hexdigest()
 
+    # the RecompLauncher sync's key (port/tools/recomplauncher_sync): one at a time, a new one ends the old
+    def make_sync(self, by):
+        """-> the key: shown once, only its hash is kept."""
+        key = "RL-" + secrets.token_urlsafe(32)
+        with self.lock:
+            self.read()
+            self.data["sync"] = {"hash": hashlib.sha256(key.encode()).hexdigest(), "made": int(now()), "by": by}
+            self._write()
+        self.log("ports: %s made a RecompLauncher sync key" % by)
+        return key
+
+    def drop_sync(self, by):
+        with self.lock:
+            self.read()
+            self.data["sync"] = {}
+            self._write()
+        self.log("ports: %s switched the RecompLauncher sync off" % by)
+
+    def sync_made(self):
+        with self.lock:
+            self.read()
+            return self.data["sync"].get("made") or 0
+
+    def sync_ok(self, key):
+        with self.lock:
+            self.read()
+            want = str(self.data["sync"].get("hash") or "")
+        return bool(want) and secrets.compare_digest(want, hashlib.sha256(str(key or "").encode("utf-8", "replace")).hexdigest())
+
     def register(self, code, raw):
         """A port added with a one-time code: the code goes with it. A code with a refused entry stays good."""
         h = self._hash(code)
@@ -374,6 +431,8 @@ class Ports:
     def __init__(self, server, data):
         self.server = server
         self.list = PortList(data, gs.log)
+        self.issues = issues.Issues(data, gs.log)
+        self.issue_pool = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="issues")  # (GitHub may be slow)
         self.limits = Limits()
         self.uploads = collections.Counter()  # address -> uploads being read
         # (threads of their own: a storage node that hangs on a port's call never takes SvR 2011's)
@@ -630,17 +689,55 @@ class Ports:
         return web.json_response({"ok": True, "port": {k: port[k] for k in ("id", "name", "about")},
                                   "send": self.server.base + "/api/reports?port=" + port["id"]})
 
+    async def sync(self, request):
+        """POST /api/ports/recomplauncher, X-Sync-Key: {reports: [...]} -> {ok, reports}: the owner's browser sends its
+        RecompLauncher reports (issues.py). The key can do only this."""
+        ip = self.server.client_ip(request)
+        if self.limits.over("sync:" + ip, CODE_LIMITS) or self.limits.over("sync", CODE_LIMITS_ALL):
+            raise Refused(429, "too_many", "Too many wrong keys - try again later.")
+        if not self.list.sync_ok(request.headers.get("X-Sync-Key")):
+            self.limits.count("sync:" + ip)
+            self.limits.count("sync")
+            raise Refused(403, "bad_key", "That sync key isn't valid (any more): make a new one on the Kaiko's Ports page.")
+        raw = await self.json_body(request, issues.MAX_PUSH)
+        try:
+            n = await self.run_issues(self.issues.put_recomp, raw)
+        except ValueError as e:
+            gs.log("ports: a RecompLauncher sync refused: %s" % e)
+            raise Refused(400, "bad_reports", str(e))
+        return web.json_response({"ok": True, "reports": n})
+
+    # -- GitHub's issues, in the background ---------------------------------------------------------------------------
+
+    def run_issues(self, fn, *args):
+        return asyncio.get_running_loop().run_in_executor(self.issue_pool, fn, *args)
+
+    def repos(self):
+        return sorted({issues.links(c)[0] for c in self.list.cards()} - {""})
+
+    async def watch(self):
+        """One repository at a time, for as long as the server runs."""
+        while True:
+            await asyncio.sleep(float(os.environ.get("SVR2011_GITHUB_TICK", 20)))  # (tests: shorter)
+            try:
+                repo = self.issues.due(self.repos())
+                if repo:
+                    await self.run_issues(self.issues.pull, repo)
+            except Exception as e:
+                gs.log("ports: reading GitHub failed: %s: %s" % (e.__class__.__name__, e))
+
     # -- the dashboard's side (every handler through admin(): server.py admin_only) ----------------------------------
 
     def who(self, request):
         return (request.get("admin_session") or {}).get("who") or "admin"
 
-    def page(self, request, port=None):
+    def page(self, request, port=None, only_issues=False):
         nonce = secrets.token_urlsafe(16)
         s = request.get("admin_session") or {}
         head = "".join('<meta name="%s" content="%s">\n' % (k, html.escape(str(v), quote=True)) for k, v in (
             ("csrf-token", s.get("csrf", "")), ("port", port["id"] if port else ""),
-            ("port-name", port["name"] if port else ""), ("base", self.server.base)))
+            ("port-name", port["name"] if port else ""), ("base", self.server.base),
+            ("only-issues", "1" if only_issues else "")))
         body = self.page_html.replace("<!--HEAD-->", head, 1).replace("__NONCE__", nonce)
         return web.Response(text=body, content_type="text/html", charset="utf-8", headers={
             "X-Frame-Options": "DENY", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -653,7 +750,10 @@ class Ports:
         return self.page(request)
 
     async def port_page(self, request):
-        port = self.list.get(request.match_info["port"])
+        pid = request.match_info["port"]
+        if pid.endswith("-issues") and pid[:-7] in BUILTIN:
+            return self.page(request, self.list.any(pid[:-7]), True)
+        port = self.list.get(pid)
         if not port:
             return web.Response(status=404, text="No such port.")
         return self.page(request, port)
@@ -671,11 +771,14 @@ class Ports:
         for c in cards:
             answer = got[0 if c["builtin"] else 1]
             c["counts"] = None if isinstance(answer, BaseException) else answer.get(c["id"], none)
+            c["elsewhere"] = self.issues.counts(c)
+            c["github"], c["recomp"] = issues.links(c)
         error = next(("The storage node runs an older server without other ports: update it." if getattr(
             e, "code", 0) == 404 else "The storage node didn't answer (%s)." % e.__class__.__name__ for e in got
             if isinstance(e, BaseException)), "")
         return self.json({"ok": True, "ports": cards, "codes": self.list.codes(), "error": error,
-                          "list_broken": self.list.broken})
+                          "list_broken": self.list.broken, "strays": self.issues.strays(self.list.cards()),
+                          "sync": {"made": self.list.sync_made(), "received": self.issues.received()}})
 
     @staticmethod
     def json(data, status=200):
@@ -688,6 +791,33 @@ class Ports:
 
     async def admin_code_drop(self, request):
         self.list.drop_code(request.match_info["key"], self.who(request))
+        return self.json({"ok": True})
+
+    async def admin_sync(self, request):
+        """{on: true}: a new sync key (the old one ends); {on: false}: none."""
+        if (await self.json_body(request)).get("on") is True:
+            return self.json({"ok": True, "key": self.list.make_sync(self.who(request))})
+        self.list.drop_sync(self.who(request))
+        return self.json({"ok": True})
+
+    def one_of_any(self, request):
+        port = self.list.any(request.match_info["port"])
+        if not port:
+            raise Refused(404, "no_such_port", "No such port here.")
+        return port
+
+    async def admin_issues(self, request):
+        """A port's issues from elsewhere: {github: {...} or null, recomp: {...} or null}."""
+        repo, app = issues.links(self.one_of_any(request))
+        return self.json({"ok": True, "github": await self.run_issues(self.issues.github, repo) if repo else None,
+                          "recomp": await self.run_issues(self.issues.recomp, app) if app else None})
+
+    async def admin_check(self, request):
+        """Check now: its GitHub repository asked at once."""
+        repo = issues.links(self.one_of_any(request))[0]
+        if not repo:
+            raise Refused(400, "no_github", "This port has no GitHub repository set.")
+        await self.run_issues(self.issues.check_now, repo)
         return self.json({"ok": True})
 
     async def admin_add(self, request):
@@ -765,6 +895,7 @@ class Ports:
 
     def public_routes(self, app, base):
         app.router.add_post(base + "/api/ports/register", self.public(self.register))
+        app.router.add_post(base + "/api/ports/recomplauncher", self.public(self.sync))
         app.router.add_get(base + "/api/ports/{port}", self.public(self.info))
 
     def switch(self, svr, port):
@@ -795,12 +926,15 @@ class Ports:
             app.router.add_get(a, admin(self.admin_list))
             app.router.add_post(a + "/add", admin(self.admin_add))
             app.router.add_post(a + "/code", admin(self.admin_code))
+            app.router.add_post(a + "/sync", admin(self.admin_sync))
             app.router.add_post(a + "/code/{key}/cancel", admin(self.admin_code_drop))
             app.router.add_post(a + "/" + one + "/edit", admin(self.admin_edit))
             app.router.add_post(a + "/" + one + "/remove", admin(self.admin_remove))
             app.router.add_get(a + "/" + one + "/picture", admin(self.admin_picture))
             app.router.add_post(a + "/" + one + "/picture", admin(self.admin_picture_set))
             b = p + "/api/admin/port/" + one
+            app.router.add_get(b + "/issues", admin(self.admin_issues))
+            app.router.add_post(b + "/issues/check", admin(self.admin_check))
             app.router.add_get(b + "/reports", admin(self.admin_reports))
             app.router.add_get(b + "/report/{id}", admin(self.admin_report))
             app.router.add_get(b + "/report/{id}/{name}", admin(self.admin_file))

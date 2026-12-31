@@ -24,6 +24,7 @@ class Svr2011App : public rex::ReXApp {
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override;
   void OnConfigureFonts(ImFontAtlas* atlas) override;
   void OnPostLoadXexImage() override;
+  std::unique_ptr<rex::ui::AchievementNotificationDialog> CreateAchievementNotificationDialog() override;
   bool OnWindowCloseRequested() override;  // (the router's port mapping removed: port_map.h)
 
  private:

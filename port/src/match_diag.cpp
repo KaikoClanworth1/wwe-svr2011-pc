@@ -2,6 +2,7 @@
 // attack and AI choice asks them) note each fighter's last answer; the characters are the match's list at
 // 0x82E3CC50 (ten pointers; +1156 the superstar id). Reads guest memory only - safe from the watchdog
 // thread - and logs each case once a match.
+#include "coarse_clock.h"
 #include "match_diag.h"
 
 #include <algorithm>
@@ -68,7 +69,7 @@ void NoteMove(uint32_t fighter, uint32_t slot, uint32_t move) {
   }
   if (!l) return;  // (more than 16 fighters: not noted)
   l->slot.store(slot, std::memory_order_relaxed), l->move.store(move & 0x7FFF, std::memory_order_relaxed);
-  l->at.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+  l->at.store(svr2011::CoarseSteadyNs(), std::memory_order_relaxed);  // (coarse_clock.h)
   g_moved.store(true, std::memory_order_relaxed);
 }
 
@@ -184,9 +185,11 @@ void MatchDiagTick(uint8_t* base, bool in_match) {
     MatchBoxLog("no wrestler asked for a move for 30 s");
   }
   // Two wrestlers frozen in a hold while the rest of the match runs (player report 21 Oct: "just the 2 opponents in
-  // the ring freeze"): their motion and its frame unchanged for 10 s of the match clock.
+  // the ring freeze"): their motion and its frame unchanged for 10 s of the match clock. A submission (21000-21499,
+  // the game's own hold range - sub_821B57F8) is a streamed hold whose frame stays 0 while it plays: told after 60 s
+  // instead (a 6-man ladder's STF named at 10 s, 22 Dec - a false alarm; 5 Nov notes: 21010 / 21203).
   bool held_tell = false;
-  uint32_t held_motion = 0;
+  uint32_t held_motion = 0, held_secs = 10;
   {
     std::lock_guard lock(g_mutex);
     int held = 0;
@@ -199,14 +202,16 @@ void MatchDiagTick(uint8_t* base, bool in_match) {
       }
       const uint32_t motion = Rd32(base, ch + kMotion), frame_bits = Rd32(base, ch + kMotionFrame);
       if (h.ch != ch || h.motion != motion || h.frame_bits != frame_bits || clock < h.since) h = {ch, motion, frame_bits, clock};
-      if (motion && clock >= h.since + kHeldFrames) ++held, held_motion = motion;
+      const bool hold = motion >= 21000 && motion < 21500;
+      if (motion && clock >= h.since + (hold ? 60u * 60u : uint32_t(kHeldFrames)))
+        ++held, held_motion = motion, held_secs = hold ? 60 : 10;
     }
     if (held >= 2 && !g_told_held) g_told_held = held_tell = true;
   }
   if (held_tell) {
-    LogMatchState(base, fmt::format("two wrestlers held in one motion frame for 10 s while the match clock runs (motion {})",
-                                    held_motion).c_str());
-    MatchBoxLog("two wrestlers held in one motion frame for 10 s");
+    LogMatchState(base, fmt::format("two wrestlers held in one motion frame for {} s while the match clock runs (motion {})",
+                                    held_secs, held_motion).c_str());
+    MatchBoxLog(fmt::format("two wrestlers held in one motion frame for {} s", held_secs).c_str());
   }
   // Test aid: SVR2011_TEST_MATCH_STATE=<s> - the state once, <s> s into the match clock.
   static const uint32_t test_at = [] { const char* v = std::getenv("SVR2011_TEST_MATCH_STATE"); return v ? uint32_t(std::atoi(v)) * 60 : 0u; }();

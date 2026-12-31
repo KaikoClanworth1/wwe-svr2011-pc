@@ -8,6 +8,7 @@
 #include "menu_touch.h"
 #include "cae_steps.h"
 #include "frame_rate.h"
+#include "hctp/slobber_anywhere.h"
 
 #include <algorithm>
 #include <atomic>
@@ -157,6 +158,26 @@ const char* const kLayoutNames[kLayouts] = {"MENU", "MATCH"};
 std::mutex g_mutex;
 std::vector<Control> g_layouts[kLayouts];
 std::atomic<int> g_mode{kMenu};
+
+// TouchPromptCaption: the word each button shows while a prompt of ours waits on it.
+struct PromptWord {
+  uint16_t buttons = 0;
+  std::string word;
+  std::chrono::steady_clock::time_point at;
+};
+std::mutex g_prompt_words_mutex;
+std::vector<PromptWord> g_prompt_words;
+
+// The caption a button shows now: a prompt's word, else its own.
+std::string CaptionOf(const Control& c) {
+  if (c.kind == Kind::kButton && c.action) {
+    std::lock_guard<std::mutex> lock(g_prompt_words_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (const PromptWord& w : g_prompt_words)
+      if ((w.buttons & c.action) == c.action && now - w.at < std::chrono::milliseconds(300)) return w.word;
+  }
+  return c.caption;
+}
 float g_opacity = 0.5f;
 bool g_auto = true;
 X_INPUT_GAMEPAD g_pad{};  // what the controls press now (g_mutex)
@@ -497,7 +518,7 @@ int Find(float x, float y) {
 }
 
 bool Visible() {
-  if (!REXCVAR_GET(touch_controls)) return false;
+  if (!REXCVAR_GET(touch_controls) || svr2011::hctp::AnywhereHoldsInput()) return false;  // (its pages are tapped themselves, all over)
   // With a controller connected (any backend: XInput, SDL), hidden - only a
   // touch after it connected brings it back, for 15 s.
   if (g_controllers.load() > 0 || SDL_HasGamepad()) {
@@ -865,7 +886,9 @@ void FaceColour(uint32_t action, float* r, float* g, float* b) {
   if (action == X_INPUT_GAMEPAD_Y) *r = 0.98f, *g = 0.78f, *b = 0.15f;
 }
 
-void DrawControl(ImDrawList* dl, const Control& c, float alpha, bool selected) {
+void DrawControl(ImDrawList* dl, const Control& c0, float alpha, bool selected) {
+  Control c = c0;
+  c.caption = CaptionOf(c0);  // (a prompt of ours: its word under the button it waits on)
   const ImVec2 p = Centre(c), h = Half(c);
   const float r = c.size * g_u * 0.5f;
   const ImU32 fill = Colour(0.05f, 0.05f, 0.07f, (c.pressed ? 0.75f : 0.40f) * alpha);
@@ -1262,6 +1285,27 @@ float TouchControlsClearTop(float x0, float x1, float top, float height) {
 }
 
 bool TouchControlsHoldInput() { return g_editor.load() || g_help.load(); }
+
+uint16_t TouchButtonOf(char button) {
+  switch (button) {
+    case 'A': return X_INPUT_GAMEPAD_A;
+    case 'B': return X_INPUT_GAMEPAD_B;
+    case 'X': return X_INPUT_GAMEPAD_X;
+    case 'Y': return X_INPUT_GAMEPAD_Y;
+    default: return 0;
+  }
+}
+
+void TouchPromptCaption(uint32_t port, uint16_t buttons, const std::string& word) {
+  if (port != 0 || !buttons || word.empty()) return;
+  std::lock_guard<std::mutex> lock(g_prompt_words_mutex);
+  for (PromptWord& w : g_prompt_words)
+    if (w.buttons == buttons) {
+      w.word = word, w.at = std::chrono::steady_clock::now();
+      return;
+    }
+  g_prompt_words.push_back({buttons, word, std::chrono::steady_clock::now()});
+}
 
 void TouchGameInMatch(bool in_match) {
   if (!g_auto || !g_window) return;

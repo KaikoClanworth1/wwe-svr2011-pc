@@ -42,6 +42,16 @@ bool PackMove(uint16_t id);
 // packs every player has, and a match's move from any other pack plays its category's default
 // (online_mods.cpp, cam_mod_moves.cpp) - the same on every game.
 std::vector<std::pair<std::string, std::string>> MovePacks();
+// Two packs' different moves on one id (suggestion eef8df; move_packs.cpp MovedIds): the first holder keeps the id,
+// the other pack's move plays on a free one, kept in Mods\move_ids.txt. kind "Superstars" / "Moves", the mod's folder.
+// The id a pack's own move plays on (id itself: not moved).
+uint16_t MovedMoveId(const std::string& kind, const std::string& folder, uint16_t id);
+// The pack's moved moves: (the id its files write, the id it plays on).
+std::vector<std::pair<uint16_t, uint16_t>> MovedMoves(const std::string& kind, const std::string& folder);
+// ... as a number for the pack's online key (0: none moved): two games whose ids differ have different packs.
+uint32_t MovedMovesHash(const std::string& kind, const std::string& folder);
+// For an id two packs shared: who plays where, as text ("": not such an id).
+std::string SharedMoveNote(uint16_t id);
 std::vector<uint16_t> MovePackMoves(const std::string& kind, const std::string& folder);
 bool StockPlays(uint16_t id);
 
@@ -65,6 +75,9 @@ bool MoveMissing(uint16_t id, bool local = true);
 // game makes those motions) - so a save's 30073 (Sin Cara's old port) is one only through renumbered=.
 // False while the game's motion ids aren't known (Mods\PacOverlay\motion_ids.bin, made by a merge).
 bool NoMotionMove(uint16_t id);
+// How much the packs grew m.pac's MVMT/ banks (CREATE A MOVE-SET's menu motions) over the game's own, rounded up
+// to whole MB with 1 MB more; 0 with no overlay (cam_mod_moves.cpp: its 43 MB motion block grows by it).
+uint32_t CamMotionGrowth();
 // Has the last MOVS/WAZE loaded (the packs' bits in) move `id` in category 0-7 (2 signature, 3 finisher):
 // 1 / 0, -1 before the records are loaded or for another category.
 int MoveHasCategory(uint16_t id, int category);

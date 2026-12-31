@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -35,8 +37,10 @@
 #include <rex/ppc.h>
 
 #include "generated/default/svr2011_init.h"
+#include "random_pick.h"
 #include "superstar_mods.h"
 #include "cae_steps.h"
+#include "match_types.h"
 #include "../modmaker/svrfmt/bytes.h"
 
 REXCVAR_DEFINE_BOOL(managers_tile, true, "Gameplay",
@@ -52,6 +56,7 @@ constexpr uint32_t kManagers[] = {147, 186, 251, 296, 274};
 // Cursor (player object) fields.
 constexpr uint32_t kScreen = 272, kPlayer = 284, kCol = 88, kRow = 72;
 constexpr uint32_t kListIndex = 5228, kListMode = 28916;
+constexpr uint32_t kSelection = 0x82EDE630, kSlotOpen = 60;  // (the selection's pointer; a slot's "may be picked for")
 constexpr uint32_t kLists = 8116, kListSize = 2580, kManagerList = 7, kMasterList = 6;
 constexpr uint32_t kListIds = 322;  // (a list's room: count, 322 ids, 322 flags)
 constexpr uint32_t kTileKindRandom = 4;
@@ -83,8 +88,19 @@ void TestPickInit() {
   REXLOG_INFO("[svr2011] character select: test picks {} id(s) (SVR2011_TEST_PICK)", g_test_pick.size());
 }
 
+// The random superstar a cursor's list holds instead (random_pick.h), by the list's address - until the player goes back
+// to the grid.
+std::map<uint32_t, uint32_t> g_random_in;
+constexpr uint32_t ManagerListOf(uint32_t cursor) { return cursor + kLists + kManagerList * kListSize; }
+
 // Fills the list at `list` (count, ids, enable flags) with the managers.
 void FillManagers(uint8_t* base, uint32_t list) {
+  if (const auto it = g_random_in.find(list); it != g_random_in.end() && !g_test_pick_id) {
+    Wr32(base, list + 4, it->second);
+    Wr32(base, list + 4 + 1288, 1);
+    Wr32(base, list, 1);
+    return;
+  }
   if (g_test_pick_id) {  // (SVR2011_TEST_PICK: only that one)
     Wr32(base, list + 4, g_test_pick_id);
     Wr32(base, list + 4 + 1288, 1);
@@ -104,6 +120,11 @@ void FillManagers(uint8_t* base, uint32_t list) {
     ++n;
   }
   Wr32(base, list, n);
+}
+
+// The random superstar gone from the list: the managers and mods again.
+void DropRandom(uint8_t* base, uint32_t cursor) {
+  if (g_random_in.erase(ManagerListOf(cursor))) FillManagers(base, ManagerListOf(cursor));
 }
 
 bool ManagersOpen(uint8_t* base, uint32_t cursor) { return Rd32(base, cursor + kListIndex) == kManagerList; }
@@ -127,6 +148,7 @@ REX_EXTERN(__imp__sub_8245DE00);
 REX_HOOK_RAW(sub_8245DE00) {
   const uint32_t cursor = ctx.r3.u32;
   NoteSelectOpen(Rd32(base, cursor + kScreen));
+  g_random_in.erase(ManagerListOf(cursor));
   __imp__sub_8245DE00(ctx, base);
   if (REXCVAR_GET(managers_tile)) FillManagers(base, cursor + kLists + kManagerList * kListSize);
 }
@@ -153,11 +175,175 @@ REX_HOOK_RAW(sub_8244B238) {
   }
 }
 
+// The next person to be picked for (screen, the person just confirmed): 1 when a cursor was opened. TEAM MATCHES: the game
+// walks a list made for its own two sides, and a third side's partner can fall out of it - 2 VS 2 VS 2 went 0 2 4 1 5 and
+// stood there, person 3 never opened. So when the game opens nobody, nobody is choosing any more and somebody is left, his
+// cursor is opened the game's own way (what sub_8244B568 itself does at its end). In any other state nothing is changed:
+// another player still choosing, or everybody confirmed.
+REX_EXTERN(__imp__sub_8244B568);
+REX_HOOK_RAW(sub_8244B568) {
+  const uint32_t screen = ctx.r3.u32, person = ctx.r4.u32;
+  __imp__sub_8244B568(ctx, base);
+  const uint32_t people = svr2011::TeamRowPeople();
+  if (ctx.r3.u32 || !people || people > 6 || person >= people) return;
+  constexpr uint32_t kDone = 10512 * 4, kCursors = 44, kFirstController = 42256;
+  const uint32_t mgr = Rd32(base, kSelection), page = mgr ? Rd32(base, mgr + 13520) : 9;
+  if (page > 8 || Rd32(base, mgr + page * 1352 + 88) != people) return;
+  const auto slot = [&](uint32_t n) { return mgr + 120 + page * 1352 + n * 204; };
+  if (!Rd32(base, screen + kDone + person * 4)) return;
+  uint32_t left = people;
+  for (uint32_t n = 0; n < people; ++n) {
+    if (Rd32(base, screen + kDone + n * 4)) continue;
+    if (Rd32(base, slot(n) + kSlotOpen)) return;  // (somebody is choosing)
+    if (left == people) left = n;
+  }
+  const uint32_t cursor = left < people ? Rd32(base, screen + kCursors + left * 4) : 0;
+  if (!cursor) return;
+  uint32_t controller = Rd32(base, slot(person) + 56);
+  if (int32_t(controller) < 0) controller = Rd32(base, screen + kFirstController);
+  REXLOG_INFO("[svr2011] character select: nobody left choosing, player {} opened for controller {} (team {}, had controller {}, "
+              "may be picked by {:X})",
+              left, controller, Rd32(base, slot(left) + 12), int32_t(Rd32(base, slot(left) + 56)), Rd32(base, slot(left) + 64));
+  const auto saved = ctx;
+  ctx.r3.u64 = mgr, ctx.r4.u64 = left, ctx.r5.u64 = controller;
+  sub_827335B8(ctx, base);
+  ctx.r3.u64 = cursor, ctx.r4.u64 = 0;
+  sub_82464A10(ctx, base);
+  ctx.r3.u64 = cursor;
+  sub_82462E58(ctx, base);
+  ctx = saved;
+  ctx.r3.u64 = 1;
+}
+
+namespace {
+// The managers list opened from the grid, the cursor on the "?" tile.
+void OpenManagers(PPCContext& ctx, uint8_t* base, uint32_t cursor) {
+  const auto saved = ctx;
+  // (as the DIVAS / CAW / DLC tiles: sub_824621F8's own sequence)
+  Wr32(base, cursor + kListIndex, kManagerList);
+  Wr32(base, cursor + kListMode, 1);
+  ctx.r3.u64 = Rd32(base, cursor + kScreen);
+  ctx.r4.u64 = Rd32(base, cursor + kPlayer);
+  sub_8244FF78(ctx, base);
+  ctx.r3.u64 = cursor;
+  sub_8245E2C8(ctx, base);
+  const uint32_t index = ctx.r3.u32;
+  ctx.r3.u64 = cursor;
+  ctx.r4.u64 = index;
+  sub_8245FFA0(ctx, base);
+  ctx.r3.u64 = cursor;
+  sub_8245F530(ctx, base);
+  ctx.r3.u64 = cursor + 44;
+  const uint32_t vtable = Rd32(base, cursor + 44);
+  ctx.ctr.u64 = Rd32(base, vtable + 80);
+  REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
+  ctx.r3.u64 = cursor;
+  ctx.r4.u64 = 0;
+  sub_82462118(ctx, base);  // (the panel shows the first manager)
+  REXLOG_INFO("[svr2011] managers list opened (player {}, cursor {:08X})", Rd32(base, cursor + kPlayer), cursor);
+  ctx = saved;
+}
+
+}  // namespace
+
+namespace svr2011 {
+namespace {
+// The "?" tile's place on this grid (false: none, or not the grid whose tile is ours).
+bool TileAt(PPCContext& ctx, uint8_t* base, uint32_t cursor, uint32_t* col, uint32_t* row) {
+  const auto saved = ctx;
+  const uint32_t screen = Rd32(base, cursor + kScreen);
+  bool found = false;
+  ctx.r3.u64 = screen;
+  sub_82449A58(ctx, base);
+  if (ctx.r3.u32 == 1)
+    for (uint32_t r = 0; r < 8 && !found; ++r)
+      for (uint32_t c = 0; c < 32 && !found; ++c) {
+        ctx.r3.u64 = screen, ctx.r4.u64 = c, ctx.r5.u64 = r;
+        sub_8244C710(ctx, base);
+        if (ctx.r3.u32 == kTileKindRandom) *col = c, *row = r, found = true;
+      }
+  ctx = saved;
+  return found;
+}
+}  // namespace
+
+// The record of this cursor's slot in the selection (0: none).
+static uint32_t SlotOf(uint8_t* base, uint32_t cursor) {
+  const uint32_t mgr = Rd32(base, kSelection), page = mgr ? Rd32(base, mgr + 13520) : 9, slot = Rd32(base, cursor + kPlayer);
+  return page > 8 || slot > 5 ? 0 : mgr + 120 + page * 1352 + slot * 204;
+}
+
+// May this one be chosen here? The game's own answer (sub_82734CA0: 2 = yes - unlocked, the match type's gender, the
+// tag teams, who is picked already), asked as it does for its lists (sub_8245E2C8): with the character in the slot.
+static bool Allowed(PPCContext& ctx, uint8_t* base, uint32_t cursor, uint32_t id) {
+  const auto saved = ctx;
+  ctx.r3.u64 = Rd32(base, kSelection), ctx.r4.u64 = Rd32(base, cursor + kPlayer), ctx.r5.u64 = id;
+  sub_82732938(ctx, base);
+  ctx.r3.u64 = Rd32(base, kSelection), ctx.r4.u64 = Rd32(base, cursor + kPlayer);
+  sub_82734CA0(ctx, base);
+  const bool yes = ctx.r3.u32 == 2;
+  ctx = saved;
+  return yes;
+}
+
+bool RandomPickPossible(PPCContext& ctx, uint8_t* base, uint32_t cursor) {
+  // (every frame: the tile's place is looked for once per screen)
+  static uint32_t screen = 0;
+  static bool has = false;
+  static auto at = std::chrono::steady_clock::time_point{};
+  const auto now = std::chrono::steady_clock::now();
+  if (!REXCVAR_GET(managers_tile) || Rd32(base, cursor + kListMode) > 3) return false;
+  const uint32_t record = SlotOf(base, cursor);
+  if (!record || !Rd32(base, record + kSlotOpen)) return false;  // (a locked slot: the game's check takes nobody in it)
+  if (const uint32_t s = Rd32(base, cursor + kScreen); s != screen || now - at > std::chrono::seconds(1)) {
+    uint32_t col = 0, row = 0;
+    screen = s, at = now, has = TileAt(ctx, base, cursor, &col, &row);
+  }
+  return has;
+}
+
+uint32_t RandomPickShow(PPCContext& ctx, uint8_t* base, uint32_t cursor) {
+  uint32_t col = 0, row = 0;
+  if (!TileAt(ctx, base, cursor, &col, &row)) return 0;
+  // The grid's list (its flags: unlocked), the managers and the mods - of these, one the game lets this slot have
+  // (Allowed). Not the created superstars (ids below 50, with the top bit set in such a list).
+  std::vector<uint32_t> pool;
+  const uint32_t master = cursor + kLists + kMasterList * kListSize, n = std::min<uint32_t>(Rd32(base, master), kListIds);
+  for (uint32_t i = 0; i < n; ++i)
+    if (const uint32_t id = Rd32(base, master + 4 + i * 4); id >= 50 && id < 1000 && Rd32(base, master + 4 + 1288 + i * 4)) pool.push_back(id);
+  for (uint32_t id : kManagers) pool.push_back(id);
+  for (uint32_t id : SuperstarModIds()) pool.push_back(id);
+  static uint32_t last = 0;
+  std::erase(pool, last);
+  static std::mt19937 rng{std::random_device{}()};
+  std::shuffle(pool.begin(), pool.end(), rng);
+  // (sub_82732938 writes these three of the slot's: put back after the asking)
+  const uint32_t record = SlotOf(base, cursor);
+  if (!record) return 0;
+  const uint32_t was[3] = {Rd32(base, record), Rd32(base, record + 16), Rd32(base, record + 28)};
+  const auto it = std::find_if(pool.begin(), pool.end(), [&](uint32_t who) { return Allowed(ctx, base, cursor, who); });
+  Allowed(ctx, base, cursor, was[0]);  // (who was there, last: sub_82732938's hook notes the pick)
+  Wr32(base, record, was[0]), Wr32(base, record + 16, was[1]), Wr32(base, record + 28, was[2]);
+  if (it == pool.end()) return 0;
+  const uint32_t id = last = *it;
+  // (as A on the "?" tile, from the grid, with only them in its list)
+  g_random_in[ManagerListOf(cursor)] = id;
+  FillManagers(base, ManagerListOf(cursor));
+  Wr32(base, cursor + kListIndex, kMasterList);
+  Wr32(base, cursor + kListMode, 0);
+  Wr32(base, cursor + kCol, col);
+  Wr32(base, cursor + kRow, row);
+  OpenManagers(ctx, base, cursor);
+  return id;
+}
+}  // namespace svr2011
+
 // A on a tile (cursor): the "?" tile opens the managers list.
 REX_EXTERN(__imp__sub_824621F8);
 REX_HOOK_RAW(sub_824621F8) {
   const uint32_t cursor = ctx.r3.u32;
   TestPickInit();
+  if (Rd32(base, cursor + kListMode) == 0) DropRandom(base, cursor);
   const uint32_t pick_mode = Rd32(base, cursor + kListMode);
   static uint32_t pick_opened = 0;  // (the cursor whose "?" list a pick just opened: its next A takes that pick)
   if (pick_mode != 0 && cursor == pick_opened) {
@@ -230,29 +416,8 @@ REX_HOOK_RAW(sub_824621F8) {
     __imp__sub_824621F8(ctx, base);
     return;
   }
-  // (as the DIVAS / CAW / DLC tiles: sub_824621F8's own sequence)
-  Wr32(base, cursor + kListIndex, kManagerList);
-  Wr32(base, cursor + kListMode, 1);
-  ctx.r3.u64 = screen;
-  ctx.r4.u64 = Rd32(base, cursor + kPlayer);
-  sub_8244FF78(ctx, base);
-  ctx.r3.u64 = cursor;
-  sub_8245E2C8(ctx, base);
-  const uint32_t index = ctx.r3.u32;
-  ctx.r3.u64 = cursor;
-  ctx.r4.u64 = index;
-  sub_8245FFA0(ctx, base);
-  ctx.r3.u64 = cursor;
-  sub_8245F530(ctx, base);
-  ctx.r3.u64 = cursor + 44;
-  const uint32_t vtable = Rd32(base, cursor + 44);
-  ctx.ctr.u64 = Rd32(base, vtable + 80);
-  REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
-  ctx.r3.u64 = cursor;
-  ctx.r4.u64 = 0;
-  sub_82462118(ctx, base);  // (the panel shows the first manager)
-  REXLOG_INFO("[svr2011] managers list opened (player {}, cursor {:08X})", Rd32(base, cursor + kPlayer), cursor);
   ctx = saved;
+  OpenManagers(ctx, base, cursor);
   ctx.r3.u64 = 0;
 }
 
@@ -296,6 +461,7 @@ REX_HOOK_RAW(sub_82462310) {
   if (ManagersOpen(base, cursor) && mode >= 1 && mode <= 3) {
     Wr32(base, cursor + kListIndex, kMasterList);
     Wr32(base, cursor + kRow, 0);
+    DropRandom(base, cursor);
   }
   __imp__sub_82462310(ctx, base);
 }

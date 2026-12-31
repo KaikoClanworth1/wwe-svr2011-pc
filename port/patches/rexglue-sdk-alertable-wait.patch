@@ -1,0 +1,58 @@
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -320,7 +320,9 @@
+   virtual ~PosixConditionBase() = default;
+   virtual bool Signal() = 0;
+ 
+-  WaitResult Wait(std::chrono::milliseconds timeout) {
++  // [svr2011] any duration: the alertable waits pass fractions of a ms
++  template <class Rep, class Period>
++  WaitResult Wait(std::chrono::duration<Rep, Period> timeout) {
+     bool executed;
+     auto predicate = [this] { return this->signaled(); };
+ #if REX_PLATFORM_GNU_LINUX  // [svr2011] bionic: no robust mutexes
+@@ -353,9 +355,10 @@
+     }
+   }
+ 
++  template <class Rep, class Period>  // [svr2011] (see Wait)
+   static std::pair<WaitResult, size_t> WaitMultiple(std::vector<PosixConditionBase*>&& handles,
+                                                     bool wait_all,
+-                                                    std::chrono::milliseconds timeout) {
++                                                    std::chrono::duration<Rep, Period> timeout) {
+     assert_true(!handles.empty());
+ 
+     if (handles.size() == 1) {
+@@ -1166,17 +1169,24 @@
+          std::chrono::steady_clock::now() >= deadline;
+ }
+ 
+-std::chrono::milliseconds ComputeAlertableWaitTimeout(
+-    std::chrono::steady_clock::time_point deadline) {
++// [svr2011] In fractions of a ms: whole ms rounded what was left under 1 ms
++// down to a wait of 0, so the loops below spun through the last part of
++// every timed alertable wait - all of a 1 ms one (the GPU thread's
++// WAIT_REG_MEM wait for the guest's vblank; Android "gpu" 44-100% of a
++// core). Waiting the exact remainder ends no later than before; a signal
++// still ends the wait at once (the condition's predicate) and a queued user
++// callback is still seen within one slice. (double, not nanoseconds: the
++// waits compare with milliseconds::max(), which overflows as nanoseconds.)
++using AlertableSlice = std::chrono::duration<double, std::milli>;
++AlertableSlice ComputeAlertableWaitTimeout(std::chrono::steady_clock::time_point deadline) {
+   if (deadline == std::chrono::steady_clock::time_point::max()) {
+     return kAlertablePollSlice;
+   }
+-  auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+-      deadline - std::chrono::steady_clock::now());
+-  if (remaining <= std::chrono::milliseconds::zero()) {
+-    return std::chrono::milliseconds::zero();
++  const AlertableSlice remaining = deadline - std::chrono::steady_clock::now();
++  if (remaining <= AlertableSlice::zero()) {
++    return AlertableSlice::zero();
+   }
+-  return std::min(remaining, kAlertablePollSlice);
++  return std::min(remaining, AlertableSlice(kAlertablePollSlice));
+ }
+ 
+ }  // namespace

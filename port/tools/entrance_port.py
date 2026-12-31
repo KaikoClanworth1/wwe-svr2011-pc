@@ -29,11 +29,12 @@ Contract (shared by the Mod Maker's converters, docs/MOD_MAKER_3_PLAN.md):
   goes in a superstar mod's moves/ or in Mods/Moves/<name>/, docs/MOVE_PACKS.md) and
   <out>/report.json {ok, game, entrance, number, name, files, warnings[], dropped[], notes[]},
   mirrored to stdout.
-- pyro: for games whose particle packs are 2011's format (svr10, wwe12, wwe13, wwe2k14) the
+- pyro: for games whose particle packs are 2011's format (PYRO_GAMES: svr10 to wwe2k17) the
   entrance's own set, pac/prtcls.pac PCE6 / LPE6 <0NNN> (keyed by entrance number), goes into the
   pack as `pacentry prtcls.pac PCE6|LPE6 <0nnn> pyro/...` (an EPAC entry; the game's move-pack
   overlay writes it into a copy of prtcls.pac). 2K14 has no LPE6: PCE6 is used for both (2011's
-  own are the same for 249 of 290). --no-pyro leaves it out.
+  own are the same for 249 of 290). What starts it goes along as `pacentry gm.pac GMEV <0nnn>` (timetable()).
+  --no-pyro leaves both out.
 - --titantron: also copy the source game's titantron movies/titantron/<n>.* (n = the movie number
   given, else the source entrance number) to <out>/movie.bik (Bink 1, as is) or <out>/movie.mp4
   (Bink 2, WWE '13 / 2K14, through tools/bink2_convert.py and a decoder the player installed;
@@ -72,7 +73,9 @@ import svr08_entrance as E08  # noqa: E402
 import hctp_entrance as EH  # noqa: E402
 import entrance_props as EPR  # noqa: E402
 import svr10_entrance as E10  # noqa: E402
+import ps2_teams  # noqa: E402
 import wwe13_entrance as E13  # noqa: E402
+import w13_face  # noqa: E402
 
 
 class InputError(Exception):
@@ -452,7 +455,9 @@ NYUJYO = [(100, 134, '0', '1'), (135, 178, '1', '2'), (179, 271, '2', '3'), (272
 
 def find_game_pac(arg):
     """the 2011 pac folder: --game-pac, else the first ancestor of the working directory (or of
-    this script) holding pac/evt/Nyujyo5.pac (the Mod Maker runs in <game>/Mods/.convert)"""
+    this script) holding pac/evt/Nyujyo5.pac (the Mod Maker runs in <game>/Mods/.convert). The Mod Maker's
+    porting page gives it as --pac11"""
+    arg = arg or opt(sys.argv[1:], '--pac11')
     if arg:
         if not os.path.exists(os.path.join(arg, 'evt', 'Nyujyo5.pac')):
             raise InputError('--game-pac has no evt/Nyujyo5.pac: %s' % arg)
@@ -539,6 +544,9 @@ GAMES = collections.OrderedDict([
     ('wwe2k15', dict(name='WWE 2K15', platform='x360', disc_hint='545408B6', status='ready')),
     ('wwe2k16', dict(name='WWE 2K16', platform='x360', disc_hint='315A07D2', status='ready')),
     ('wwe2k17', dict(name='WWE 2K17', platform='x360', disc_hint='545408BA', status='ready')),
+    # (testing: one single entrance has run in a game, no team one - list / convert only with SVR2011_PORT_TESTING=1,
+    # our own test runs; 'ready' when the first game test has passed. Main, 27 Dec 2026)
+    ('wwe2k24', dict(name='WWE 2K24', platform='pc', disc_hint='PC_WWE2K24', status='testing')),
     ('hctp', dict(name='SmackDown! Here Comes the Pain', platform='ps2', disc_hint='SLES_520.36', disc_hints=['SLES_520.36', 'SLUS_207.87'], status='ready')),
     ('sym', dict(name='SmackDown! Shut Your Mouth', platform='ps2', disc_hint='SLES_512.83', disc_hints=['SLES_512.83', 'SLUS_204.83', 'SLUS_205.12'], status='ready')),
     ('jbi', dict(name='WWF SmackDown! Just Bring It', platform='ps2', disc_hint='SLES_504.77', disc_hints=['SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22'], status='ready')),
@@ -869,8 +877,37 @@ def wwe13_entrances(src, game='wwe13'):
 def w13_list(game):
     def lister(src, game_pac):
         evp, evz = wwe13_entrances(src, game)
-        return E13.entry_list(evp, evz, game_pac)
+        # (the user's 29 Dec: the line names who is being read, so it is seen to move)
+        return E13.entry_list(evp, evz, game_pac, lambda k, n, nm: progress(5 + 90 * k // max(1, n), 'reading entrances - %s' % nm.replace('_', ' ')))
     return lister
+
+
+# A one-take entrance: the whole walk-out in scene 0 (2K15 56 of 138, 2K16 16 of 236, 2K17 30 of 315, 2K14 445). 2011 plays it as
+# it is (played 30 Dec: 2K15's 282). What hides the entrant is a command in the script, not the scene: E13.never_shown.
+# Only one that is hidden and never shown again is refused, and greyed in the list. The 800s are match announcements.
+ONE_TAKE_GAMES = ('wwe12', 'wwe13', 'wwe2k14', 'wwe2k15', 'wwe2k16', 'wwe2k17')
+
+
+class OneTake(InputError):
+    """a one-take entrance, refused (cmd_convert still brings its titantron: a whole superstar keeps it)"""
+
+
+def one_take_reason(game, lead='Filmed'):
+    # (short: superstar_port keeps 120 characters of it in the mod's entrance_note; "one take" is what the Mod Maker's
+    # "port the entrance" fix looks for, to stop offering it)
+    return '%s in one take that never shows the entrant.' % lead
+
+
+def one_take_row(r):
+    """a list row whose only scene is scene 0"""
+    f = r.get('frames') or []
+    return r.get('number', 800) < 800 and len(f) >= 5 and f[0] > 0 and not any(f[1:5])
+
+
+def refuse_one_take(game, entrance, evp13, evz13):
+    """THE place a one-take is refused: one that would play without its entrant"""
+    if entrance < 800 and E13.never_shown(evp13, evz13):
+        raise OneTake(one_take_reason(game, 'Entrance %d is filmed' % entrance))
 
 
 def w13_convert(game):
@@ -880,6 +917,33 @@ def w13_convert(game):
 
 
 wwe13_list = w13_list('wwe13')
+
+
+def k24_list(src, game_pac):
+    import k24_entrance as K
+    out = []
+    try:
+        if game_pac:                       # (the list of scene-file names is kept beside the player's other work files)
+            K.game(src).cache = os.path.join(os.path.dirname(game_pac), 'Mods', '.convert')
+        for n, name, team in K.game(src).list():
+            r = dict(number=n, name=name, in_2011=in_2011(name, game_pac) if game_pac else None)
+            if team:
+                r['team'] = team
+            out.append(r)
+    except K.k24_props.Bad as x:
+        raise InputError(str(x))
+    return out
+
+
+def k24_convert(src, entrance, number, name, parts, rep, game_pac=None):
+    import k24_entrance as K
+    if not game_pac:
+        raise InputError('a 2K24 entrance needs the 2011 pac folder (--game-pac)')
+    progress(15, 'converting the entrance')
+    try:
+        return K.convert(src, entrance, number, name, rep, game_pac, lambda k, n, what: progress(15 + 45 * k // n, what))
+    except K.k24_props.Bad as x:
+        raise InputError(str(x))
 
 
 PROPS = []   # (this conversion's own props: [(id, game prop id, entry bytes)] - entrance_props.write)
@@ -913,6 +977,31 @@ def own_vehicles(src, game, evp11, game_pac, rep):
 
 
 DLC_PROP_FALLBACK = 2006   # (a prop every 2011 install has: only if the pack can't add the entrance's own)
+
+
+# Props of the source game that are its RING FLOOR, not a thing the entrant brings. 2755 (WWE 2K14 and later: one piece of
+# 153 points with the mat's own pictures rin_mat00, mat_noize, rin_mask00, moved by joints as he steps in the ring) is
+# in most of the later games' entrances; brought along from the disc it stood as a grey plate of the ring's size,
+# tilted through 2011's own ring (hctp-baseline, 30 Dec, exe_m38i: 2K15's entrance 282, whose only prop it was). 2011
+# has its ring floor in the arena, so such a prop is never brought: its place in the script stays empty, as it does
+# for 2K16 / 2K17 (their props are not in evtobj.pac; 2K17's Asuka played with it empty). Only what is plainly a second
+# ring floor is listed: the ring sets (2311, 2739), the mats with their ground (2499, 2629, 2700, 2716, 2785) and the
+# aprons (2312-2331, 28xx) are pieces 2011 has of its own kind too, and stay.
+RING_FLOOR_PROPS = {2755}
+
+
+def ring_floor_props(rep):
+    """the "is not in 2011's evtobj" warnings of the ring-floor props become one quiet note; nothing is brought for them"""
+    kept, gone = [], set()
+    for w in rep['warnings']:
+        m = re.search(r"prop (\d+) is not in 2011's evtobj", w)
+        if m and int(m.group(1)) in RING_FLOOR_PROPS:
+            gone.add(int(m.group(1)))
+        else:
+            kept.append(w)
+    rep['warnings'] = kept
+    for pid in sorted(gone):
+        rep['notes'].append('prop %d is the source\'s ring floor: left out (2011 has its own)' % pid)
 
 
 def dlc_props(src, game, evp11, rep):
@@ -1030,18 +1119,28 @@ def wwe13_convert(src, entrance, number, name, parts, rep, game_pac=None, game='
     evp, evz = wwe13_entrances(src, game)
     if entrance not in evp or entrance not in evz:
         raise InputError("%s has no entrance %d" % (E13.GAMES[game]['name'], entrance))
+    refuse_one_take(game, entrance, evp[entrance], evz[entrance])
     if not game_pac:
         rep['warnings'].append('2011 pac folder not found: prop tracks, the lights object and the model checks are skipped')
     progress(15, 'converting the script and tracks')
 
     def prog(done, total, kind):
         progress(15 + int(40 * done / total), 'tracks %d/%d (%s)' % (done, total, kind))
-    evp11, evt11, r = E13.convert(evp[entrance], evz[entrance], number, game_pac, name, progress=prog, game=game)
+    lib = None
+    # (the face library these three games keep apart from the entrance: '13, 2K14 and 2K15 play expressions out of it,
+    # so their faces need it. '12, 2K16 and 2K17 key the face's bones in the entrance itself and need none - Main, 30 Dec)
+    if game in w13_face.LIBRARY_GAMES:
+        try:
+            lib = w13_face.library(src, E13.find_svrmod(SVRMOD))
+        except E13.ToolMissing:
+            pass
+    evp11, evt11, r = E13.convert(evp[entrance], evz[entrance], number, game_pac, name, progress=prog, game=game, face_lib=lib)
     for k in ('notes', 'warnings', 'dropped'):
         rep[k] += r[k]
     evp11 = own_vehicles(src, game, evp11, game_pac, rep)
+    ring_floor_props(rep)   # (before dlc_props: it brings every prop whose warning is still there)
     dlc_props(src, game, evp11, rep)
-    rep['notes'].append('not converted: theme, the source face (a 2011 face stands in: the face note); titantron only with --titantron (Bink 2: a decoder the player installs)')
+    rep['notes'].append('not converted: theme; titantron only with --titantron (Bink 2: a decoder the player installs)')
     return evp11, evt11
 
 
@@ -1154,6 +1253,8 @@ def svr07_convert(src, entrance, number, name, parts, rep):
     progress(45, 'converting the tracks')
     t11 = E08.convert_evt(evt[entrance], log=lines)
     t11 = drop_ops(t11, 79, (1, 2, 3), rep, 'face/hand tracks (2007 loop marker)')
+    import svr06_entrance                   # (2007 counts the waiting people's heights from the mat too)
+    svr06_entrance.waiting_places(e11, ['char' if (x['t0'], x['t1']) == E08.TYPE_CHAR else '' for x in e11['objs']], t11)
     missing = [o['model'] for o in e11['objs'] if (o['t0'], o['t1']) == E08.TYPE_PROP
                and o['model'] in (2040, 2054, 2075, 2078, 2079, 2080, 3001)]
     if missing:
@@ -1194,6 +1295,11 @@ def svr09_convert(src, entrance, number, name, parts, rep, game_pac=None, low=Fa
         b = ymks.read_bank(t11)
         b.entries = [x for x in b.entries if x['id'] != 25000 + gone]
         t11 = ymks.write_bank(b)
+    import svr06_entrance
+    kinds = ['char' if (o['t0'], o['t1']) == E08.TYPE_CHAR else '' for o in e11['objs']]
+    if any(struct.unpack_from('>f', x, 20)[0] == svr06_entrance.MAT for i, o in enumerate(e11['objs'][:6]) if i > 1 and kinds[i] == 'char'
+           for x in o['slots']):                      # (a 2007 script kept as it was - Legends' 4170: the floor is 12)
+        svr06_entrance.waiting_places(e11, kinds[:6] + [''] + kinds[7:], t11)      # (6 has a place of its own there)
     missing = [o['model'] for o in e11['objs'] if (o['t0'], o['t1']) == E08.TYPE_PROP and o['model'] in
                (2116, 2152, 2262) + (LOW_MISSING_PROPS if low else ())]
     if missing:
@@ -1268,10 +1374,10 @@ def low_convert(src, entrance, number, name, parts, rep, game_pac=None):
     return evp11, evt11
 
 
-LISTERS = {'svr07': old_list(SRC07), 'svr09': old_list(SRC09), 'low': old_list(SRC09), 'svr08': svr08_list, 'svr10': svr10_list, 'hctp': hctp_list, 'svr04': svr04_list, 'svr06': svr06_list, 'sym': sym_list, 'jbi': jbi_list, 'wwe13': wwe13_list,
+LISTERS = {'wwe2k24': k24_list, 'svr07': old_list(SRC07), 'svr09': old_list(SRC09), 'low': old_list(SRC09), 'svr08': svr08_list, 'svr10': svr10_list, 'hctp': hctp_list, 'svr04': svr04_list, 'svr06': svr06_list, 'sym': sym_list, 'jbi': jbi_list, 'wwe13': wwe13_list,
            'wwe12': w13_list('wwe12'), 'wwe2k14': w13_list('wwe2k14'), 'wwe2k15': w13_list('wwe2k15'),
            'wwe2k16': w13_list('wwe2k16'), 'wwe2k17': w13_list('wwe2k17')}
-CONVERTERS = {'svr07': svr07_convert, 'svr09': svr09_convert, 'low': low_convert, 'svr08': svr08_convert, 'svr10': svr10_convert, 'hctp': hctp_convert, 'svr04': svr04_convert, 'svr06': svr06_convert, 'sym': sym_convert, 'jbi': jbi_convert, 'wwe13': wwe13_convert,
+CONVERTERS = {'wwe2k24': k24_convert, 'svr07': svr07_convert, 'svr09': svr09_convert, 'low': low_convert, 'svr08': svr08_convert, 'svr10': svr10_convert, 'hctp': hctp_convert, 'svr04': svr04_convert, 'svr06': svr06_convert, 'sym': sym_convert, 'jbi': jbi_convert, 'wwe13': wwe13_convert,
               'wwe12': w13_convert('wwe12'), 'wwe2k14': w13_convert('wwe2k14'), 'wwe2k15': w13_convert('wwe2k15'),
               'wwe2k16': w13_convert('wwe2k16'), 'wwe2k17': w13_convert('wwe2k17')}
 
@@ -1286,13 +1392,15 @@ def cmd_games(a):
     # (disc_hints: every disc that game id reads - the 360 title id and, for SvR 2007-2010, the PS2 serial)
     return [dict(id=k, name=v['name'], platform=v['platform'], disc_hint=v['disc_hint'],
                  disc_hints=v.get('disc_hints', [v['disc_hint']]), status=v['status'])
-            for k, v in GAMES.items()]
+            for k, v in GAMES.items() if v['status'] != 'testing' or os.environ.get('SVR2011_PORT_TESTING') == '1']
 
 
 def game_of(a, lone=None):
     g = opt(a, '--game') or lone
     if g not in GAMES:
         raise InputError('unknown --game %r (games: %s)' % (g, ', '.join(GAMES)))
+    if GAMES[g].get('status') == 'testing' and os.environ.get('SVR2011_PORT_TESTING') != '1':
+        raise InputError('%s entrances are still being tested: not offered yet' % GAMES[g]['name'])
     if g not in LISTERS:
         raise InputError('%s entrances are not converted yet (research): docs/OTHER_GAMES_ENTRANCES.md' % GAMES[g]['name'])
     return g
@@ -1311,6 +1419,10 @@ def source_of(a):
             info['warning'] = 'the file looks like %s, read as %s (--game)' % (GAMES[found]['name'], GAMES[g]['name'])
         return src, g, info
     g = game_of(a)
+    if g == 'wwe2k24':                 # (the game's own folder of .cak archives: k24_entrance.py)
+        if not path or not os.path.isdir(path):
+            raise InputError("--src: WWE 2K24's own folder (the one with the .cak files)")
+        return path, g, None
     return open_source(path), g, None
 
 
@@ -1343,14 +1455,20 @@ def kind_of(a, g):
 def cmd_list(a):
     src, g, lone = source_of(a)
     kind_of(a, g)
-    progress(5, 'reading entrances')
+    progress(2, "reading the disc's entrance files")
     out = LISTERS[g](src, find_game_pac(opt(a, '--game-pac')))
     if VICTORY:                        # (singles: a mod's victory= replaces those; tag, title, match-type stay)
         out = [r for r in out if r['number'] < 7150]
+    ps2 = {} if VICTORY else ps2_teams.teams(src, g)
     for r in out:                      # (the Mod Maker contract's item key: what convert --entrance takes)
         r.setdefault('key', str(r['number']))
         if not VICTORY:                # (singles / tag / trio / team - the Mod Maker's default for --team)
+            if r['number'] in ps2:     # (the PS2 games: their own tag / trio lists)
+                r['team'], nm = ps2[r['number']]
+                r['name'] = r['name'] or nm
             r.setdefault('team', team_hint(g, r['number']))
+            if g in ONE_TAKE_GAMES and one_take_row(r) and E13.never_shown(*(z[r['number']] for z in wwe13_entrances(src, g))):   # (greyed in the Mod Maker's lists, the reason as its tooltip)
+                r['status'], r['reason'] = 'special', one_take_reason(g)
     progress(100, '%d entrances' % len(out))
     return out
 
@@ -1361,8 +1479,11 @@ def cmd_list(a):
 TEAM_RANGES = {'tag': (700, 769), 'trio': (770, 799)}
 TEAM_OBJECTS = {'singles': (0,), 'tag': (0, 4), 'trio': (0, 4, 5)}
 # (the source games' own team ranges: 2010 / '12-2K17 use 2011's 700-799; SvR 2007 / 2008 4200-4259, 2009 and
-# Legends 4300-4359 - the kind of those comes from the tracked members at convert)
-OLD_TEAM_RANGES = {'svr07': (4200, 4259), 'svr08': (4200, 4259), 'svr09': (4300, 4359), 'low': (4300, 4359)}
+# Legends 4300-4359 - the kind of those comes from the tracked members at convert; HCTP, SYM and JBI: ps2_teams.py)
+OLD_TEAM_RANGES = {'svr06': (4200, 4299), 'svr07': (4200, 4259), 'svr08': (4200, 4259), 'svr09': (4300, 4359), 'low': (4300, 4359)}
+
+
+PS2_PARTNERS = ('hctp', 'sym', 'jbi', 'svr04')   # (their scripts' partner characters: objects 1 and 2)
 
 
 def team_of_number(n):
@@ -1376,7 +1497,7 @@ def team_hint(g, n):
     if g in OLD_TEAM_RANGES:
         lo, hi = OLD_TEAM_RANGES[g]
         return 'team' if lo <= n <= hi else 'singles'
-    return team_of_number(n) if g not in ('hctp', 'sym', 'svr04', 'svr06', 'jbi') else 'singles'
+    return team_of_number(n) if g not in ('hctp', 'sym', 'svr04', 'jbi') else 'singles'
 
 
 def free_numbers(game_pac, mods, team=None):
@@ -1435,7 +1556,142 @@ def cmd_free(a):
 PYRO_GAMES = ('svr10', 'wwe12', 'wwe13', 'wwe2k14', 'wwe2k15', 'wwe2k16', 'wwe2k17')
 
 
-def pyro(src, g, entrance, number, d, rep):
+def shdc_pach(b):
+    """2K17's 'SHDC' as the PACH of the same children that the other games store; other bytes unchanged. A SHDC with
+    0x10 at +0x0C (its children have names too) has u32 count at +0x38 and at u32 +0x18 count 20-byte names, then the
+    table; the plain one: wwe13_entrance.shdc_leaves"""
+    if b[:4] != b'SHDC':
+        return b
+    if struct.unpack_from('<I', b, 0x0C)[0] & 0x10:
+        n, t = struct.unpack_from('<I', b, 0x38)[0], struct.unpack_from('<I', b, 0x18)[0]
+        rows = [struct.unpack_from('<4I', b, t + 20 * n + 16 * i) for i in range(n)]
+        kids = [(k, b[o:o + z]) for k, o, z, _ in rows]
+    else:
+        kids = E13.shdc_leaves(b)
+    return svrfmt.pach_write([(k, shdc_pach(svrfmt.unbpe(v) if v[:4] == b'BPE ' else v)) for k, v in kids])
+
+
+def lone_entry(raw, group):
+    """the one entry of a 2K16 / 2K17 pac that holds a single thing (pac/particle, pac/gimmick) -> bytes or None"""
+    if raw[:4] not in (b'EPAC', b'EPK8', b'HSPC'):
+        raw = E13.xdec(raw, E13.find_svrmod(SVRMOD))
+    if raw[:4] == b'HSPC':               # (2K17: 34 of its effect sets and its timetables; the names are hashed)
+        import superstar_port
+        kids = superstar_port.hspc(raw)
+        return shdc_pach(kids[0][1]) if kids else None
+    return next((b for (gg, _), b in E13.epk8_entries(raw).items() if gg == group), None)
+
+
+_timetable_sounds = {}
+
+
+def timetable_sounds(game_pac):
+    """the sounds 2011 plays with an effect: word 10 of every row of the timetables in the player's own gm.pac -> set of
+    numbers, or None when that file can't be read. A later game's other numbers don't exist in 2011"""
+    if game_pac not in _timetable_sounds:
+        out = None
+        try:
+            found = {0}
+            with open(os.path.join(game_pac, 'gm.pac'), 'rb') as f:
+                raw = f.read()
+            for (grp, _), b in E13.epk8_entries(raw).items():
+                if grp != 'GMEV':
+                    continue
+                kids = {k: (svrfmt.unbpe(v) if v[:4] == b'BPE ' else v) for k, v in svrfmt.pach_read(b) if k < 3}
+                for i in range(struct.unpack_from('<I', kids[1], 4)[0]):
+                    _, typ, n, o = struct.unpack_from('<4H', kids[0], 8 * i)
+                    if typ in (1, 2, 8, 9, 10) and n > 10:
+                        found.add(int(struct.unpack_from('<f', kids[2], 4 * (o + 10))[0]))
+            out = found if len(found) > 1 else None
+        except Exception:   # noqa: BLE001 - no folder, no file, another file under its name
+            pass
+        _timetable_sounds[game_pac] = out
+    return _timetable_sounds[game_pac]
+
+
+TIMETABLE_TYPES = {1: 14, 2: 14, 6: 11, 8: 14, 9: 14, 10: 14, 11: 5, 12: 4}   # type -> words 2011 reads
+
+
+def timetable_2011(b, effects, sounds):
+    """an entrance's timetable package (GMEV, docs/PRTC_PARTICLES.md) for 2011 -> (bytes, rows of its own effects
+    [(effect, scene, frame)], how many sounds left out, [effect of each row left out]). The rows, numbers and places are
+    the source's; parts 4-6 (models, motions: empty in every GMEV of 2011, and it skips missing ones) stay out.
+    sounds: the numbers 2011 has (timetable_sounds). effects: the numbers in the set packed with it. A row naming another is left out: 2011 looks rows up by id
+    (sub_824BA1F8) and passes over a place without one"""
+    kids = {k: (svrfmt.unbpe(v) if v[:4] == b'BPE ' else v) for k, v in svrfmt.pach_read(b)}
+    if not all(k in kids for k in range(4)) or kids[1][:4] != b'GMPD':
+        raise ValueError('not a timetable package')
+    pool = bytearray(kids[2])
+    own, silent, rows, missing = [], 0, [], []
+    for i in range(struct.unpack_from('<I', kids[1], 4)[0]):
+        row = kids[0][8 * i:8 * i + 8]
+        _, typ, n, o = struct.unpack('<4H', row)
+        if typ == 0:
+            continue
+        if n < TIMETABLE_TYPES.get(typ, 1 << 16) or 4 * (o + n) > len(pool):
+            raise ValueError('row %d has type %d with %d words' % (i, typ, n))
+        if typ in (1, 2, 8, 9, 10):
+            w = struct.unpack_from('<%df' % n, pool, 4 * o)
+            if int(w[1]) not in effects:
+                missing.append(int(w[1]))
+                continue
+            if typ in (1, 2):
+                own.append((int(w[1]), int(w[2]), int(w[3])))
+            if int(w[10]) not in sounds:
+                struct.pack_into('<f', pool, 4 * (o + 10), 0.0)
+                silent += 1
+        rows.append(row)
+    kids[0], kids[2] = b''.join(rows), bytes(pool)
+    kids[1] = kids[1][:4] + struct.pack('<I', len(rows)) + kids[1][8:]
+    return svrfmt.pach_write([(k, kids[k]) for k in range(4)]), own, silent, missing
+
+
+def timetable(src, g, entrance, number, d, rep, effects, game_pac):
+    """the moments the entrance's fireworks and stage lights start and stop (GMEV <0nnn>: '12 to 2K15 pac/gm.pac, 2K16 /
+    2K17 pac/gimmick/gmevNNNN.pac) -> pack d/pyro + a pacentry line for gm.pac; without it nothing starts them"""
+    name = '%04d' % entrance
+    try:
+        b = None
+        if g in ('wwe2k16', 'wwe2k17'):
+            fn = 'pac/gimmick/gmev%s.pac' % name
+            if src.exists(fn):
+                b = lone_entry(src.read(fn), 'GMEV')
+        else:
+            fn = 'pac/gm.pac'
+            for f in [fn] + sorted('pac/' + f for f in src.listdir('pac') if re.match(r'(?i)gm_dlc\d+\.pac$', f)):
+                raw = src.read(f)
+                if raw[:4] not in (b'EPAC', b'EPK8'):
+                    raw = E13.xdec(raw, E13.find_svrmod(SVRMOD))
+                b = E13.epk8_entries(raw).get(('GMEV', name))
+                if b is not None:
+                    fn = f
+                    break
+        if b is None:
+            rep['notes'].append('pyro: the source has no timetable for entrance %d: no effect starts by itself' % entrance)
+            return
+        sounds = timetable_sounds(game_pac)
+        out, own, silent, missing = timetable_2011(b, effects, sounds or {0})
+    except Exception as x:   # noqa: BLE001
+        rep['notes'].append('pyro: the timetable is not readable (%s): the fireworks and stage lights stay off' % x)
+        return
+    fn11 = 'pyro/GMEV_%04d.bin' % number
+    open(os.path.join(d, fn11), 'wb').write(out)
+    with open(os.path.join(d, 'pack.txt'), 'a', newline='\r\n') as f:
+        f.write('pacentry gm.pac GMEV %04d %s\n' % (number, fn11))
+    when = sorted({(s, t) for _, s, t in own})
+    rep['notes'].append('pyro: %s GMEV %s -> %04d: %s%s' % (
+        fn, name, number,
+        "%d of the entrance's own effects, at scene/frame %s%s" % (
+            len(own), ', '.join('%d/%d' % w for w in when[:8]), ' ...' if len(when) > 8 else '')
+        if own else 'stage lights only (this entrance has no fireworks of its own)',
+        '; %d without their sound (%s)' % (
+            silent, '2011 lacks it' if sounds else "2011's own gm.pac can't be read, so all sounds are left out") if silent else ''))
+    if missing:
+        rep['notes'].append('pyro: %d rows of the timetable left out: the source has no effect %s in this entrance\'s set' % (
+            len(missing), ', '.join(map(str, sorted(set(missing))))))
+
+
+def pyro(src, g, entrance, number, d, rep, game_pac=None):
     """the source entrance's PCE6/LPE6 particle set -> pack d/pyro + pacentry lines (notes only on failure)"""
     if g not in PYRO_GAMES:
         # (a warning, not a note: the entrance plays without its pyro - suggestion 2beeff. 2007-2009 / Legends' PCEN sets
@@ -1451,10 +1707,7 @@ def pyro(src, g, entrance, number, d, rep):
             if not raw:
                 rep['notes'].append('pyro: the source has no %s' % fn)
                 return
-            if raw[:4] not in (b'EPAC', b'EPK8'):
-                raw = E13.xdec(raw, E13.find_svrmod(SVRMOD))
-            ents = E13.epk8_entries(raw)
-            pce = next((b for (gg, n), b in ents.items() if gg == 'PCE6'), None)
+            pce = lone_entry(raw, 'PCE6')
             if pce is None:
                 rep['notes'].append('pyro: %s has no PCE6 set' % fn)
                 return
@@ -1498,6 +1751,8 @@ def pyro(src, g, entrance, number, d, rep):
     with open(os.path.join(d, 'pack.txt'), 'a', newline='\r\n') as f:
         f.write('\n'.join(lines) + '\n')
     rep['notes'].append('pyro: %s PCE6/LPE6 %s -> %04d%s' % (where, name, number, '' if ('LPE6', name) in ents else ' (LPE6 from PCE6)'))
+    timetable(src, g, entrance, number, d, rep,
+              {k for k, _ in svrfmt.pach_read(pce)} & {k for k, _ in svrfmt.pach_read(lpe)}, game_pac)
 
 
 TITANTRON_DIRS = ('movies/titantron', 'MOVIES/TITANTRON', 'movies/Titantron')
@@ -1508,8 +1763,14 @@ def titantron(src, a, entrance, out, rep):
     v = opt(a, '--titantron')
     n = int(v) if v and v.isdigit() else entrance
     found = None
-    # (2K15+: ent_<id>_<variant>_0.bk2, the PRO's movie being id * 100 + variant)
-    ent = ('ent_%04d_%d_0' % (n // 100, n % 100)) if n >= 10000 else None
+    # (2K15+: the PRO's movie is id * 100 + two digits, and the file ent_<id>_<digit>_<digit>.bk2: 10410 is
+    # ent_0104_1_0. A team's is 1000 + its number: 100700 is tag_0007_0_0 (The Shield in 2K15). Counted on the discs,
+    # 30 Dec: with "ent_<id>_<two digits>_0" 25 of 75 / 53 of 168 / 49 of 163 superstars of 2K15 / 16 / 17 had no
+    # file; now only the generic 299900 and 2K15's 30000 have none)
+    ent = None
+    if n >= 10000:
+        i, v, w = n // 100, n % 100 // 10, n % 10
+        ent = ('tag_%04d_%d_%d' % (i - 1000, v, w)) if 1000 <= i < 2000 else ('ent_%04d_%d_%d' % (i, v, w))
     for d in TITANTRON_DIRS:
         try:
             names = src.listdir(d)
@@ -1595,7 +1856,24 @@ def cmd_convert(a):
         progress(5, 'reading the source')
         conv = CONVERTERS[g]
         kw = {'game_pac': gp} if 'game_pac' in conv.__code__.co_varnames else {}
-        evp, evt = conv(src, entrance, number, opt(a, '--name'), '--no-parts' not in a, rep, **kw)
+        # (HCTP, SYM, JBI: a team entrance's partners are on objects 1 and 2 - moved to 2011's 4 and 5; SvR 2004's
+        # partners are valets: only when a team entrance is asked for)
+        ps2 = ps2_teams.teams(src, g).get(entrance)
+        kind = ps2[0] if ps2 else team if g in PS2_PARTNERS and not auto else 'singles'
+        partners = {'tag': 1, 'trio': 2}.get(kind, 0)
+        given = opt(a, '--name') or (ps2[1] if ps2 and g != 'jbi' else None)
+
+        def converted():
+            evp, evt = conv(src, entrance, number, given, '--no-parts' not in a, rep, **kw)
+            if g not in PS2_PARTNERS or VICTORY:
+                return evp, evt
+            if not gp:
+                if partners:
+                    raise InputError('a team entrance needs the 2011 pac folder (--game-pac)')
+                rep['warnings'].append('no --game-pac: the people already out have no place (they stand in the ring, sunk)')
+                return evp, evt
+            return ps2_teams.members(evp, evt, partners, stock_2011_evps(gp))
+        evp, evt = converted()
         members = tracked_members(evp, evt)
         rep['source_team'] = {1: 'singles', 2: 'tag'}.get(len(members), 'trio')
         if auto and rep['source_team'] != team:
@@ -1611,7 +1889,7 @@ def cmd_convert(a):
                 keep = [x for x in rep[k] if x.startswith('--team auto')]
                 rep[k] = keep
             del PROPS[:]
-            evp, evt = conv(src, entrance, number, opt(a, '--name'), '--no-parts' not in a, rep, **kw)
+            evp, evt = converted()
             members = tracked_members(evp, evt)
         rep['notes'].append('the source moves members %s (%s)' % (', '.join(map(str, members)) or 'none', rep['source_team']))
         evp, evt = apply_team(evp, evt, team, rep)
@@ -1636,17 +1914,22 @@ def cmd_convert(a):
                 rep['warnings'].append('no Create-An-Entrance parts for this entrance (%s)' % x)
         progress(90, 'writing the pack')
         os.makedirs(out, exist_ok=True)
-        label = '%s entrance %d as 2011 %d' % (GAMES[g]['name'], entrance, number)
+        label = '%s entrance %s as 2011 %d' % (GAMES[g]['name'], ps2[1] if ps2 else entrance, number)   # (its team)
         d = EH.write_pack(out, number, files, label)
         EPR.write(d, PROPS)
         if '--no-pyro' not in a and not lone:
-            pyro(src, g, entrance, number, d, rep)
+            pyro(src, g, entrance, number, d, rep, gp)
         rep['files'] = sorted(os.path.relpath(os.path.join(r, f), out) for r, _, fs in os.walk(d) for f in fs)
         if '--titantron' in a and not lone:
             titantron(src, a, entrance, out, rep)
         rep['out'] = d                 # (the move pack folder; the Mod Maker opens it on the Moves page)
         rep['opens'] = 'moves'
         rep['ok'] = True
+    except OneTake:
+        if '--titantron' in a and not lone:   # (the movie does not need the entrance: a whole superstar keeps it)
+            os.makedirs(out, exist_ok=True)
+            titantron(src, a, entrance, out, rep)
+        raise
     except InputError:
         raise
     except Exception as x:

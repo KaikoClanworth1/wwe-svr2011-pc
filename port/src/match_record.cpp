@@ -22,6 +22,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -39,6 +40,7 @@
 #include <rex/thread.h>
 
 #include "arena_mods.h"
+#include "backstage_choice.h"
 #include "caw_limits.h"
 #include "match_box.h"
 #include "match_diag.h"
@@ -46,6 +48,7 @@
 #include "menu_hooks.h"
 #include "p2p.h"
 #include "pad_types.h"
+#include "side_files.h"
 
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -175,6 +178,7 @@ struct Recording {
   std::chrono::steady_clock::time_point started;
   uint32_t rule = 0, arena = 0;
   bool entrances = false;  // (the live rules' ENTRANCES, +38: a replay sets them alike - its bell comes after them)
+  std::string backstage_access = "off";  // (the match card's BACKSTAGE ACCESS: backstage_choice.h)
   std::string arena_manifest, rule_name, arena_name;  // (the names: the game's strings, a mod arena's manifest)
   std::vector<svr2011::MatchPerson> people;
   std::map<uint32_t, std::pair<bool, int>> cpu_attire;  // (character index: a CPU, the attire 1-4 - wrestlers only)
@@ -191,7 +195,8 @@ struct Recording {
   std::set<std::pair<std::string, std::string>> used;  // (type, folder) the match used
   std::thread mods;
   bool mods_done = false;         // (the mods thread joined: mod_list readable)
-  std::vector<ModInfo> mod_list;  // (the mods thread's: read after it's joined)
+  std::shared_ptr<std::vector<ModInfo>> mod_list;  // (the mods thread's: read after it's joined)
+  std::shared_ptr<std::atomic<bool>> mods_read;    // (that thread is through)
   std::string result = "running";
 };
 
@@ -220,7 +225,7 @@ std::string Safe(const std::string& name) {  // (a folder-name part: letters, di
 }
 
 std::string ModJson(const std::string& type, const std::string& id) {
-  for (const ModInfo& m : g.mods_done ? g.mod_list : std::vector<ModInfo>{})
+  for (const ModInfo& m : g.mods_done && g.mod_list ? *g.mod_list : std::vector<ModInfo>{})
     if (m.type == type && m.id == id)
       return fmt::format("{{\"type\": {}, \"id\": {}, \"version\": {}, \"files\": {}}}", Json(m.type), Json(m.id),
                          Json(m.version), Json(m.files));
@@ -252,12 +257,14 @@ std::string SeedsJson() {  // (under g_rec)
 // updates (1, or 2 at 30 fps / a slow frame; 0 the free camera's hold) in the next byte, when it changes.
 void WriteInput(uint32_t frame, uint8_t user, const std::array<uint8_t, 17>& data) {  // (under g_rec)
   if (!g.inputs) return;
-  std::fwrite(&frame, 4, 1, g.inputs);
-  std::fwrite(&user, 1, 1, g.inputs);
-  std::fwrite(data.data(), 1, data.size(), g.inputs);
+  std::string record(5 + data.size(), 0);
+  std::memcpy(record.data(), &frame, 4);
+  record[4] = char(user);
+  std::memcpy(record.data() + 5, data.data(), data.size());
+  svr2011::WriteLater(g.inputs, std::move(record));
 }
 
-void WriteJson(bool complete) {  // (under g_rec)
+std::string MatchJson(bool complete) {  // (under g_rec)
   const auto len = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g.started).count();
   std::string people;
   for (const auto& p : g.people) {
@@ -279,27 +286,50 @@ void WriteJson(bool complete) {  // (under g_rec)
         no_ai ? ", \"no_ai\": true" : "");
   }
   const std::string arena_id = Key(g.arena_manifest, "id");
-  const std::string s = fmt::format(
+  return fmt::format(
       "{{\n  \"format\": 1,\n  \"complete\": {},\n  \"game\": {{\"version\": {}, \"commit\": {}}},\n  \"start\": {},\n"
       "  \"length_s\": {},\n  \"result\": {},\n  \"rule\": {{\"id\": {}, \"name\": {}}},\n"
       "  \"arena\": {{\"id\": {}, \"name\": {}, \"mod\": {}}},\n  \"people\": [\n    {}\n  ],\n  \"frame_rate\": {},\n"
-      "  \"online\": {},\n  \"entrances\": {},\n  \"renderer\": {},\n  \"cpu_tab\": {{\"reversal_chance\": {}, \"reversal_rates\": {}, "
+      "  \"online\": {},\n  \"backstage_access\": {},\n  \"entrances\": {},\n  \"renderer\": {},\n  \"cpu_tab\": {{\"reversal_chance\": {}, \"reversal_rates\": {}, "
       "\"damage_level\": {}, \"pin_level\": {}, \"momentum_level\": {}}},\n  \"cpu_ai\": {},\n  \"weapons\": {{\"picks\": {}}},\n"
       "  \"inputs\": {{\"file\": \"inputs.bin\", \"version\": {}}},\n  \"frames\": {},\n  \"seeds\": {}\n}}\n",
       complete ? "true" : "false", Json(SVR2011_PORT_VERSION), Json(SVR2011_BUILD_COMMIT), Json(g.start), len, Json(g.result),
       g.rule, Json(g.rule_name), g.arena, Json(g.arena_name),
       arena_id.empty() ? std::string("null") : ModJson("Arenas", arena_id), people, REXCVAR_GET(frame_rate),
-      svr2011::P2POnlineMode() ? "true" : "false", g.entrances ? "true" : "false", Json(rex::cvar::Query<std::string>("gpu_backend")),
+      svr2011::P2POnlineMode() ? "true" : "false", Json(g.backstage_access), g.entrances ? "true" : "false", Json(rex::cvar::Query<std::string>("gpu_backend")),
       REXCVAR_GET(cpu_reversal_chance), REXCVAR_GET(cpu_reversal_rates), REXCVAR_GET(cpu_damage_level),
       REXCVAR_GET(cpu_pin_level), REXCVAR_GET(cpu_momentum_level), svr2011::SmartTuningJson(),
       Json(rex::cvar::Query<std::string>("extreme_weapons")), kInputsVersion, g_updates - g.bell, SeedsJson());
-  if (FILE* f = std::fopen((g.dir / "match.json").string().c_str(), "wb")) std::fwrite(s.data(), 1, s.size(), f), std::fclose(f);
+}
+
+void WriteFile(const fs::path& file, const std::string& text) {
+  if (FILE* f = std::fopen(file.string().c_str(), "wb")) std::fwrite(text.data(), 1, text.size(), f), std::fclose(f);
+}
+void WriteJson(bool complete) { WriteFile(g.dir / "match.json", MatchJson(complete)); }  // (under g_rec)
+
+// The folder's last steps, all on the side files' thread (side_files.cpp): the game's own waits for no disk at a match's end
+// (29 Dec: it stood six minutes there, opening a file). done.txt last.
+void CloseFolder(bool complete, std::shared_ptr<std::thread> mods) {  // (under g_rec)
+  svr2011::CloseLater(g.inputs), svr2011::CloseLater(g.trail);
+  g.inputs = g.trail = nullptr;
+  svr2011::DoLater([dir = g.dir, json = MatchJson(complete), mods] {
+    if (mods->joinable()) mods->join();  // (mods.txt; first: nothing below may throw past an unjoined thread)
+    WriteFile(dir / "match.json", json);
+    WriteFile(dir / "done.txt", {});
+  });
+}
+// The mod list's thread, for the side files' thread to wait for; its list goes into match.json when it is through (else
+// mods.txt has it alone).
+std::shared_ptr<std::thread> TakeMods() {  // (under g_rec)
+  g.mods_done = g.mods_read && g.mods_read->load(std::memory_order_acquire);
+  return std::make_shared<std::thread>(std::move(g.mods));
 }
 
 // The mods, in load order per kind (sorted folder names, as the game reads them), into mods.txt - a thread of its own.
-void ListMods(fs::path game, fs::path out, std::set<std::pair<std::string, std::string>> used, std::vector<ModInfo>* list) {
+void ListMods(fs::path game, fs::path out, std::set<std::pair<std::string, std::string>> used,
+              std::shared_ptr<std::vector<ModInfo>> list, std::shared_ptr<std::atomic<bool>> read) {
   rex::thread::set_current_thread_name("match record mods");
-  static const std::set<std::string> kGenerated = {"ArenaOverlay", "ArenaCrowdless", "PacOverlay", "ArenaTest"};
+  static const std::set<std::string> kGenerated = {"ArenaOverlay", "ArenaCrowdless", "ArenaAccess", "PacOverlay", "ArenaTest"};
   std::error_code ec;
   std::vector<fs::path> kinds;
   for (const auto& e : fs::directory_iterator(game / "Mods", ec))
@@ -325,7 +355,8 @@ void ListMods(fs::path game, fs::path out, std::set<std::pair<std::string, std::
       list->push_back(std::move(i));
     }
   }
-  if (FILE* f = std::fopen((out / "mods.txt").string().c_str(), "wb")) std::fwrite(text.data(), 1, text.size(), f), std::fclose(f);
+  read->store(true, std::memory_order_release);
+  WriteFile(out / "mods.txt", text);
 }
 
 // -- Replays (SVR2011_REPLAY=<a recording's folder>) ------------------------------------------------------------
@@ -338,6 +369,7 @@ void ListMods(fs::path game, fs::path out, std::set<std::pair<std::string, std::
 struct Replay {
   bool loaded = false, on = false, done = false, ended = false;  // (ended: the recording's match ended - not a crash)
   fs::path from;                        // (the recording)
+  std::string access = "off";           // (its BACKSTAGE ACCESS; recordings from before it have none)
   uint64_t bell = 0, frames = 0;        // (this run's bell frame; the recording's frames from its bell)
   std::array<std::vector<std::pair<uint32_t, std::array<uint8_t, 17>>>, 8> pads;
   std::array<size_t, 8> at{};
@@ -354,6 +386,8 @@ void ReplayLoad() {  // (under g_rec)
   const std::string json = ReadText(g_replay.from / "match.json");
   if (const size_t k = json.find("\"frames\": "); k != std::string::npos)
     g_replay.frames = std::strtoull(json.c_str() + k + 10, nullptr, 10);
+  for (const char* a : {"hctp", "sym", "symwinter", "symplaza"})
+    if (json.find(std::string("\"backstage_access\": \"") + a + "\"") != std::string::npos) g_replay.access = a;
   g_replay.ended = json.find("\"result\": \"ended\"") != std::string::npos;
   FILE* f = std::fopen((g_replay.from / "inputs.bin").string().c_str(), "rb");
   uint32_t head[4] = {};
@@ -382,6 +416,13 @@ void ReplayLoad() {  // (under g_rec)
 void ReplayBell(uint8_t* base) {  // (under g_rec: this run's bell - the recording's frame 0 from the next frame)
   if (!g_replay.loaded) ReplayLoad();
   if (g_replay.from.empty() || g_replay.on || g_replay.done) return;
+  // (a match with BACKSTAGE ACCESS, replayed without it or the other way round, parts at the first Y at the ramp: not at all then)
+  if (const std::string now = svr2011::BackstageChoiceNow(); now != g_replay.access) {
+    REXLOG_WARN("[svr2011] replay: the recording has backstage access {}, this match {} - nothing replayed (its room mod is needed, and "
+                "SVR2011_TEST_BACKSTAGE_CHOICE={})", g_replay.access, now, g_replay.access);
+    g_replay.done = true;
+    return;
+  }
   g_replay.on = true, g_replay.bell = g_updates, g_replay.at = {};
   RestoreBell(base);
   REXLOG_INFO("[svr2011] replay: from the bell (frame {}), the recording's pads for {} frames", g_updates,
@@ -408,7 +449,7 @@ std::map<int, std::map<int, std::array<double, 4>>> ReadTrail(const fs::path& fi
 }
 
 void ReplayReport(bool match_ended) {  // (under g_rec: the replay's end - replay.txt in this run's own folder)
-  if (g.trail) std::fflush(g.trail);
+  svr2011::SideFilesWritten();  // (this run's trail.txt)
   const auto a = ReadTrail(g_replay.from / "trail.txt"), b = ReadTrail(g.dir / "trail.txt");
   std::string text = fmt::format("replay of {}\n(second: the farthest any person is from the recording's place, "
                                  "in game units - the ring is about 50 across; * a motion differs)\n",
@@ -572,7 +613,7 @@ std::map<uint32_t, uint32_t> g_ai_updates;
 void Start(PPCContext& ctx, uint8_t* base, uint32_t clock) {  // (under g_rec)
   const int keep = REXCVAR_GET(match_recordings);
   if (keep <= 0) return;
-  if (g.mods.joinable()) g.mods.join();  // (an earlier match's, ended without its end task)
+  if (g.mods.joinable()) g.mods.detach();  // (an earlier match's, ended without its end task; it holds nothing of g)
   g = Recording{};
   g.people = svr2011::MatchPeople(base);
   for (auto& p : g.people)  // (MatchPeople's names end " (id N)": the id is its own key)
@@ -645,6 +686,7 @@ void Start(PPCContext& ctx, uint8_t* base, uint32_t clock) {  // (under g_rec)
   g.frames_load_to_bell = g_load_frame ? g_updates - g_load_frame : 0;
   g.rule = base[kLive], g.arena = Rd32(base + kLive + 64), g.entrances = base[kLive + 38] != 0;
   g.arena_manifest = svr2011::ArenaModManifest();
+  g.backstage_access = svr2011::BackstageChoiceNow();
   // The names as the game shows them (port/server/match_names.py has the English ones): the rule record's +56 is
   // its name's string id (misc.pac RUL, *0x82EDE954, 100 bytes a rule); arena n's name is string 0x9C42 + n; a mod
   // arena plays on a stock arena's number, so its manifest's name.
@@ -677,7 +719,8 @@ void Start(PPCContext& ctx, uint8_t* base, uint32_t clock) {  // (under g_rec)
   loaded += fmt::format("\n  random table counters {} / {}\n", base[kSeedCounters], base[kSeedCounters + 1]);
   if (FILE* f = std::fopen((g.dir / "loaded.txt").string().c_str(), "wb")) std::fputs(loaded.c_str(), f), std::fclose(f);
   if (FILE* f = std::fopen((g.dir / "box.txt").string().c_str(), "wb")) std::fclose(f);
-  g.mods = std::thread(ListMods, fs::path(rex::filesystem::GetExecutableFolder()), g.dir, g.used, &g.mod_list);
+  g.mod_list = std::make_shared<std::vector<ModInfo>>(), g.mods_read = std::make_shared<std::atomic<bool>>(false);
+  g.mods = std::thread(ListMods, fs::path(rex::filesystem::GetExecutableFolder()), g.dir, g.used, g.mod_list, g.mods_read);
   REXLOG_INFO("[svr2011] record: this match in {}", g.dir.string());
 }
 
@@ -686,12 +729,8 @@ void Start(PPCContext& ctx, uint8_t* base, uint32_t clock) {  // (under g_rec)
 // next match gets a folder of its own. Report 3fd493: the match was written into the segment's folder, under the
 // segment's people and rule.
 void EndSegment() {  // (under g_rec)
-  if (g.inputs) std::fclose(g.inputs);
-  if (g.trail) std::fclose(g.trail);
-  g.inputs = g.trail = nullptr;
   g.result = "segment";
-  WriteJson(false);
-  if (FILE* f = std::fopen((g.dir / "done.txt").string().c_str(), "wb")) std::fclose(f);
+  CloseFolder(false, TakeMods());
   REXLOG_INFO("[svr2011] record: the segment's folder closed - the next match starts without a new load ({})",
               g.dir.filename().string());
   g.on = false;
@@ -813,9 +852,10 @@ void MatchRecordUpdate(PPCContext& ctx, uint8_t* base) {
     }
     if (g.on && match) g.last_clock = clock;
     if (match && !g.on && clock <= 2) {  // (the bell: with a referee, after a match's load - not an attract match)
-      // (Royal Rumbles and battle royals have no referee: their rule instead)
+      // (Royal Rumbles, battle royals and backstage matches - 0x1B-0x21, 0x70-0x76 - have no referee: their rule instead)
       const uint8_t rule = base[kLive];
-      bool referee = (rule >= 0x14 && rule <= 0x18) || (rule >= 0x22 && rule <= 0x25) || rule == 0x56;
+      bool referee = (rule >= 0x14 && rule <= 0x18) || (rule >= 0x22 && rule <= 0x25) || rule == 0x56 ||
+                     (rule >= 0x1B && rule <= 0x21) || (rule >= 0x70 && rule <= 0x76);
       for (uint32_t i = 0; i < 10; ++i)
         if (const uint32_t c = Rd32(base + kChars + i * 4); c >= 0x40000000u && !(c & 3) && Rd32(base + c + 1156) == 6)
           referee = true;
@@ -846,9 +886,7 @@ void MatchRecordUpdate(PPCContext& ctx, uint8_t* base) {
                               RdF(base + c + 296), Rd32(base + c + 212));
         }
         line += svr2011::MatchBoxCameraTrail();  // (" | cam <kind> <mode> ...": report ec87bf)
-        std::fputs((line + "\n").c_str(), g.trail);
-        std::fflush(g.trail);
-        if (g.inputs) std::fflush(g.inputs);  // (a hung game that is killed keeps its pads up to the last second)
+        svr2011::WriteLater(g.trail, line + "\n");  // (the disk's work is side_files.cpp's thread's)
       }
       // 10 s after the bell, the "CPUs" the game's AI update (sub_8280CFD0) never ran for: svrtest's cpu=all gives
       // person 0 a CPU's port (+1152 6), yet no AI runs for him and no pad plays him - match.json gives him cpu false,
@@ -957,47 +995,49 @@ void MatchRecordPad(uint32_t user, uint32_t result, const uint8_t* state) {
 void MatchRecordBox(const std::string& text) {
   std::lock_guard lock(g_rec);
   if (!g.on) return;
-  if (FILE* f = std::fopen((g.dir / "box.txt").string().c_str(), "ab")) std::fputs((text + "\n").c_str(), f), std::fclose(f);
+  AppendLater(g.dir / "box.txt", text + "\n");
 }
 
 void MatchRecordEnded(const std::string& box) {
-  std::thread mods;
-  {
-    std::lock_guard lock(g_rec);
-    if (!g.on) return;
-    mods = std::move(g.mods);
-  }
-  if (mods.joinable()) mods.join();  // (the mod list's thread: done long before, unless the disk is slow)
   std::lock_guard lock(g_rec);
-  g.mods_done = true;
-  if (!box.empty())
-    if (FILE* f = std::fopen((g.dir / "box.txt").string().c_str(), "ab")) std::fputs(box.c_str(), f), std::fclose(f);
-  if (FILE* f = std::fopen((g.dir / "loaded.txt").string().c_str(), "ab")) {
-    std::fputs(fmt::format("at the end (update {}):\n  fallback memory {} KB (peak {} KB)\n", g_updates,
-                           FallbackBytesInUse() / 1024, g.fallback_peak / 1024).c_str(), f);
-    std::fclose(f);
-  }
+  if (!g.on) return;
+  if (!box.empty()) AppendLater(g.dir / "box.txt", box);
+  AppendLater(g.dir / "loaded.txt", fmt::format("at the end (update {}):\n  fallback memory {} KB (peak {} KB)\n", g_updates,
+                                                FallbackBytesInUse() / 1024, g.fallback_peak / 1024));
   if (g_replay.on) {  // (the replay's match ended before the recording's frames ran out)
     g_replay.on = false, g_replay.done = true;
     ReplayReport(true);
   }
-  if (g.inputs) std::fclose(g.inputs);
-  if (g.trail) std::fclose(g.trail);
-  g.inputs = g.trail = nullptr;
   g.result = "ended";
-  WriteJson(true);
-  if (FILE* f = std::fopen((g.dir / "done.txt").string().c_str(), "wb")) std::fclose(f);
+  CloseFolder(true, TakeMods());
   REXLOG_INFO("[svr2011] record: the match's folder done ({})", g.dir.filename().string());
   g.on = false;
+}
+
+void MatchRecordDrop() {
+  std::lock_guard lock(g_rec);
+  if (!g.on || g.dir.empty()) return;
+  svr2011::CloseLater(g.inputs), svr2011::CloseLater(g.trail);
+  g.inputs = g.trail = nullptr;
+  g.on = false;
+  DoLater([dir = g.dir, mods = TakeMods()] {  // (after all that was queued for it)
+    if (mods->joinable()) mods->join();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    REXLOG_INFO("[svr2011] record: the match's folder dropped ({}){}", dir.filename().string(), ec ? " - not wholly: " + ec.message() : "");
+  });
+}
+
+bool MatchRecordRuns() {
+  std::lock_guard lock(g_rec);
+  return g.on;
 }
 
 std::string MatchRecordFolder() {
   std::lock_guard lock(g_rec);
   if (g.dir.empty()) return {};
-  if (g.on) {
-    if (g.inputs) std::fflush(g.inputs);
-    WriteJson(false);
-  }
+  SideFilesWritten();  // (an ended match's last steps too; 3 s at most)
+  if (g.on) WriteJson(false);
   const std::u8string u = g.dir.u8string();
   return std::string(u.begin(), u.end());
 }
@@ -1007,7 +1047,7 @@ void MatchRecordCrashText(FILE* f) {
   if (g.on) {
     std::fprintf(f, "match recording: %s (unfinished: no done.txt)\n", g.dir.string().c_str());
     g.result = "crash";
-    if (g.inputs) std::fflush(g.inputs);
+    SideFilesWritten();
     WriteJson(false);
   }
   g_rec.unlock();

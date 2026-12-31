@@ -10,6 +10,9 @@
 // list has Play (a short preview) and Delete. The Music folder gets a .nomedia: the songs stay out of the phone's
 // music app; the game and the jukebox open them by path.
 //
+// The same card a second time (sounds) fills the Sounds folder beside it: sound effects for a Story Designer scene
+// (src/story_music.cpp, SOUND -> MY SOUNDS).
+//
 // Test aid (launch extra svr2011_test_music_import=<path>[|<path>...]): those files are copied in as a pick would.
 
 package io.github.kaikoclanworth1.svr2011;
@@ -38,14 +41,22 @@ final class MusicPage {
     static final int kNameChars = 39;  // (the game's playlist names: music.cpp kGameNameChars)
 
     private final LauncherActivity a_;
+    private final boolean sounds_;  // (the Sounds folder, else Music)
     private LinearLayout list_;
     private MediaPlayer player_;
     private File playing_;  // (the song the preview plays)
     private boolean busy_;
 
-    MusicPage(LauncherActivity a) { a_ = a; }
+    MusicPage(LauncherActivity a, boolean sounds) {
+        a_ = a;
+        sounds_ = sounds;
+    }
 
-    static File folder() { return new File(InstallActivity.gameFolder(), "Music"); }
+    private File folder() { return new File(InstallActivity.gameFolder(), sounds_ ? "Sounds" : "Music"); }
+    private String one() { return sounds_ ? "sound" : "song"; }
+    private String where() {
+        return sounds_ ? "STORY DESIGNER → a scene's SOUND → MY SOUNDS" : "CREATE AN ENTRANCE → FINALIZE → MUSIC → CUSTOM MUSIC";
+    }
 
     // ---- names (plain Java: the PC JVM tests these) ----
 
@@ -106,8 +117,8 @@ final class MusicPage {
     static File copyIn(InputStream in, String fileName, String mime, File dir) throws IOException {
         String type = typeOf(fileName, mime);
         if (type == null)
-            throw new IOException("\"" + fileName + "\" isn't a song the game can play (mp3, m4a, aac, wav, flac, ogg)");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make the Music folder");
+            throw new IOException("\"" + fileName + "\" isn't a sound file the game can play (mp3, m4a, aac, wav, flac, ogg)");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make the " + dir.getName() + " folder");
         File out = target(dir, cleanName(stemOf(fileName)), type);
         File part = new File(dir, "." + out.getName() + ".part");
         try (InputStream src = in; OutputStream dst = new FileOutputStream(part)) {
@@ -132,12 +143,15 @@ final class MusicPage {
     // ---- the card ----
 
     void build(LinearLayout c) {
-        LinearLayout card = a_.card(c, "Entrance music");
-        TextView about = a_.text("Your own songs for entrances. In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → "
+        LinearLayout card = a_.card(c, sounds_ ? "Story Designer sounds" : "Entrance music");
+        TextView about = a_.text(sounds_
+            ? "Your own sound effects for Story Designer scenes. In the game: " + where()
+                + ". They play once, over the page's music. mp3, m4a, aac, wav, flac or ogg."
+            : "Your own songs for entrances. In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → "
             + "CUSTOM MUSIC. They play in the menus' jukebox too (MY MUSIC). mp3, m4a, aac, wav, flac or ogg.",
             14, LauncherActivity.kDim);
         card.addView(about);
-        Button add = a_.button("Add songs…", LauncherActivity.kRed);
+        Button add = a_.button("Add " + one() + "s…", LauncherActivity.kRed);
         add.setOnClickListener(v -> pick());
         card.addView(add, a_.fullWidth(8));
         list_ = new LinearLayout(a_);
@@ -170,7 +184,7 @@ final class MusicPage {
         if (sources.isEmpty() || busy_) return;
         busy_ = true;
         final List<String> done = new ArrayList<>(), failed = new ArrayList<>();
-        a_.status("Adding " + sources.size() + " song" + (sources.size() == 1 ? "" : "s") + "…");
+        a_.status("Adding " + sources.size() + " " + one() + (sources.size() == 1 ? "" : "s") + "…");
         a_.background(() -> {
             File dir = folder();
             for (String s : sources) {
@@ -190,11 +204,11 @@ final class MusicPage {
             busy_ = false;
             StringBuilder m = new StringBuilder();
             if (!done.isEmpty())
-                m.append("Added ").append(done.size() == 1 ? done.get(0) : done.size() + " songs")
-                 .append(". In the game: CREATE AN ENTRANCE → FINALIZE → MUSIC → CUSTOM MUSIC.");
+                m.append("Added ").append(done.size() == 1 ? done.get(0) : done.size() + " " + one() + "s")
+                 .append(". In the game: ").append(where()).append('.');
             for (String f : failed) m.append(m.length() > 0 ? " " : "").append("Not added: ").append(f).append('.');
             a_.status(m.toString());
-            android.util.Log.i("SvR2011", "music: added " + done + ", not added " + failed);
+            android.util.Log.i("SvR2011", one() + "s: added " + done + ", not added " + failed);
             refresh();
         });
     }
@@ -239,7 +253,7 @@ final class MusicPage {
         list_.removeAllViews();
         File[] songs = folder().listFiles((d, n) -> !n.startsWith(".") && typeOf(n, null) != null);
         if (songs == null || songs.length == 0) {
-            TextView none = a_.text("No songs yet.", 15, LauncherActivity.kDim);
+            TextView none = a_.text("No " + one() + "s yet.", 15, LauncherActivity.kDim);
             none.setPadding(0, a_.dp(10), 0, a_.dp(10));
             list_.addView(none);
             return;

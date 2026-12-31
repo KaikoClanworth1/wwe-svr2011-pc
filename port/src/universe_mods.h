@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 
+#include "universe_ids.h"  // (the save's mod ids while their mods are away: superstar_mods.cpp calls it through here)
+
 namespace rex::memory {
 class Memory;
 }
@@ -30,7 +32,7 @@ int64_t UniverseModPair(uint8_t* base, uint32_t table, uint32_t a, int64_t place
 bool UniverseModIn(uint32_t id);
 // After Universe's reset (sub_825B6C60) and after a save is loaded (sub_8257A218): the side table cleared / read
 // from its file (a save without one: cleared).
-void UniverseModsReset();
+void UniverseModsReset(uint8_t* base, uint32_t universe);  // universe: the block being reset
 void UniverseModsLoaded(uint8_t* base);
 // Once a frame: the game wrote SaveData.dat -> the side table written beside it (tmp + rename).
 void UniverseModsTick(uint8_t* base);

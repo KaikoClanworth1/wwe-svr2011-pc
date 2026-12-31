@@ -1,5 +1,6 @@
 // WWE SmackDown vs. Raw 2011 - app setup (paths and settings defaults).
 
+#include "log_thread.h"
 #include "generated/default/svr2011_init.h"
 
 #include "svr2011_app.h"
@@ -7,9 +8,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <chrono>
 #include <thread>
@@ -31,25 +35,36 @@
 #include <rex/filesystem/vfs.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
+#include <rex/system/achievement_manager.h>
 #include <rex/system/kernel_state.h>
+#include <rex/ui/overlay/achievement_toast.h>
 
 #include <rex/input/device_assignment.h>
 #include <rex/input/input_system.h>
 
 #include "achievements_page.h"
+#include "recomp_launcher.h"
 #include "cpu_smart.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
 #include "stock_looks_page.h"
 #include "report_page.h"
+#include "weapon_icon.h"
 #include "weapons_page.h"
 #include "universe_watch.h"
 #include "title_mods.h"
+#include "hctp/slobber_anywhere.h"
+#include "sym/sym_words.h"
+#include "weapon_grips.h"
 #include "weapon_mods.h"
 #include "caw_logos.h"
 #include "paint_pages.h"
 #include "crowd_fight.h"
 #include "match_types.h"
+#include "menu_panel.h"
+#include "backstage_choice.h"
+#include "practice_access.h"
+#include "rtwm_streak.h"
 #include "online_rules.h"
 #include "port_map.h"
 #include "mystery_opponent.h"
@@ -86,6 +101,7 @@
 #include "user_movies.h"
 #include "cae_mod_motions.h"
 #include "cutscene_mods.h"
+#include "story_music.h"
 #include "cam_mod_moves.h"
 #include "big_roster.h"
 #include "text_guard.h"
@@ -104,10 +120,15 @@
 #include "pad_icons.h"
 #include "playtime.h"
 #include <rex/input/flags.h>
+#include "defeat_clock.h"
+#include "king_of_the_ring.h"
+#include "random_pick.h"
+#include "iquit.h"
 #include "discord_presence.h"
 #include "online.h"
 #include "entrance_media.h"
 #include "online_cas.h"
+#include "match_clock.h"
 #include "match_hud.h"
 #include "online_files.h"
 #include <map>
@@ -720,23 +741,38 @@ void Svr2011App::OnConfigurePaths(rex::PathConfig& paths) {
   svr2011::PrepareOnlineSettings(paths.config_path, exe_dir);  // (online.h)
 }
 
-void Svr2011App::OnPreSetup(rex::RuntimeConfig& config) {
 #if defined(_WIN32)
-  // Which CPU cores the game may run on: SVR2011_AFFINITY (the test scripts set FF00 - cores 8-15, so a game the
-  // player runs on 0-7 keeps them), else the process_affinity setting; hex mask, empty = all.
-  {
-    std::string mask = Env("SVR2011_AFFINITY");
-    if (mask.empty()) mask = rex::cvar::Query<std::string>("process_affinity");
-    if (!mask.empty()) {
-      DWORD_PTR want = DWORD_PTR(std::strtoull(mask.c_str(), nullptr, 16)), proc = 0, sys = 0;
-      if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) want &= sys;
-      if (want && SetProcessAffinityMask(GetCurrentProcess(), want))
-        REXLOG_INFO("cpu: the game runs on cores mask {:X} ({})", uint64_t(want),
-                    Env("SVR2011_AFFINITY").empty() ? "process_affinity" : "SVR2011_AFFINITY");
-      else
-        REXLOG_WARN("cpu: affinity mask {} not used (cores mask {:X} on this PC)", mask, uint64_t(sys));
-    }
+// Which CPU cores the game may run on: SVR2011_AFFINITY (the test scripts set FF00 - cores 8-15, so a game the
+// player runs on 0-7 keeps them), else the process_affinity setting; hex mask, empty = all.
+// Twice: the SDK's Runtime::Setup gives the process every core again (EnableAffinityConfiguration), so the first one alone did
+// nothing for the match - neither for a player's setting nor for the tests (found 26 Dec 2026, hctp-baseline).
+static void KeepToCores(const char* when) {
+  std::string mask = Env("SVR2011_AFFINITY");
+  if (mask.empty()) mask = rex::cvar::Query<std::string>("process_affinity");
+  if (mask.empty()) return;
+  DWORD_PTR want = DWORD_PTR(std::strtoull(mask.c_str(), nullptr, 16)), proc = 0, sys = 0;
+  if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) want &= sys;
+  if (want && SetProcessAffinityMask(GetCurrentProcess(), want))
+    REXLOG_INFO("cpu: the game runs on cores mask {:X} ({}, {})", uint64_t(want),
+                Env("SVR2011_AFFINITY").empty() ? "process_affinity" : "SVR2011_AFFINITY", when);
+  else
+    REXLOG_WARN("cpu: affinity mask {} not used (cores mask {:X} on this PC)", mask, uint64_t(sys));
+}
+#endif
+
+#if defined(__SWITCH__)
+extern "C" const char* NxTestValues(void);  // (switch/nx_main.cpp)
+#endif
+
+void Svr2011App::OnPreSetup(rex::RuntimeConfig& config) {
+#if defined(__SWITCH__)
+  if (const char* values = NxTestValues()) {
+    std::istringstream in(values);
+    for (std::string line; std::getline(in, line);) REXLOG_WARN("test_values.txt: {}", line);
   }
+#endif
+#if defined(_WIN32)
+  KeepToCores("at the start");
 #endif
   // Test games (tools/dev/svrtest.ps1 and the other test scripts): SVR2011_AUDIO_MUTE=1 mutes every sound path
   // (they all read audio_mute) even when the command line was dropped - a flag given twice is a parse error that
@@ -744,6 +780,15 @@ void Svr2011App::OnPreSetup(rex::RuntimeConfig& config) {
   if (const char* m = std::getenv("SVR2011_AUDIO_MUTE"); m && *m == '1') {
     rex::cvar::SetFlagByName("audio_mute", "true");
     REXLOG_INFO("settings: audio muted (SVR2011_AUDIO_MUTE)");
+  }
+  if (!svr2011::OnlineOffered() && rex::cvar::Query<bool>("online_enabled")) {
+    rex::cvar::SetFlagByName("online_enabled", "false");  // (this run only; the file keeps the player's setting)
+    REXLOG_INFO("online: not offered here yet; online_enabled in the settings is ignored");
+  }
+  // Play pressed in RecompLauncher's Big Picture mode (the couch): full screen this time, the setting unchanged.
+  if (const char* m = std::getenv("RECOMPLAUNCHER_MODE"); m && std::strcmp(m, "bigpicture") == 0) {
+    rex::cvar::SetFlagByName("fullscreen", "true");
+    REXLOG_INFO("settings: full screen (RecompLauncher's Big Picture mode)");
   }
   for (const auto& note : g_settings_notes) REXLOG_WARN("{}", note);  // (OnConfigurePaths' repairs)
   g_settings_notes.clear();
@@ -794,6 +839,9 @@ void Svr2011App::OnPreSetup(rex::RuntimeConfig& config) {
       svr2011::dlss::RequestVulkanExtensions();
   }
 #endif
+#endif
+#if !defined(__SWITCH__)
+  svr2011::InstallLogThread();  // (now: no game thread yet)
 #endif
   rex::AddSink(std::make_shared<DlcOpenSink>());  // (a DLC pack's missing file: EndForMissingFiles names it - now, before any game thread)
   // Automated tests: the only controller is one driven by a command file.
@@ -879,9 +927,46 @@ void Svr2011App::OnConfigureFonts(ImFontAtlas* atlas) {
   svr2011::SetReportPageFonts(menu, title ? title : menu);
   svr2011::SetMatchHudFonts(menu, title ? title : menu);
   svr2011::SetStartupBarFont(menu);  // (startup_bar.h)
+  svr2011::SetCreditFont(touch);     // (the main menu's "By Kaiko Clanworth": fps_overlay.cpp)
+}
+
+// Recomp Achievements: only when RecompLauncher started the game (recomp_launcher.h).
+static void StartRecompAchievements(rex::system::AchievementManager& manager) {
+  std::vector<svr2011::recomp_launcher::Achievement> list;
+  for (const auto& a : manager.ListAchievements())
+    list.push_back({a.id, a.label, a.description, uint32_t(a.gamerscore), manager.IsUnlocked(a.id)});
+  const size_t n = list.size();
+  if (!svr2011::recomp_launcher::Start(std::move(list), SVR2011_PORT_VERSION)) return;
+  manager.RegisterUnlockCallback(
+      [](const rex::system::AchievementEvent& e) { svr2011::recomp_launcher::Unlocked(e.achievement.id); });
+  // Test games (scripts, forced matches, the debug suite) never earn Ranked ones.
+  bool test = false;
+#if defined(SVR2011_DEBUG_SUITE) && SVR2011_DEBUG_SUITE
+  test = true;
+#endif
+#if defined(_WIN32)
+  if (char* env = GetEnvironmentStringsA()) {
+    for (const char* e = env; *e; e += std::strlen(e) + 1) test |= std::strncmp(e, "SVR2011_TEST_", 13) == 0;
+    FreeEnvironmentStringsA(env);
+  }
+#endif
+  if (test) svr2011::recomp_launcher::Casual("debug");
+  // (test aid SVR2011_TEST_UNLOCK=<achievement id>,<seconds from here>: unlocked as the game would)
+  if (const char* v = std::getenv("SVR2011_TEST_UNLOCK")) {
+    unsigned id = 0, seconds = 0;
+    if (std::sscanf(v, "%u,%u", &id, &seconds) == 2)
+      std::thread([id, seconds] {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        rex::system::kernel_state()->UnlockAchievement(id);
+      }).detach();
+  }
+  REXLOG_INFO("achievements: told to RecompLauncher ({} in the game{})", n, test ? ", a test run: never Ranked" : "");
 }
 
 void Svr2011App::OnPostLoadXexImage() {
+#if defined(_WIN32)
+  KeepToCores("after the setup");
+#endif
   // The log's first port lines: the build and the settings a problem report
   // needs (SVR2011_PORT_VERSION / _BUILD_COMMIT: CMakeLists.txt).
   {
@@ -1040,6 +1125,19 @@ void Svr2011App::OnPostLoadXexImage() {
       REXLOG_WARN("saves folder {} can't be used ({}); using {}", dir.string(), ec.message(), g_saves.string());
     }
   }
+#if defined(__SWITCH__)
+  // (switch/nx_main.cpp: the saves of the test that cuts one short, over the setting)
+  if (const std::string dir = Env("SVR2011_SAVES_FOLDER"); !dir.empty()) {
+    g_saves = dir;
+    svr2011::ShowNotice("Test saves in use (Saves_cut_test). Your own saves aren't touched, and what you do now isn't kept in them. "
+                        "Delete that folder from the card to use your own again.", 40.0f);
+  } else if (!Env("SVR2011_CONFIG").empty()) {
+    REXLOG_INFO("online: test settings in use ({})", Env("SVR2011_CONFIG"));
+    svr2011::ShowNotice("Online test settings in use (online_test.toml). Delete that file from the card to use your own again.", 40.0f);
+  } else if (NxTestValues()) {
+    svr2011::ShowNotice("Test values in use (test_values.txt). Delete that file from the card when the test is over.", 20.0f);
+  }
+#endif
   REXLOG_INFO("saves: {}", g_saves.string());
   svr2011::CheckCawSaves(g_saves);  // (problem reports: the Created Superstar saves, caw_check.h)
 
@@ -1067,6 +1165,7 @@ void Svr2011App::OnPostLoadXexImage() {
     std::filesystem::path movies = rex::filesystem::GetExecutableFolder() / "Custom Movies";
     if (std::string dir = Env("SVR2011_MOVIES"); !dir.empty()) movies = dir;
     svr2011::InstallCutscenes(runtime()->memory());      // (Story Designer: mods' scenes, scenes that aren't there)
+    svr2011::InstallStoryMusic(runtime()->memory(), g_saves);  // (Story Designer: the player's songs as a scene's music)
     svr2011::InstallCaeModMotions(runtime()->memory());  // (CREATE AN ENTRANCE's MODS rows)
     svr2011::InstallCamModMoves(runtime()->memory());    // (CREATE A MOVE-SET's MOD rows)
     svr2011::InstallTextGuard(runtime()->memory());      // (no byte of a name stalls the game's text walks)
@@ -1133,6 +1232,8 @@ void Svr2011App::OnPostLoadXexImage() {
   // Weapon mods: new weapons in the game's weapon tables (weapon_mods.h) - before the arena mods: backstage rows name
   // them in load_weapons= / weapons=.
   svr2011::SetWeaponModsMemory(runtime()->memory());
+  svr2011::SetHctpMemory(runtime()->memory());
+  svr2011::PrepareWeaponGrips(runtime()->memory());  // (motions for the weapon types no match loads: weapon_grips.h)
   svr2011::StartupStep("Installing weapon and arena mods");
   svr2011::LoadWeaponMods();
   svr2011::KeepWindowAlive();
@@ -1199,6 +1300,7 @@ void Svr2011App::OnPostLoadXexImage() {
     svr2011::InstallStockLooksPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()),
                                    runtime()->memory());  // (CREATE MODES -> SUPERSTAR LOOKS: stock_looks_page.h)
     svr2011::InstallWeaponsPage(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    svr2011::InstallWeaponIcons(imgui_drawer(), immediate_drawer());
     svr2011::InstallUniverseWatch(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()));
     svr2011::InstallReportPage(imgui_drawer(), immediate_drawer(), window(),
                                static_cast<rex::input::InputSystem*>(runtime()->input_system()), runtime()->memory(),
@@ -1214,8 +1316,20 @@ void Svr2011App::OnPostLoadXexImage() {
     svr2011::InstallHctpOverlay(imgui_drawer());            // (match_types.h: HCTP door prompts)
     svr2011::InstallCrowdOverlay(imgui_drawer());           // (crowd_fight.h: the climb into the crowd)
     svr2011::InstallGauntletEliminatorOverlay(imgui_drawer());
+    // (hctp/slobber_anywhere.h)
+    svr2011::hctp::InstallAnywhere(imgui_drawer(), static_cast<rex::input::InputSystem*>(runtime()->input_system()), g_saves);
+    svr2011::InstallSymWords(imgui_drawer(), immediate_drawer());  // (sym/sym_words.h: SYM's words at a match's end)
     svr2011::InstallOnlineRulesOverlay(imgui_drawer());  // (online_rules.h)
+    svr2011::InstallBackstageChoice(imgui_drawer());  // (the match card's BACKSTAGE ACCESS row: backstage_choice.h)
+    svr2011::InstallPracticeAccess(imgui_drawer());   // (the practice ring's own: practice_access.h)
+    svr2011::InstallRtwmModsPanel(imgui_drawer());    // (VS. UNDERTAKER's MODS panel: rtwm_streak.h)
     svr2011::InstallThreeStagesOverlay(imgui_drawer());
+    svr2011::InstallMenuPanels(imgui_drawer());
+    svr2011::InstallDefeatClock(imgui_drawer());
+    svr2011::InstallIQuitOverlay(imgui_drawer());
+    svr2011::InstallKingOfTheRing(imgui_drawer(), runtime()->memory());
+    svr2011::InstallRandomPick(imgui_drawer());  // (character select's random superstar: random_pick.h)
+    svr2011::InstallMatchClock(imgui_drawer());  // (match_clock.h)
     svr2011::InstallMysteryOpponentOverlay(imgui_drawer());  // (the hidden opponent's "?")
     // The ONLINE overlay: friends, invites (online_overlay.h).
     svr2011::InstallOnlineOverlay(imgui_drawer(), window(),
@@ -1226,6 +1340,7 @@ void Svr2011App::OnPostLoadXexImage() {
   }
   {
     svr2011::StartDiscordPresence();  // (discord_presence.h)
+    StartRecompAchievements(achievements());
   }
   svr2011::InstallOnline(runtime()->memory(), g_saves);  // Community Creations (online.h)
   // ... its Superstars' entrance songs and movies (entrance_media.h)
@@ -1250,6 +1365,19 @@ void Svr2011App::OnPostLoadXexImage() {
   }
 }
 
+// The unlock message: the SDK's, unless RecompLauncher shows its own (recomp_launcher.h).
+std::unique_ptr<rex::ui::AchievementNotificationDialog> Svr2011App::CreateAchievementNotificationDialog() {
+  class Toast final : public rex::ui::AchievementToastDialog {
+   public:
+    using AchievementToastDialog::AchievementToastDialog;
+    void Push(const rex::system::AchievementEvent& event) override {
+      if (!svr2011::recomp_launcher::HidesOurToast()) AchievementToastDialog::Push(event);
+    }
+  };
+  if (!imgui_drawer() || !immediate_drawer() || !runtime()) return nullptr;
+  return std::make_unique<Toast>(imgui_drawer(), immediate_drawer(), runtime());
+}
+
 // The window closing (the app hard-exits after: no atexit) - the router's
 // port mapping removed first.
 bool Svr2011App::OnWindowCloseRequested() {
@@ -1265,6 +1393,7 @@ bool Svr2011App::OnWindowCloseRequested() {
 void Svr2011App::OnClosing(rex::ui::UIEvent& e) {
   (void)e;
   REXLOG_INFO("Window closing, shutting down...");
+  svr2011::recomp_launcher::Stop();  // (the last unlocks sent)
   if (runtime() && runtime()->kernel_state()) runtime()->kernel_state()->TerminateTitle();
   REXLOG_INFO("Title terminated; ending the process.");
   rex::FlushLogging();

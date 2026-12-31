@@ -195,6 +195,20 @@ std::string Dec(uint32_t v) {
   return b;
 }
 
+uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+
+// The Threads editor (*0x82EDE680): +32 its list (+48 of that: the records as loaded, kRecord bytes each), +48 the
+// picked superstar's place in it.
+constexpr uint32_t kThreadsEditor = 0x82EDE680;
+// (272 is the list's own size, big_roster or not: sub_827B47F8 allocates 272 x 484 bytes and sub_827B4B08 fills it
+// from ids 50-321 only, one record each - a mod on 322 or up is never in Threads)
+uint32_t PickedRecord(const uint8_t* base) {
+  const uint32_t editor = Rd32(base + kThreadsEditor);
+  const uint32_t list = editor ? Rd32(base + editor + 32) : 0, records = list ? Rd32(base + list + 48) : 0;
+  const uint32_t at = editor ? Rd32(base + editor + 48) : 0;
+  return records && at < 272 ? records + at * uint32_t(kRecord) : 0;
+}
+
 }  // namespace
 
 namespace svr2011 {
@@ -251,7 +265,7 @@ bool BuildThreadsOverlay(rex::memory::Memory* memory, const fs::path& game, cons
   for (const auto& [name, m] : uses)
     codes[name] = std::max_element(m.begin(), m.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
   std::vector<ThreadsMod> listed;
-  std::string names, summary;
+  std::string summary;
   for (const auto& m : mods) {
     if (at.count(m.slot)) {
       REXLOG_INFO("[svr2011] superstar threads: {} not listed - its id {} has the game's own Threads record", m.folder, m.slot);
@@ -282,7 +296,6 @@ bool BuildThreadsOverlay(rex::memory::Memory* memory, const fs::path& game, cons
     }
     list.insert(list.end(), rec.begin(), rec.end());
     listed.push_back(m);
-    names += (names.empty() ? "" : ", ") + m.folder + " (id " + Dec(m.slot) + ")";
     summary += (summary.empty() ? "" : "; ") + m.folder + " id " + Dec(m.slot) + ": " + from + ", parts " + per +
                " (attires 1-4), model " + m.ch_pac.filename().string();
   }
@@ -309,7 +322,16 @@ bool BuildThreadsOverlay(rex::memory::Memory* memory, const fs::path& game, cons
     g_mods = listed;
     g_listing = summary;
   }
-  REXLOG_INFO("[svr2011] superstar threads: {} mod(s) listed: {}", listed.size(), names);
+  std::string names, past;  // (the game's list ends at id 321: PickedRecord)
+  size_t past_n = 0;
+  for (const auto& m : listed)
+    if (m.slot > 321) past += (past.empty() ? "" : ", ") + m.folder + " (id " + Dec(m.slot) + ")", ++past_n;
+  for (const auto& m : listed)
+    if (m.slot <= 321) names += (names.empty() ? "" : ", ") + m.folder + " (id " + Dec(m.slot) + ")";
+  if (listed.size() > past_n) REXLOG_INFO("[svr2011] superstar threads: {} mod(s) listed: {}", listed.size() - past_n, names);
+  if (past_n)
+    REXLOG_INFO("[svr2011] superstar threads: {} mod(s) not in Threads - their ids are past the game's list (50-321): {}", past_n,
+                past);
   return true;
 }
 
@@ -328,6 +350,14 @@ uint32_t ThreadsAlias(const char* name) {
   }
   if (!g_alias_slash) return 0;
   return slash ? g_alias_slash : g_alias_bare;
+}
+
+bool ThreadsAttireParts(const uint8_t* base, uint32_t attire) {
+  const uint32_t rec = PickedRecord(base);
+  if (!rec || attire >= 4) return false;
+  for (uint32_t k = 0; k < 12; ++k)
+    if (std::memcmp(base + rec + 4 + (attire * 12 + k) * 4, "\xFF\xFF\xFF\xFF", 4)) return true;
+  return false;
 }
 
 void LogThreadsSlots(const uint8_t* base) {
@@ -423,6 +453,24 @@ REX_HOOK_RAW(sub_827235D8) {
   svr2011::NewTitlesAfterSave(base);
   svr2011::PerModSavesForSave(base, false);
   svr2011::OnlineTempForSave(base, false);
+}
+
+// The attire menu's rows: sub_82798780(editor), how many of attires 2-4 have parts, and the first. They are the attires
+// from the first on, so a mod with parts for 1 and 3 (none for 2) got two rows, the second an attire without parts, and its
+// third was out of reach (report e37bc6). For a listed mod: up to its last attire with parts. (0: the parts menu has no
+// CHANGE COSTUME.)
+REX_EXTERN(__imp__sub_82798780);
+REX_HOOK_RAW(sub_82798780) {
+  __imp__sub_82798780(ctx, base);
+  const uint32_t rec = PickedRecord(base), id = rec ? Rd32(base + rec) : 0;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!rec || std::none_of(g_mods.begin(), g_mods.end(), [&](const auto& m) { return m.slot == id; })) return;
+  }
+  uint32_t last = 0;
+  for (uint32_t a = 1; a < 4; ++a)
+    if (svr2011::ThreadsAttireParts(base, a)) last = a;
+  if (last > ctx.r3.u32) ctx.r3.u64 = last;
 }
 
 // The edit screens' light (sub_8279EDE8 opens a colour screen: sub_82788310 -> sub_82787A20) is set on the

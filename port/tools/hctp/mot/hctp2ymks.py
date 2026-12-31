@@ -56,6 +56,7 @@ import ymks as Y  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_BANK = os.path.join(HERE, '78PK_bank.bin')   # 2011 GMGB 78PK motion bank (head = T table)
 JUMP_OPS = (49, 50, 51)
+OUTSIDE = set()                       # (jump targets mapped by --jumpmap to 2011 acts, not converted ones)
 FADE_OP = 18                         # (screen fade: r, g, b, alpha 0x80 = full, frames - dropped)
 
 
@@ -90,6 +91,8 @@ def conv_char_pose(pose, compact=False):
     return Y.encode_body({'subs': subs, 'trail': b''}, Y.TYPES_M1)
 
 
+# (an object's bone turns go over as they are. 92a8e3e1 negated y because the double doors' leaves then met in one
+# plane - but it judged the wrong leaf: hctp2jboy.palette_from_1.)
 def conv_obj_pose(pose):
     d = hmot.decode_obj(pose)
     if d['trail']:
@@ -130,6 +133,9 @@ def conv_events(ev, Th, T11, mode, idmap, rep):
             if tgt in idmap:
                 b = bytearray(b)
                 struct.pack_into('<H', b, 1, idmap[tgt])
+                # (a 2011 act from --jumpmap: its first variant / sub. A key of the room bank keeps HCTP's)
+                if op >= 50 and tgt in OUTSIDE and not 12500 <= idmap[tgt] < 14000:
+                    b[3:] = bytes(len(b) - 3)
                 out += b
                 rep['jump kept op%d -> %d' % (op, idmap[tgt])] += 1
             else:
@@ -220,6 +226,8 @@ def convert(hbank, ids, into=None, events='keep', objects=False, compact=False, 
     B = Y.read_bank(open(into, 'rb').read()) if into else empty_bank()
     T11 = B.T
     idmap = dict(jumpmap or {})
+    OUTSIDE.clear()
+    OUTSIDE.update(set(idmap) - {o for o, _ in ids})
     idmap.update(dict(ids))
     rep = collections.Counter()
     done = []

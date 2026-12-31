@@ -131,6 +131,28 @@ void FastStartInput(uint8_t* base, uint32_t state) {
   // START for 60 ms, then 60 ms without (the pads are read many times a
   // frame); the packet number moves on so the game sees new input.
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_phase_since).count();
+#if SVR2011_DEBUG_SUITE
+  // (the debug suite's direct boot with a save the game didn't load - saved with DLC the test folder lacks - or no
+  // save at all: a first start's "create a new save game?" stands before the main menu, its cursor on NO, and START
+  // alone never answers it - Main's run 20261226-194210_m14_ring sat there until it was stopped. 8 s on without the
+  // main menu: START, LEFT and A in turn, one short press every 2 s, as script_input.cpp's title step does. The
+  // direct boot only: a player answers that question themself.)
+  if (phase == kTraining && !g_back && svr2011::dbg::BootWanted() && ms > 8000) {
+    static bool said = false;
+    if (!said) {
+      REXLOG_INFO("fast start: no main menu 8 s after START - START / LEFT / A in turn (first-start screens, the "
+                  "direct boot)");
+      said = true;
+    }
+    static constexpr uint16_t kCycle[] = {kStart, 0x0004 /* d-pad left */, 0x1000 /* A */};
+    if ((ms - 8000) % 2000 < 120) {
+      const uint16_t b = uint16_t(now | kCycle[((ms - 8000) / 2000) % 3]);
+      buttons[0] = uint8_t(b >> 8), buttons[1] = uint8_t(b);
+      Wr32(base + state, Rd32(base + state) + 1);
+    }
+    return;
+  }
+#endif
   if ((ms / 60) % 2 == 0) {
     const uint16_t b = uint16_t(now | kStart);
     buttons[0] = uint8_t(b >> 8), buttons[1] = uint8_t(b);

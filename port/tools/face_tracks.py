@@ -109,8 +109,8 @@ def face_entries(segments, obj, banks, rep, label=''):
                 break
     if used:
         by = sorted(set(used.values()))
-        rep['notes'].append('%sface: 2011 entrance %s\'s face tracks on %d segment(s) (the source\'s face is not '
-                            'converted)' % (label, ' / '.join(str(n) for n in by), len(used)))
+        rep['notes'].append('%sface: 2011 entrance %s\'s face tracks on %d segment(s) (%s): no face of the source\'s own was '
+                            'converted there' % (label, ' / '.join(str(n) for n in by), len(used), ', '.join(str(x) for x in sorted(used))))
     elif segments:
         rep['warnings'].append('%sno face tracks (no 2011 pac folder to take them from): the face keeps what played '
                                'before' % label)

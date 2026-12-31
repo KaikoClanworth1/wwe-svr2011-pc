@@ -25,9 +25,13 @@
 #include <rex/ppc.h>
 
 #include "arena_mods.h"
+#include "cam_mod_moves.h"
 #include "cpu_smart.h"
 #include "match_diag.h"
+#include "superstar_mods.h"
+#include "generated/default/svr2011_init.h"
 #include "match_record.h"
+#include "side_files.h"
 #include "move_packs.h"
 #include "p2p.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -61,6 +65,11 @@ struct Person {
   uint32_t n = 0;  // (notes made; the ring holds the last kMotions)
   float x = 0, y = 0, z = 0;
   uint32_t motion = 0;
+  // (report 7c294c / d28ee2: people the match's own list doesn't name - an entrance scene's - by their roster
+  // record, looked up once as they appear: the superstar id, its name, and whether the record was there at all)
+  uint32_t superstar = 0xFFFF;
+  std::string roster_name;
+  bool looked = false, no_record = false;
   const MotionNote& at(uint32_t k) const { return ring[k % kMotions]; }
 };
 struct Event {
@@ -124,7 +133,12 @@ std::string CutMotions() {
 std::array<uint8_t, kPeople> g_told_teleport{}, g_told_nan{}, g_told_missing{};
 uint32_t g_told_refloop = 0, g_logged = 0;
 std::vector<std::string> g_logged_why;
-std::array<std::atomic<uint32_t>, 16> g_missed{};  // motion ids a bank list missed (look-ups: any thread)
+// Motion ids a bank list missed (look-ups: any thread), a bit each. A list of 16 was too few: a match's weapons probe
+// many motions their grip has none of (superstar_mods.cpp's grip fallback leaves the game's own probes misses), every
+// match passed 16 about 10 s in, and later misses weren't kept - the missing-motion guard (match_types.cpp) was blind
+// for the rest of the match (22 Dec; a list of 512 filled up in a 24-weapon Extreme Rules match too).
+std::array<std::atomic<uint32_t>, 65536 / 32> g_missed{};
+std::atomic<uint32_t> g_missed_n{0};  // (distinct misses this match)
 std::array<std::atomic<uint32_t>, 65536 / 32> g_found{};  // motion ids some bank list had, this match (a bit each)
 bool g_test_crash = false;  // (SVR2011_TEST_BOX=crash: a fault once the update is done)
 std::atomic<uint32_t> g_test_missing{0};  // (SVR2011_TEST_BOX=missing: this id counts as never found)
@@ -153,7 +167,8 @@ void StartMatch(uint8_t* base) {
   g_people = {}, g_events = {}, g_event_n = 0, g_rule = 0xFFFFFFFF;
   g_object.fill(0), g_holder.fill(0xFF);
   g_told_teleport.fill(0), g_told_nan.fill(0), g_told_missing.fill(0), g_told_refloop = 0, g_logged = 0, g_logged_why.clear();
-  for (auto& m : g_missed) m = 0;
+  for (auto& m : g_missed) m.store(0, std::memory_order_relaxed);
+  g_missed_n = 0;
   for (auto& f : g_found) f.store(0, std::memory_order_relaxed);
   g_test_missing = 0;
   g_pack_of.clear();
@@ -215,9 +230,7 @@ void TestBox(uint32_t clock, bool referee, Person*& p0, bool& nan_test) {
 bool MatchBoxMotionMissing(uint32_t id) {
   id &= 0xFFFF;
   if (!id || Found(id)) return false;
-  for (const auto& m : g_missed)
-    if (m.load(std::memory_order_relaxed) == id) return true;
-  return false;
+  return g_missed[id / 32].load(std::memory_order_relaxed) >> (id % 32) & 1;
 }
 
 void MatchBoxMotionLooked(uint32_t id, bool found) {
@@ -230,10 +243,22 @@ void MatchBoxMotionLooked(uint32_t id, bool found) {
     return;
   }
   if (test) g_test_missing = id;
-  for (auto& m : g_missed) {
-    uint32_t was = 0;
-    if (m.compare_exchange_strong(was, id) || was == id) return;
+  // (test aid SVR2011_TEST_MISSED_LIMIT=<n>: only the first n distinct misses kept, as before 22 Dec with 16 - the
+  // guard's gap shown)
+  static const uint32_t limit = [] {
+    const char* v = std::getenv("SVR2011_TEST_MISSED_LIMIT");
+    return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 0u;
+  }();
+  auto& w = g_missed[id / 32];
+  const uint32_t bit = 1u << (id % 32);
+  if (w.load(std::memory_order_relaxed) & bit) return;
+  if (limit && g_missed_n.load(std::memory_order_relaxed) >= limit) {
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) REXLOG_INFO("[svr2011] match box: test - {} misses kept, motion {} and later ones not", limit, id);
+    return;
   }
+  if (!(w.fetch_or(bit, std::memory_order_relaxed) & bit) && g_missed_n.fetch_add(1) + 1 == 17)
+    REXLOG_INFO("[svr2011] match box: a 17th missed motion ({}) - 16 were kept before 22 Dec", id);
 }
 
 void MatchBoxUpdate(PPCContext& ctx, uint8_t* base) {
@@ -271,6 +296,24 @@ void MatchBoxUpdate(PPCContext& ctx, uint8_t* base) {
       }
       if (p.ch != ch) p = {}, p.ch = ch;
       p.person = Rd32(base + ch + kPerson);
+      if (!p.looked) {  // (once a person: the roster record by person - as match_types.cpp's match line reads it)
+        p.looked = true;
+        if (const uint32_t roster = Rd32(base + 0x82EDEA88)) {
+          const PPCContext saved = ctx;
+          ctx.r3.u64 = roster;
+          ctx.r4.u64 = p.person;
+          sub_828B5A18(ctx, base);
+          const uint32_t rec = ctx.r3.u32;
+          ctx = saved;
+          if (rec) {
+            p.superstar = uint32_t(base[rec + 0x20]) << 8 | base[rec + 0x21];
+            for (uint32_t at = 0x22; at < 0x22 + 40 && base[rec + at] >= 0x20 && base[rec + at] < 0x7F; ++at)
+              p.roster_name += char(base[rec + at]);
+          } else {
+            p.no_record = true;
+          }
+        }
+      }
       // (the referee: person 6 - or, in a Special Guest Referee match (rule 0x53), the one with the referee's role
       // (+2624 = 1) wherever he stands: that match has no person 6, and its box was "no referee: not written")
       const bool is_ref = p.person == 6 || (base[kLive] == 0x53 && Rd32(base + ch + kRole) == 1);
@@ -373,12 +416,18 @@ void MatchBoxUpdate(PPCContext& ctx, uint8_t* base) {
                                                              p.y, p.z, nan_test && &p == p0 ? " (test)" : ""));
     }
     // A person in a motion no bank has (a look-up of it missed)
-    for (auto& m : g_missed) {
-      const uint32_t id = m.load(std::memory_order_relaxed);
-      if (!id || Found(id)) continue;  // (another bank list had it: not missing)
+    {
       for (int i = 0; i < kPeople; ++i) {
         Person& p = g_people[size_t(i)];
-        if (p.ch && p.motion == id && g_told_missing[size_t(i)] < 1) {
+        const uint32_t id = p.motion & 0xFFFF;
+        if (!id || !p.ch || g_told_missing[size_t(i)] >= 1) continue;
+        // (missed by a look-up and found by none - and not in the match's banks: a look-up in one bank list (a weapon
+        // grip's probe) can miss a motion another has; with every miss kept, not only the first 16, those showed up -
+        // a healthy pair in 302, a CPU walking in 20400. The guard in match_types.cpp checks the same.)
+        // (SVR2011_TEST_BOX=missing marks a motion the banks have: that one skips the banks' check)
+        const bool test_id = id == g_test_missing.load(std::memory_order_relaxed);
+        if (!MatchBoxMotionMissing(id) || (!test_id && MotionInMatchBanks(base, uint16_t(id)))) continue;
+        {
           g_told_missing[size_t(i)] = 1;
           AddEvent(clock, fmt::format("motion {} missed by every bank (person {})", id, p.person));
           Detect(fmt::format("person {} is in motion {}, which no bank has", p.person, id));
@@ -471,6 +520,13 @@ std::string MatchBoxText(const char* why, bool full) {
     std::string name = "?", mod;
     for (const auto& m : people)
       if (m.person == p.person) name = m.name, mod = m.mod;
+    if (name == "?") {  // (not in the match's own list: its roster record as it was seen - logs and reports only)
+      const std::string folder = p.superstar != 0xFFFF ? svr2011::SuperstarModFolder(p.superstar) : std::string();
+      name = p.no_record ? "? (no roster record)"
+             : p.superstar == 0xFFFF ? std::string("?")
+             : fmt::format("? (superstar {}{}{})", p.superstar, p.roster_name.empty() ? "" : " " + p.roster_name,
+                           folder.empty() ? "" : ", mod " + folder);
+    }
     s += fmt::format("  person {} {}{}: motion {} ({}), at ({:.0f}, {:.0f}, {:.0f})\n", p.person, name,
                      mod.empty() ? "" : " - mod " + mod, p.motion, State(p.motion), p.x, p.y, p.z);
     std::string seq;
@@ -535,11 +591,13 @@ void MatchBoxLog(const char* why) {
 }
 
 void MatchBoxMatchEnded() {
+  // (backstage matches, rumbles and rooms have no referee either: a match being recorded is a real one - its folder waits for this end)
+  const bool recorded = MatchRecordRuns();
   {
     std::lock_guard lock(g_box);  // (the menu's attract match - no referee - isn't written)
     REXLOG_INFO("[svr2011] box: the match's end (match {}, {}{})", g_match_number, g_on ? "noted" : "not noted",
-                g_referee ? "" : ", no referee: not written");
-    if (!g_on || !g_referee) return;
+                g_referee ? "" : recorded ? ", no referee, recorded" : ", no referee: not written");
+    if (!g_on || !(g_referee || recorded)) return;
   }
   const std::string text = MatchBoxText("the match's end", true);
   {
@@ -558,13 +616,16 @@ void MatchBoxMatchEnded() {
 #else
   const fs::path dir = log.empty() ? fs::current_path(ec) / "logs" : fs::u8path(log).parent_path();
 #endif
-  // logs\matchbox_<n>.txt: the newest 3 kept (1 newest)
+  // logs\matchbox_<n>.txt: the newest 3 kept (1 newest) - on the side files' thread, no disk waited for at a match's end
+  DoLater([dir, text] {
+  std::error_code ec;
   for (int k = 3; k > 1; --k) fs::rename(dir / fmt::format("matchbox_{}.txt", k - 1), dir / fmt::format("matchbox_{}.txt", k), ec);
   if (FILE* f = std::fopen((dir / "matchbox_1.txt").string().c_str(), "wb")) {
     std::fwrite(text.data(), 1, text.size(), f);
     std::fclose(f);
     REXLOG_INFO("[svr2011] box: the match's box in {} ({} bytes)", (dir / "matchbox_1.txt").string(), text.size());
   }
+  });
 }
 
 void MatchBoxCrashText(FILE* f) {
@@ -578,3 +639,95 @@ void MatchBoxCrashText(FILE* f) {
 }
 
 }  // namespace svr2011
+
+// A group entrance's swap of its people's info records (report 7c294c crash 094236; with d28ee2 the same family):
+// sub_825A7D58(obj) - when obj+40 isn't -1 - walks six entries: a person byte at obj+317 + 24 i (255: none), and for
+// each the words at obj+2236 + 20 i + 4 and obj+2236 + 20 byte + 4, each made an info record by sub_82573EC8 (0 if
+// none); it copies 52 bytes from both records, adjusts them (sub_8257C040 / sub_8257C060) and writes them back
+// crosswise (+8, +12, +13 kept). Nothing else: no return value, obj itself unwritten, the caller doesn't wait on
+// it. A record that isn't there (a person the game has no record for - seen with mod superstars: the box's "?") was
+// read at guest 0 - a crash. Such an entry is now left out (its byte reads 255 for the call - the game's own "none"),
+// the others swapped as before; logged once an entrance.
+REX_EXTERN(__imp__sub_825A7D58);
+REX_HOOK_RAW(sub_825A7D58) {
+  using namespace svr2011;
+  const uint32_t obj = ctx.r3.u32;
+  // (test aid SVR2011_TEST_ENTRANCE_GUARD_OFF: the game's own call, a missing record and all - the comparison run)
+  static const bool guard_off = std::getenv("SVR2011_TEST_ENTRANCE_GUARD_OFF") != nullptr;
+  // (test aid SVR2011_TEST_ENTRANCE_PLANT=1: the first group swap of the run gets one bad entry - the first entry in
+  // use has its person word made -1, which sub_82573EC8 (an index 0..32, else 0) has no record for: 094236's state.
+  // Put back after the call. With GUARD_OFF the game's own crash, else the guard's line)
+  static bool plant = std::getenv("SVR2011_TEST_ENTRANCE_PLANT") != nullptr;
+  // A scene without a swap of its own (every byte 255: most scenes) gets one for the call: entry 0 with itself. Each
+  // call's state is logged, so a run that planted nothing says why.
+  // Proven 22 Dec in a Universe scene: guard off = 094236's crash (lr 825A7DE8, r12 827368FC), guard on = the entry
+  // left out and the match starts. That proves the guard against the bad entry, not how a player's game gets one:
+  // for 094236 the guard stays a potential fix. Without the switch none of this runs.
+  uint32_t planted_at = 0, planted_was = 0;
+  bool planted_byte = false;
+  if (plant && obj >= 0x40000000u) {
+    const uint32_t scene = Rd32(base + obj + 40);
+    int entry = -1;
+    std::string bytes;
+    for (int i = 0; i < 6; ++i) {
+      const uint8_t k = base[obj + 317 + 24 * i];
+      bytes += fmt::format(" {}", k);
+      if (k != 255 && entry < 0) entry = i;
+    }
+    REXLOG_INFO("[svr2011] entrance: test - group swap call ({:08X}): scene {}, person bytes{}", obj, int32_t(scene), bytes);
+    if (scene != 0xFFFFFFFFu) {
+      plant = false;
+      if (entry < 0) {
+        entry = 0;
+        planted_byte = true;
+        base[obj + 317] = 0;
+      }
+      planted_at = obj + 2236 + 20 * uint32_t(entry) + 4;
+      planted_was = Rd32(base + planted_at);
+      svrfmt::Wr32(base + planted_at, 0xFFFFFFFFu);
+      REXLOG_WARN("[svr2011] entrance: test - a bad entry planted in the group swap ({:08X} entry {}{}, word {:08X} -> "
+                  "FFFFFFFF){}", obj, entry, planted_byte ? ", the scene has no swap: one put in" : "", planted_was,
+                  guard_off ? " - the guard is off" : "");
+    }
+  }
+  const auto unplant = [&] {
+    if (planted_at) svrfmt::Wr32(base + planted_at, planted_was);
+    if (planted_byte) base[obj + 317] = 255;
+  };
+  if (guard_off || !obj || obj < 0x40000000u || Rd32(base + obj + 40) == 0xFFFFFFFFu) {
+    __imp__sub_825A7D58(ctx, base);
+    unplant();
+    return;
+  }
+  const auto info = [&](uint32_t word) {
+    const PPCContext saved = ctx;
+    ctx.r3.u64 = word;
+    sub_82573EC8(ctx, base);
+    const uint32_t r = ctx.r3.u32;
+    ctx = saved;
+    return r;
+  };
+  uint8_t was[6];
+  std::string bad;
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint8_t& k = base[obj + 317 + 24 * i];
+    was[i] = k;
+    if (k == 255) continue;
+    const uint32_t a = Rd32(base + obj + 2236 + 20 * i + 4), b = Rd32(base + obj + 2236 + 20 * uint32_t(k) + 4);
+    if (info(a) && info(b)) continue;
+    bad += fmt::format("{}entry {} (person byte {}, words {:08X} {:08X})", bad.empty() ? "" : ", ", i, k, a, b);
+    k = 255;
+  }
+  __imp__sub_825A7D58(ctx, base);
+  for (uint32_t i = 0; i < 6; ++i) base[obj + 317 + 24 * i] = was[i];
+  unplant();
+  if (!bad.empty()) {
+    static uint32_t told_obj = 0;
+    static int lines = 0;
+    if (told_obj != obj && lines++ < 20) {
+      told_obj = obj;
+      REXLOG_WARN("[svr2011] entrance: a group entrance's info swap ({:08X}) - no info record for {}: left out "
+                  "(reports 094236 / d28ee2)", obj, bad);
+    }
+  }
+}

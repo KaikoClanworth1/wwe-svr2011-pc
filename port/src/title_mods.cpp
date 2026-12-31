@@ -19,6 +19,7 @@
 #include <rex/memory.h>
 
 #include "generated/default/svr2011_init.h"
+#include "belt_hang.h"
 #include "no_mods.h"
 #include "text_guard.h"
 #include "title_new.h"
@@ -204,6 +205,22 @@ void InstallTitleMods(rex::memory::Memory* memory) {
       for (uint32_t id : *ids) g_by_id[id].push_back(&g_outside[i]);
   }
   InstallNewTitles(memory);
+  InstallHangingBelts();
+}
+
+std::filesystem::path TitlePickupBelt(int title) {
+  static const char* const kKeys[14] = {"WWE", "WHC", "WWE_TAG", "WORLD_TAG", "IC", "US", "CRUISER", "WOMENS", "HARDCORE", "ECW", "WCW", "DIVAS", "UNIFIED_TAG", "MILLION"};
+  fs::path f;
+  if (title >= 0 && title < 14) {
+    for (const TitleMod& m : g_mods)
+      if (kKeys[title] == std::string(m.title->key)) f = m.folder;
+  } else {
+    for (const NewTitleInfo& t : NewTitles())
+      if (t.index == title) f = rex::filesystem::GetExecutableFolder() / "Mods" / "Titles" / t.folder;
+  }
+  std::error_code ec;
+  if (f.empty() || !fs::is_regular_file(f / "belt" / "pickup.bin", ec)) return {};
+  return f / "belt" / "pickup.bin";
 }
 
 void TitleModOutsideName(const std::string& key, const std::string& name) {

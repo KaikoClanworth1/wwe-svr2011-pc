@@ -18,6 +18,8 @@ import re
 import struct
 import zlib
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))   # (the Mod Maker's own Python does not add a script's folder: Python 3.14 embeddable, its ._pth)
 import discfs  # noqa: F401 (callers pass a discfs disc)
 import svrfmt
 

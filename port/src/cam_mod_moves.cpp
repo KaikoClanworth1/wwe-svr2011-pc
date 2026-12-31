@@ -27,6 +27,7 @@
 
 #include "big_roster.h"
 #include "cam_mod_moves.h"
+#include "caw_limits.h"
 #include "crowd_fight.h"
 #include "frame_rate.h"
 #include "match_diag.h"
@@ -43,7 +44,7 @@ namespace {
 constexpr uint32_t kMoveTable = 0x82E3C214;
 constexpr uint32_t kRecordSize = 160;
 
-using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr16;
+using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr16, svrfmt::Wr32;
 
 rex::memory::Memory* g_memory = nullptr;
 std::mutex g_mutex;
@@ -536,4 +537,62 @@ REX_HOOK_RAW(sub_82B975E0) {
   }
   __imp__sub_82B975E0(ctx, base);
   if (log && Rd32(base, page + 1108) != step) line("after");
+}
+
+// CREATE A MOVE-SET's motion block (sub_82389350: heap 42, its request's +40 bytes, else 43 MB). Each menu page's
+// MVMT/ banks are copied into it one after another (sub_82388758, the file's read answer: sub_8269BC38 at its used
+// end), trimmed to the moves the lists show, and nothing compares the copies with the block's end. Packs grew those
+// banks (MVMT/SPE1 from 13 to 20-25 MB, MVMT/STAT ...): with enough of them the copies ran past the block onto heap
+// 42's next block - the menu's names garbled and a crash (reports 8807fe, b9b3f7 - "heap free list: heap 42 ... the
+// free block after it (A70BEE60) had a damaged header"; that damage reproduced here with a 20 MB block, the garbled
+// names not - what lies after the block differs; the green preview wrestler is the game's own look). The block grows by
+// what the packs added to the MVMT/ banks (CamMotionGrowth; heap 42 without room: the virtual fallback, the
+// allocation hook in superstar_mods.cpp), and a copy that would still pass its end is cut to what fits, said once.
+// Test aid SVR2011_TEST_CAM_BLOCK_MB=<n>: the block that size (the guard seen); SVR2011_TEST_CAM_GUARD_OFF=1.
+namespace {
+std::atomic<uint32_t> g_cam_block{0}, g_cam_end{0}, g_cam_shrunk{0};
+}  // namespace
+void svr2011::CamBlockShrunk(uint32_t bytes) { g_cam_shrunk = bytes; }
+REX_EXTERN(__imp__sub_82389350);
+REX_HOOK_RAW(sub_82389350) {
+  const uint32_t obj = ctx.r3.u32, req = ctx.r4.u32;
+  svr2011::ReclaimMenuMotionFiles(base, "CREATE A MOVE-SET opens");  // (the last visit's MVMT/ files: model_mem.cpp)
+  static const uint32_t test_mb = [] {
+    const char* v = std::getenv("SVR2011_TEST_CAM_BLOCK_MB");
+    return v ? uint32_t(std::atoi(v)) : 0u;
+  }();
+  const uint32_t want = test_mb ? test_mb << 20 : svr2011::CamMotionGrowth() ? svr2011::kCamBlockBytes + svr2011::CamMotionGrowth() : 0u;
+  g_cam_shrunk = 0;
+  const uint32_t was = req ? Rd32(base, req + 40) : 0;
+  if (want && req && !was) Wr32(base, req + 40, want);
+  __imp__sub_82389350(ctx, base);
+  if (want && req && !was) Wr32(base, req + 40, 0);
+  if (const uint32_t got = g_cam_shrunk.exchange(0)) Wr32(base, obj + 56, got);  // (what the block really is)
+  const uint32_t table = Rd32(base, obj + 48);
+  const uint32_t block = table ? Rd32(base, table + 352 * Rd32(base, table + 704) + 344) : 0;
+  g_cam_block = block;
+  g_cam_end = block ? block + Rd32(base, obj + 56) : 0;
+  if (want) {
+    static int told = 0;
+    if (told++ < 2)
+      REXLOG_INFO("[svr2011] cam mods: CREATE A MOVE-SET's motion block {:.0f} MB at {:08X}", Rd32(base, obj + 56) / 1048576.0, block);
+  }
+}
+REX_EXTERN(__imp__sub_8269BC38);
+REX_HOOK_RAW(sub_8269BC38) {
+  const uint32_t lr = uint32_t(ctx.lr);
+  if (lr > 0x82388758 && lr < 0x82389090) {
+    static const bool off = std::getenv("SVR2011_TEST_CAM_GUARD_OFF") != nullptr;
+    const uint32_t dest = ctx.r3.u32, size = ctx.r5.u32, block = g_cam_block, end = g_cam_end;
+    if (!off && block && dest >= block && dest < end + 0x100000 && uint64_t(dest) + size > end) {
+      const uint32_t fits = dest < end ? end - dest : 0;
+      static int told = 0;
+      if (told++ < 4)
+        REXLOG_ERROR("[svr2011] cam mods: a menu motion bank ({} bytes) would run {} bytes past CREATE A MOVE-SET's "
+                     "motion block (ends {:08X}) - cut to {} bytes; its last moves may not preview", size,
+                     uint64_t(dest) + size - end, end, fits);
+      ctx.r5.u64 = fits;
+    }
+  }
+  __imp__sub_8269BC38(ctx, base);
 }

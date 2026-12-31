@@ -18,6 +18,8 @@ void suggestions_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_
 void suggestions_show(const WCHAR *game_dir);
 /* 2.2.1: ideas come from a signed-in account - signed out, the tab's Sign in button calls this (the Online tab). */
 void suggestions_set_sign_in(void (*go)(void));
+/* A panel's title (a group box the launcher draws itself): changed through this. */
+void suggestions_set_panel_title(void (*set)(int id, const WCHAR *title));
 int suggestions_command(int id, int code);
 int suggestions_notify(const NMHDR *nm);
 /* Its threads' answers (WM_APP + 22); 1 when it was its. */

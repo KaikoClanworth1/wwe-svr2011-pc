@@ -1,0 +1,21 @@
+# TEMPLATE: an object taken as a player takes it - from the wheel under the ring - and held. PROVEN (23 Dec) with the
+# crutch, guitar and mop. Use it for weapons that can't be laid in front (standing ones) and for "does it sit in the
+# hand" pictures. A table or ladder set up in the ring is NOT covered yet: no test has done that.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+args   --extreme_weapons=60:1,90:1,89:1 --match_camera=2   # << what is under the ring; the close camera for pictures
+limit  2400
+
+place  p1 0,33 yaw 0               # on the floor by the apron, facing the ring
+place  p2 corner3 yaw 0            # the other man out of the way
+frames 40
+p1 press A                         # the search opens and the wheel comes up
+frames 130
+p1 stick L 1 0                     # << HELD toward the weapon's place: places run clockwise from the top, in the
+frames 30                          #    order of the log line "item: under the ring (8): ..." (1 0 = the third place)
+p1 press A                         # ... and A takes it
+need   p1 holds within 300
+wait   p1 standing within 600
+p1 release
+frames 40
+shot                               # a picture of it in the hand (outside the ring the camera stays wide: crop it)

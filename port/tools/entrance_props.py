@@ -14,6 +14,8 @@ Ids: one fixed id per source model (two packs adding the same bike add the same 
 """
 import struct
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))   # (the Mod Maker's own Python does not add a script's folder: Python 3.14 embeddable, its ._pth)
 import svrfmt
 
 PROP_PAC = 'evt\\evtobj.pac'

@@ -72,6 +72,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow
 .card .n { font-size: 14px; color: var(--dim); }
 .card .n b { color: var(--text); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .card .fresh { color: var(--accent); font-weight: 600; }
+.card .else { font-size: 13px; color: var(--dim); margin-top: 3px; }
+.card .else b { color: var(--accent); font-weight: 600; }
+.card .else a { position: relative; z-index: 1; }
 .card .edit { position: absolute; top: 10px; right: 10px; z-index: 1; }
 
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
@@ -93,7 +96,7 @@ dialog h3 { margin: 0 0 4px; font-size: 16px; }
 /* a port's reports */
 .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
 .bar .gap { flex: 1; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--panel); }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--panel); }
 .seg button { background: transparent; color: var(--dim); border: 0; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
 .seg button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .rep { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px; margin-bottom: 10px; }
@@ -154,15 +157,33 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         </form>
       </section>
     </div>
+    <h2>Issues from elsewhere</h2>
+    <p class="note">Each port's page also shows its GitHub issues and its RecompLauncher reports. Set a port's two places with its Edit button.</p>
+    <div class="two">
+      <section class="box">
+        <h3>GitHub</h3>
+        <p class="note">Read by the server itself, a repository at a time (each about every quarter of an hour). Nothing to set up.</p>
+      </section>
+      <section class="box">
+        <h3>RecompLauncher</h3>
+        <p class="note">Only you can see your reports there, so your own Chrome sends them here with the small add-on in <code>port/tools/recomplauncher_sync</code>. Make a key and paste it into the add-on's page. The key can only update this copy.</p>
+        <p class="note" id="sync-state"></p>
+        <div class="row"><button class="btn primary" id="sync-make">Make a sync key</button><button class="btn" id="sync-off" hidden>Switch it off</button> <span class="err" id="sync-err" role="alert"></span></div>
+        <div id="sync-out" hidden><div class="code" id="sync-text"></div>
+          <div class="row"><button class="btn" id="sync-copy">Copy</button> <span class="note">Shown only now. An older key stopped working.</span></div></div>
+        <div id="strays"></div>
+      </section>
+    </div>
   </div>
 
   <div id="port" hidden>
     <div class="bar">
-      <div class="seg" role="group" aria-label="Show"><button id="k-report" aria-pressed="true">Reports</button><button id="k-suggestion" aria-pressed="false">Suggestions</button></div>
+      <div class="seg" role="group" aria-label="Show"><button id="k-report" aria-pressed="true">Reports</button><button id="k-suggestion" aria-pressed="false">Suggestions</button><button id="k-github" aria-pressed="false">GitHub</button><button id="k-recomp" aria-pressed="false">RecompLauncher</button></div>
       <label class="c" style="margin:0"><input type="checkbox" id="open" checked><span id="open-l">Hide finished</span></label>
       <span class="gap"></span>
       <input id="filter" placeholder="Filter" aria-label="Filter">
     </div>
+    <div class="bar" id="source" hidden></div>
     <div id="list"><p class="note">Loading&hellip;</p></div>
     <p class="note" id="foot"></p>
   </div>
@@ -278,12 +299,32 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         return load();
       }).catch(function (e) { el('code-err').textContent = e.message; }).finally(function () { b.disabled = false; });
     });
-    el('code-copy').addEventListener('click', function () {
-      var b = this;
-      navigator.clipboard.writeText(el('code-text').textContent).then(function () { b.textContent = 'Copied'; },
-        function () { b.textContent = 'Select it and copy'; });
-      setTimeout(function () { b.textContent = 'Copy'; }, 2500);
+    ['code', 'sync'].forEach(function (k) {
+      el(k + '-copy').addEventListener('click', function () {
+        var b = this;
+        navigator.clipboard.writeText(el(k + '-text').textContent).then(function () { b.textContent = 'Copied'; },
+          function () { b.textContent = 'Select it and copy'; });
+        setTimeout(function () { b.textContent = 'Copy'; }, 2500);
+      });
     });
+    function sync(on) {
+      el('sync-err').textContent = '';
+      return call('ports/sync', {on: on}).then(function (d) {
+        el('sync-text').textContent = d.key || ''; el('sync-out').hidden = !d.key;
+        return load();
+      }).catch(function (e) { el('sync-err').textContent = e.message; });
+    }
+    el('sync-make').addEventListener('click', function () {
+      var b = this;
+      if (!el('sync-off').hidden && !b.dataset.armed) {  // (one in use: a second click ends it)
+        b.dataset.armed = '1'; b.textContent = 'End the old key and make a new one?';
+        setTimeout(function () { delete b.dataset.armed; b.textContent = 'Make a sync key'; }, 5000);
+        return;
+      }
+      delete b.dataset.armed; b.textContent = 'Make a sync key'; b.disabled = true;
+      sync(true).finally(function () { b.disabled = false; });
+    });
+    el('sync-off').addEventListener('click', function () { sync(false); });
     el('add').addEventListener('submit', function (e) {
       e.preventDefault(); el('add-err').textContent = '';
       call('ports/add', {id: el('add-id').value, name: el('add-name').value, about: el('add-about').value}).then(function () {
@@ -298,6 +339,12 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         d.error ? d.error + ' The report counts are missing.' : '');
       var box = el('cards'); box.textContent = '';
       d.ports.forEach(function (p) { box.appendChild(card(p)); });
+      el('sync-off').hidden = !d.sync.made;
+      el('sync-state').textContent = (d.sync.made ? 'Key made ' + ago(d.sync.made) + '. ' : 'No key yet. ') +
+        (d.sync.received ? 'Reports last came ' + ago(d.sync.received) + '.' : 'No reports have come yet.');
+      var strays = el('strays'); strays.textContent = '';
+      if (d.strays.length) strays.appendChild(h('p', {class: 'note', style: 'margin:12px 0 0'}, 'Reports for games no port here is set to: ' +
+        d.strays.map(function (x) { return x.app + ' (' + x.reports + ')'; }).join(', ') + '. Put the id into its port with Edit.'));
       var codes = el('codes'); codes.textContent = '';
       d.codes.forEach(function (c) {
         codes.appendChild(h('div', {class: 'row'}, h('span', {class: 'note'}, 'Waiting: ' + (c.note || 'a code') + ', made ' + ago(c.made)),
@@ -314,11 +361,21 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         h('div', {class: 'n'}, c ? [h('b', {}, c.open), c.open === 1 ? ' open report' : ' open reports',
           c['new'] ? h('span', {class: 'fresh'}, ' · ' + c['new'] + ' new') : '',
           c.new_suggestions ? ' · ' + plural(c.new_suggestions, 'new idea') : ''] : 'No counts right now',
-          p.paused ? [' ', h('span', {class: 'tag bad'}, 'paused')] : '')),
+          p.paused ? [' ', h('span', {class: 'tag bad'}, 'paused')] : ''), elsewhere(p)),
       h('button', {class: 'btn edit', 'aria-label': 'Edit ' + p.name, onclick: function () { edit(p); }}, 'Edit'));
+  }
+  function elsewhere(p) {  // (a card's lines for GitHub and RecompLauncher; a built-in port's have a page of their own)
+    var e = p.elsewhere, to = p.builtin ? p.id + '-issues/' : p.url;
+    function line(name, hash, words, waiting) {
+      return h('div', {class: 'else'}, h('a', {href: to + hash}, name), ': ', words, waiting ? [' · ', h('b', {}, waiting + ' waiting')] : '');
+    }
+    return [p.github ? line('GitHub', '#github', e.github ? e.github.open + ' open' : e.github_error ? 'can\'t be read' : 'not read yet', e.github && e.github.waiting) : null,
+      p.recomp ? line('RecompLauncher', '#recomplauncher', e.recomp ? plural(e.recomp.all, 'report') : 'nothing came yet', e.recomp && e.recomp.waiting) : null];
   }
   function edit(p) {
     var fields = [{key: 'name', label: 'Name', value: p.name, max: 60, required: true}, {key: 'about', label: 'About', value: p.about, max: 200}];
+    fields = fields.concat([{key: 'github', label: 'GitHub repository: owner/name or its address (empty: none)', value: p.github, max: 200},
+      {key: 'recomp', label: 'RecompLauncher: the game\'s address or id there (empty: none)', value: p.recomp, max: 200}]);
     if (!p.builtin) fields = fields.concat([
       {key: 'quota_mb', label: 'Space for its reports (MB)', type: 'number', min: 1, value: p.quota_mb},
       {key: 'day_limit', label: 'Reports a day, all players together', type: 'number', min: 1, value: p.day_limit},
@@ -358,7 +415,11 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   }
 
   // ---- another port's page
-  var rows = [], kind = 'report', opened = {}, info = null;
+  var rows = [], kind = 'report', opened = {}, info = null, outside = null;
+  var ONLY = !!meta('only-issues');  // (SvR 2011 and Anthology: their own reports are on their own dashboard)
+  var KINDS = {report: ['Reports', '#reports'], suggestion: ['Suggestions', '#suggestions'], github: ['GitHub', '#github'], recomp: ['RecompLauncher', '#recomplauncher']};
+  var VERDICT = {broken: 'won\'t run', issues: 'has problems', runs: 'plays great'};
+  var RSTATE = {reply: 'needs a reply', answered: 'answered', noreply: 'no reply needed', fixed: 'fixed', aside: 'set aside', none: 'no words'};
   var STATE = {'': 'new', looking: 'looking', needs_info: 'asked', replied: 'answered', fixed: 'fixed', done: 'done', duplicate: 'duplicate',
                planned: 'planned', not_planned: 'not planned'};
   function isOpen(r) { return r.kind === 'suggestion' ? !r.status : ['', 'looking', 'needs_info', 'replied'].indexOf(r.status) >= 0; }
@@ -367,18 +428,21 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   function portPage() {
     document.title = meta('port-name') + ' - Kaiko\'s Ports';
     el('title').textContent = meta('port-name'); el('back').hidden = false; el('port').hidden = false;
-    ['report', 'suggestion'].forEach(function (k) {
-      el('k-' + k).addEventListener('click', function () { kind = k; history.replaceState(null, '', k === 'report' ? '#reports' : '#suggestions'); render(); });
+    if (ONLY) { kind = 'github'; el('k-report').hidden = el('k-suggestion').hidden = true; }
+    Object.keys(KINDS).forEach(function (k) {
+      el('k-' + k).addEventListener('click', function () { kind = k; history.replaceState(null, '', KINDS[k][1]); render(); });
+      if (location.hash === KINDS[k][1] && !el('k-' + k).hidden) kind = k;
     });
-    if (location.hash === '#suggestions') kind = 'suggestion';
     el('open').addEventListener('change', render); el('filter').addEventListener('input', render);
     reload(); setInterval(function () { if (!el('dlg').open) reload(); }, 60000);
   }
-  function reload() {
-    return call(api('reports')).then(function (d) {
-      warn(d.port.paused ? 'This port is paused: its reports are refused.' : '');
-      rows = d.reports; info = d.port; render();
-    }).catch(function (e) { warn(e.message); });
+  function reload() {  // (each half by itself: the storage node being down doesn't hide the issues from elsewhere)
+    var there = call(api('issues')).then(function (d) { outside = d; render(); });
+    var here = ONLY ? null : call(api('reports')).then(function (d) { rows = d.reports; info = d.port; render(); });
+    return Promise.allSettled([here, there]).then(function (got) {
+      var bad = got.filter(function (g) { return g.status === 'rejected'; }).map(function (g) { return g.reason.message; });
+      warn(bad.length ? bad.join(' ') : info && info.paused ? 'This port is paused: its reports are refused.' : '');
+    });
   }
   function mark(r, status, fix) { return call(api('report/' + encodeURIComponent(r.id) + '/mark'), {status: status, fix: fix}).then(reload); }
   function pics(r, names) {
@@ -386,22 +450,105 @@ dl.all dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
       return h('a', {href: fileUrl(r, n), target: '_blank', rel: 'noopener'}, h('img', {src: fileUrl(r, n), alt: n, loading: 'lazy'}));
     })) : null;
   }
+  function link(href, label) { return h('a', {class: 'btn', href: href, target: '_blank', rel: 'noopener noreferrer'}, label); }
+  function places() {  // -> {github: [...], recomp: [...]}, empty until they are here
+    return {github: outside && outside.github ? outside.github.issues : [], recomp: outside && outside.recomp ? outside.recomp.reports : []};
+  }
+  function needs(r) { return r.waiting || r.state === 'reply' ? 1 : 0; }
+  function live(k, r) { return k === 'github' ? r.open : k === 'recomp' ? r.state === 'reply' || r.state === 'answered' : isOpen(r); }
   function render() {
-    ['report', 'suggestion'].forEach(function (k) {
-      var n = rows.filter(function (r) { return r.kind === k && isOpen(r); }).length;
+    var there = places(), away = kind === 'github' || kind === 'recomp';
+    function of(k) { return there[k] || rows.filter(function (r) { return r.kind === k; }); }
+    Object.keys(KINDS).forEach(function (k) {
+      var n = of(k).filter(function (r) { return live(k, r); }).length;
       el('k-' + k).setAttribute('aria-pressed', String(k === kind));
-      el('k-' + k).textContent = (k === 'report' ? 'Reports' : 'Suggestions') + (n ? ' ' + n : '');
+      el('k-' + k).textContent = KINDS[k][0] + (n ? ' ' + n : '');
     });
-    el('open-l').textContent = kind === 'report' ? 'Hide finished' : 'Hide answered';
-    var f = el('filter').value.toLowerCase(), all = rows.filter(function (r) { return r.kind === kind; });
-    var show = all.filter(function (r) {
-      return (!el('open').checked || isOpen(r)) && (!f || [r.problem, r.what, r.who, r.app, r.version, r.platform, r.id, r.signature_line].join(' ').toLowerCase().indexOf(f) >= 0);
-    });
+    el('open-l').textContent = kind === 'suggestion' ? 'Hide answered' : kind === 'github' ? 'Hide closed' : 'Hide finished';
+    source();
+    var f = el('filter').value.toLowerCase(), all = of(kind);
+    function words(r) {
+      return kind === 'github' ? ['#' + r.number, r.title, r.body, r.who].concat(r.labels, r.comments.map(function (c) { return c.text; })) :
+        kind === 'recomp' ? [r.note, r.who, r.version, r.system, r.specs, r.id].concat(r.problems, r.replies.map(function (c) { return c.text; })) :
+          [r.problem, r.what, r.who, r.app, r.version, r.platform, r.id, r.signature_line];
+    }
+    var show = all.filter(function (r) { return (!el('open').checked || live(kind, r)) && (!f || words(r).join(' ').toLowerCase().indexOf(f) >= 0); });
+    if (away) show.sort(function (a, b) { return needs(b) - needs(a); });  // (who waits for an answer first)
     var box = el('list'); box.textContent = '';
-    show.forEach(function (r) { box.appendChild(report(r)); });
-    if (!show.length) box.appendChild(h('p', {class: 'empty'}, all.length ? 'Nothing left here. Untick the box to see the finished ones.' :
-      kind === 'report' ? 'No reports yet.' : 'No suggestions yet.'));
-    el('foot').textContent = info ? 'Address for its reports: ' + location.origin + meta('base') + '/api/reports?port=' + PORT : '';
+    show.forEach(function (r) { box.appendChild(kind === 'github' ? issue(r) : kind === 'recomp' ? recomp(r) : report(r)); });
+    if (!show.length) box.appendChild(h('p', {class: 'empty'}, away && !outside ? 'Loading…' : all.length ? (f ? 'Nothing matches.' : 'Nothing left here. Untick the box to see the finished ones.') :
+      {report: 'No reports yet.', suggestion: 'No suggestions yet.', github: 'No issues.', recomp: 'No reports from there.'}[kind]));
+    el('foot').textContent = info && !away ? 'Address for its reports: ' + location.origin + meta('base') + '/api/reports?port=' + PORT : '';
+  }
+  // the line over GitHub's or RecompLauncher's list: how fresh it is, where it comes from
+  function source() {
+    var box = el('source'), g = outside && outside.github, r = outside && outside.recomp;
+    box.textContent = ''; box.hidden = !outside || (kind !== 'github' && kind !== 'recomp');
+    if (box.hidden) return;
+    if (kind === 'github' ? !g : !r) {
+      box.appendChild(h('span', {class: 'note'}, 'This port has no ' + (kind === 'github' ? 'GitHub repository' : 'RecompLauncher id') + ' set: Kaiko\'s Ports, Edit on its card.'));
+      return;
+    }
+    if (kind === 'github') {
+      var b = h('button', {class: 'btn', onclick: function () {
+        b.disabled = true; b.textContent = 'Checking…';
+        call(api('issues/check'), {}).then(reload, function (e) { warn(e.message); }).finally(function () { b.disabled = false; b.textContent = 'Check now'; });
+      }}, 'Check now');
+      box.appendChild(h('span', {class: 'note'}, 'A copy of ' + g.repo + '\'s issues. Read ' + ago(g.checked) + '.' + (g.partial ? ' Only the newest 1000.' : '')));
+      if (g.error || g.resting) box.appendChild(h('span', {class: 'err'}, g.error || 'GitHub\'s hourly limit is reached: it goes on by itself.'));
+      box.appendChild(h('span', {class: 'gap'})); box.appendChild(b); box.appendChild(link('https://github.com/' + g.repo + '/issues', 'Open GitHub'));
+    } else {
+      var old = r.received && Date.now() / 1000 - r.received > 7200;
+      box.appendChild(h('span', {class: old || !r.received ? 'err' : 'note'}, r.received ? 'A copy of your reports for ' + r.app + '. Last sent by your browser ' + ago(r.received) + '.' +
+        (old ? ' Is Chrome running and signed in to RecompLauncher?' : '') : 'Nothing has come yet: set up the sync on Kaiko\'s Ports.'));
+      if (r.partial) box.appendChild(h('span', {class: 'note'}, 'Only the newest ones.'));
+      box.appendChild(h('span', {class: 'gap'})); box.appendChild(link('https://recomplauncher.com/dev?view=reports', 'Open RecompLauncher'));
+    }
+  }
+  function thread(list) {
+    return list.map(function (c) { return h('div', {class: 'ans'}, h('b', {}, (c.who || 'Someone') + (c.ours || c.dev ? ' (us)' : '') + ', ' + ago(c.at) + ': '), h('span', {style: 'white-space:pre-wrap'}, rich(c.text))); });
+  }
+  function folding(key, node, more, acts) {  // (what it says in full, behind Details)
+    more.hidden = !opened[key];
+    var t = h('button', {class: 'btn', onclick: function () { opened[key] = more.hidden; more.hidden = !more.hidden; t.textContent = more.hidden ? 'Details' : 'Hide details'; }}, more.hidden ? 'Details' : 'Hide details');
+    node.appendChild(more); node.appendChild(h('div', {class: 'acts'}, t, acts));
+    return node;
+  }
+  // what someone wrote there: text, with its https links and pictures as links (nothing else of it is markup here)
+  function rich(s, most) {
+    var out = [], left = most || Infinity, at = 0, m;
+    var re = /<img\b[^>]*?\bsrc="(https:\/\/[^"\s]+)"[^>]*>|!\[[^\]]*\]\((https:\/\/[^)\s]+)\)|https:\/\/[^\s<>")\]]+/g;
+    function say(t) { if (left > 0 && t) { out.push(t.length > left ? t.slice(0, left) + '…' : t); left -= t.length; } }
+    while (left > 0 && (m = re.exec(s))) {
+      say(s.slice(at, m.index)); at = re.lastIndex;
+      var url = m[1] || m[2] || m[0], own = /^https:\/\/(github\.com\/user-attachments|user-images\.githubusercontent\.com)\//.test(url);
+      if (left > 0) { out.push(h('a', {href: url, target: '_blank', rel: 'noopener noreferrer'}, own && url !== m[0] ? '[picture]' : url)); left -= 10; }
+    }
+    say(s.slice(at));
+    return out;
+  }
+  function issue(r) {
+    var node = h('article', {class: 'rep'},
+      h('div', {class: 'h'}, h('strong', {}, '#' + r.number + ' ' + r.title), h('span', {class: 'tag' + (r.open ? '' : ' on')}, r.open ? 'open' : r.why === 'not_planned' ? 'closed: not planned' : 'closed'),
+        r.waiting && h('span', {class: 'tag bad', title: 'a player wrote last'}, 'needs a reply'), r.labels.map(function (l) { return h('span', {class: 'tag'}, l); })),
+      h('div', {class: 'meta'}, [ago(r.created), 'from ' + (r.who || 'someone'), r.comments.length ? plural(r.comments.length, 'comment') : '', r.updated > r.created ? 'changed ' + ago(r.updated) : ''].filter(Boolean).join(' · ')),
+      r.body && h('p', {class: 'what'}, rich(r.body, 300)));
+    return folding('g' + r.number, node, h('div', {}, r.body.length > 300 && h('p', {class: 'what'}, rich(r.body)), thread(r.comments), !r.comments.length && h('p', {class: 'note', style: 'margin:8px 0 0'}, 'No comments.')),
+      link('https://github.com/' + outside.github.repo + '/issues/' + r.number, 'Reply on GitHub'));
+  }
+  function recomp(r) {
+    var node = h('article', {class: 'rep'},
+      h('div', {class: 'h'}, h('strong', {}, r.problems.join(', ') || (VERDICT[r.verdict] || r.verdict || 'Report').replace(/^./, function (c) { return c.toUpperCase(); })),
+        r.problems.length ? h('span', {class: 'tag'}, VERDICT[r.verdict] || r.verdict) : null,
+        h('span', {class: 'tag' + (r.state === 'reply' ? ' bad' : r.state === 'none' ? '' : ' on')}, RSTATE[r.state] + (r.fixed && r.fixed !== 'next' ? ' in ' + r.fixed : ''))),
+      h('div', {class: 'meta'}, [ago(r.at), 'from ' + (r.who || (r.account ? 'a signed-in player' : 'a guest')), r.version, r.system, r.log ? 'with a log' : '', r.replies.length ? plural(r.replies.length, 'reply', 'replies') : '', r.id].filter(Boolean).join(' · ')),
+      r.note && h('p', {class: 'what'}, rich(r.note, 300)));
+    var list = h('dl', {class: 'all'});
+    [['Their PC', r.specs], ['What helped', r.helped], ['Set aside', r.aside]].forEach(function (p) {
+      if (p[1]) { list.appendChild(h('dt', {}, p[0])); list.appendChild(h('dd', {}, p[1])); }
+    });
+    return folding('r' + r.id, node, h('div', {}, r.note.length > 300 && h('p', {class: 'what'}, rich(r.note)), list, thread(r.replies)),
+      link('https://recomplauncher.com/dev?view=reports', 'Reply on RecompLauncher'));
   }
   function report(r) {
     var sug = r.kind === 'suggestion', x = r.fix || {}, q = r.info;

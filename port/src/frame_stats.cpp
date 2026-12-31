@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - guest frame timing (see frame_stats.h).
 
 #include "frame_stats.h"
+#include "frame_rate.h"
 #include "thread_cpu.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #if defined(__ANDROID__)
@@ -200,6 +202,11 @@ REX_HOOK_RAW(sub_8291AED0) {
   if (svr2011::native::Enabled()) svr2011::native::OnPresent(front_buffer);
   // (30 fps at 60 Hz, native::SetHalfFrames: only the frames shown count)
   if (!svr2011::native::LastFrameHidden()) svr2011::OnFramePresented();
+  // Test aid: SVR2011_TEST_DRAWN_MS=<ms> - drawing that costs the CPU much: in a match each frame that is shown takes
+  // that much longer, one not shown doesn't (ONLINE_TESTS.md, row CPU30).
+  static const int drawn_ms = [] { const char* v = std::getenv("SVR2011_TEST_DRAWN_MS"); return v ? std::atoi(v) : 0; }();
+  if (drawn_ms > 0 && svr2011::InMatch() && !svr2011::native::LastFrameHidden())
+    std::this_thread::sleep_for(std::chrono::milliseconds(drawn_ms));
 #else
   svr2011::OnFramePresented();
 #endif

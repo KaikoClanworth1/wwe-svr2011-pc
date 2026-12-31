@@ -128,7 +128,7 @@ What the converter does per room (beyond room 30's steps):
   (else 2011's parking weapons lie in the room); what props drop in `load_weapons=`.
 
 2011's input object (svr2011::FighterInput): +48 buttons held, +52 pressed this frame (X 0x80, A 0x40,
-B 0x20, Y 0x10, R1 0x08), +56 the stick's 8-way direction (4 up the screen = -z, 6 right = -x, 0 down; -1 none).
+B 0x20, Y 0x10, RB 0x800), +56 the stick's 8-way direction (4 up the screen = -z, 6 right = -x, 0 down; -1 none).
 
 Test switch `SVR2011_TEST_HCTP_ROOF=props` in rooms 31-36 drives the interactions on fighter 1 (cars,
 generator, slam; racks, wall, locker, toilet, shower; lion; window, pole) and puts fighter 0 (the scripted

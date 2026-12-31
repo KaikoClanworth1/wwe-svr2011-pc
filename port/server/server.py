@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import base64
 import collections
+import contextlib
 import hashlib
 import hmac
 import json
@@ -168,6 +169,26 @@ SETTINGS_SPEC = {
                              "help": "reports and suggestions: on = only signed in to an online account, with a "
                                      "Discord name (2.2.1 forms; older clients are told to update); off = anyone, "
                                      "as 2.2.0. Answers to questions and changes work either way. At once"},
+    # (the user, 25 Dec 2026: 2.3.0 is the last planned update. Both off until the user turns them on once it is live;
+    # the texts are the dashboard's to change. SvR 2011 only - SvR Anthology's forms are left alone)
+    "suggestions_open": {"default": "on", "choices": ["on", "off"], "live": True,
+                         "help": "Suggestions: on = players can send ideas; off = closed - the page and the launchers "
+                                 "show suggestions_closed_text and new ideas are refused with it (replies and changes "
+                                 "to ideas already sent still work). SvR Anthology's stay open. At once"},
+    "suggestions_closed_text": {
+        "default": "Suggestions are closed: 2.3.0 is the last planned update, and I'm taking a break from the project. "
+                   "Thank you for all your ideas!",
+        "text": True, "max_len": 400, "live": True,
+        "help": "what players read while suggestions_open is off. Put the main point first: versions before 2.3.0 "
+                "only show about two lines, when an idea is sent. Empty = \"Suggestions are closed.\""},
+    "report_notice": {"default": "off", "choices": ["off", "on"], "live": True,
+                      "help": "Report a problem: on = the form shows report_notice_text at the top (2.3.0 and newer). "
+                              "Reports can still be sent. SvR Anthology's form doesn't show it. At once"},
+    "report_notice_text": {
+        "default": "I'm taking a break from the project, so problems may not be fixed soon. You can still send your "
+                   "report - it will be read when I'm back.",
+        "text": True, "max_len": 400, "live": True,
+        "help": "what the Report a problem form says while report_notice is on. Empty = nothing shown"},
     "cc_unmarked": {"default": "refuse", "choices": ["refuse", "log"], "live": True,
                     "help": "Community Creations uploads from builds that don't check for mods (no 'checked' "
                             "mark): refuse = refused (once latest_release is 2.1.5 or newer - before, only "
@@ -178,6 +199,9 @@ SETTINGS_SPEC = {
     "discovery_quota_mb": {"default": 1024, "min": 50, "max": 102400, "live": True,
                            "help": "Discovery: the most one account's mods may take in all (MB); an upload or an "
                                    "update over it is refused"},
+    "discovery_quota_vip_mb": {"default": 10240, "min": 50, "max": 102400, "live": True,
+                               "help": "Discovery: the same for a VIP account (Supporters tab: VIP). Never less than "
+                                       "discovery_quota_mb"},
     # (Discovery comments and star ratings: discovery_social.py; off = the pages answer enabled: false, posts
     # are refused - what is stored stays)
     "discovery_comments": {"default": "on", "choices": ["on", "off"], "live": True,
@@ -196,6 +220,14 @@ SETTINGS_SPEC = {
     # option it replaces - the dashboard's value wins once saved; "apply": what the running server changes)
     "max_file_mb": {"default": 8, "min": 1, "max": 256, "live": False, "arg": "max_file_mb",
                     "help": "Community Creations: the largest single upload (MB). Was --max-file-mb"},
+    # (report c5e5d1: every Paint Tool edit uploads a new CASData record and the old one stays - a player who
+    # edits a lot reaches 200 and the server refuses the next; the other tables keep gamespy.RECORD_LIMIT)
+    "cas_record_limit": {"default": 200, "min": 200, "max": 100000, "live": True,
+                         "help": "Created Superstars' Paint Tool data: the records one player may own (CASData; "
+                                 "each edit adds one, old ones stay). Over it a new one is refused - the game "
+                                 "keeps it on the player's device (builds with the c5e5d1 fix; older ones show "
+                                 "'server unavailable') and it isn't on the server. Other Community Creations "
+                                 "tables stay at 200. At once"},
     "quota_mb": {"default": 256, "min": 16, "max": 65536, "live": True, "arg": "quota_mb",
                  "help": "Community Creations: what one player may store in all (MB, unpacked). Was --quota-mb"},
     "max_music_mb": {"default": 512, "min": 1, "max": 4096, "live": False, "arg": "max_music_mb",
@@ -205,7 +237,13 @@ SETTINGS_SPEC = {
     "media_quota_mb": {"default": 8192, "min": 64, "max": 1048576, "live": True, "arg": "media_quota_mb",
                        "help": "entrance songs and movies one player may store in all (MB). Was --media-quota-mb"},
     "discovery_max_mod_mb": {"default": 250, "min": 10, "max": 4096, "live": True,
-                             "help": "Discovery: the largest mod (MB) an upload or an update may be"},
+                             "help": "Discovery: the largest mod (MB) an upload or an update may be, for everybody "
+                                     "(VIP accounts: discovery_max_mod_vip_mb; each player's total is "
+                                     "discovery_quota_mb)"},
+    "discovery_max_mod_vip_mb": {"default": 1024, "min": 10, "max": 4096, "live": True,
+                                 "help": "Discovery: the largest mod (MB) a VIP account may send (Supporters tab: VIP). "
+                                         "Never less than discovery_max_mod_mb. nginx on the VPS lets 1 GB through once "
+                                         "update_2.3.0.sh bigmods has run"},
     "report_limit_10min": {"default": 5, "min": 1, "max": 100, "live": True,
                            "help": "reports and suggestions one address or account may send in 10 minutes"},
     "report_limit_day": {"default": 20, "min": 1, "max": 1000, "live": True,
@@ -228,11 +266,12 @@ SETTINGS_SECTIONS = [
     ("Online", ["presence_window", "invite_life", "match_network", "netcode", "mods_online", "online_news",
                 "max_connections"]),
     ("Accounts", ["account_checks", "login_tries_10min"]),
-    ("Reports", ["reports_need_account", "report_limit_10min", "report_limit_day", "report_mod_checks_10min",
+    ("Reports", ["suggestions_open", "suggestions_closed_text", "report_notice", "report_notice_text",
+                 "reports_need_account", "report_limit_10min", "report_limit_day", "report_mod_checks_10min",
                  "report_mod_quota_gb"]),
-    ("Discovery", ["discovery_comments", "discovery_upvotes", "discovery_quota_mb", "discovery_warn_mb",
-                   "discovery_max_mod_mb"]),
-    ("Community Creations", ["cc_unmarked", "latest_release", "max_file_mb", "quota_mb", "max_music_mb",
+    ("Discovery", ["discovery_comments", "discovery_upvotes", "discovery_quota_mb", "discovery_quota_vip_mb", "discovery_warn_mb",
+                   "discovery_max_mod_mb", "discovery_max_mod_vip_mb"]),
+    ("Community Creations", ["cc_unmarked", "latest_release", "max_file_mb", "quota_mb", "cas_record_limit", "max_music_mb",
                              "max_movie_mb", "media_quota_mb"]),
     ("Supporters", ["patreon_campaign", "patreon_every_h"]),
 ]
@@ -240,7 +279,8 @@ SETTINGS_SECTION = {k: name for name, keys in SETTINGS_SECTIONS for k in keys}
 # Secrets the dashboard may replace (never shown): kept in <data>/secrets/<name> (the service's own, mode 600),
 # read before the command line's file.
 SECRETS = {
-    "kofi_token": ("Supporters", "Ko-fi's verification token (Ko-fi: Settings -> More -> API). Used at once"),
+    "kofi_token": ("Supporters", "Ko-fi's Verification Token (ko-fi.com/manage/webhooks). The Webhook URL on "
+                                 "that page must be https://sho-ti.me/svr/api/supporters/kofi. Used at once"),
     "patreon_token": ("Supporters", "Patreon's Creator's Access Token. Used at the next check (Check Patreon now)"),
 }
 SETTINGS = {k: v["default"] for k, v in SETTINGS_SPEC.items()}
@@ -365,6 +405,7 @@ class Accounts:
             self.db.commit()
         self.cache = {}  # token hash -> (account row, cached at)
         self.names = None  # (the name filter - the service's)
+        self.vips = None   # (supporters.Vips - the service's)
 
     @staticmethod
     def hash_password(password, salt):
@@ -495,6 +536,8 @@ class Accounts:
             self.db.execute("DELETE FROM friends WHERE account = ? OR friend = ?", (account_id, account_id))
             self.db.execute("DELETE FROM lb_rows WHERE account = ?", (account_id,))  # (its leaderboard rows)
             discovery_social.drop_account(self.store, account_id)  # (Discovery comments, ratings, mute)
+            if self.vips:
+                self.vips.drop_account(account_id)
             self.db.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
             self.db.commit()
         self.cache.clear()
@@ -822,7 +865,9 @@ class Service:
         self.check_times = collections.defaultdict(collections.deque)   # ip -> mod checks (memory only)
         self.sake = gs.Sake(self.store)
         discovery.init(self.store)
-        self.mod_upload = asyncio.Lock()  # (one .svrmod stored at a time: they are up to 250 MB, held in memory)
+        self.mod_upload = asyncio.Lock()  # (one .svrmod received and stored at a time)
+        self.mod_tmp = os.path.join(args.data, "tmp", "mods")  # (it is written here as it comes, never whole in memory)
+        shutil.rmtree(self.mod_tmp, ignore_errors=True)  # (what an upload cut off by a restart left)
         self.accounts = Accounts(self.store)
         # (the name filter: Community Creations names, Discovery mods, entrances, account names - namefilter.py)
         self.names = namefilter.NameFilter(args.data, gs.log)
@@ -839,6 +884,7 @@ class Service:
             [os.path.join(args.data, "secrets", "patreon_token"), getattr(args, "patreon_token_file", None)],
             getattr(args, "patreon_api", None) or supporters.PATREON_API, getattr(args, "patreon_campaign", "") or "",
             flagged=lambda name: self.names.enabled and self.names.match(name) is not None)
+        self.vips = self.accounts.vips = self.supporters.vips
         self.signup = signup.Signup(self.store, self.accounts, gs.log,
                                     open_accounts=bool(getattr(args, "test_open_accounts", False)),
                                     exempt=(getattr(args, "admin_account", None) or "").strip(),
@@ -864,6 +910,7 @@ class Service:
         self.sake.refuse_unmarked = lambda: SETTINGS["cc_unmarked"] == "refuse" and release_at_least(
             SETTINGS["latest_release"], MODFREE_SINCE)
         self.sake.name_check = self.sake_names
+        self.sake.record_limit = lambda t: SETTINGS["cas_record_limit"] if t == "CASData" else gs.RECORD_LIMIT
         self.invites = collections.defaultdict(dict)  # account id -> {inviter id: invite} (in memory)
         self.max_connections = args.max_connections
         self.attempts = collections.defaultdict(collections.deque)  # ip -> login/register times
@@ -1457,10 +1504,13 @@ class Service:
     STREAM_FROM = 4 << 20  # (smaller: read whole, through the cache)
 
     @staticmethod
-    def byte_range(request, size):
+    def byte_range(request, size, etag=None):
         """The request's "Range: bytes=N-" / "bytes=N-M" (one range) against a file of `size` bytes:
         (start, end inclusive), None (no Range, or one we don't take - the whole file), or "bad" (past the end:
-        416). A broken download asks for the rest with it (the launcher's Discovery resume)."""
+        416). A broken download asks for the rest with it (the launcher's Discovery resume); with an If-Range that
+        isn't etag, the file was changed since its first part came: the whole new one."""
+        if etag and request.headers.get("If-Range", etag) != etag:
+            return None
         m = re.fullmatch(r"\s*bytes\s*=\s*(\d+)\s*-\s*(\d*)\s*", request.headers.get("Range", ""))
         if not m:
             return None
@@ -1477,8 +1527,9 @@ class Service:
         isn't there (the caller's 404)."""
         loop = asyncio.get_running_loop()
         size = self.store.blob_size(sha)
-        rng = self.byte_range(request, size) if size else None
-        headers = dict(headers or {}, **{"Accept-Ranges": "bytes"})
+        etag = '"%s"' % sha[:32]
+        rng = self.byte_range(request, size, etag) if size else None
+        headers = dict(headers or {}, **{"Accept-Ranges": "bytes", "ETag": etag})
         if rng == "bad":
             return web.Response(status=416, headers={"Content-Range": "bytes */%d" % size, "Accept-Ranges": "bytes"})
         start, end = rng if rng else (0, (size or 1) - 1)
@@ -1708,6 +1759,7 @@ class Service:
         """GET: every supporter (hidden and private ones too) and the sources' state."""
         rows = await asyncio.get_running_loop().run_in_executor(None, self.supporters.admin_rows)
         return web.json_response({"ok": True, "rows": rows, "kofi": self.supporters.kofi_on(),
+                                  "kofi_last": self.supporters.kofi_last(),
                                   "patreon": dict(self.supporters.patreon_state, on=self.supporters.patreon_on())})
 
     @admin_only
@@ -1769,18 +1821,21 @@ class Service:
         except ValueError:
             page = 0
         types = sum(v for k, v in discovery.TYPES.items() if k in q.get("type", "").lower().split(","))
+        hide = discovery.hidden_kinds(q.get("kinds", ""))  # (2.3.0 clients ask kinds=weapon; older ones never see it)
         upvotes_on = SETTINGS["discovery_upvotes"] == "on"
         sort = q.get("sort", "new")
         if sort in ("upvotes", "rating") and not upvotes_on:
             sort = "new"
         res = await asyncio.get_running_loop().run_in_executor(
-            None, discovery.search, self.store, q.get("q", "")[:100], types, q.get("tag", "")[:24], sort, page)
+            None, lambda: discovery.search(self.store, q.get("q", "")[:100], types, q.get("tag", "")[:24], sort, page,
+                                           hide=hide))
         if not upvotes_on:
             for m in res["mods"]:
                 m.pop("upvotes", None)
         res["upvotes_on"] = upvotes_on
         res["ratings_on"] = False  # (2.2.1's stars: gone - its launcher hides them)
         res["comments_on"] = SETTINGS["discovery_comments"] == "on"
+        res["kinds"] = list(discovery.TYPES)  # (2.3.0: the types this server takes - a client shows Title only if here)
         return web.json_response(res)
 
     async def api_mod(self, request):
@@ -1800,9 +1855,9 @@ class Service:
             return await self.api_mod_edit(request, mid)
         if request.method not in ("GET", "HEAD"):
             return web.Response(status=405)
-        info, _ = discovery.get(self.store, mid)
-        if not info:
-            return web.Response(status=404)
+        info, blobs = discovery.get(self.store, mid)
+        if not info or self.mod_hidden_for(request, info, blobs):
+            return self.mod_not_here(info)
         # (asked with a Bearer token: is it the asker's own mod - the launchers' "my mod" buttons go by this)
         account = self.account(request) if request.headers.get("Authorization") else None
         info["mine"] = bool(account) and info["owner"] == account["id"]
@@ -1849,14 +1904,51 @@ class Service:
             return None, "A version is needed."
         return fields, None
 
+    @staticmethod
+    def types_why(bits, file_bits=None, manifest=None, new_title=False, file_type=""):
+        """Why a mod's types can't be, or None. weapon, backstage: alone, and only for a file of that type (a room mod
+        stored under other ticks before 2.3.0 may become Backstage with its next file). title: a new title's
+        file (new=1) is ticked Title only and stays a title; the Title tick only for a type=title file (a stock title's
+        edit may go under other ticks too, as before 2.3.0). file_bits: the mod's types now (an edit or a new file);
+        manifest: an upload's / a new file's; new_title / file_type: the stored file's (an info edit)."""
+        title = discovery.TYPES["title"]
+        manifest_type = None if manifest is None else (manifest.get("type") or "").lower()
+        for kind in discovery.OWN_KIND:
+            bit, name = discovery.TYPES[kind], kind.capitalize()
+            if bits & bit and bits != bit:
+                return "A %s mod is only a %s mod: untick the other types." % (kind, kind)
+            if manifest_type is not None and (bits == bit) != (manifest_type == kind):
+                return ("This file is a %s mod: tick %s only%s." % (
+                            kind, name, "" if kind == "weapon" else " (the 2.3.0 launcher and Android app have it)")
+                        if manifest_type == kind else "%s is only for a %s mod (a .svrmod with type=%s)." % (name, kind, kind))
+            if file_bits is not None and file_bits and (bits == bit) != (file_bits == bit) and not (
+                    kind == "backstage" and bits == bit and (manifest_type or file_type) == kind):
+                return "A %s mod stays a %s mod (and another mod can't become one)." % (kind, kind)
+        if manifest is not None:
+            if discovery.is_new_title(manifest) and bits != title:
+                return ("This file is a new title (2.3.0): tick Title only - the 2.3.0 launcher, Android app and "
+                        "Mod Maker have the Title tick.")
+            if new_title and manifest_type != "title":
+                return "A new title stays a title mod (its new file must be type=title too)."
+            if bits & title and manifest_type != "title":
+                return "Title is only for a title mod (a .svrmod with type=title)."
+        else:
+            if new_title and bits != title:
+                return "A new title is a title mod only: Title alone."
+            if bits & title and not ((file_bits or 0) & title) and file_type != "title":
+                return "Title is only for a title mod - this mod's file isn't one (if it is, update its file once)."
+        return None
+
     def mod_quota_why(self, account, size, but=None):
         """Why an upload / update of `size` bytes is over the account's Discovery total, or None."""
-        quota = SETTINGS["discovery_quota_mb"] << 20
+        most = SETTINGS["discovery_quota_mb"]
+        if self.vips.is_vip(account["id"]):
+            most = max(most, SETTINGS["discovery_quota_vip_mb"])
         have = discovery.account_bytes(self.store, account["id"], but)
-        if have + size <= quota:
+        if have + size <= most << 20:
             return None
         return ("Your Discovery mods would take %.0f MB; one account may have %d MB in all. Delete or update an "
-                "older mod first." % ((have + size) / 1048576, SETTINGS["discovery_quota_mb"]))
+                "older mod first." % ((have + size) / 1048576, most))
 
     @staticmethod
     def mod_size_warning(size):
@@ -1880,6 +1972,15 @@ class Service:
         if comments is not None and not isinstance(comments, bool):
             return web.json_response({"ok": False, "error": "comments: true or false."}, status=400)
         fields, why = self.mod_fields(body)
+        if not why and "types" in fields:
+            old, ob = discovery.get(self.store, mid, True)
+            ob = ob or {}
+            old_bits = sum(discovery.TYPES.get(t, 0) for t in (old or {}).get("types", []))
+            hide = discovery.hidden_kinds(request.query.get("kinds", ""))
+            # (a client that doesn't know a type can't send it: what it had stays - an older launcher's edit; a mod
+            # of a kind it doesn't know at all keeps its types as they are)
+            fields["types"] = discovery.kept_types(fields["types"], old_bits, hide, ob.get("new_title"))
+            why = self.types_why(fields["types"], old_bits, None, ob.get("new_title"), ob.get("file_type", ""))
         order = body.get("picture_order")
         if not why and order is not None:
             if not (isinstance(order, list) and sorted(order) == list(range(discovery.IMAGES)) and
@@ -1908,6 +2009,112 @@ class Service:
                 mid, " + ".join(what), (": " + ", ".join(sorted(fields))) if fields else ""))
         info, _ = discovery.get(self.store, mid, True)
         return web.json_response({"ok": True, "mod": info})
+
+    @contextlib.asynccontextmanager
+    async def mod_receiver(self, length):
+        """An async take(part) -> discovery.Upload: the svrmod part of a form into a temporary file as it comes; gone at
+        the end. `length`: the whole request's, for the free space asked before any of it is read."""
+        loop = asyncio.get_running_loop()
+        paths = []
+        os.makedirs(self.mod_tmp, exist_ok=True)
+        if shutil.disk_usage(self.mod_tmp).free < length + gs.STORAGE_RESERVE:
+            raise gs.StorageFull("no room for an upload of %d bytes in %s" % (length, self.mod_tmp))
+
+        async def take(part):
+            path = os.path.join(self.mod_tmp, secrets.token_hex(8) + ".svrmod")
+            paths.append(path)
+            sha, size = hashlib.sha256(), 0
+            with open(path, "wb") as f:
+                def keep(piece):
+                    f.write(piece)
+                    sha.update(piece)
+                while True:
+                    piece = await part.read_chunk(1 << 20)
+                    if not piece:
+                        break
+                    await loop.run_in_executor(None, keep, piece)
+                    size += len(piece)
+            return discovery.Upload(path, sha.hexdigest(), size)
+
+        try:
+            yield take
+        finally:
+            for path in paths:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    def mod_most(self, account):
+        """The largest mod (bytes) this account may send: everybody's limit, a VIP's own; None = an admin."""
+        if account is None or self.vips.is_vip(account["id"]):
+            return max(discovery.MAX_MOD, discovery.MAX_MOD_VIP)
+        return discovery.MAX_MOD
+
+    def mod_too_big(self, most, size=None):
+        """The words for a mod over its sender's limit (most, bytes); to one who isn't VIP with what a VIP may send."""
+        vip = max(discovery.MAX_MOD, discovery.MAX_MOD_VIP)
+        return "%sne mod may be %d MB at most%s." % (
+            "O" if size is None else "This mod is %.0f MB. O" % (size / 1048576), most >> 20,
+            " (VIP: %d MB, see Supporters)" % (vip >> 20) if vip > most else "")
+
+    async def api_vip(self, request):
+        """GET, signed in: {ok, vip, name, max_mod_mb}. name: the account's, for the message of a Ko-fi donation
+        (supporters.Vips.find_account). Never cached."""
+        account = self.token_account(request)
+        if not account:
+            return web.json_response({"ok": False, "error": "Sign in online first."}, status=401)
+        return web.json_response({"ok": True, "vip": self.vips.is_vip(account["id"]), "name": account["name"],
+                                  "max_mod_mb": self.mod_most(account) >> 20}, headers={"Cache-Control": "no-store"})
+
+    @admin_only
+    async def admin_vips(self, request):
+        """GET: the VIP accounts and the log of who was given or lost it."""
+        rows, notes = await asyncio.get_running_loop().run_in_executor(None, self.vips.admin_rows)
+        return web.json_response({"ok": True, "rows": rows, "log": notes})
+
+    @admin_only
+    async def admin_vip(self, request):
+        """POST {name: the account's online name, action: give | take, why: one of supporters.VIP_WHYS}."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or body.get("action") not in ("give", "take"):
+            return web.json_response({"ok": False, "error": "Send {name, action: give or take}."}, status=400)
+        account = self.accounts.by_name(str(body.get("name") or "").strip())
+        if not account:
+            return web.json_response({"ok": False, "error": "No online account with that name."}, status=404)
+        give = body["action"] == "give"
+        why = body.get("why") if give and body.get("why") in supporters.VIP_WHYS else supporters.VIP_WHYS[0]
+        if not (self.vips.give if give else self.vips.take)(account["id"], why):
+            return web.json_response({"ok": False, "error": "%s is %s." % (
+                account["name"], "VIP already" if give else "not VIP")}, status=400)
+        return web.json_response({"ok": True, "name": account["name"]})
+
+    async def api_mod_upload_check(self, request):
+        """GET ?size=<bytes>[&id=<the mod updated>], signed in: whether a file that big would be taken now, before it is
+        sent ({ok, max_mod_mb}, else {ok: false, error}): a refusal's words are lost when it comes in the middle of an
+        upload. (2.3.0's launcher and phone app; an older server says 404 and they just send.)"""
+        account = self.account(request)
+        if not account:
+            return web.json_response({"ok": False, "error": "Sign in online first."}, status=401)
+        try:
+            size, mid = int(request.query["size"]), int(request.query["id"]) if "id" in request.query else None
+        except (KeyError, ValueError):
+            return web.json_response({"ok": False, "error": "size: the file's bytes."}, status=400)
+        if mid is not None and discovery.owner_of(self.store, mid) != account["id"]:
+            return web.json_response({"ok": False, "error": "Only its uploader can change it."}, status=403)
+        most = self.mod_most(account)
+        if size > most:
+            return web.json_response({"ok": False, "error": self.mod_too_big(most, size)}, status=413)
+        why = self.mod_quota_why(account, size, but=mid)
+        if why:
+            return web.json_response({"ok": False, "error": why}, status=400)
+        if self.mod_upload.locked():
+            return web.json_response({"ok": False, "error": "Another mod is being stored - try again in a minute."},
+                                     status=503)
+        return web.json_response({"ok": True, "max_mod_mb": most >> 20})
 
     def mod_admin_key(self, request):
         """The storage node's key (X-Storage-Key) on a core that has a node: an admin's update of any mod from the
@@ -1942,13 +2149,14 @@ class Service:
         length = request.content_length
         if not length:
             return web.json_response({"ok": False, "error": "no length"}, status=411)
-        if length > discovery.MAX_MOD + (8 << 20):
-            return web.json_response({"ok": False, "error": "larger than %d MB" % (discovery.MAX_MOD >> 20)},
+        most = self.mod_most(account)
+        if length > most + (8 << 20):
+            return web.json_response({"ok": False, "error": self.mod_too_big(most)},
                                      status=413)
         if self.mod_upload.locked():
             return web.json_response({"ok": False, "error": "Another mod is being stored - try again in a minute."},
                                      status=503)
-        async with self.mod_upload:
+        async with self.mod_upload, self.mod_receiver(length) as take:
             raw, data, file_name, admin_why = {}, None, "", "admin"
             reader = await request.multipart()
             while True:
@@ -1958,7 +2166,7 @@ class Service:
                 name = part.name or ""
                 if name == "svrmod":
                     file_name = os.path.basename((part.filename or "").replace("\\", "/"))
-                    data = await part.read()
+                    data = await take(part)
                 elif name in discovery.MAX_TEXT or name == "types":
                     raw[name] = (await part.text()).strip()[:discovery.MAX_TEXT.get(name, 100)]
                 elif name == "why" and account is None:
@@ -1966,10 +2174,11 @@ class Service:
                 else:
                     await part.release()
             fields, why = self.mod_fields(raw)
-            old, _ = discovery.get(self.store, mid, True)
+            old, ob = discovery.get(self.store, mid, True)
+            ob = ob or {}
             loop = asyncio.get_running_loop()
             if not why:
-                if not data or not file_name.lower().endswith(".svrmod"):
+                if not data or not data.size or not file_name.lower().endswith(".svrmod"):
                     why = "Only a .svrmod file can be uploaded."
                 elif not fields.get("version"):
                     why = "Give the update a version."
@@ -1978,22 +2187,32 @@ class Service:
             if not why:
                 why = self.names_why(account, *fields.values())
             if not why:
-                manifest, why = await loop.run_in_executor(None, discovery.check_svrmod, data)
+                manifest, why = await loop.run_in_executor(None, discovery.check_svrmod, data.path, most)
+            if not why:  # (the new file the same kind - a weapon mod stays one; types sent: as an owner edit's)
+                old_bits = sum(discovery.TYPES.get(t, 0) for t in (old or {}).get("types", []))
+                if "types" in fields:
+                    hide = discovery.hidden_kinds(request.query.get("kinds", ""))
+                    fields["types"] = discovery.kept_types(fields["types"], old_bits, hide, ob.get("new_title"))
+                elif discovery.is_new_title(manifest) and not ob.get("new_title"):
+                    fields["types"] = old_bits  # (checked as sent: a mod becoming a new title is ticked Title only)
+                why = self.types_why(fields.get("types", old_bits), old_bits, manifest, ob.get("new_title"))
             if not why and account:
-                why = self.mod_quota_why(account, len(data), but=mid)
+                why = self.mod_quota_why(account, data.size, but=mid)
             by = "its owner" if account else "admin (%s)" % admin_why
             if why:
                 gs.log("discovery: update of mod %d from %s refused: %s" % (
                     mid, account["name"] if account else by, why))
                 return web.json_response({"ok": False, "error": why}, status=400)
             fields["needs"] = manifest.get("needs", "")[:20]  # (the new file's own)
+            fields["new_title"] = discovery.is_new_title(manifest)
+            fields["file_type"] = (manifest.get("type") or "").lower()[:20]
             was = await loop.run_in_executor(None, discovery.replace_file, self.store, mid, data, file_name, fields)
             if was is None:
                 return web.json_response({"ok": False, "error": "No such mod."}, status=404)
             gs.log("discovery: mod %d updated by %s (file) %s -> %s (%d -> %d bytes, %s)" % (
-                mid, by, was, fields["version"], (old or {}).get("size", 0), len(data), manifest.get("type", "?")))
+                mid, by, was, fields["version"], (old or {}).get("size", 0), data.size, manifest.get("type", "?")))
             info, _ = discovery.get(self.store, mid, True)
-            return web.json_response(dict({"ok": True, "mod": info}, **self.mod_size_warning(len(data))))
+            return web.json_response(dict({"ok": True, "mod": info}, **self.mod_size_warning(data.size)))
 
     async def api_mod_update_picture(self, request):
         """PUT: the body is picture n (0-3), a 1024 x 768 JPEG."""
@@ -2018,18 +2237,33 @@ class Service:
         info, _ = discovery.get(self.store, mid, True)
         return web.json_response({"ok": True, "mod": info})
 
+    @staticmethod
+    def mod_hidden_for(request, info, blobs=None):
+        """A mod a client didn't ask for (OPT_IN: kinds=weapon,title) - an older one: its page and file are 404."""
+        bits = sum(discovery.TYPES.get(t, 0) for t in info.get("types", []))
+        return discovery.hides(bits, discovery.hidden_kinds(request.query.get("kinds", "")),
+                               (blobs or {}).get("new_title"))
+
+    @staticmethod
+    def mod_not_here(info):
+        """404 for a mod that isn't there, or that the client is too old for (info): then it says so."""
+        if not info:
+            return web.Response(status=404)
+        return web.json_response({"ok": False, "error": "This mod needs the game version 2.3.0 or newer: update the game first."},
+                                 status=404)
+
     async def api_mod_file(self, request):
         mid = self._mod_id(request)
         info, blobs = discovery.get(self.store, mid) if mid is not None else (None, None)
-        if not info:
-            return web.Response(status=404)
+        if not info or self.mod_hidden_for(request, info, blobs):
+            return self.mod_not_here(info)
         name = re.sub(r'[^A-Za-z0-9 ._()-]', "_", blobs["file_name"] or "mod.svrmod")
         # (counted before it is sent: a streamed download's handler returns only at its end; a resumed one -
         # a Range not from 0 - is the same download, not counted again)
         size = self.store.blob_size(blobs["sha"])
         if size is None:
             return web.Response(status=404)
-        rng = self.byte_range(request, size)
+        rng = self.byte_range(request, size, '"%s"' % blobs["sha"][:32])
         if not rng or (rng != "bad" and rng[0] == 0):
             discovery.counted(self.store, mid)
             self.stats.count("downloads")
@@ -2057,7 +2291,7 @@ class Service:
                             headers={"Cache-Control": "public, max-age=86400", "ETag": etag})
 
     async def api_mod_upload(self, request):
-        """multipart: name, version, types (entrance,superstar,arena,moveset,show), tags, description; svrmod (the file);
+        """multipart: name, version, types (discovery.TYPES, comma separated), tags, description; svrmod (the file);
         img0-img3 (1024 x 768 JPEG). Every one but tags and description is needed."""
         account = self.account(request)
         if not account:
@@ -2065,13 +2299,14 @@ class Service:
         length = request.content_length
         if not length:
             return web.json_response({"ok": False, "error": "no length"}, status=411)
-        if length > discovery.MAX_MOD + (8 << 20):
-            return web.json_response({"ok": False, "error": "larger than %d MB" % (discovery.MAX_MOD >> 20)},
+        most = self.mod_most(account)
+        if length > most + (8 << 20):
+            return web.json_response({"ok": False, "error": self.mod_too_big(most)},
                                      status=413)
         if self.mod_upload.locked():
             return web.json_response({"ok": False, "error": "Another mod is being stored - try again in a minute."},
                                      status=503)
-        async with self.mod_upload:
+        async with self.mod_upload, self.mod_receiver(length) as take:
             fields, images, data, file_name = {}, {}, None, ""
             reader = await request.multipart()
             while True:
@@ -2081,7 +2316,7 @@ class Service:
                 name = part.name or ""
                 if name == "svrmod":
                     file_name = os.path.basename((part.filename or "").replace("\\", "/"))
-                    data = await part.read()
+                    data = await take(part)
                 elif re.fullmatch(r"img[0-3]", name):
                     images[int(name[3])] = await part.read()
                 elif name in discovery.MAX_TEXT or name == "types":
@@ -2092,7 +2327,7 @@ class Service:
             why = None
             if not fields.get("name") or not fields.get("version") or not types:
                 why = "A name, a version and the mod's type are needed."
-            elif not data or not file_name.lower().endswith(".svrmod"):
+            elif not data or not data.size or not file_name.lower().endswith(".svrmod"):
                 why = "Only a .svrmod file can be uploaded."
             elif sorted(images) != list(range(discovery.IMAGES)):
                 why = "Four pictures are needed."
@@ -2105,9 +2340,11 @@ class Service:
             if not why:
                 why = self.names_why(account, *(fields.get(k, "") for k in discovery.MAX_TEXT))
             if not why:
-                manifest, why = await loop.run_in_executor(None, discovery.check_svrmod, data)
+                manifest, why = await loop.run_in_executor(None, discovery.check_svrmod, data.path, most)
             if not why:
-                why = self.mod_quota_why(account, len(data))
+                why = self.types_why(types, None, manifest)
+            if not why:
+                why = self.mod_quota_why(account, data.size)
             if why:
                 gs.log("discovery: upload from %s refused: %s" % (account["name"], why))
                 return web.json_response({"ok": False, "error": why}, status=400)
@@ -2115,11 +2352,13 @@ class Service:
             fields["tags"] = discovery.clean_tags(fields.get("tags", ""))
             fields.setdefault("description", "")
             fields["needs"] = manifest.get("needs", "")[:20]
+            fields["new_title"] = discovery.is_new_title(manifest)
+            fields["file_type"] = (manifest.get("type") or "").lower()[:20]
             mid = await loop.run_in_executor(None, discovery.add, self.store, account["id"], account["name"], fields,
                                              data, file_name, [images[n] for n in range(discovery.IMAGES)])
             gs.log("discovery: mod %d \"%s\" %s (%d bytes, %s) from %s" % (
-                mid, fields["name"], fields["version"], len(data), manifest.get("type", "?"), account["name"]))
-            return web.json_response(dict({"ok": True, "id": mid, "size": len(data)}, **self.mod_size_warning(len(data))))
+                mid, fields["name"], fields["version"], data.size, manifest.get("type", "?"), account["name"]))
+            return web.json_response(dict({"ok": True, "id": mid, "size": data.size}, **self.mod_size_warning(data.size)))
 
     # -- Discovery comments and ratings (discovery_social.py; docs/DISCOVERY_API.md "Comments and ratings") ------
     # A signed-in account (raw_account: account_checks' blocks don't stop it; a banned account has no session) posts,
@@ -2582,19 +2821,40 @@ class Service:
         return self.blacklist.blocked(kind, account["name"] if account else None, account["id"] if account else None,
                                       discord)
 
+    @staticmethod
+    def suggestions_closed(app):
+        """The text to show when the dashboard has closed Suggestions for this app, else ""."""
+        if SETTINGS["suggestions_open"] == "on" or app in reports.ANTHOLOGY_APPS:
+            return ""
+        return SETTINGS["suggestions_closed_text"] or "Suggestions are closed."
+
+    def form_status(self, app, status):
+        """The open check's answer: the blacklist's status, with the dashboard's two messages (suggestions_closed,
+        notice). Forms before 2.3.0 don't name their app - SvR Anthology's ask the same way - so they get neither
+        here: an idea sent from an old SvR 2011 form is refused with the text."""
+        ours = app and app not in reports.ANTHOLOGY_APPS
+        return dict({"ok": True, "report": False, "suggestion": False, "message": ""}, **status,
+                    suggestions_closed=self.suggestions_closed(app) if ours else "",
+                    notice=SETTINGS["report_notice_text"] if ours and SETTINGS["report_notice"] == "on" else "")
+
     async def api_report_blocked(self, request):
-        """A form's open check (POST, the account's bearer token) -> {ok, report, suggestion, message}: which forms
-        the blacklist keeps this account off, and the text to show. Only the caller's own account is looked up."""
+        """A form's open check (POST, the account's bearer token if signed in, {app}) -> {ok, report, suggestion,
+        message, suggestions_closed, notice}: which forms the blacklist keeps this account off and the text to show
+        (only the caller's own account is looked up), and the dashboard's messages for everyone."""
         t, q = now(), self.check_times["blocked:" + self.client_ip(request)]
         while q and q[0] < t - self.STATUS_LIMIT[0]:
             q.popleft()
         if len(q) >= self.STATUS_LIMIT[1]:
             return web.json_response({"ok": False, "error": "Too many lookups from here - try again later."}, status=429)
         q.append(t)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            body = {}
+        app = str(body.get("app") or "") if isinstance(body, dict) else ""
         account = self.raw_account(request)
-        if not account:
-            return web.json_response({"ok": True, "report": False, "suggestion": False, "message": ""})
-        return web.json_response(dict({"ok": True}, **self.blacklist.status(account["name"], account["id"])))
+        status = self.blacklist.status(account["name"], account["id"]) if account else {}
+        return web.json_response(self.form_status(app, status))
 
     async def api_report(self, request):
         """multipart: report (JSON), zip (optional), image0-image4 (optional png / jpg / webp), match (the match
@@ -2679,6 +2939,10 @@ class Service:
             meta, why = reports.clean_meta(meta)
             if why:
                 return no(400, why)
+            closed = self.suggestions_closed(meta["app"]) if meta["kind"] == "suggestion" else ""
+            if closed:
+                gs.log("reports: a suggestion refused from %s %s (closed)" % (meta["app"], meta["version"]))
+                return no(403, closed, "suggestions_closed")
             if meta["kind"] == "suggestion" and any(report_english.is_mod_request(meta.get(k, ""))
                                                     for k in ("problem", "what", "before")):
                 # (Suggestions aren't for mod or character requests - report_english.MOD_PATTERNS; counted for the
@@ -3622,6 +3886,8 @@ class Service:
             self.media_quota = v << 20
         elif k == "discovery_max_mod_mb":
             discovery.MAX_MOD = v << 20
+        elif k == "discovery_max_mod_vip_mb":
+            discovery.MAX_MOD_VIP = v << 20
         elif k == "report_mod_quota_gb" and isinstance(self.reports, reports.LocalReports):
             self.reports.mod_quota = v << 30
         elif k == "patreon_campaign":
@@ -3727,7 +3993,8 @@ class Service:
 
     def locked_blob_delete(self, sha):
         with self.store.lock:  # (a storage move switches the folder under this lock)
-            self.store.blobs.delete(sha)
+            if sha not in self.store.staging:  # (an upload just putting it there: not an orphan)
+                self.store.blobs.delete(sha)
 
     @admin_only
     async def admin_folders(self, request):
@@ -3793,6 +4060,7 @@ class Service:
         uploads = collections.Counter(r["ownerid"] for r in self.store.all("UserContent"))
         for a in self.accounts.all():
             out.append(dict(a, activated=self.signup.activated(a["id"]), uploads=uploads.get(a["profileid"], 0),
+                            vip=self.vips.is_vip(a["id"]),
                             storage=self.store.owner_bytes(a["profileid"]),
                             online=a["id"] in self.stats.recent))
         return web.json_response(out)
@@ -3971,7 +4239,7 @@ class Service:
                 await asyncio.sleep(every)
 
         tasks = [asyncio.create_task(minutes()), asyncio.create_task(janitor()), asyncio.create_task(health()),
-                 asyncio.create_task(patreon())]
+                 asyncio.create_task(patreon()), asyncio.create_task(self.ports.watch())]
         yield
         for t in tasks:
             t.cancel()
@@ -4003,6 +4271,7 @@ class Service:
         app.router.add_route("*", b + "/game/{tail:.*}", self.game)
         app.router.add_get(b + "/api/mods", self.api_mods)
         app.router.add_post(b + "/api/mods", self.api_mod_upload)
+        app.router.add_get(b + "/api/mods/upload_check", self.api_mod_upload_check)  # (before {id})
         app.router.add_route("*", b + "/api/mods/{id}", self.api_mod)  # (GET; PATCH / DELETE: its owner)
         app.router.add_get(b + "/api/mods/{id}/file", self.api_mod_file)
         app.router.add_put(b + "/api/mods/{id}/file", self.api_mod_update_file)  # (an update: its owner, or the node's key)
@@ -4026,6 +4295,7 @@ class Service:
         self.ports.public_routes(app, b)
         app.router.add_get(b + "/api/supporters", self.api_supporters)
         app.router.add_post(b + "/api/supporters/kofi", self.api_supporters_kofi)
+        app.router.add_get(b + "/api/vip", self.api_vip)
         self.relay.routes(app, b)
         app.router.add_get("/__health", self.health)
         app.router.add_get(b + "/api/storage/wanted", self.api_storage_wanted)  # (the storage node's watchdog)
@@ -4087,6 +4357,8 @@ class Service:
             app.router.add_post(p + "/api/admin/discovery/comment/{cid}/{action}", self.admin_discovery_comment)
             app.router.add_post(p + "/api/admin/discovery/mute", self.admin_discovery_mute)
             app.router.add_get(p + "/api/admin/supporters", self.admin_supporters)
+            app.router.add_get(p + "/api/admin/vips", self.admin_vips)
+            app.router.add_post(p + "/api/admin/vip", self.admin_vip)
             app.router.add_post(p + "/api/admin/supporters/add", self.admin_supporters_add)
             app.router.add_post(p + "/api/admin/supporters/patreon", self.admin_supporters_patreon)
             app.router.add_post(p + "/api/admin/supporter/{id}/{action}", self.admin_supporter_action)
@@ -4134,6 +4406,9 @@ def storage_app(args):
         return hmac.compare_digest(request.headers.get("X-Storage-Key", ""), key)
 
     full_said = {"at": 0.0}
+    incoming = os.path.join(args.data, "tmp", "blobs")  # (uploads on their way; what a crash left goes at the start)
+    shutil.rmtree(incoming, ignore_errors=True)
+    os.makedirs(incoming, exist_ok=True)
 
     def storage_full(why):
         """507: the disk has no room (the core turns it into STORAGE_FULL_TEXT for the player)."""
@@ -4159,8 +4434,8 @@ def storage_app(args):
             return web.Response(status=400)
         loop = asyncio.get_running_loop()
         if request.method == "PUT":
-            data = await request.read()
-            if not data:
+            size = request.content_length
+            if size == 0:
                 return web.Response(status=400)
             try:
                 free = shutil.disk_usage(blobs.folder if os.path.isdir(blobs.folder) else args.data).free
@@ -4168,14 +4443,28 @@ def storage_app(args):
                 free = None
             if os.environ.get("SVR2011_TEST_STORAGE_FREE", "").isdigit():  # (test_storage_full.py: a full disk)
                 free = int(os.environ["SVR2011_TEST_STORAGE_FREE"])
-            if free is not None and free < len(data) + gs.STORAGE_RESERVE:
-                return storage_full("a blob of %d bytes, %d free" % (len(data), free))
+            if free is not None and free < (size or 0) + gs.STORAGE_RESERVE:
+                return storage_full("a blob of %d bytes, %d free" % (size or 0, free))
+            # (to the disk as it comes - a big mod is never in memory here - then in its place in one step)
+            part = os.path.join(incoming, secrets.token_hex(8))
             try:
-                await loop.run_in_executor(None, locked(blobs.put), sha, data, request.query.get("packed") != "0")
+                got = 0
+                with open(part, "wb") as f:
+                    async for piece in request.content.iter_chunked(1 << 20):
+                        await loop.run_in_executor(None, f.write, piece)
+                        got += len(piece)
+                if not got or (size is not None and got != size):
+                    return web.Response(status=400)
+                await loop.run_in_executor(None, locked(blobs.put_file), sha, part, request.query.get("packed") != "0")
             except OSError as e:
                 if not gs.disk_full(e):
                     raise
                 return storage_full(str(e))
+            finally:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
             return web.Response(text="ok")
         if request.method == "DELETE":
             await loop.run_in_executor(None, locked(blobs.delete), sha)
@@ -4446,6 +4735,7 @@ def main():
         gs.LOG = open(args.log, "a", encoding="utf-8")
     load_settings(os.path.join(args.data, "settings.json"), args)
     discovery.MAX_MOD = SETTINGS["discovery_max_mod_mb"] << 20
+    discovery.MAX_MOD_VIP = SETTINGS["discovery_max_mod_vip_mb"] << 20
     if SETTINGS["max_connections"] != SETTINGS_SPEC["max_connections"]["default"]:
         args.max_connections = SETTINGS["max_connections"]  # (the dashboard's, over the command line's)
     watch_supervisor()

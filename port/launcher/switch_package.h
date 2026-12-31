@@ -14,7 +14,7 @@ typedef void (*switch_progress_fn)(int permille, const WCHAR *msg);
 typedef struct {
     int saves;              /* replaces the card's saves; the ones it replaces go to SvR2011\SaveBackups\<date> */
     int mods;               /* Mods */
-    int music;              /* Music, Custom Movies */
+    int music;              /* Music, Sounds, Custom Movies */
     const WCHAR *saves_dir; /* this PC's saves folder (saves) */
 } SwitchOptions;
 

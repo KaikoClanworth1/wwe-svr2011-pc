@@ -287,8 +287,9 @@ void Draw() {
   std::vector<Problem> problems;
   Problems(problems);
   ImGui::BeginChild("cut_body", ImVec2(0, -48 * g_scale), false);
-  ImGui::TextWrapped("Converted: everyone's movement and hands, the cameras, the props and the pages for your captions. Not converted: the "
-                     "facial animation (SvR 2011's own faces are used) and speech or sounds - Story Designer scenes have typed captions.");
+  ImGui::TextWrapped("Converted: everyone's movement, hands and faces (the scene's own expressions; a scene without any borrows one from "
+                     "SvR 2011's talking scenes), the cameras, the props and the pages for your captions. Not converted: speech or sounds - "
+                     "Story Designer scenes have typed captions.");
   ImGui::Spacing();
   TextField("Name", g_m.name, sizeof g_m.name, "e.g. WWE '13 backstage rivalries");
   TextField("Author (optional)", g_m.author, sizeof g_m.author);

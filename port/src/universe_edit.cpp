@@ -717,6 +717,7 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     const bool on_list = g6 && n6 == 20 && std::memcmp(base + g6 + 16 * kRec + 96, "font000_01", 11) == 0 &&
                          RdF(base + g6 + 16 * kRec + 200) > 0.9f && RdF(base + g6 + 17 * kRec + 200) < 0.9f;
     if (on_list) g_list_seen_at = std::chrono::steady_clock::now();  // (the pad's A on the list: more than 8 matches)
+    else if (std::chrono::steady_clock::now() - g_list_seen_at > std::chrono::seconds(1)) ExtraUniversePickClear();
     UniverseWatchListSeen(on_list);  // (the match list on screen again: no Universe match on its way - universe_watch.h)
     if (bar_log && g6 && n6 == 20) {  // (test aid: MATCHES' rows, bars and texts when they change - list or not)
       static std::string was;
@@ -763,9 +764,23 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         if (!t) t = Text(pages.c_str());
         shown = t;
       }
+      // (a wrestler chosen with LB / RB - report 31066d: "X: <NAME> WINS", in place of both while chosen - X with or
+      // without a shoulder takes the choice. The bar has room for the stock hint's 22 letters between SIMULATE and
+      // the logo: a longer one is drawn smaller, down to 0.6, and a name past that is cut short)
+      float scale = 1.0f;
+      constexpr size_t kFits = 23, kMost = 36;  // (letters at full size; at 0.6 - seen: 37 at 0.65 touched SIMULATE)
+      if (std::string name = ExtraUniversePickHint(guest_context, base, kFits - 8, kMost - 8); !name.empty()) {
+        for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        const std::string text = "X: " + name + " WINS";
+        if (text.size() > kFits) scale = std::max(0.6f, float(kFits) / float(text.size()));
+        uint32_t& t = page_hints[text];
+        if (!t) t = Text(text.c_str());
+        shown = t;
+      }
       const uint32_t from = c.at + 8 * kRec;
       const uint32_t t = AddText(base, c, from, RdF(base + from + 8), shown, 1.0f);
       WrF(base + t + 4, hint_x);
+      if (scale < 1.0f) WrF(base + t + 12, RdF(base + t + 12) * scale), WrF(base + t + 16, RdF(base + t + 16) * scale);
       End(base, c);
     }
   }
@@ -943,8 +958,18 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
         UniverseWatchMatchPicked();  // (a Universe match picked: its VS screen offers WATCH - universe_watch.h)
       }
     }
+    // (report 31066d: LB / RB on the list step through the cursor's match's sides as drawn - a Triple Threat's three
+    // each pickable; the first press the left-most / right-most, so LB / RB + X in one go are as they were)
+    if (open == 0 && !g_active && std::chrono::steady_clock::now() - g_list_seen_at < std::chrono::milliseconds(300)) {
+      if (pressed & X_INPUT_GAMEPAD_LEFT_SHOULDER) ExtraUniversePickStep(guest_context, base, -1);
+      if (pressed & X_INPUT_GAMEPAD_RIGHT_SHOULDER) ExtraUniversePickStep(guest_context, base, 1);
+    }
+    // (X alone with a wrestler chosen - the hint shows the name: that one wins too; no choice, X alone is the game's)
+    if (open == 0 && !g_active && (pressed & X_INPUT_GAMEPAD_X) && !(pad & kShoulders) &&
+        std::chrono::steady_clock::now() - g_list_seen_at < std::chrono::milliseconds(300))
+      ExtraUniversePickCommit(guest_context, base, 0);
     if (open == 0 && !g_active && (pad & X_INPUT_GAMEPAD_X) && (pad & kShoulders)) {
-      if (pressed & X_INPUT_GAMEPAD_X) ExtraUniverseSimPick((pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? 0 : 1);
+      if (pressed & X_INPUT_GAMEPAD_X) ExtraUniversePickCommit(guest_context, base, (pad & X_INPUT_GAMEPAD_LEFT_SHOULDER) ? -1 : 1);
       const uint16_t seen = uint16_t(pad & ~kShoulders);
       pad_state[4] = uint8_t(seen >> 8), pad_state[5] = uint8_t(seen & 0xFF);
     }
@@ -1482,11 +1507,14 @@ void UniverseEditTick(uint8_t* base, uint8_t* pad_state, void* guest_context) {
     } else if (g_page == 3) {
       // EDIT CUTSCENES (48 E): up / down a show, left / right its CUTSCENES - the game's own or OFF (the same switch as
       // the CUTSCENES row of a show's page, EXTRA_UNIVERSE.md 43); B or A back, the changed shows written
-      const int count = int(g_cut_shows.size());
+      // (first HOW OFTEN - OPTIONS -> GAME -> UNIVERSE SCENES, extra_universe.h; the shows below it)
+      const int top = UniverseSceneRateRow() ? 1 : 0;
+      const int count = int(g_cut_shows.size()) + top;
       if (act & X_INPUT_GAMEPAD_DPAD_DOWN) g_cut_row = std::min(g_cut_row + 1, std::max(0, count - 1));
       if (act & X_INPUT_GAMEPAD_DPAD_UP) g_cut_row = std::max(g_cut_row - 1, 0);
       const int step = (pressed & X_INPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & X_INPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-      if (step && g_cut_row < count) g_cut_shows[size_t(g_cut_row)].no_scenes = !g_cut_shows[size_t(g_cut_row)].no_scenes;
+      if (step && g_cut_row < top) StepUniverseSceneRate(step);
+      else if (step && g_cut_row < count) g_cut_shows[size_t(g_cut_row - top)].no_scenes = !g_cut_shows[size_t(g_cut_row - top)].no_scenes;
       if (pressed & (X_INPUT_GAMEPAD_B | X_INPUT_GAMEPAD_A)) {
         int written = 0;
         for (size_t i = 0; i < g_cut_shows.size() && i < g_cut_was.size(); ++i)
@@ -2627,14 +2655,25 @@ pad_done:
     // EDIT CUTSCENES (48 E): every show - the game's, then the player's - and its CUTSCENES
     rows.clear();
     const std::vector<ExtraShow> shows = g_page == 3 ? g_cut_shows : ExtraUniverseShows();
-    const int count = int(shows.size());
+    const int top = UniverseSceneRateRow() ? 1 : 0;  // (HOW OFTEN first: OPTIONS -> GAME -> CUTSCENES)
+    const int count = int(shows.size()) + top;
     const int first = g_page == 3 ? std::clamp(g_cut_row - (kListRows - 1), 0, std::max(0, count - kListRows)) : 0;
-    for (int i = first; i < count && i < first + kListRows; ++i)
-      rows.push_back({upper(shows[size_t(i)].name), shows[size_t(i)].no_scenes ? "OFF" : "GAME'S OWN"});
+    for (int i = first; i < count && i < first + kListRows; ++i) {
+      if (i < top) {
+        rows.push_back({"HOW OFTEN", UniverseSceneRateText()});
+        continue;
+      }
+      const ExtraShow& sh = shows[size_t(i - top)];
+      rows.push_back({upper(sh.name), sh.no_scenes ? "OFF" : "GAME'S OWN"});
+    }
     list_head = "SHOW";
     numbered(first, count, kListRows);
     if (g_page == 3) bar_row = g_cut_row - first;
-    help = {"OFF: NO STORY SCENES OR RUN-INS ON ITS NIGHTS. A NEW CHAMPION'S MOMENT STAYS.", "LEFT / RIGHT: ON / OFF"};
+    if (g_page == 3 && g_cut_row < top)
+      help = {"HOW OFTEN A PLAYED WWE UNIVERSE MATCH GETS A STORY SCENE: 0 NEVER, 100 EVERY MATCH THE PAIR HAS ONE FOR. "
+              "A SHOW SET OFF STAYS OFF.", "LEFT / RIGHT: GAME'S OWN, 0 - 100"};
+    else
+      help = {"OFF: NO STORY SCENES OR RUN-INS ON ITS NIGHTS. A NEW CHAMPION'S MOMENT STAYS.", "LEFT / RIGHT: ON / OFF"};
   }
   {  // (48 C: the help's action phrases - "A: ...", "X: ...", "Y: ...", "START: ..." - to the button bar; the rest,
      // the explanation, one dim line at the list's foot)

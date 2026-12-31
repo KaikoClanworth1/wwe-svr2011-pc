@@ -1,8 +1,10 @@
 #include "crowd_off.h"
 
 #include "arena_mods.h"
+#include "frame_rate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -251,9 +253,65 @@ uint32_t G32(const uint8_t* base, uint32_t a) {
   std::memcpy(&v, base + a, 4);
   return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
 }
+#ifdef SVR2011_DEBUG_SUITE
+// Test aid, debug suite only, reads only: SVR2011_TEST_CROWD_SEATS=<folder> - the far crowd's seat list as the game has it
+// (port/docs K24_SUPPORT_PLAN.md 9.9 / 9.13 on the wwe2k24 branch: for a mod's own seats later). The draw's block is
+// 0x82D61290 + [0x82E35380] x 0x1E00C: +0 points at the seats (16 bytes each, section s at s x 0x3000), +4 at the 20 counts,
+// +8 at a float a seat. The first time a section is asked for in a run of matches and once more 600 frames on: one log
+// line (the index, the three pointers, the counts, the 16 bytes before the seats - the block's own header if it has one)
+// and one file seats_<arena>_<n>.bin: "SEAT", the arena, the 20 counts, then 20 x 0x3000 bytes from the seats' pointer as
+// they are (a page that cannot be read is left zero and said in the line). What it is for: who the 16 bytes are, how much
+// room a section really has (768?), and whether two arenas have the same list.
+void CrowdSeatsAid(const uint8_t* base) {
+  static const char* const dir = std::getenv("SVR2011_TEST_CROWD_SEATS");
+  if (!dir || !*dir) return;
+  static std::atomic<int> dumps{0};
+  static std::atomic<uint32_t> first{0};
+  const uint32_t frame = G32(base, 0x82E3CD0Cu);
+  int n = dumps.load();
+  if (n >= 2 || (n == 1 && frame - first.load() < 600u) || !dumps.compare_exchange_strong(n, n + 1)) return;
+  if (n == 0) first = frame;
+  const uint32_t index = G32(base, 0x82E35380u), block = 0x82D61290u + (index & 1u) * 0x1E00Cu;
+  const uint32_t seats = G32(base, block), counts = G32(base, block + 4), floats = G32(base, block + 8);
+  const uint32_t arena = G32(base, 0x82E3DE00u + 64);
+  const auto good = [](uint32_t p) { return p >= 0x10000u && !(p & 3) && svr2011::GuestReadable(p); };
+  std::string line = fmt::format("[svr2011] crowd seats: arena {} frame {} index {} block {:08X} seats {:08X} counts {:08X} floats {:08X} |",
+                                 arena, frame, index, block, seats, counts, floats);
+  std::vector<uint8_t> out(4 + 4 + 80 + 20 * 0x3000, 0);
+  std::memcpy(out.data(), "SEAT", 4);
+  out[4] = uint8_t(arena >> 24), out[5] = uint8_t(arena >> 16), out[6] = uint8_t(arena >> 8), out[7] = uint8_t(arena);
+  if (good(counts) && svr2011::GuestReadable(counts + 79)) {
+    std::memcpy(out.data() + 8, base + counts, 80);
+    for (uint32_t s = 0; s < 20; ++s) line += fmt::format(" {}", G32(base, counts + 4 * s));
+  } else {
+    line += " counts not readable";
+  }
+  uint32_t unread = 0;
+  if (good(seats)) {
+    if (svr2011::GuestReadable(seats - 16)) {
+      line += " | before the seats:";
+      for (uint32_t k = 0; k < 4; ++k) line += fmt::format(" {:08X}", G32(base, seats - 16 + 4 * k));
+    }
+    for (uint32_t at = 0; at < 20u * 0x3000u; at += 0x1000u) {  // (a page at a time: the block may be smaller than 20 full sections)
+      if (svr2011::GuestReadable(seats + at) && svr2011::GuestReadable(seats + at + 0xFFFu)) std::memcpy(out.data() + 88 + at, base + seats + at, 0x1000);
+      else ++unread;
+    }
+  } else {
+    line += " | seats not readable";
+  }
+  if (unread) line += fmt::format(" | {} of 60 pages not readable (left zero)", unread);
+  const std::string file = std::string(dir) + "/seats_" + std::to_string(arena) + "_" + std::to_string(n) + ".bin";
+  std::ofstream f(file, std::ios::binary | std::ios::trunc);
+  f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+  REXLOG_INFO("{} | {} {}", line, f ? "written" : "NOT written:", file);
+}
+#endif
 }  // namespace
 REX_EXTERN(__imp__sub_821809F8);
 REX_HOOK_RAW(sub_821809F8) {
+#ifdef SVR2011_DEBUG_SUITE
+  CrowdSeatsAid(base);
+#endif
   static const bool old = std::getenv("SVR2011_TEST_CROWD_DRAWS") != nullptr;
   static const bool census = std::getenv("SVR2011_NATIVE_CENSUS") != nullptr;
   const int level = svr2011::crowd::Level();

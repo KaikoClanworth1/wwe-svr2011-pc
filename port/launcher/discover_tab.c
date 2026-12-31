@@ -14,6 +14,7 @@
 #define COBJMACROS
 #include "discover_tab.h"
 #include "test_run.h"
+#include "../src/backstage_switch.h"
 
 #include <commctrl.h>
 #include <uxtheme.h>
@@ -35,7 +36,7 @@
 enum {
     D_SEARCH, D_TYPE, D_SORT, D_GO, D_GRID, D_PREV, D_PAGE, D_NEXT, D_UPLOAD, D_STATUS,
     D_PIC, D_PICPREV, D_PICLBL, D_PICNEXT, D_INFO, D_DESC, D_BACK, D_DOWNLOAD, D_DELETE,
-    U_TITLE, U_NAME_L, U_NAME, U_VER_L, U_VER, U_TYPES_L, U_T0, U_T1, U_T2, U_T3, U_T4, U_TAGS_L, U_TAGS, U_DESC_L, U_DESC,
+    U_TITLE, U_NAME_L, U_NAME, U_VER_L, U_VER, U_TYPES_L, U_T0, U_T1, U_T2, U_T3, U_T4, U_T5, U_T6, U_T7, U_TAGS_L, U_TAGS, U_DESC_L, U_DESC,
     U_FILE_L, U_FILE, U_FILE_PICK, U_PICS_L, U_PICS, U_PICS_PICK, U_AUTHOR, U_SEND, U_CANCEL, U_PROGRESS,
     D_EDIT, D_NEWFILE, D_FIRSTPIC,   /* (the uploader's own: Edit..., New version..., Make first) */
     D_DLBAR, D_DLCANCEL,             /* (a download running: its bar and Cancel) */
@@ -48,10 +49,14 @@ enum { R_LIST, R_THUMB, R_DETAIL, R_PIC, R_DOWNLOAD, R_UPLOAD, R_DELETE, R_PROGR
        R_RECONNECT, R_DLPROG,     /* (the server didn't answer: trying again; a download's progress) */
        R_COMMENTS, R_CPOST, R_CDEL, R_CREPORT, R_UPVOTE,
        R_FIT,
+       R_LIMIT,     /* (the upload form: how big a mod this account may send) */
        R_CHECK };   /* (the installed mods from Discovery: one mod's page each, for its version) */   /* (the grid's size or scale changed: its tiles fitted again) */   /* (comments: a page, a new one, delete, report; a rating) */
 #define MAX_COMMENTS 200   /* (loaded on one page: 20 a request, More for the next) */
 #define COMMENT_MAX 500    /* (characters: the server's limit) */
-#define DL_TRIES 6   /* (a download that breaks: resumed / restarted this many times in all) */
+#define DL_TRIES 6   /* (a download that breaks: resumed / restarted this many times without DL_STEP more of it) */
+#define DL_STEP (1 << 20)
+#define DL_KEEP_DAYS 14           /* (a broken download's part is kept this long) */
+#define MOD_FILE_MAX (1ll << 30)  /* (an upload; the server's own limit is lower and has its own words) */
 #define PER_PAGE 24
 #define THUMB_W 160
 #define THUMB_H 120
@@ -115,6 +120,7 @@ static HFONT s_badge_font;
 #define K_CARD RGB(27, 30, 36)
 static HBITMAP s_pics[4];
 static WCHAR s_game[MAX_PATH], s_file_name[MAX_PATH], s_up_file[MAX_PATH], s_up_pics[4][MAX_PATH];
+static int s_most_mb;   /* (the largest mod this account may send; 0 not known) */
 static discover_server_fn s_server;
 static discover_account_fn s_account;
 /* The mod page's stars and comments, from its answer (asked with s_mine_token): the server's switches, the asker's
@@ -124,13 +130,89 @@ static Comment s_cms[MAX_COMMENTS];
 static int s_cm_n, s_cm_total, s_cm_page, s_cm_can, s_cm_busy;
 static volatile LONG s_cgen;   /* (a newer comments page, or another mod's, drops an older one's answer) */
 
-#define K_TYPES 5   /* (the server's discovery.TYPES, in its bit order) */
-static const WCHAR *const k_types[K_TYPES] = { L"entrance", L"superstar", L"arena", L"moveset", L"show" };
-static const WCHAR *const k_type_names[K_TYPES] = { L"Entrance", L"Superstar", L"Arena", L"Move-set", L"Show" };
+#define K_TYPES 8   /* (the server's discovery.TYPES, in its bit order) */
+static const WCHAR *const k_types[K_TYPES] = { L"entrance", L"superstar", L"arena", L"moveset", L"show", L"weapon", L"title",
+                                               L"backstage" };
+static const WCHAR *const k_type_names[K_TYPES] = { L"Entrance", L"Superstar", L"Arena", L"Move-set", L"Show", L"Weapon", L"Title",
+                                                    L"Backstage" };
+/* The newer types this launcher installs, named on every Discovery request (kinds=, 2.3.0): the server leaves a mod
+   whose every type a client didn't name out of its lists and pages - an older launcher never sees a weapon mod or a
+   new championship. backstage (rooms) only while the game takes backstage mods (src/backstage_switch.h). */
+#ifndef DISCOVER_BACKSTAGE
+#define DISCOVER_BACKSTAGE SVR2011_BACKSTAGE_MODS_ON
+#endif
+#if DISCOVER_BACKSTAGE
+#define K_KINDS L"kinds=weapon,title,backstage"
+#else
+#define K_KINDS L"kinds=weapon,title"
+#endif
+#define K_TITLE 6
+#define K_BACKSTAGE 7
+/* The types the server takes (its list answer's "kinds", 2.3.0): bit i = k_types[i]. The first five always; Weapon and
+   Title only when the server lists them - an older server has no "kinds", and its upload would refuse them. */
+#define K_BASE_KINDS 0x1F
+static int s_kinds = K_BASE_KINDS;
+static int s_type_of[K_TYPES + 1];   /* (the type filter's rows: 0 all, else k_types index + 1) */
+static int s_up_new_title;           /* (the .svrmod chosen to upload is a new championship: manifest new=1) */
+
+/* A Discovery URL with kinds= added (an /api/mods request only). */
+static void with_kinds(WCHAR *url, size_t n)
+{
+    if (!wcsstr(url, L"/api/mods") || wcsstr(url, L"kinds=")) return;
+    wcscat_s(url, n, wcschr(url, L'?') ? L"&" : L"?");
+    wcscat_s(url, n, K_KINDS);
+}
 
 /* ── small helpers ─────────────────────────────────────────────────────── */
 
 static void status(const WCHAR *t) { SetWindowTextW(s_c[D_STATUS], t); }
+
+/* The type filter and the upload form's ticks as the server's kinds allow: a type it doesn't take is neither offered
+   nor ticked (the filter keeps its choice while it is still there). */
+static void kinds_apply(void)
+{
+    static const WCHAR *const all = L"All types";
+    int i, row = 0, was = 0, keep = 0;
+    const int cur = s_c[D_TYPE] ? (int)SendMessageW(s_c[D_TYPE], CB_GETCURSEL, 0, 0) : -1;
+    if (!s_c[D_TYPE]) return;
+    if (cur >= 0 && cur <= K_TYPES) was = s_type_of[cur];
+    SendMessageW(s_c[D_TYPE], CB_RESETCONTENT, 0, 0);
+    SendMessageW(s_c[D_TYPE], CB_ADDSTRING, 0, (LPARAM)all);
+    s_type_of[row++] = 0;
+    for (i = 0; i < K_TYPES; i++) {
+        if (!(s_kinds & (1 << i))) continue;
+        SendMessageW(s_c[D_TYPE], CB_ADDSTRING, 0, (LPARAM)k_type_names[i]);
+        if (was == i + 1) keep = row;
+        s_type_of[row++] = i + 1;
+    }
+    SendMessageW(s_c[D_TYPE], CB_SETCURSEL, keep, 0);
+    for (i = 0; i < K_TYPES; i++)
+        if (s_c[U_T0 + i] && !(s_kinds & (1 << i))) {
+            SendMessageW(s_c[U_T0 + i], BM_SETCHECK, BST_UNCHECKED, 0);
+            ShowWindow(s_c[U_T0 + i], SW_HIDE);
+        }
+}
+
+static const char *jstr(const char *p, const char *end, WCHAR *out, size_t n);
+/* The list answer's "kinds" (2.3.0 servers): the types it takes. None: an older server - the first five only. */
+static void kinds_from(const char *p, const char *end)
+{
+    WCHAR one[64];
+    int k = K_BASE_KINDS;
+    if (p && *p == '[')
+        for (p++; p < end && *p != ']';) {
+            if (*p == '"') {
+                int i;
+                p = jstr(p, end, one, 64);
+                for (i = 0; i < K_TYPES; i++)
+                    if (!wcscmp(one, k_types[i])) k |= 1 << i;
+            } else p++;
+        }
+    if (k != s_kinds) {
+        s_kinds = k;
+        kinds_apply();
+    }
+}
 
 /* A length laid out at 96 dpi, at the launcher's scale now (the status line is laid out 560 wide). */
 static int sc(int v)
@@ -496,10 +578,14 @@ static void post(Job *j, int status, uint8_t *data, size_t n, int index, const W
     if (!PostMessageW(s_wnd, WM_APP_DISCOVER, 0, (LPARAM)r)) { free(data); free(r); }
 }
 
-/* One request to <server><path>: the body (sent in pieces: progress for uploads); the answer (up to `max`). */
-static int http(const Job *j, const WCHAR *method, const WCHAR *path, const char *ctype, const uint8_t *body,
-                size_t body_n, uint8_t **out, size_t *out_n, size_t max)
+/* One request to <server><path>: the body - `body`, then a file read as it is sent (file_n bytes; INVALID_HANDLE_VALUE:
+   none), then `tail` -, in pieces with an upload's progress; the answer (up to `max`). */
+static int http_file(const Job *j, const WCHAR *method, const WCHAR *path, const char *ctype, const uint8_t *body,
+                     size_t body_n, HANDLE file, long long file_n, const char *tail, size_t tail_n, uint8_t **out,
+                     size_t *out_n, size_t max)
 {
+    const long long all = (long long)body_n + file_n + (long long)tail_n;
+    uint8_t *buf = NULL;
     WCHAR base[260], url[1000], host[256], upath[900], headers[400];
     URL_COMPONENTS uc;
     HINTERNET ses = NULL, con = NULL, req = NULL;
@@ -510,6 +596,7 @@ static int http(const Job *j, const WCHAR *method, const WCHAR *path, const char
     s_server(base, 260);
     while (wcslen(base) && base[wcslen(base) - 1] == L'/') base[wcslen(base) - 1] = 0;
     swprintf_s(url, 1000, L"%s%s", base, path);
+    with_kinds(url, 1000);
     ZeroMemory(&uc, sizeof uc);
     uc.dwStructSize = sizeof uc;
     uc.lpszHostName = host; uc.dwHostNameLength = 256;
@@ -531,19 +618,33 @@ static int http(const Job *j, const WCHAR *method, const WCHAR *path, const char
         if (j->token[0]) swprintf_s(headers, 400, L"Authorization: Bearer %S\r\n", j->token);
         if (ctype) { wcscat_s(headers, 400, L"Content-Type: "); { WCHAR c[160]; swprintf_s(c, 160, L"%S\r\n", ctype); wcscat_s(headers, 400, c); } }
         if (WinHttpSendRequest(req, headers[0] ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, (DWORD)-1L,
-                               WINHTTP_NO_REQUEST_DATA, 0, (DWORD)body_n, 0)) {
-            size_t sent = 0;
-            int ok = 1, last = -1;
-            while (ok && sent < body_n) {
-                DWORD put = 0, piece = (DWORD)(body_n - sent > (256u << 10) ? (256u << 10) : body_n - sent);
-                ok = WinHttpWriteData(req, body + sent, piece, &put) && put;
-                sent += put;
-                if (body_n > (1u << 20) && (int)(sent * 1000 / body_n) / 10 != last) {
-                    last = (int)(sent * 1000 / body_n) / 10;
-                    PostMessageW(s_wnd, WM_APP_DISCOVER, R_PROGRESS, (LPARAM)(sent * 1000 / body_n));
+                               WINHTTP_NO_REQUEST_DATA, 0, (DWORD)all, 0)) {
+            long long sent = 0;
+            const long long file_end = (long long)body_n + file_n;
+            int ok = 1, last = -1, read_ok = 1;
+            if (file_n > 0 && !(buf = (uint8_t *)malloc(256u << 10))) ok = read_ok = 0;
+            while (ok && sent < all) {
+                const long long part = sent < (long long)body_n ? (long long)body_n - sent : sent < file_end ? file_end - sent : all - sent;
+                DWORD put = 0, piece = (DWORD)(part > (256 << 10) ? (256 << 10) : part);
+                const uint8_t *from = sent < (long long)body_n ? body + sent : (const uint8_t *)tail + (sent - file_end);
+                if (sent >= (long long)body_n && sent < file_end) {
+                    DWORD had = 0;
+                    if (!ReadFile(file, buf, piece, &had, NULL) || !had) { ok = read_ok = 0; break; }
+                    from = buf;
+                    piece = had;
+                }
+                {   /* (all of the piece: the file's next one is read after it) */
+                    DWORD at = 0;
+                    while (at < piece && (ok = WinHttpWriteData(req, from + at, piece - at, &put) && put) != 0) at += put;
+                    sent += at;
+                }
+                if (all > (1 << 20) && (int)(sent * 100 / all) != last) {
+                    last = (int)(sent * 100 / all);
+                    PostMessageW(s_wnd, WM_APP_DISCOVER, R_PROGRESS, (LPARAM)(sent * 1000 / all));
                 }
             }
-            if (ok && WinHttpReceiveResponse(req, NULL)) {
+            /* (a send the server stopped: it may have said why before it did) */
+            if (read_ok && WinHttpReceiveResponse(req, NULL)) {
                 WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
                 for (;;) {
@@ -565,7 +666,14 @@ static int http(const Job *j, const WCHAR *method, const WCHAR *path, const char
     if (req) WinHttpCloseHandle(req);
     if (con) WinHttpCloseHandle(con);
     if (ses) WinHttpCloseHandle(ses);
+    free(buf);
     return (int)status;
+}
+
+static int http(const Job *j, const WCHAR *method, const WCHAR *path, const char *ctype, const uint8_t *body,
+                size_t body_n, uint8_t **out, size_t *out_n, size_t max)
+{
+    return http_file(j, method, path, ctype, body, body_n, INVALID_HANDLE_VALUE, 0, "", 0, out, out_n, max);
 }
 
 /* The same answer of another kind (a reconnect's or a download's progress). */
@@ -624,25 +732,70 @@ static void dl_progress(Job *j, long long have, long long total, double speed, c
     post_as(j, R_DLPROG, total > 0 ? (int)(have * 1000 / total) : 0, t);
 }
 
-/* The mod's file into `part` as it comes, with progress. A connection that breaks is tried again (DL_TRIES in all,
-   2 / 5 / 10 / 30 s apart): from where it broke when the server answers a Range with 206, else from the start.
-   1 when every byte is in (the Content-Length's, when the server gave one); why: why not. */
+/* A broken download's part and its .tag (the file's ETag: which version of the mod it is). */
+static void part_delete(const WCHAR *part)
+{
+    WCHAR tag[MAX_PATH + 8];
+    swprintf_s(tag, MAX_PATH + 8, L"%s.tag", part);
+    DeleteFileW(part);
+    DeleteFileW(tag);
+}
+
+/* The parts nobody came back for (discovery_<id>.part older than DL_KEEP_DAYS). */
+static void parts_clean(const WCHAR *dir)
+{
+    WCHAR p[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    FILETIME now;
+    HANDLE f;
+    swprintf_s(p, MAX_PATH, L"%s\\discovery_*.part", dir);
+    GetSystemTimeAsFileTime(&now);
+    if ((f = FindFirstFileW(p, &fd)) == INVALID_HANDLE_VALUE) return;
+    do {
+        const unsigned long long a = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
+        const unsigned long long b = ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        if (a > b && (a - b) / 864000000000ull >= DL_KEEP_DAYS) {
+            swprintf_s(p, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+            part_delete(p);
+        }
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+}
+
+/* The mod's file into `part` as it comes, with progress. A connection that breaks is tried again (DL_TRIES without
+   DL_STEP more of it, 2 / 5 / 10 / 30 s apart): from where it broke when the server answers a Range with 206, else from the
+   start. When it gives up, the part stays with its .tag and the next download goes on from there (If-Range: only while the
+   mod's file is the same one). 1 when every byte is in (the Content-Length's, when the server gave one); why: why not. */
 static int download_to(Job *j, const WCHAR *part, WCHAR *why)
 {
+    WCHAR tag_file[MAX_PATH + 8], etag[80] = L"";
     WCHAR base[260], url[1000], host[256], upath[900], headers[600];
     URL_COMPONENTS uc;
-    long long have = 0, total = -1;
+    long long have = 0, total = -1, tried_at = 0;
     int tries = 0, done = 0;
-    HANDLE f = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE f = CreateFileW(part, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    swprintf_s(tag_file, MAX_PATH + 8, L"%s.tag", part);
     if (f == INVALID_HANDLE_VALUE) { wcscpy_s(why, 200, L"the download folder (Tools\\.downloads) can't be written"); return 0; }
     s_server(base, 260);
     while (wcslen(base) && base[wcslen(base) - 1] == L'/') base[wcslen(base) - 1] = 0;
     swprintf_s(url, 1000, L"%s%s", base, j->path);
+    with_kinds(url, 1000);
     ZeroMemory(&uc, sizeof uc);
     uc.dwStructSize = sizeof uc;
     uc.lpszHostName = host; uc.dwHostNameLength = 256;
     uc.lpszUrlPath = upath; uc.dwUrlPathLength = 900;
     if (!WinHttpCrackUrl(url, 0, 0, &uc)) { CloseHandle(f); wcscpy_s(why, 200, L"the server's address is wrong"); return 0; }
+    {   /* (what an earlier download of it got) */
+        LARGE_INTEGER at = { 0 };
+        FILE *t = NULL;
+        if (!_wfopen_s(&t, tag_file, L"r, ccs=UTF-8") && t) {
+            if (!fgetws(etag, 80, t)) etag[0] = 0;
+            etag[wcscspn(etag, L"\r\n")] = 0;
+            fclose(t);
+        }
+        if (etag[0] && SetFilePointerEx(f, at, &at, FILE_END)) have = at.QuadPart;
+        tried_at = have;
+    }
     while (!done && !s_dl_cancel) {
         HINTERNET ses = NULL, con = NULL, req = NULL;
         DWORD status = 0, sz = sizeof status;
@@ -661,6 +814,7 @@ static int download_to(Job *j, const WCHAR *part, WCHAR *why)
             headers[0] = 0;
             if (j->token[0]) swprintf_s(headers, 600, L"Authorization: Bearer %S\r\n", j->token);
             if (have > 0) swprintf_s(headers + wcslen(headers), 600 - wcslen(headers), L"Range: bytes=%lld-\r\n", have);
+            if (have > 0 && etag[0]) swprintf_s(headers + wcslen(headers), 600 - wcslen(headers), L"If-Range: %s\r\n", etag);
             if (WinHttpSendRequest(req, headers[0] ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, (DWORD)-1L,
                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, NULL)) {
                 WCHAR len[32] = L"";
@@ -683,8 +837,33 @@ static int download_to(Job *j, const WCHAR *part, WCHAR *why)
                     LARGE_INTEGER zero = { 0 };
                     SetFilePointerEx(f, zero, NULL, FILE_BEGIN);
                     SetEndOfFile(f);
-                    have = 0;
+                    have = tried_at = 0;
                     total = len[0] ? _wtoi64(len) : -1;
+                    {   /* (which file it is: an older server doesn't say, then the part isn't kept) */
+                        DWORD en = sizeof etag;
+                        FILE *t = NULL;
+                        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX, etag, &en,
+                                                 WINHTTP_NO_HEADER_INDEX)) etag[0] = 0;
+                        DeleteFileW(tag_file);
+                        if (etag[0] && !_wfopen_s(&t, tag_file, L"w, ccs=UTF-8") && t) {
+                            fputws(etag, t);
+                            fclose(t);
+                        }
+                    }
+                }
+                if ((status == 200 || status == 206) && total > 0) {
+                    ULARGE_INTEGER room;
+                    WCHAR dir[MAX_PATH];
+                    wcscpy_s(dir, MAX_PATH, part);
+                    if (wcsrchr(dir, L'\\')) *wcsrchr(dir, L'\\') = 0;
+                    if (GetDiskFreeSpaceExW(dir, &room, NULL, NULL) && (long long)room.QuadPart < total - have + (64ll << 20)) {
+                        WCHAR a[32], b[32];
+                        fmt_bytes(a, 32, total - have + (64ll << 20));
+                        fmt_bytes(b, 32, (long long)room.QuadPart);
+                        swprintf_s(why, 200, L"it needs %s of free disk space where the game is, there is %s", a, b);
+                        status = 0;
+                        broke = 0;
+                    }
                 }
                 if (status == 200 || status == 206) {
                     static uint8_t buf[1 << 16];   /* (one download at a time: s_dl) */
@@ -709,9 +888,12 @@ static int download_to(Job *j, const WCHAR *part, WCHAR *why)
                         }
                     }
                     if (!s_dl_cancel && !broke && !why[0]) done = 1;
+                } else if (status == 416 && have > 0) {   /* (nothing after what is here: from the start) */
+                    have = 0;
+                    etag[0] = 0;
                 } else if (status == 502 || status == 503 || status == 504) {
                     busy = 1;   /* (the server is there but its storage is slow just now: tried again) */
-                } else if (status) {
+                } else if (status && !why[0]) {
                     broke = 0;   /* (the server said no - 404, 403...: not worth trying again) */
                     swprintf_s(why, 200, L"the server said %d", (int)status);
                 }
@@ -721,6 +903,10 @@ static int download_to(Job *j, const WCHAR *part, WCHAR *why)
         if (con) WinHttpCloseHandle(con);
         if (ses) WinHttpCloseHandle(ses);
         if (done || s_dl_cancel || !broke || why[0]) break;
+        if (have >= tried_at + DL_STEP) {   /* (it goes forward: a big file over a bad line breaks many times) */
+            tries = 0;
+            tried_at = have;
+        }
         if (++tries >= DL_TRIES) {
             wcscpy_s(why, 200, L"the connection kept breaking");
             break;
@@ -739,13 +925,14 @@ static int download_to(Job *j, const WCHAR *part, WCHAR *why)
 }
 
 /* A multipart request: the text fields, the four pictures (with_pics: made here from j->pics), the .svrmod
-   (j->file). The HTTP status; why: what went wrong here. */
+   (j->file, read as it is sent: a big mod is never whole in memory). The HTTP status; why: what went wrong here. */
 static int send_multipart(Job *j, int with_pics, const WCHAR *method, const WCHAR *url, uint8_t **data, size_t *n,
                           WCHAR *why)
 {
     static const char bound[] = "----svr2011discovery7f3a9c";
-    uint8_t *pics[4] = { 0 }, *file = NULL, *body = NULL;
-    size_t pic_n[4] = { 0 }, file_n = 0, at = 0, cap;
+    uint8_t *pics[4] = { 0 }, *body = NULL;
+    size_t pic_n[4] = { 0 }, at = 0, cap;
+    LARGE_INTEGER file_n = { 0 };
     const char *f;
     HANDLE h;
     int i, st = -1;
@@ -753,17 +940,11 @@ static int send_multipart(Job *j, int with_pics, const WCHAR *method, const WCHA
         if (!(pics[i] = picture_jpeg(j->pics[i], &pic_n[i])) || pic_n[i] > (1u << 20))
             swprintf_s(why, 200, L"Picture %d could not be made into a 1024 x 768 JPEG.", i + 1);
     h = why[0] ? INVALID_HANDLE_VALUE : CreateFileW(j->file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (!why[0]) {
-        LARGE_INTEGER sz;
-        DWORD got = 0;
-        if (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &sz) || sz.QuadPart > (250ll << 20) ||
-            !(file = (uint8_t *)malloc((size_t)sz.QuadPart + 1)) ||
-            !ReadFile(h, file, (DWORD)sz.QuadPart, &got, NULL) || got != (DWORD)sz.QuadPart)
-            wcscpy_s(why, 200, L"The .svrmod could not be read (250 MB at most).");
-        else file_n = (size_t)sz.QuadPart;
-    }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    cap = file_n + j->fields_n * 2 + 4 * (1u << 20) + 8192;
+    if (!why[0] && (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &file_n)))
+        wcscpy_s(why, 200, L"The .svrmod could not be read.");
+    else if (file_n.QuadPart > MOD_FILE_MAX)
+        wcscpy_s(why, 200, L"The .svrmod is larger than 1 GB: too big for Discovery.");
+    cap = j->fields_n * 2 + 4 * (1u << 20) + 8192;
     if (!why[0] && (body = (uint8_t *)malloc(cap))) {
         char head[512], fname[MAX_PATH * 3];
         const WCHAR *slash = wcsrchr(j->file, L'\\');
@@ -793,26 +974,42 @@ static int send_multipart(Job *j, int with_pics, const WCHAR *method, const WCHA
                               "filename=\"%.300s\"\r\nContent-Type: application/octet-stream\r\n\r\n", bound, fname);
             PUT(head, (size_t)k);
         }
-        PUT(file, file_n);
-        {
-            int k = sprintf_s(head, sizeof head, "\r\n--%s--\r\n", bound);
-            PUT(head, (size_t)k);
-        }
 #undef PUT
-        free(file);
-        file = NULL;
         {
             char ctype[96];
+            const int k = sprintf_s(head, sizeof head, "\r\n--%s--\r\n", bound);
             sprintf_s(ctype, sizeof ctype, "multipart/form-data; boundary=%s", bound);
-            st = http(j, method, url, ctype, body, at, data, n, 1 << 16);
+            st = http_file(j, method, url, ctype, body, at, h, file_n.QuadPart, head, (size_t)k, data, n, 1 << 16);
+            if (st == 413 && (!*data || !jkey((const char *)*data, (const char *)*data + *n, "error")))
+                wcscpy_s(why, 200, L"the server doesn't take a file this big.");   /* (nginx's page, not the server's words) */
         }
     } else if (!why[0]) {
         wcscpy_s(why, 200, L"Not enough memory for the upload.");
     }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     free(body);
-    free(file);
     for (i = 0; i < 4; i++) free(pics[i]);
     return st;
+}
+
+/* Whether the server takes a file of this size now (its limit, the account's total), asked before anything is sent: a
+   refusal in the middle of an upload can't be read. 0: send it (an older server doesn't know the question: 404);
+   else the answer's status, its words in data. id: the mod updated, 0 a new one. */
+static int size_refused(const Job *j, int id, uint8_t **data, size_t *n)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    WCHAR path[120];
+    long long size;
+    int st;
+    if (!GetFileAttributesExW(j->file, GetFileExInfoStandard, &a)) return 0;   /* (send_multipart says it) */
+    size = ((long long)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+    swprintf_s(path, 120, id ? L"/api/mods/upload_check?size=%lld&id=%d" : L"/api/mods/upload_check?size=%lld", size, id);
+    st = http(j, L"GET", path, NULL, NULL, 0, data, n, 1 << 16);
+    if (st >= 400 && *data && jkey((const char *)*data, (const char *)*data + *n, "error")) return st;
+    free(*data);
+    *data = NULL;
+    *n = 0;
+    return 0;
 }
 
 static DWORD WINAPI job_thread(LPVOID p)
@@ -862,23 +1059,29 @@ static DWORD WINAPI job_thread(LPVOID p)
         break;
     case R_DOWNLOAD: {
         /* into <id>.part, renamed to discovery.svrmod only when it is all in: a broken or cancelled download never
-           reaches the install (the .part is deleted) */
+           reaches the install (cancelled: the .part is deleted; broken: kept for the next try, with its .tag) */
         WCHAR dir[MAX_PATH], part[MAX_PATH], why[200] = L"";
+        int kept = 0;
         swprintf_s(dir, MAX_PATH, L"%s\\Tools", s_game);
         CreateDirectoryW(dir, NULL);
         wcscat_s(dir, MAX_PATH, L"\\.downloads");
         CreateDirectoryW(dir, NULL);
         swprintf_s(part, MAX_PATH, L"%s\\discovery_%d.part", dir, j->index);
         swprintf_s(j->file, MAX_PATH, L"%s\\discovery.svrmod", dir);
+        parts_clean(dir);
         if (download_to(j, part, why) && MoveFileExW(part, j->file, MOVEFILE_REPLACE_EXISTING)) {
             st = 200;
+            part_delete(part);   /* (its .tag) */
             s_dl_hash = file_fnv(j->file);   /* (kept with the install's record) */
         } else {
-            DeleteFileW(part);
+            WCHAR tag[MAX_PATH + 8];
+            swprintf_s(tag, MAX_PATH + 8, L"%s.tag", part);
+            kept = !s_dl_cancel && GetFileAttributesW(tag) != INVALID_FILE_ATTRIBUTES;
+            if (!kept) part_delete(part);
             if (!why[0]) wcscpy_s(why, 200, L"the file couldn't be put in place");
             st = s_dl_cancel ? -2 : -1;
         }
-        post(j, st, NULL, 0, 0, st == 200 ? j->file : why);
+        post(j, st, NULL, 0, kept, st == 200 ? j->file : why);
         break;
     }
     case R_DELETE:
@@ -896,6 +1099,10 @@ static DWORD WINAPI job_thread(LPVOID p)
         post(j, 0, NULL, 0, -1, NULL);   /* (all asked) */
         data = NULL;
         break;
+    case R_LIMIT:
+        st = http(j, L"GET", j->path, NULL, NULL, 0, &data, &n, 1 << 16);
+        post(j, st, data, n, 0, NULL);
+        break;
     case R_COMMENTS:   /* (a page of comments; index: the page) */
         st = http(j, L"GET", j->path, NULL, NULL, 0, &data, &n, 1 << 20);
         post(j, st, data, n, j->index, NULL);
@@ -912,7 +1119,8 @@ static DWORD WINAPI job_thread(LPVOID p)
         break;
     case R_UPLOAD: {
         WCHAR why[200] = L"";
-        st = send_multipart(j, 1, L"POST", L"/api/mods", &data, &n, why);
+        if (!(st = size_refused(j, 0, &data, &n)))
+            st = send_multipart(j, 1, L"POST", L"/api/mods", &data, &n, why);
         post(j, st, data, n, 0, why[0] ? why : NULL);
         break;
     }
@@ -920,7 +1128,8 @@ static DWORD WINAPI job_thread(LPVOID p)
         /* the details (PATCH), then the replaced pictures, then a new version of the file - stopping at a failure */
         WCHAR why[200] = L"", url[96];
         st = 200;
-        if (j->json) {
+        if (j->file[0] && (i = size_refused(j, j->index, &data, &n)) != 0) st = i;   /* (before any of it is changed) */
+        if (st == 200 && j->json) {
             swprintf_s(url, 96, L"/api/mods/%d", j->index);
             st = http(j, L"PATCH", url, "application/json", (const uint8_t *)j->json, strlen(j->json), &data, &n, 1 << 16);
         }
@@ -1423,6 +1632,7 @@ static void set_view(int v)
         if (i == C_MORE) show = show && s_cm_n < s_cm_total;
         if (i == C_WRITE || i == C_SEND) show = show && s_cm_can && signed_in();
         if (i >= U_TITLE && i <= U_PROGRESS) show = v == V_UPLOAD;
+        if (i >= U_T0 && i < U_T0 + K_TYPES) show = show && (s_kinds & (1 << (i - U_T0)));   /* (types the server takes) */
         if (i == D_DELETE || i == D_EDIT || i == D_NEWFILE || i == D_FIRSTPIC)
             show = show && mine && !s_dl;   /* (only on the player's own mod - checked again at every view) */
         if (i == D_DLBAR || i == D_DLCANCEL) show = show && s_dl;   /* (a download: its bar, in the buttons' place) */
@@ -1584,13 +1794,13 @@ static void social_post(int kind, const WCHAR *path, const char *json, int index
 
 static void search(void)
 {
-    static const char *const types[] = { "", "entrance", "superstar", "arena", "moveset", "show" };
+    static const char *const types[] = { "", "entrance", "superstar", "arena", "moveset", "show", "weapon", "title", "backstage" };
     static const char *const sorts[] = { "new", "popular", "name", "updated", "upvotes" };
     WCHAR q[120], qe[400];
     char u[400];
     const char *s;
     size_t k = 0;
-    int ti = (int)SendMessageW(s_c[D_TYPE], CB_GETCURSEL, 0, 0), si = (int)SendMessageW(s_c[D_SORT], CB_GETCURSEL, 0, 0);
+    int row = (int)SendMessageW(s_c[D_TYPE], CB_GETCURSEL, 0, 0), ti = row >= 0 && row <= K_TYPES ? s_type_of[row] : 0, si = (int)SendMessageW(s_c[D_SORT], CB_GETCURSEL, 0, 0);
     Job *j = job(R_LIST);
     if (!j) return;
     GetWindowTextW(s_c[D_SEARCH], q, 120);
@@ -1603,7 +1813,7 @@ static void search(void)
     }
     qe[k] = 0;
     s_gen++;
-    swprintf_s(j->path, 700, L"/api/mods?q=%s&type=%S&sort=%S&page=%d", qe, types[ti > 0 && ti < 5 ? ti : 0],
+    swprintf_s(j->path, 700, L"/api/mods?q=%s&type=%S&sort=%S&page=%d", qe, types[ti > 0 && ti <= K_TYPES ? ti : 0],
                sorts[si > 0 && si < 5 ? si : 0], s_page);
     status(L"Looking\x2026");
     start(j);
@@ -1654,6 +1864,15 @@ static void open_mod(int i)
     start(j);
 }
 
+/* The form's .svrmod line while none is chosen: with the account's limit once the server said it (R_LIMIT). */
+static void file_hint(void)
+{
+    WCHAR t[80];
+    if (s_most_mb > 0) swprintf_s(t, 80, L"(none chosen - %d MB at most)", s_most_mb);
+    else wcscpy_s(t, 80, L"(none chosen)");
+    SetWindowTextW(s_c[U_FILE], t);
+}
+
 static void upload_view(void)
 {
     char token[160];
@@ -1671,6 +1890,14 @@ static void upload_view(void)
     else wcscpy_s(t, 160, L"Sign in online first (the Online page): your online name is the author.");
     SetWindowTextW(s_c[U_AUTHOR], t);
     EnableWindow(s_c[U_SEND], token[0] && me[0] && !s_busy);
+    if (token[0] && me[0] && !s_edit && !s_busy) {   /* (asked each time: VIP may have been given since) */
+        Job *j = (Job *)calloc(1, sizeof *j);
+        if (j) {
+            j->kind = R_LIMIT;
+            wcscpy_s(j->path, 700, L"/api/mods/upload_check?size=1");
+            start(j);
+        }
+    }
 }
 
 static int pick_files(const WCHAR *title, int pictures, WCHAR out[][MAX_PATH], int max)
@@ -1712,7 +1939,8 @@ static void form_clear(void)
     for (k = 0; k < K_TYPES; k++) SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0);
     for (k = 0; k < 4; k++) s_up_pics[k][0] = 0;
     s_up_file[0] = 0;
-    SetWindowTextW(s_c[U_FILE], L"(none chosen)");
+    s_up_new_title = 0;
+    file_hint();
     SetWindowTextW(s_c[U_PICS], L"(four, any size: made 1024 x 768)");
 }
 
@@ -1743,6 +1971,55 @@ static void edit_view(void)
     upload_view();
 }
 
+/* The .svrmod to upload chosen: a title mod gets Title ticked (the server takes it); a new championship Title alone, a
+   room mod Backstage alone. */
+static void up_file_chosen(const WCHAR *f)
+{
+    WCHAR typ[32] = L"";
+    int is_new = 0, k;
+    s_up_new_title = mods_svrmod_type(f, typ, 32, &is_new) && !_wcsicmp(typ, L"title") && is_new;
+    if (!_wcsicmp(typ, L"title") && (s_kinds & (1 << K_TITLE))) {
+        if (s_up_new_title)
+            for (k = 0; k < K_TYPES; k++) SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0);
+        SendMessageW(s_c[U_T0 + K_TITLE], BM_SETCHECK, BST_CHECKED, 0);
+    }
+    if (!_wcsicmp(typ, L"backstage") && (s_kinds & (1 << K_BACKSTAGE)))
+        for (k = 0; k < K_TYPES; k++)
+            SendMessageW(s_c[U_T0 + k], BM_SETCHECK, k == K_BACKSTAGE ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+/* Test aid (--capture discover): the type filter's rows, the ticks the form offers and those ticked, one line each. */
+void discover_test_kinds(FILE *f)
+{
+    WCHAR row[64];
+    int i, n = s_c[D_TYPE] ? (int)SendMessageW(s_c[D_TYPE], CB_GETCOUNT, 0, 0) : 0;
+    fwprintf(f, L"type filter:");
+    for (i = 0; i < n; i++) {
+        row[0] = 0;
+        if (SendMessageW(s_c[D_TYPE], CB_GETLBTEXTLEN, i, 0) < 64) SendMessageW(s_c[D_TYPE], CB_GETLBTEXT, i, (LPARAM)row);
+        fwprintf(f, L"%s %s", i ? L"," : L"", row);
+    }
+    fwprintf(f, L"\nticks offered:");
+    for (i = 0; i < K_TYPES; i++) if (s_kinds & (1 << i)) fwprintf(f, L" %s", k_type_names[i]);
+    fwprintf(f, L"\nticks ticked:");
+    for (i = 0; i < K_TYPES; i++)
+        if (s_c[U_T0 + i] && SendMessageW(s_c[U_T0 + i], BM_GETCHECK, 0, 0) == BST_CHECKED) fwprintf(f, L" %s", k_type_names[i]);
+    fwprintf(f, L"\n");
+}
+
+/* A new championship (a .svrmod with type=title and new=1) is shared as Title alone: why not, or NULL. */
+static const WCHAR *new_title_why(void)
+{
+    int k;
+    if (!s_up_file[0] || !s_up_new_title) return NULL;
+    if (!(s_kinds & (1 << K_TITLE)))
+        return L"This Discovery server doesn't take new championships yet (it needs its 2.3.0 update).";
+    for (k = 0; k < K_TYPES; k++)
+        if ((SendMessageW(s_c[U_T0 + k], BM_GETCHECK, 0, 0) == BST_CHECKED) != (k == K_TITLE))
+            return L"A new championship is shared as Title only: tick Title and untick the other types.";
+    return NULL;
+}
+
 /* Save on the edit form: what changed (PATCH), replaced pictures, a new file. */
 static void send_edit(void)
 {
@@ -1755,6 +2032,7 @@ static void send_edit(void)
     int k, changed = 0, pics = 0;
     Job *j;
     if (!m || m->id != s_edit) return;
+    if (new_title_why()) { status(new_title_why()); return; }
     was[0] = m->name; was[1] = m->version; was[2] = m->tags; was[3] = s_cur_desc;
     if (!(j = job(R_EDIT)) || !(json = (char *)malloc(16384))) { free(j); return; }
     strcpy_s(json, 16384, "{");
@@ -1769,9 +2047,9 @@ static void send_edit(void)
         if (k == 1 && !w[0]) { status(L"The version can't be empty."); free(json); free(j); return; }
         if (k == 1 && s_up_file[0]) {   /* (a new file: its version goes with it) */
             if (!wcscmp(w, m->version)) { status(L"A new version of the file needs a new version number."); free(json); free(j); return; }
-            j->fields = (char *)malloc(64);
+            j->fields = (char *)malloc(192);   /* (the types too when they change with it, below) */
             if (j->fields) {
-                int n2 = sprintf_s(j->fields, 64, "version") + 1;
+                int n2 = sprintf_s(j->fields, 192, "version") + 1;
                 n2 += WideCharToMultiByte(CP_UTF8, 0, w, -1, j->fields + n2, 64 - n2, NULL, NULL);
                 j->fields_n = (size_t)n2;
             }
@@ -1790,7 +2068,10 @@ static void send_edit(void)
             WideCharToMultiByte(CP_UTF8, 0, k_types[k], -1, typ + strlen(typ), (int)(sizeof typ - strlen(typ)), NULL, NULL);
         }
     if (!typ[0]) { status(L"Choose the mod's type."); free(json); free(j->fields); free(j); return; }
-    if (wcscmp(types, m->types)) {
+    if (wcscmp(types, m->types) && s_up_file[0] && j->fields) {   /* (with the new file: the server goes by its type=) */
+        j->fields_n += sprintf_s(j->fields + j->fields_n, 192 - j->fields_n, "types") + 1;
+        j->fields_n += sprintf_s(j->fields + j->fields_n, 192 - j->fields_n, "%s", typ) + 1;
+    } else if (wcscmp(types, m->types)) {
         if (changed++) strcat_s(json, 16384, ",");
         sprintf_s(json + strlen(json), 16384 - strlen(json), "\"types\":\"%s\"", typ);
     }
@@ -1827,6 +2108,7 @@ static void send_upload(void)
     GetWindowTextW(s_c[U_NAME], w, 61);
     if (!w[0] || !GetWindowTextLengthW(s_c[U_VER]) || !types[0]) { status(L"A name, a version and the mod's type are needed."); return; }
     if (!s_up_file[0]) { status(L"Choose the .svrmod file."); return; }
+    if (new_title_why()) { status(new_title_why()); return; }
     for (i = 0; i < 4; i++) if (!s_up_pics[i][0]) { status(L"Choose four pictures of the mod."); return; }
     if (!(j = job(R_UPLOAD)) || !(fields = (char *)malloc(16384))) { free(j); return; }
     for (k = 0; k < 4; k++) {
@@ -1854,7 +2136,6 @@ static void send_upload(void)
 void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_server_fn server,
                     discover_account_fn account)
 {
-    static const WCHAR *const types[] = { L"All types", L"Entrance", L"Superstar", L"Arena", L"Move-set", L"Show" };
     static const WCHAR *const sorts[] = { L"Newest", L"Most downloaded", L"By name", L"Recently updated", L"Most upvoted" };
     int i, y;
 #define C(i, cls, text, style, x, y, w, h) (s_c[i] = add(tab, cls, text, style, x, y, w, h, id_base + (i)))
@@ -1866,8 +2147,7 @@ void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_se
     C(D_SEARCH, L"Edit", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 28, 54, 214, 26);
     SendMessageW(s_c[D_SEARCH], EM_SETCUEBANNER, TRUE, (LPARAM)L"Search by name, author or tag");
     C(D_TYPE, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 250, 54, 120, 200);
-    for (i = 0; i < 6; i++) SendMessageW(s_c[D_TYPE], CB_ADDSTRING, 0, (LPARAM)types[i]);
-    SendMessageW(s_c[D_TYPE], CB_SETCURSEL, 0, 0);
+    kinds_apply();
     C(D_SORT, L"ComboBox", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 378, 54, 120, 200);
     for (i = 0; i < 5; i++) SendMessageW(s_c[D_SORT], CB_ADDSTRING, 0, (LPARAM)sorts[i]);
     SendMessageW(s_c[D_SORT], CB_SETCURSEL, 0, 0);
@@ -1952,9 +2232,9 @@ void discover_build(HWND wnd, mods_add_fn add, int tab, int id_base, discover_se
     SendMessageW(s_c[U_VER], EM_LIMITTEXT, 20, 0);
     y += 36;
     C(U_TYPES_L, L"Static", L"Type", SS_LEFT, 28, y + 2, 90, 20);
-    for (i = 0; i < K_TYPES; i++)
-        C(U_T0 + i, L"Button", k_type_names[i], BS_AUTOCHECKBOX | WS_TABSTOP, 120 + i * 94, y, 92, 22);
-    y += 32;
+    for (i = 0; i < K_TYPES; i++)   /* (rows of three) */
+        C(U_T0 + i, L"Button", k_type_names[i], BS_AUTOCHECKBOX | WS_TABSTOP, 120 + (i % 3) * 156, y + (i / 3) * 26, 150, 22);
+    y += 32 + 26 * ((K_TYPES - 1) / 3);
     C(U_TAGS_L, L"Static", L"Tags", SS_LEFT, 28, y + 4, 90, 20);
     C(U_TAGS, L"Edit", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 120, y, 468, 26);
     SendMessageW(s_c[U_TAGS], EM_SETCUEBANNER, TRUE, (LPARAM)L"e.g. attitude era, cage, classic (commas between)");
@@ -1993,7 +2273,7 @@ int discover_test_state(int *permille, int *owner_buttons, WCHAR *line, size_t n
     if (permille) *permille = s_dl ? (int)SendMessageW(s_c[D_DLBAR], PBM_GETPOS, 0, 0) : -1;
     if (owner_buttons) *owner_buttons = s_c[D_DELETE] && IsWindowVisible(s_c[D_DELETE]);
     if (line) GetWindowTextW(s_c[D_STATUS], line, (int)n);
-    return s_dl;
+    return s_dl || (s_busy && getenv("SVR2011_DISCOVER_SEND"));   /* (an upload running is waited for too) */
 }
 
 void discover_show(const WCHAR *game_dir)
@@ -2195,6 +2475,7 @@ int discover_command(int id, int code)
             WIN32_FILE_ATTRIBUTE_DATA fa;
             WCHAR t[MAX_PATH + 40], sz[32] = L"";
             wcscpy_s(s_up_file, MAX_PATH, f[0]);
+            up_file_chosen(f[0]);
             if (GetFileAttributesExW(f[0], GetFileExInfoStandard, &fa))
                 fmt_bytes(sz, 32, ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
             swprintf_s(t, MAX_PATH + 40, L"%s  (%s)", wcsrchr(f[0], L'\\') ? wcsrchr(f[0], L'\\') + 1 : f[0], sz);
@@ -2360,6 +2641,7 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
         s_n = 0;
         grid_fit();
         if (r->status != 200 || !r->data) { answer_error(r, L"Discovery", t, 400); status(t); break; }
+        kinds_from(jkey((const char *)r->data, end, "kinds"), end);   /* (the types this server takes) */
         s_total = (int)jnum(jkey((const char *)r->data, end, "total"));
         p = jkey((const char *)r->data, end, "mods");
         while (p && p < end && s_n < PER_PAGE && (p = strchr(p, '{')) && p < end) {
@@ -2410,8 +2692,19 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
                     SetWindowTextW(s_c[U_NAME], L"Upload test");
                     SetWindowTextW(s_c[U_VER], L"0.1");
                     SetWindowTextW(s_c[U_TAGS], L"Test, Launcher");
-                    SendMessageW(s_c[U_T2], BM_SETCHECK, BST_CHECKED, 0);
                     wcscpy_s(s_up_file, MAX_PATH, w);
+                    up_file_chosen(w);   /* (as the file picker: a title mod's ticks) */
+                    {   /* SVR2011_DISCOVER_TICKS=<names,...>: these ticked instead (else Arena unless a title tick is) */
+                        const char *tk = getenv("SVR2011_DISCOVER_TICKS");
+                        if (tk && *tk) {
+                            WCHAR tw[200];
+                            MultiByteToWideChar(CP_UTF8, 0, tk, -1, tw, 200);
+                            for (k = 0; k < K_TYPES; k++)
+                                SendMessageW(s_c[U_T0 + k], BM_SETCHECK, wcsstr(tw, k_types[k]) ? BST_CHECKED : BST_UNCHECKED, 0);
+                        } else if (SendMessageW(s_c[U_T0 + K_TITLE], BM_GETCHECK, 0, 0) != BST_CHECKED &&
+                                   SendMessageW(s_c[U_T0 + K_BACKSTAGE], BM_GETCHECK, 0, 0) != BST_CHECKED)
+                            SendMessageW(s_c[U_T2], BM_SETCHECK, BST_CHECKED, 0);
+                    }
                     for (k = 0; k < 4; k++) wcscpy_s(s_up_pics[k], MAX_PATH, bar + 1);
                     send_upload();
                 }
@@ -2647,18 +2940,22 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
             if (r->index == s_pic) InvalidateRect(s_c[D_PIC], NULL, TRUE);
         }
         break;
-    case R_DOWNLOAD:
+    case R_DOWNLOAD: {
         s_busy = 0;
         s_dl = 0;
         set_view(s_view);
         if (r->status == -2) { swprintf_s(t, 400, L"Download of \"%s\" cancelled - nothing was installed.", s_dl_mod.name); say(t); break; }
         if (r->status != 200) {
-            swprintf_s(t, 400, L"Download of \"%s\" failed (%s) - nothing was installed. Try again in a moment.",
-                       s_dl_mod.name, r->text);
+            swprintf_s(t, 400, L"Download of \"%s\" failed (%s) - nothing was installed. Try again in a moment%s",
+                       s_dl_mod.name, r->text, r->index ? L": it goes on where it stopped." : L".");
             say(t);
             break;
         }
-        if (mods_install(s_game, r->text)) {
+        WCHAR had[MAX_PATH];
+        swprintf_s(t, 400, L"Installing \"%s\"\x2026", s_dl_mod.name);   /* (a big one takes a while) */
+        say(t);
+        UpdateWindow(s_wnd);
+        if (mods_install_update(s_game, r->text, rec_folder(s_dl_mod.id, had) ? had : NULL)) {
             const WCHAR *folder = mods_last_installed();
             int k;
             rec_write(s_dl_mod.id, folder, s_dl_mod.version, s_dl_hash, s_dl_mod.updated ? s_dl_mod.updated : s_dl_mod.created);
@@ -2670,8 +2967,10 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
                 SetWindowTextW(s_c[D_DOWNLOAD], L"Reinstall");
                 info_mark(1);
             }
-            swprintf_s(t, 400, L"Installed \"%s\" - it's on the Installed Mods tab and loads the next time the game starts.",
-                       s_dl_mod.name);
+            swprintf_s(t, 400, L"Installed \"%s\" - it's on the Installed Mods tab and loads the next time the game starts.%s",
+                       s_dl_mod.name, mods_folder_new_title(folder)
+                           ? L" A new championship: it needs the game 2.3.0, isn't in online matches, and three titles "
+                             L"with their own belt fit at once." : L"");
             status(t);
             if (s_dl_from_mods) mods_set_status(t);
             mods_updates_changed();
@@ -2680,6 +2979,7 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
         }
         DeleteFileW(r->text);
         break;
+    }
     case R_CHECK:
         if (r->index < 0) {   /* (all asked) */
             s_checking = 0;
@@ -2695,6 +2995,12 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
             if (m.id == r->index && (st = mod_state(&m, folder)) != 0) inst_note(&m, st, folder);
         }
         break;
+    case R_LIMIT: {   /* (an older server: 404, the line stays as it was) */
+        const char *end = (const char *)r->data + r->n, *v = r->status == 200 && r->data ? jkey((const char *)r->data, end, "max_mod_mb") : NULL;
+        if (v) s_most_mb = atoi(v);
+        if (s_view == V_UPLOAD && !s_edit && !s_up_file[0]) file_hint();
+        break;
+    }
     case R_DELETE:
         if (r->status != 200) { answer_error(r, L"Delete", t, 400); status(t); break; }
         status(L"Deleted from Discovery.");
@@ -2726,7 +3032,7 @@ int discover_message(UINT m, WPARAM wp, LPARAM lp)
             for (k = 0; k < K_TYPES; k++) SendMessageW(s_c[U_T0 + k], BM_SETCHECK, BST_UNCHECKED, 0);
             for (k = 0; k < 4; k++) s_up_pics[k][0] = 0;
             s_up_file[0] = 0;
-            SetWindowTextW(s_c[U_FILE], L"(none chosen)");
+            file_hint();
             SetWindowTextW(s_c[U_PICS], L"(four, any size: made 1024 x 768)");
         }
         status(L"Uploaded - it's in Discovery for everyone now.");

@@ -76,6 +76,7 @@ $set = @{
     SVR2011_TEST_ENTRANCES       = $entr
     SVR2011_TEST_RAND_SEED       = $seed
     SVR2011_REPLAY               = $Recording
+    SVR2011_TEST_BACKSTAGE_CHOICE = $(if ($m.backstage_access) { "$($m.backstage_access)" } else { "off" })  # (BACKSTAGE ACCESS)
     SVR2011_TEST_FRAME_SHOT      = Join-Path $shotDir "shot.ppm"
     SVR2011_TEST_FRAME_SHOTS     = "$Shots"
     SVR2011_TEST_FRAME_SHOT_AT   = "60"

@@ -11,7 +11,9 @@
 #include "frame_rate.h"
 #include "free_cam.h"
 #include "graphics_page.h"
+#include "hctp/slobber_anywhere.h"
 #include "universe_edit.h"
+#include "extra_universe.h"
 #include "platform.h"
 #include "cpu_difficulty.h"
 #include "cpu_smart.h"
@@ -57,6 +59,7 @@
 #include "achievements_page.h"
 #include "fps_overlay.h"
 #include "jukebox.h"
+#include "match_hud.h"
 #include "native/native_renderer.h"
 #include "online_overlay.h"
 #include "pad_icons.h"
@@ -64,6 +67,11 @@
 #include "pad_types.h"
 #include "touch_controls.h"
 
+namespace svr2011 {  // (exhib_scenes.cpp: OPTIONS -> GAME -> EXHIBITION SCENES)
+bool ExhibSceneRow();
+void StepExhibSceneRate(int dir);
+std::string ExhibSceneRateText();
+}  // namespace svr2011
 namespace svr2011 {
 
 namespace {
@@ -140,6 +148,11 @@ enum Row {
   kAiPreset, kAiAggression, kAiMoves, kAiFinishers, kAiPins, kAiKickouts, kAiWeapons, kAiRingout, kAiReads,  // CPU (cpu_smart.h)
   kPinBar,                                                       // CPU (after REVERSAL WINDOW: cpu_smart.h, report 0b9b1a)
   kExtraUniverse,                                                // GAME (after FASTER LOADING SCREENS: extra_universe.h)
+  kBackstageNormal,                                              // GAME (after EXTRA UNIVERSE MODE: backstage_normal.h)
+  kEntryTheme, kMatchCrowd,                                      // GAME (after MATCH CLOCK: match_sounds.h)
+  kMatchClock,                                                   // GAME (after BACKSTAGE MATCHES: match_clock.h)
+  kSceneRate,                                                    // GAME (after EXTRA UNIVERSE MODE: extra_universe.h CUTSCENES)
+  kExhibScenes,                                                  // GAME (after CUTSCENES: exhib_scenes.cpp EXHIBITION SCENES)
 };
 // FRAME RATE (frame_rate.h): the choices.
 constexpr int kFrameRates[] = {30, 60};
@@ -201,9 +214,9 @@ const std::vector<Row> kTabRowsAll[kTabs] = {{kResolution, kDisplay, kFrameRate,
 // GAME: the PC launcher's other settings (same toml keys and values: svr2011_launcher.c settings_save); the two
 // APIs are Windows only (XInput, XAudio2).
 #if defined(_WIN32)
-                                             {kUnlockAll, kFastLoads, kExtraUniverse, kMute, kControllerApi, kAudioOutput}};
+                                             {kUnlockAll, kFastLoads, kExtraUniverse, kSceneRate, kExhibScenes, kBackstageNormal, kMatchClock, kEntryTheme, kMatchCrowd, kMute, kControllerApi, kAudioOutput}};
 #else
-                                             {kUnlockAll, kFastLoads, kExtraUniverse, kMute}};
+                                             {kUnlockAll, kFastLoads, kExtraUniverse, kSceneRate, kExhibScenes, kBackstageNormal, kMatchClock, kEntryTheme, kMatchCrowd, kMute}};
 #endif
 // EXTRA UNIVERSE MODE as chosen on the page in this run (-1: not changed; the cvar keeps the start's value).
 int g_extra_universe_saved = -1;
@@ -222,7 +235,8 @@ const std::vector<Row>& TabRows(int tab) {
     std::array<std::vector<Row>, kTabs> r;
     for (int t = 0; t < kTabs; ++t)
       for (Row id : kTabRowsAll[t])
-        if ((id != kShadows || HasShadows()) && (id != kLightBeams || HasLightBeams()) && (id != kVsStyle || !svr2011::VsStyles().empty()))
+        if ((id != kShadows || HasShadows()) && (id != kLightBeams || HasLightBeams()) && (id != kVsStyle || !svr2011::VsStyles().empty()) &&
+            (id != kSceneRate || svr2011::UniverseSceneRateRow()) && (id != kExhibScenes || svr2011::ExhibSceneRow()))
           r[t].push_back(id);
     return r;
   }();
@@ -482,8 +496,8 @@ HWND GameWindow() {
   return find.found;
 }
 
-// Gives the (windowed) game window a client area of w x h, centred on its
-// monitor.
+// Gives the (windowed) game window a client area of w x h pixels, centred on its
+// monitor - smaller, in the same shape, when that doesn't fit beside the taskbar.
 void ResizeWindow(int w, int h) {
   if (!g_window) return;
   g_window->app_context().CallInUIThread([w, h] {
@@ -495,7 +509,14 @@ void ResizeWindow(int w, int h) {
     AdjustWindowRectEx(&rc, style, FALSE, ex);
     MONITORINFO mi = {sizeof(mi)};
     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
-    const int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    const int room_w = mi.rcWork.right - mi.rcWork.left - (ww - w), room_h = mi.rcWork.bottom - mi.rcWork.top - (wh - h);
+    if (w > 0 && h > 0 && room_w > 0 && room_h > 0 && (w > room_w || h > room_h)) {
+      const double f = std::min(double(room_w) / w, double(room_h) / h);
+      const int fit_w = int(w * f), fit_h = int(h * f);
+      REXLOG_INFO("[svr2011] window: {}x{} doesn't fit the screen, {}x{}", w, h, fit_w, fit_h);
+      ww += fit_w - w, wh += fit_h - h;
+    }
     const int x = mi.rcWork.left + std::max(0, int(mi.rcWork.right - mi.rcWork.left - ww) / 2);
     const int y = mi.rcWork.top + std::max(0, int(mi.rcWork.bottom - mi.rcWork.top - wh) / 2);
     SetWindowPos(hwnd, nullptr, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -541,11 +562,12 @@ class GraphicsPage final : public rex::ui::ImGuiDialog {
   bool dof_ = true, blur_ = true, soft_ = false, replays_ = true;  // depth of field, motion blur (post_effects.cpp)
   bool beams_ = true;  // LIGHT BEAMS (native_light_beams)
   bool infinite_finishers_ = false;  // INFINITE FINISHERS (infinite_finishers)
+  bool backstage_normal_ = false;    // BACKSTAGE MATCHES (backstage_normal)
   bool title_belt_weapon_ = true;    // TITLE BELT AT RINGSIDE (title_belt_weapon)
   // GAME: EVERYTHING UNLOCKED (unlock_everything, read at the start), FASTER LOADING SCREENS (fast_loads), MUTE
   // (audio_mute: every buffer), CONTROLLER API (input_backend: 0 XInput, 1 SDL) and AUDIO OUTPUT (audio_backend:
   // 0 XAudio2, 1 SDL) - those two chosen when the game starts.
-  bool unlock_all_ = true, unlock_all_at_start_ = true, fast_loads_ = false, mute_ = false;
+  bool unlock_all_ = true, unlock_all_at_start_ = true, fast_loads_ = false, match_clock_ = false, mute_ = false;
   // EXTRA UNIVERSE MODE (extra_universe): saved only - the mode's hooks are set up when the game starts, so the
   // cvar is not changed in a running game (half the mode on would be worse than either).
   bool extra_universe_ = false, extra_universe_at_start_ = false;
@@ -694,9 +716,11 @@ void GraphicsPage::Load() {
   beams_ = !HasLightBeams() || rex::cvar::Query<bool>("native_light_beams");
   infinite_finishers_ = rex::cvar::Query<bool>("infinite_finishers");
   title_belt_weapon_ = rex::cvar::Query<bool>("title_belt_weapon");
+  backstage_normal_ = rex::cvar::Query<bool>("backstage_normal");
   {
     unlock_all_ = rex::cvar::Query<bool>("unlock_everything");
     fast_loads_ = rex::cvar::Query<bool>("fast_loads");
+    match_clock_ = rex::cvar::Query<bool>("match_clock");
     mute_ = rex::cvar::Query<bool>("audio_mute");
     pad_api_ = rex::cvar::Query<std::string>("input_backend") == "sdl" ? 1 : 0;
     audio_api_ = rex::cvar::Query<std::string>("audio_backend") == "sdl" ? 1 : 0;
@@ -913,6 +937,11 @@ void GraphicsPage::Change(int row, int dir) {
       rex::cvar::SetFlagByName("infinite_finishers", infinite_finishers_ ? "true" : "false");
       SaveSetting("infinite_finishers", infinite_finishers_ ? "true" : "false");
       break;
+    case kBackstageNormal:
+      backstage_normal_ = !backstage_normal_;
+      rex::cvar::SetFlagByName("backstage_normal", backstage_normal_ ? "true" : "false");
+      SaveSetting("backstage_normal", backstage_normal_ ? "true" : "false");
+      break;
     case kTitleBeltWeapon:
       title_belt_weapon_ = !title_belt_weapon_;
       rex::cvar::SetFlagByName("title_belt_weapon", title_belt_weapon_ ? "true" : "false");
@@ -927,6 +956,33 @@ void GraphicsPage::Change(int row, int dir) {
       REXLOG_INFO("[svr2011] options: EVERYTHING UNLOCKED {} ({})", unlock_all_ ? "ON" : "OFF",
                   unlock_all_ == unlock_all_at_start_ ? "as this start" : "at the next start");
       break;
+    case kMatchClock:
+      match_clock_ = !match_clock_;
+      rex::cvar::SetFlagByName("match_clock", match_clock_ ? "true" : "false");
+      SaveSetting("match_clock", match_clock_ ? "true" : "false");
+      REXLOG_INFO("[svr2011] options: MATCH CLOCK {}", match_clock_ ? "ON" : "OFF");
+      break;
+    case kEntryTheme: {
+      const int now = rex::cvar::Query<int>("match_entry_theme");
+      const std::string next = now < 1 ? "5" : now < 10 ? "10" : now < 15 ? "15" : "0";
+      rex::cvar::SetFlagByName("match_entry_theme", next);
+      SaveSetting("match_entry_theme", next);
+      REXLOG_INFO("[svr2011] options: THEME ON ENTRY {}", next);
+      break;
+    }
+    case kSceneRate:  // (GAME'S OWN, 0, 10 ... 100; also EDIT UNIVERSE -> EDIT CUTSCENES' first row)
+      svr2011::StepUniverseSceneRate(dir);
+      break;
+    case kExhibScenes:  // (OFF, 10 ... 100)
+      svr2011::StepExhibSceneRate(dir);
+      break;
+    case kMatchCrowd: {
+      const std::string next = rex::cvar::Query<bool>("match_crowd") ? "false" : "true";
+      rex::cvar::SetFlagByName("match_crowd", next);
+      SaveSetting("match_crowd", next);
+      REXLOG_INFO("[svr2011] options: CROWD BUILDS UP {}", next);
+      break;
+    }
     case kFastLoads:
       fast_loads_ = !fast_loads_;
       rex::cvar::SetFlagByName("fast_loads", fast_loads_ ? "true" : "false");
@@ -1808,9 +1864,26 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kDof: return dof_ ? "ON" : "OFF";
       case kLightBeams: return beams_ ? "ON" : "OFF";
       case kInfiniteFinishers: return infinite_finishers_ ? "ON" : "OFF";
+      case kBackstageNormal: return backstage_normal_ ? "NORMAL MOVES AND PINS" : "THE GAME'S OWN";
       case kTitleBeltWeapon: return title_belt_weapon_ ? "ON" : "OFF";
       case kUnlockAll: return unlock_all_ ? "ON" : "OFF";
       case kFastLoads: return fast_loads_ ? "ON" : "OFF";
+      case kMatchClock: return match_clock_ ? "ON" : "OFF";
+      case kEntryTheme: {
+        const int s = rex::cvar::Query<int>("match_entry_theme");
+        return s >= 15 ? "15 SECONDS" : s >= 10 ? "10 SECONDS" : s > 0 ? "5 SECONDS" : "OFF";
+      }
+      case kMatchCrowd: return rex::cvar::Query<bool>("match_crowd") ? "ON" : "OFF";
+      case kSceneRate: {
+        static std::string text;
+        text = svr2011::UniverseSceneRateText();
+        return text.c_str();
+      }
+      case kExhibScenes: {
+        static std::string text;
+        text = svr2011::ExhibSceneRateText();
+        return text.c_str();
+      }
       case kExtraUniverse: return extra_universe_ ? "ON" : "OFF";
       case kMute: return mute_ ? "ON" : "OFF";
       case kControllerApi: return pad_api_ ? "SDL (OTHER GAMEPADS)" : "XINPUT (XBOX CONTROLLERS)";
@@ -1903,9 +1976,15 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kDof: return "DEPTH OF FIELD";
       case kLightBeams: return "LIGHT BEAMS";
       case kInfiniteFinishers: return "INFINITE FINISHERS";
+      case kBackstageNormal: return "BACKSTAGE MATCHES";
       case kTitleBeltWeapon: return "TITLE BELT AT RINGSIDE";
       case kUnlockAll: return "EVERYTHING UNLOCKED";
       case kFastLoads: return "FASTER LOADING SCREENS";
+      case kMatchClock: return "MATCH CLOCK";
+      case kEntryTheme: return "THEME ON ENTRY";
+      case kMatchCrowd: return "CROWD BUILDS UP";
+      case kSceneRate: return "UNIVERSE SCENES";
+      case kExhibScenes: return "EXHIBITION SCENES";
       case kExtraUniverse: return "EXTRA UNIVERSE MODE";
       case kMute: return "MUTE";
       case kControllerApi: return "CONTROLLER API";
@@ -1997,6 +2076,9 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
       case kTouch: return "The on-screen controller. Its EDIT button moves, resizes and remaps it.";
       case kWide: return "Screens wider than 16:9: matches fill the width (menus stay 16:9).";
       case kDof: return "Wide shots blur what is out of focus. OFF: the whole ring stays sharp.";
+      case kBackstageNormal:
+        return "NORMAL MOVES AND PINS: superstars use their own move-sets backstage, and a pin wins, not a K.O. "
+               "From the next match; offline, not in story matches.";
       case kTitleBeltWeapon:
         return "ON: in a title match the title belt lies by the ringside bell - pick it up and use it as a weapon. "
                "Offline matches only.";
@@ -2011,6 +2093,18 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
                    ? "ON: every locked superstar, arena and item open from the start (DLC stays). OFF: unlock them "
                      "by playing. Next start."
                    : "Takes effect the next time the game starts.";
+      case kMatchClock: return "Shows the time since the bell in a corner while a match runs. It stops in a pause.";
+      case kEntryTheme:
+        return "Whoever comes into a running match gets the start of their theme: a gauntlet's next one, an entrant, a run-in.";
+      case kMatchCrowd: return "More and louder cheers as a match goes on and after near falls.";
+      case kExhibScenes:
+        // (two men only, no created superstars: exhib_scenes.cpp Take's gates - change the words with them)
+        return "For exhibition one on one matches: how often a story scene with your two superstars plays before or after the match - OFF never, "
+               "100 every match. Two men only, no created superstars. Scenes from your mods count too. Lines go on by themselves; A goes on sooner.";
+      case kSceneRate:
+        return "WWE Universe's own scenes (run-ins, attacks before the bell, after the match): how often a played match gets one - "
+               "0 never, 100 every match the pair has one for. Counts for exhibition matches too while WWE Universe is on, as the game "
+               "counts them there. A show set to CUTSCENES OFF stays off. Also in EDIT UNIVERSE -> EDIT CUTSCENES.";
       case kFastLoads: return "The game runs faster while a loading screen is up (its animation plays faster).";
       case kExtraUniverse:
         return extra_universe_ == extra_universe_at_start_
@@ -2151,6 +2245,7 @@ void GraphicsPage::OnDraw(ImGuiIO& io) {
     const float hs = 18 * s;
     HelpLine(dl, g_menu_font, hs, P(639, 0).x, P(0, 508).y, 940 * s, IM_COL32(200, 200, 205, 255), help);
   }
+  svr2011::HudShot(std::string("options page: ") + label(rows[row_]) + " " + value(rows[row_]));  // (test aid only: a picture of this page)
 
   if (back) Hide();
 }
@@ -2179,11 +2274,24 @@ void InstallGraphicsPage(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window,
   }
 #endif
   new GraphicsPage(drawer);  // lives for the whole run
+#if defined(_WIN32)
+  // The SDK opens the window at window_width x window_height times Windows' display scale, however big the screen
+  // (1920x1200 at 225% on a 4K screen: 4320x2700, the top and bottom out of sight - 24 Dec): the size in pixels, as
+  // the RESOLUTION row gives it.
+  if (const int w = rex::cvar::Query<int32_t>("window_width"), h = rex::cvar::Query<int32_t>("window_height");
+      w >= 640 && h >= 360)
+    ResizeWindow(w, h);
+#endif
   // F11: full screen (the kind chosen on the page) <-> window.
   rex::ui::RegisterBind("bind_fullscreen", "F11", "Toggle full screen", [] {
     if (!g_window) return;
-    SetDisplayMode(g_window->IsFullscreen() ? kWindowed
+    const bool to_window = g_window->IsFullscreen();
+    SetDisplayMode(to_window ? kWindowed
                    : rex::cvar::Query<bool>("fullscreen_exclusive") ? kExclusive : kBorderless);
+    // (its size as at the start, above)
+    if (const int w = rex::cvar::Query<int32_t>("window_width"), h = rex::cvar::Query<int32_t>("window_height");
+        to_window && w >= 640 && h >= 360)
+      ResizeWindow(w, h);
   });
   if (input) {
     // (one hold for the port's pages: this one, ACHIEVEMENTS, JUKEBOX and BACKGROUNDS)
@@ -2194,7 +2302,8 @@ void InstallGraphicsPage(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window,
 bool GuestPagesHoldInput() {
   return g_open.load() || g_wait_release.load() || AchievementsPageHoldsInput() || JukeboxPageHoldsInput() ||
          BackgroundsPageHoldsInput() || WeaponsPageHoldsInput() || TouchControlsHoldInput() || OnlineOverlayHoldsInput() ||
-         MysteryOpponentHoldsInput() || ReportPageHoldsInput() || StockLooksPageHoldsInput() || UniverseEditHoldsInput();
+         MysteryOpponentHoldsInput() || ReportPageHoldsInput() || StockLooksPageHoldsInput() || UniverseEditHoldsInput() ||
+         hctp::AnywhereHoldsInput();
 }
 
 void SetGraphicsPageFonts(ImFont* menu, ImFont* title) {

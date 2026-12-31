@@ -9,6 +9,7 @@
 //    when the calendar leaves the day;
 //  - the save writer gets the stock view: the base show's cards and the day of the last stock show.
 #include "extra_universe.h"
+#include "graphics_page.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -2613,7 +2615,7 @@ REX_HOOK_RAW(sub_825A6810) {
         arena = tile;
       } else {
         static std::string logged;
-        if (logged != arena_mod) REXLOG_WARN("[svr2011] extra universe: \"{}\" - arena mod {} is not installed (Mods/Arenas)", show, arena_mod);
+        if (logged != arena_mod) REXLOG_WARN("[svr2011] extra universe: \"{}\" - arena mod {} is not installed (Mods/Arenas), or couldn't be put in place", show, arena_mod);
         logged = arena_mod;
       }
     }
@@ -2792,6 +2794,9 @@ int ExtraUniverseBeltClass(uint32_t title) {
     if (g_belts[i] == int(title)) return int(i % 4);
   return 4;
 }
+// A new title as a custom show's belt (extra_universe.h). (Stubs until CREATE BELT offers new titles.)
+int ExtraUniverseNewTitleShowBrand(int) { return -1; }
+bool ExtraUniverseNewTitleOnToday(int) { return false; }
 // For the row lookup's hook (title_new.cpp, sub_825B6BE0(list, title, slot)): with a show's own belts about, the
 // game's own count of "Universe's titles" would shift the brands' rows and run past the eighth (38.1) - so the
 // brands' titles get their row by our table alone, and an own belt a row of its own in guest memory. 0: the game's.
@@ -3236,19 +3241,185 @@ void ExtraUniverseMatchesTick(uint8_t* base) {
 // ---- pick the winner. sub_825AE520(this, show type, week, match, winner's slot, loser's slot, r9) writes a match's
 // result into its card: the winner's side gets the winning place, the loser's the losing one (slot 6 = none; both 6:
 // a draw; the 30-man form: the winner's index). A simulated match comes through it with the game's own pick; with a
-// side picked in the hub (ExtraUniverseSimPick) the slots are turned so that side wins. The after-match passes
+// side picked in the hub (ExtraUniversePickCommit) the slots are turned so that side wins. The after-match passes
 // (titles, contenders, points) then read the card as usual.
 REX_EXTERN(__imp__sub_825AE520);
+bool CawName(PPCContext& ctx, uint8_t* base, uint32_t slot, std::string* name, uint32_t* id);  // (superstar_mods.cpp)
 namespace svr2011 {
 namespace {
-std::atomic<int> g_sim_pick{-1};
+std::atomic<int> g_sim_pick{-1};  // (the card's side value that wins - +19 of the person's 12 bytes)
 std::chrono::steady_clock::time_point g_sim_pick_at{};
+std::atomic<uint32_t> g_matches_page{0};  // (the MATCHES list's page object - sub_824970D8's r3)
+// The MATCHES list's cursor card: the page's own copy (sub_82497CD0 and the list's draw: +56 the cursor's row, +60
+// the rows, +4732 the rows' copy numbers, the copies of 88 bytes from +3984 - the game reads +3987, a copy's state).
+// Its people's ids and sides, with a key for "the same match under the cursor".
+struct CursorMatch {
+  uint64_t key = 0;
+  std::vector<int> ids, sides;  // (the card's slots in use: id, side)
+  std::vector<int> order;       // (the sides as drawn, left to right)
+};
+bool ReadCursorMatch(uint8_t* base, CursorMatch* out) {
+  const uint32_t page = g_matches_page.load();
+  if (!page) return false;
+  const uint32_t rows = Rd32(base + page + 60), row = Rd32(base + page + 56);
+  if (rows == 0 || rows > 8 || row >= rows) return false;
+  const uint32_t copy = Rd32(base + page + 4732 + row * 4);
+  if (copy >= 16) return false;
+  const uint8_t* card = base + page + 3984 + copy * kCard;
+  if (card[3] != 1) return false;  // (booked and not played: what SIMULATE can take)
+  out->key = uint64_t(page) << 32 | row << 16 | copy;
+  for (uint32_t s = 0; s < 6; ++s) {
+    const int id = int(card[16 + s * 12] << 8 | card[16 + s * 12 + 1]);
+    if (id == 0x200) continue;
+    out->ids.push_back(id), out->sides.push_back(card[16 + s * 12 + 3]);
+    out->key = out->key * 1000003u + uint64_t(id) * 7 + s;
+  }
+  std::vector<int> sides = out->sides;
+  std::sort(sides.begin(), sides.end());
+  sides.erase(std::unique(sides.begin(), sides.end()), sides.end());
+  if (sides.size() < 2) return false;
+  // (one wrestler a side, as the list draws them - seen in hidden runs: a Triple Threat's slot 0 on its own line on
+  // top, slot 1 below on the left, slot 2 on the right; a Fatal 4-Way's slots 0 and 2 on the left, 1 and 3 on the
+  // right. Two sides - singles, tag teams, handicap: side 0 on the left as before.)
+  const bool singles = sides.size() == out->ids.size();
+  if (singles && out->ids.size() == 3) out->order = {out->sides[1], out->sides[0], out->sides[2]};
+  else if (singles && out->ids.size() == 4) out->order = {out->sides[0], out->sides[2], out->sides[1], out->sides[3]};
+  else out->order = sides;
+  return true;
+}
+std::mutex g_pick_mutex;
+uint64_t g_pick_key = 0;
+int g_pick_pos = -1;  // (the place in CursorMatch::order; -1 none chosen)
+// A Created Superstar's name (ids 0-49 are not in the roster records RosterNameOf reads): the created roster's
+// records by slot (CawName), looked up at each LB / RB press - not kept: a renamed, deleted or replaced Created
+// Superstar or another save loaded shows its name as it is now.
+std::string CreatedName(PPCContext* ctx, uint8_t* base, int id) {
+  std::string seen;  // (none found: what the created roster has - the log line below)
+  for (uint32_t slot = 0; ctx && slot < 50; ++slot) {
+    std::string n;
+    uint32_t got = 0;
+    const bool ok = CawName(*ctx, base, slot, &n, &got);
+    if (ok && int(got) == id) return n;
+    if (ok && seen.size() < 300) seen += fmt::format(" {}:{}={}", slot, got, n);
+  }
+  REXLOG_INFO("[svr2011] extra universe: pick the winner - no Created Superstar with id {} (created roster{}; {})", id,
+              ctx && Rd32(base + 0x82EDEA88) ? "" : " not loaded", seen.empty() ? "no names" : "slot:id=name" + seen);
+  return {};
+}
+// The chosen side's labels for the hint and the log: its names in full ("A & B"), each name shortened (its last
+// word - the last two when the last is 1-2 letters or JR. / SR. / II / III: TRIPLE H, REY MYSTERIO JR.), the
+// save's team name (a team of two or more: its team table, 70 records of 270 bytes at save + 0xF5C8 - a count,
+// five ids, the name at +0x50), and where the card draws the side - for a name not found (never "#0").
+struct SideLabels {
+  std::string full, shorter, team, place;
+  bool missing = false;
+};
+std::string ShortName(const std::string& n) {
+  std::vector<std::string> words;
+  for (size_t at = 0; at < n.size();) {
+    const size_t sp = std::min(n.find(' ', at), n.size());
+    if (sp > at) words.push_back(n.substr(at, sp - at));
+    at = sp + 1;
+  }
+  if (words.size() < 2) return n;
+  std::string last = words.back();
+  for (char& ch : last) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+  const bool tail = last.size() <= 2 || last == "JR." || last == "SR." || last == "JR" || last == "SR" || last == "II" || last == "III";
+  return tail ? words[words.size() - 2] + " " + words.back() : words.back();
+}
+SideLabels SideNames(PPCContext* ctx, uint8_t* base, const CursorMatch& m, int side) {
+  SideLabels out;
+  std::vector<int> ids;
+  for (size_t i = 0; i < m.ids.size(); ++i)
+    if (m.sides[i] == side) ids.push_back(m.ids[i]);
+  for (int id : ids) {
+    std::string n = ExtraUniversePersonName(base, id);
+    if (n.empty() && id < 50) n = CreatedName(ctx, base, id);
+    if (n.empty()) out.missing = true, n = fmt::format("#{}", id);  // (the log only)
+    out.full += (out.full.empty() ? "" : " & ") + n;
+    out.shorter += (out.shorter.empty() ? "" : " & ") + ShortName(n);
+  }
+  if (ids.size() < 2) out.shorter.clear();  // (one wrestler: the full name, drawn smaller when long)
+  const uint32_t save = Rd32(base + kSavePtr);
+  for (uint32_t t = 0; ids.size() >= 2 && save && t < 70 && out.team.empty(); ++t) {
+    const uint8_t* r = base + save + 0xF5C8 + t * 270;
+    size_t found = 0;
+    for (int k = 0; k < 5; ++k) found += std::count(ids.begin(), ids.end(), int(r[2 + k * 2] << 8 | r[3 + k * 2]));
+    if (found != ids.size()) continue;
+    for (uint32_t i = 0x50; i < 0x50 + 48 && r[i] >= 0x20 && r[i] < 0x7F; ++i) out.team += char(r[i]);
+  }
+  // (where it is drawn: m.order's place - two sides left / right; a Triple Threat left / middle (on top) / right;
+  // a Fatal 4-Way's columns top / bottom)
+  const int at = int(std::find(m.order.begin(), m.order.end(), side) - m.order.begin()), n = int(m.order.size());
+  static const char* const k3[3] = {"LEFT", "MIDDLE", "RIGHT"};
+  static const char* const k4[4] = {"TOP LEFT", "BOTTOM LEFT", "TOP RIGHT", "BOTTOM RIGHT"};
+  out.place = n == 2 ? (at == 0 ? "LEFT SIDE" : "RIGHT SIDE") : n == 3 ? k3[at] : n == 4 ? k4[at] : fmt::format("SIDE {}", at + 1);
+  return out;
+}
+SideLabels g_pick_labels;  // (the chosen side's, taken at the press - the hint shows them)
 }  // namespace
-void ExtraUniverseSimPick(int side) {
-  if (!REXCVAR_GET(extra_universe)) return;
+void ExtraUniversePickStep(void* guest_context, uint8_t* base, int dir) {
+  if (!REXCVAR_GET(extra_universe) || !base) return;
+  PPCContext* const ctx = static_cast<PPCContext*>(guest_context);
+  CursorMatch m;
+  if (!ReadCursorMatch(base, &m)) return;
+  std::lock_guard lock(g_pick_mutex);
+  if (g_pick_key != m.key) g_pick_key = m.key, g_pick_pos = -1;
+  const int n = int(m.order.size());
+  // (a step past the left-most / right-most clears the choice - a shoulder touched by mistake: the hint is PICK
+  // WINNER again and X the game's own result)
+  if (g_pick_pos >= 0 && (dir < 0 ? g_pick_pos == 0 : g_pick_pos == n - 1)) {
+    g_pick_pos = -1;
+    REXLOG_INFO("[svr2011] extra universe: pick the winner - choice cleared (a step past the {}-most)", dir < 0 ? "left" : "right");
+    return;
+  }
+  g_pick_pos = g_pick_pos < 0 ? (dir < 0 ? 0 : n - 1) : g_pick_pos + (dir < 0 ? -1 : 1);
+  g_pick_labels = SideNames(ctx, base, m, m.order[size_t(g_pick_pos)]);
+  REXLOG_INFO("[svr2011] extra universe: pick the winner - {} chosen ({} of {} as drawn, side {}, {}{})", g_pick_labels.full,
+              g_pick_pos + 1, n, m.order[size_t(g_pick_pos)], g_pick_labels.place, g_pick_labels.missing ? " - a name not found" : "");
+}
+void ExtraUniversePickCommit(void* guest_context, uint8_t* base, int dir) {
+  if (!REXCVAR_GET(extra_universe) || !base) return;
+  CursorMatch m;
+  if (!ReadCursorMatch(base, &m)) return;
+  bool chosen;
+  {
+    std::lock_guard lock(g_pick_mutex);
+    chosen = g_pick_key == m.key && g_pick_pos >= 0;
+  }
+  if (!chosen && dir == 0) return;  // (X alone, nothing chosen: the game's own result)
+  if (!chosen) ExtraUniversePickStep(guest_context, base, dir);  // (no choice on this match yet: the shoulder's end, as before)
+  std::lock_guard lock(g_pick_mutex);
+  if (g_pick_key != m.key || g_pick_pos < 0) return;
+  const int side = m.order[size_t(g_pick_pos)];
   g_sim_pick_at = std::chrono::steady_clock::now();
-  g_sim_pick = side ? 1 : 0;
-  REXLOG_INFO("[svr2011] extra universe: pick the winner - the {} side, for the match simulated next", side ? "right" : "left");
+  g_sim_pick = side;
+  REXLOG_INFO("[svr2011] extra universe: pick the winner - {} (side {}), for the match simulated next", g_pick_labels.full, side);
+  g_pick_pos = -1, g_pick_key = 0;  // (the match gets its result: no choice left on the row)
+}
+void ExtraUniversePickClear() {
+  std::lock_guard lock(g_pick_mutex);
+  g_pick_key = 0, g_pick_pos = -1;
+}
+std::string ExtraUniversePickHint(void* guest_context, uint8_t* base, size_t fits, size_t most) {
+  if (!REXCVAR_GET(extra_universe) || !base) return {};
+  CursorMatch m;
+  if (!ReadCursorMatch(base, &m)) return {};
+  std::lock_guard lock(g_pick_mutex);
+  if (g_pick_key != m.key) g_pick_key = 0, g_pick_pos = -1;  // (the cursor on another match: the choice goes)
+  if (g_pick_pos < 0) return {};
+  (void)guest_context;
+  // (the first that fits at full size: the names, shortened, the team; then the same at the smallest; then cut;
+  // a name not found: where it is drawn)
+  const SideLabels& l = g_pick_labels;
+  std::vector<std::string> tries;
+  if (l.missing) tries = {l.place};
+  else tries = {l.full, l.shorter, l.team};
+  for (const size_t limit : {fits, most})
+    for (const std::string& t : tries)
+      if (!t.empty() && t.size() <= limit) return t;
+  const std::string& first = tries.front();
+  return most > 3 && first.size() > most ? first.substr(0, most - 3) + "..." : first;
 }
 }  // namespace svr2011
 namespace svr2011 {
@@ -3280,11 +3451,11 @@ REX_HOOK_RAW(sub_825AE520) {
           if ((card[16 + s * 12] << 8 | card[16 + s * 12 + 1]) != 0x200 && side_of(s) == side) take = s;
         if (take < 6) {
           ctx.r7.u64 = take, ctx.r8.u64 = won;
-          REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (slot {} over slot {}; the game had slot {})",
-                      ctx.r6.u32 + 1, side ? "right" : "left", take, won, won);
+          REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: side {} wins (slot {} over slot {}; the game had slot {})",
+                      ctx.r6.u32 + 1, side, take, won, won);
         }
       } else {
-        REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: the {} side wins (the game's own result)", ctx.r6.u32 + 1, side ? "right" : "left");
+        REXLOG_INFO("[svr2011] extra universe: pick the winner - match {}: side {} wins (the game's own result)", ctx.r6.u32 + 1, side);
       }
     }
   }
@@ -5358,15 +5529,146 @@ uint32_t SceneG(uint8_t* base) { return Rd32(base + 0x82EC4B50u); }
 }  // namespace
 }  // namespace svr2011
 
+// CUTSCENES (OPTIONS -> GAME; universe_scene_rate): how often a played WWE Universe match gets a story scene. -1 the
+// game's own (as before), 0 never, 100 every match, in steps of 10. One roll at each match's set-up (sub_825AAE08): a
+// miss = the booking script's scenes (picker 2) and the free scenes (picker 3) take nothing, as a show set OFF; a hit =
+// picker 2 as the game's, and if it took nothing picker 3 is asked again (up to 60 times, its own draw each time) until a
+// slot is filled, a scene among the last 4 taken put back for another (the slots, people and casts of G +36 to +2836, all
+// the picker writes [C asm]), the last one kept if no other comes. Who it casts stays the game's pick.
+// Never more than the game's own: a show set OFF stays off; SPECIAL REFEREE and the types no ally runs into have no
+// scenes (ExtraUniverseScenesOff); Slobber Knocker, HCTP / SYM rooms and a match of six keep the game's own pick.
+// Online matches never reach the set-up (sub_825AB040: G, offline, the mode block's Universe flag +128 +5556). An
+// exhibition match with WWE Universe on DOES: the game counts it as a Universe custom match (its result written, G+20),
+// and its set-up draws the scene too - "CUTSCENES 0 - match 0 (2 people): no scene" in r0a60 / r0b30, exhibition one on
+// ones, 30 Dec; the game's own draw gives about one in four an attack before the bell or a run-in (Extras). So 0 stops
+// those as well, and 100 gives every such exhibition one; the row's text says so. Until seen in a game: only with
+// (formerly behind SVR2011_SCENE_RATE; shown since 30 Dec).
+REXCVAR_DEFINE_INT32(universe_scene_rate, -1, "Gameplay",
+                     "WWE Universe: how often a played match gets a story scene, 0-100 (-1: the game's own; OPTIONS -> GAME -> CUTSCENES)");
+REX_EXTERN(sub_828B4A48);  // (a rule's record: +0 its people count, s16)
+namespace svr2011::hctp {
+bool HctpRoomLoaded();
+}
+namespace svr2011 {
+namespace {
+enum class SceneRoll { kGame, kNone, kScene };
+std::atomic<SceneRoll> g_scene_roll{SceneRoll::kGame};
+std::vector<uint32_t> g_filled_keys;  // (kind << 16 | entry: each slot a picker filled since the last clear, sub_825A51D0)
+std::vector<uint32_t> g_recent_scenes;                    // (kind << 16 | entry, the newest last; the game thread only)
+constexpr size_t kRecentScenes = 4;
+constexpr int kSceneTries = 60;
+// The game's Mersenne Twister (sub_826AB848, the scene draws' random numbers): 624 words at 0x82ED6A30 and the next
+// index at 0x82DB10F8. The re-asks keep it as one ask would have left it, so nothing after the set-up (the match, a
+// recording of it, its replay) draws other numbers than with the game's single ask.
+constexpr uint32_t kTwister = 0x82ED6A30, kTwisterSize = 624 * 4, kTwisterIndex = 0x82DB10F8;
+struct TwisterState {
+  std::vector<uint8_t> words, index;
+  void Keep(const uint8_t* base) {
+    words.assign(base + kTwister, base + kTwister + kTwisterSize);
+    index.assign(base + kTwisterIndex, base + kTwisterIndex + 4);
+  }
+  void Put(uint8_t* base) const {
+    if (words.size() != kTwisterSize || index.size() != 4) return;
+    std::copy(words.begin(), words.end(), base + kTwister);
+    std::copy(index.begin(), index.end(), base + kTwisterIndex);
+  }
+};
+// The match set-up's people: the rule of the selection's page (*(0x82EDE630) + its +13520 x 1352), as sub_825AAE08 reads it.
+int SetUpPeople(PPCContext& ctx, uint8_t* base) {
+  const uint32_t sel = Rd32(base + 0x82EDE630u);
+  if (!sel) return 0;
+  const uint32_t page = Rd32(base + sel + 13520);
+  if (page > 8) return 0;
+  PPCContext c = ctx;
+  c.r1.u64 = ctx.r1.u64 - 1024;
+  c.r3.u64 = Rd32(base + sel + page * 1352);
+  sub_828B4A48(c, base);
+  return c.r3.u32 ? int(int16_t(uint16_t(base[c.r3.u32] << 8 | base[c.r3.u32 + 1]))) : 0;
+}
+SceneRoll RollScene(PPCContext& ctx, uint8_t* base, int* rate_out, int* people_out) {
+  const int rate = UniverseSceneRate();
+  *rate_out = rate, *people_out = -1;
+  if (rate < 0) return SceneRoll::kGame;
+  if (SlobberKnockerMatch() || hctp::HctpRoomLoaded()) return SceneRoll::kGame;
+  const int people = SetUpPeople(ctx, base);
+  *people_out = people;
+  if (people >= 6) return SceneRoll::kGame;  // (the game itself lets no scene person join a match of six)
+  if (rate == 0) return SceneRoll::kNone;
+  if (rate >= 100) return SceneRoll::kScene;
+  static std::mt19937 rng{std::random_device{}()};
+  return int(rng() % 100) < rate ? SceneRoll::kScene : SceneRoll::kNone;
+}
+bool RecentScene(uint32_t key) { return std::find(g_recent_scenes.begin(), g_recent_scenes.end(), key) != g_recent_scenes.end(); }
+void NoteScene(uint32_t key) {
+  g_recent_scenes.erase(std::remove(g_recent_scenes.begin(), g_recent_scenes.end(), key), g_recent_scenes.end());
+  g_recent_scenes.push_back(key);
+  if (g_recent_scenes.size() > kRecentScenes) g_recent_scenes.erase(g_recent_scenes.begin());
+}
+}  // namespace
+// (on for players since 30 Dec: the picker rows on m41 - 100 a scene 3 of 3, 0 none 3 of 3, 50 five and five - and Cutscene Porting's
+// o1 on m40e, whole matches with scenes at 100. Its start is GAME'S OWN, so nothing changes until a player moves it.)
+bool UniverseSceneRateRow() { return true; }
+int UniverseSceneRate() {
+  if (!UniverseSceneRateRow()) return -1;
+  const int v = REXCVAR_GET(universe_scene_rate);
+  return v < 0 ? -1 : std::min(v, 100);
+}
+void StepUniverseSceneRate(int dir) {  // (GAME'S OWN, 0, 10 ... 100, round)
+  const int now = REXCVAR_GET(universe_scene_rate);
+  int step = now < 0 ? -1 : std::min(now / 10, 10);
+  step = (step + 1 + (dir ? dir : 1) + 12) % 12 - 1;
+  const std::string next = std::to_string(step < 0 ? -1 : step * 10);
+  rex::cvar::SetFlagByName("universe_scene_rate", next);
+  SaveConfigSetting("universe_scene_rate", next);
+  REXLOG_INFO("[svr2011] options: CUTSCENES {}", step < 0 ? std::string("GAME'S OWN") : next);
+}
+std::string UniverseSceneRateText() {
+  const int v = REXCVAR_GET(universe_scene_rate);
+  return v < 0 ? std::string("GAME'S OWN") : std::to_string(std::min(v, 100));
+}
+}  // namespace svr2011
+
+// One scene a match (Main, 30 Dec): an exhibition with WWE Universe on draws a Universe scene of its own here, before EXHIBITION SCENES
+// is asked (its take comes at the show's end, ~0.7 s later: x_c1). So that setting decides first, at this set-up (exhib_scenes.cpp,
+// Cutscene Porting's ExhibSceneAtSetUp: true = its scene plays before this match), and then this match draws no Universe scene, whatever
+// UNIVERSE SCENES says, the game's own too. ExhibUniverseSceneFilled: whether this set-up's pickers filled a slot - EXHIBITION SCENES' net.
+namespace svr2011 {
+bool ExhibSceneAtSetUp(PPCContext& ctx, uint8_t* base);  // (exhib_scenes.cpp)
+namespace {
+std::atomic<bool> g_universe_filled{false};
+}
+bool ExhibUniverseSceneFilled() { return g_universe_filled.load(); }
+}  // namespace svr2011
 REX_EXTERN(__imp__sub_825AAE08);
 REX_HOOK_RAW(sub_825AAE08) {
   using namespace svr2011;
   const uint32_t g = ctx.r3.u32;
+  g_filled_keys.clear();
+  if (g && g == SceneG(base)) g_universe_filled = false;
+  if (g && g == SceneG(base)) {
+    int rate = -1, people = -1;
+    SceneRoll roll = RollScene(ctx, base, &rate, &people);
+    if (ExhibSceneAtSetUp(ctx, base)) {
+      roll = SceneRoll::kNone;
+      REXLOG_INFO("[svr2011] universe scenes: match {} - an EXHIBITION SCENES scene plays before or after it: no WWE Universe scene (one a match)",
+                  Rd32(base + g + 24));
+    }
+    g_scene_roll = roll;
+    if (rate >= 0)
+      REXLOG_INFO("[svr2011] universe scenes: CUTSCENES {} - match {} ({} people): {}", rate, Rd32(base + g + 24), people,
+                  roll == SceneRoll::kScene ? "a scene" : roll == SceneRoll::kNone ? "no scene" : "the game's own (left out here)");
+  } else {
+    g_scene_roll = SceneRoll::kGame;
+  }
   const bool log = ScenesLog() && g && g == SceneG(base);
   if (log)
     REXLOG_INFO("[svr2011] universe scenes: set-up - match {}, G+28 {}, fixed-scene flag G+3028 {}, G+3036 {}", Rd32(base + g + 24),
                 Rd32(base + g + 28), Rd32(base + g + 3028), Rd32(base + g + 3036));
   __imp__sub_825AAE08(ctx, base);
+  g_scene_roll = SceneRoll::kGame;  // (the pickers have this one caller: nothing else rolls)
+  if (g && g == SceneG(base))
+    for (uint32_t k = 0; k < 5; ++k)
+      if (static_cast<int32_t>(Rd32(base + g + 36 + 408 * k + 4)) != -1) g_universe_filled = true;  // (a slot's entry: a scene comes)
   if (!log) return;
   std::string slots, people;
   for (uint32_t k = 0; k < 5; ++k) {
@@ -5399,6 +5701,9 @@ bool ExtraUniverseScenesOff(uint8_t* base) {
   // SPECIAL REFEREE (15 Dec): never - a scene's people join the match, and it holds 6. (An ally running in during the
   // match is another way in, sub_822422A0: the rule's people count stops those, ShapeRule in match_types.cpp.)
   if (SpecialRefereeMatch()) return true;
+  // Nor in the types that no ally runs into (KING OF THE RING, I QUIT, DEFEAT THE CLOCK, PICK THE FALLS): a scene is the other way a third
+  // person comes. 28 Dec: Kofi Kingston and Evan Bourne were loaded unseen in the ring for two such matches.
+  if (NoAlliesMatch()) return true;
   if (!REXCVAR_GET(extra_universe)) return false;
   std::lock_guard lock(g_mutex);
   uint8_t* p = Block(base);
@@ -5426,9 +5731,73 @@ REX_HOOK_RAW(sub_825A4E90) {
     if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 2 (the booking script's scenes) - cutscenes off, nothing taken");
     return;
   }
+  if (svr2011::g_scene_roll == svr2011::SceneRoll::kNone) {  // (CUTSCENES: this match's roll missed)
+    ctx.r3.u64 = 0;
+    return;
+  }
+  svr2011::g_filled_keys.clear();
   __imp__sub_825A4E90(ctx, base);
+  // (a script scene taken on a CUTSCENES hit: one of the recent ones too)
+  if (svr2011::g_scene_roll == svr2011::SceneRoll::kScene)
+    for (uint32_t key : svr2011::g_filled_keys) svr2011::NoteScene(key);
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 2 (the booking script's scenes) -> {}", ctx.r3.u32);
 }
+// Test aid SVR2011_TEST_FORCE_SCENE=1 (test games only - an exe under runs\svrtest): picker 3 is asked again, up to 60
+// times, until it fills a scene slot - it draws by chance (about one played set-up in four took a scene), so a run that
+// needs a scene (who is cast with an away mod's partner; the Logs chat's planted entry) gets one. What it takes and who
+// it casts stay the game's own pick.
+namespace {
+std::atomic<bool> g_scene_filled{false};
+bool ForceScene() {
+  static const bool on = [] {
+    if (!std::getenv("SVR2011_TEST_FORCE_SCENE")) return false;
+    std::string exe = rex::filesystem::GetExecutableFolder().string();
+    for (char& c : exe) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return exe.find("runs\\svrtest") != std::string::npos || exe.find("runs/svrtest") != std::string::npos;
+  }();
+  return on;
+}
+// =second: until a scene brings somebody into the match at player 1's side (rows BC23, BA26 of BACKSTAGE_ACCESS.md). A scene without one is
+// put back: the picker writes nothing but the slots, people and casts of G, +36 to +2836 [C asm]. A person there: 40 bytes from +2076, +4
+// who, +16 the side, +28 he joins the match.
+bool ForceSecond() {
+  static const bool on = [] {
+    const char* v = std::getenv("SVR2011_TEST_FORCE_SCENE");
+    return v && !std::strcmp(v, "second");
+  }();
+  return on && ForceScene();
+}
+// =entry:<n>: until picker 3's draw fills a slot with entry n (any kind; g_filled_keys, kind << 16 | entry) - to give two runs the same in-match
+// scene (Main, 29 Dec: entry 54, Kane standing in k2m38d). =entry:<kind>:<n>: of that kind (0-3) only; =kind:<kind>: any entry of it. At most
+// 200 asks; the random numbers put back as one ask leaves them. Not got: the game's own first draw is kept.
+struct WantedScene {
+  int kind = -1, entry = -1;  // (-1 any)
+  bool Any() const { return kind < 0 && entry < 0; }
+  bool Is(uint32_t key) const { return (kind < 0 || int(key >> 16) == kind) && (entry < 0 || int(key & 0xFFFF) == entry); }
+  std::string Text() const {
+    return (kind < 0 ? std::string() : fmt::format("kind {}{}", kind, entry < 0 ? "" : " ")) + (entry < 0 ? std::string() : fmt::format("entry {}", entry));
+  }
+};
+WantedScene ForceEntry() {
+  static const WantedScene wanted = [] {
+    WantedScene w;
+    const char* v = std::getenv("SVR2011_TEST_FORCE_SCENE");
+    if (v && !std::strncmp(v, "kind:", 5)) w.kind = std::atoi(v + 5);
+    if (v && !std::strncmp(v, "entry:", 6)) {
+      const char* second = std::strchr(v + 6, ':');
+      if (second) w.kind = std::atoi(v + 6), w.entry = std::atoi(second + 1);
+      else w.entry = std::atoi(v + 6);
+    }
+    return w;
+  }();
+  return ForceScene() ? wanted : WantedScene();
+}
+uint32_t SecondOf(uint8_t* g) {
+  for (uint32_t k = 0; k < 4; ++k)
+    if (uint8_t* p = g + 2076 + 40 * k; svr2011::Rd32(p + 4) != 512 && svr2011::Rd32(p + 28) && !svr2011::Rd32(p + 16)) return svr2011::Rd32(p + 4);
+  return 512;
+}
+}  // namespace
 REX_EXTERN(__imp__sub_825BC348);
 REX_HOOK_RAW(sub_825BC348) {
   if (svr2011::ExtraUniverseScenesOff(base)) {
@@ -5436,11 +5805,108 @@ REX_HOOK_RAW(sub_825BC348) {
     if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 3 (free scenes) - cutscenes off, nothing taken");
     return;
   }
+  const PPCContext was = ctx;
+  g_scene_filled = false;
+  if (svr2011::g_scene_roll == svr2011::SceneRoll::kNone) {  // (CUTSCENES: this match's roll missed)
+    ctx.r3.u64 = 0;
+    return;
+  }
+  if (const uint32_t g = svr2011::SceneG(base); g && svr2011::g_scene_roll == svr2011::SceneRoll::kScene) {
+    // (CUTSCENES: a hit - asked until a slot is filled; one of the last few is put back for another, kept if none comes)
+    // (one call can fill a slot of each kind: a draw counts as new when any slot it filled isn't a recent one)
+    using svr2011::g_filled_keys;
+    const std::vector<uint8_t> before(base + g + 36, base + g + 2836);
+    std::vector<uint8_t> fallback;
+    std::vector<uint32_t> fallback_keys;
+    int asked = 0, put_back = 0;
+    bool fresh = false;
+    svr2011::TwisterState after_one;  // (the random numbers as the game's one ask leaves them: put back at the end)
+    while (!fresh && asked < svr2011::kSceneTries) {
+      ctx = was;
+      std::copy(before.begin(), before.end(), base + g + 36);
+      g_scene_filled = false, g_filled_keys.clear();
+      __imp__sub_825BC348(ctx, base);
+      if (!asked) after_one.Keep(base);
+      ++asked;
+      if (!g_scene_filled || g_filled_keys.empty()) continue;
+      fresh = std::any_of(g_filled_keys.begin(), g_filled_keys.end(), [](uint32_t k) { return !svr2011::RecentScene(k); });
+      if (!fresh) {
+        ++put_back;
+        if (fallback.empty()) fallback.assign(base + g + 36, base + g + 2836), fallback_keys = g_filled_keys;
+      }
+    }
+    if (!fresh && !fallback.empty()) {
+      std::copy(fallback.begin(), fallback.end(), base + g + 36);
+      g_filled_keys = fallback_keys, g_scene_filled = true;
+    } else if (!fresh) {
+      std::copy(before.begin(), before.end(), base + g + 36);  // (nothing in 60: as the game's own empty draw)
+      g_filled_keys.clear(), g_scene_filled = false;
+    }
+    after_one.Put(base);
+    std::string took;
+    for (uint32_t k : g_filled_keys) {
+      svr2011::NoteScene(k);
+      took += fmt::format("{}kind {} entry {}", took.empty() ? "" : ", ", k >> 16, k & 0xFFFF);
+    }
+    REXLOG_INFO("[svr2011] universe scenes: CUTSCENES - picker 3 asked {} time(s): {}{}", asked,
+                took.empty() ? std::string("none for these people") : took,
+                put_back ? fmt::format(" ({} recent put back{})", put_back, fresh ? "" : ", the last kept") : std::string());
+    ctx.r3.u64 = 0;  // (its result is not read: sub_825AAE08)
+    return;
+  }
+  if (const uint32_t g = svr2011::SceneG(base); g && !ForceEntry().Any()) {
+    using svr2011::g_filled_keys;
+    const WantedScene want = ForceEntry();
+    const std::vector<uint8_t> before(base + g + 36, base + g + 2836);
+    std::vector<uint8_t> first;
+    std::vector<uint32_t> first_keys;
+    svr2011::TwisterState after_one;
+    int asked = 0;
+    bool got = false;
+    while (!got && asked < 200) {
+      ctx = was;
+      std::copy(before.begin(), before.end(), base + g + 36);
+      g_scene_filled = false, g_filled_keys.clear();
+      __imp__sub_825BC348(ctx, base);
+      if (!asked++) after_one.Keep(base), first.assign(base + g + 36, base + g + 2836), first_keys = g_filled_keys;
+      got = std::any_of(g_filled_keys.begin(), g_filled_keys.end(), [&](uint32_t k) { return want.Is(k); });
+    }
+    if (!got) std::copy(first.begin(), first.end(), base + g + 36), g_filled_keys = first_keys, g_scene_filled = !first_keys.empty();
+    after_one.Put(base);
+    std::string took;
+    for (uint32_t k : g_filled_keys) took += fmt::format("{}kind {} entry {}", took.empty() ? "" : ", ", k >> 16, k & 0xFFFF);
+    REXLOG_INFO("[svr2011] universe scenes: test - picker 3 asked {} time(s) for {}: {} ({})", asked, want.Text(), got ? "got it" : "NOT GOT in 200, the first draw kept",
+                took.empty() ? std::string("nothing taken") : took);
+    ctx.r3.u64 = 0;  // (its result is not read: sub_825AAE08)
+    return;
+  }
+  if (const uint32_t g = svr2011::SceneG(base); g && ForceSecond()) {
+    const std::vector<uint8_t> before(base + g + 36, base + g + 2836);
+    uint32_t who = 512;
+    int asked = 0;
+    while (who == 512 && asked < 60) {
+      ctx = was;
+      std::copy(before.begin(), before.end(), base + g + 36);
+      __imp__sub_825BC348(ctx, base);
+      ++asked, who = SecondOf(base + g);
+    }
+    REXLOG_INFO("[svr2011] universe scenes: test - picker 3 asked {} time(s) for a second at player 1's side: {}", asked, who == 512 ? "none in 60" : fmt::format("superstar {}", who));
+    return;
+  }
   __imp__sub_825BC348(ctx, base);
+  int tries = 1;
+  while (ForceScene() && !g_scene_filled && tries < 60) {
+    ctx = was;
+    __imp__sub_825BC348(ctx, base);
+    ++tries;
+  }
+  if (ForceScene()) REXLOG_INFO("[svr2011] universe scenes: test - picker 3 asked {} time(s), {}", tries, g_scene_filled ? "a scene taken" : "none in 60");
   if (svr2011::ScenesLog()) REXLOG_INFO("[svr2011] universe scenes: picker 3 (free scenes) ran");
 }
 REX_EXTERN(__imp__sub_825A51D0);
 REX_HOOK_RAW(sub_825A51D0) {
+  g_scene_filled = true;
+  svr2011::g_filled_keys.push_back((ctx.r4.u32 & 0xFFFF) << 16 | (ctx.r5.u32 & 0xFFFF));
   if (svr2011::ScenesLog())
     REXLOG_INFO("[svr2011] universe scenes: slot {} filled - entry {} (from {:08X})", ctx.r4.u32, static_cast<int32_t>(ctx.r5.u32), uint32_t(ctx.lr));
   __imp__sub_825A51D0(ctx, base);
@@ -6104,6 +6570,7 @@ REX_EXTERN(__imp__sub_824970D8);
 REX_HOOK_RAW(sub_824970D8) {
   using namespace svr2011;
   const uint32_t page = ctx.r3.u32;
+  g_matches_page = page;  // (pick the winner: the cursor's card - ReadCursorMatch)
   const size_t rows = PagedRows(base).size();
   const int w = rows > 8 ? PageWindow(rows) : 0;
   if (rows > 8 && size_t(w + 1) * 8 < rows) {

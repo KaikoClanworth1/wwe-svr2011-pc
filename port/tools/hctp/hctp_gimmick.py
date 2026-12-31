@@ -30,7 +30,7 @@ def bank_keep(bank, keys):
 
 
 def build(gm11, out, entry='78H3', props=(), textures=None, report=False, keep_bank=True, keep_models=True,
-          records=(), bank=None, first_obj=1040, last_obj=1079):
+          records=(), bank=None, first_obj=1040, last_obj=1079, effects=None):
     (h11, g11, t11), _, pk = G.find(gm11, b'GMGB', b'78PK')
     top = dict(f.pach_read(pk))
     sub = {i: G.unpack(b) for i, b in f.pach_read(top[0])}
@@ -106,7 +106,8 @@ def build(gm11, out, entry='78H3', props=(), textures=None, report=False, keep_b
             subs.append((k, stored[4]))          # 78PK's models + bundle (no record names them)
         else:
             subs.append((k, pack(v)))
-    pkg = f.pach_write([(0, f.pach_write(subs)), (1, top[1])])
+    # (entry 1: the effect pack the game loads into effect slot 3 - 78PK's, or the room's merged one, hctp_fx.py)
+    pkg = f.pach_write([(0, f.pach_write(subs)), (1, effects if effects is not None else top[1])])
     small = f.epac_write(h11, [(b'GMGB', [(entry.encode('ascii'), pkg)])], t11)
     open(out, 'wb').write(small)
     if report:

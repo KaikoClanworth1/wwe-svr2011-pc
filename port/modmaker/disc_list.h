@@ -41,6 +41,9 @@ std::string IdFor(const std::string& key);
 // Set (path "" removes) / remove a game's disc; saved in the settings at once.
 void Set(const std::string& key, const std::wstring& path, const std::string& disc_id = "");
 void Remove(const std::string& key);
+// The file / folder dialog for a game's disc, set when it is one; Note(): what was wrong with the last pick ("" nothing).
+void PickFor(const std::string& key, bool folder);
+const std::string& Note();
 // The game keys with a disc set (whether or not the path is still there), in Games() order.
 std::vector<std::string> SetKeys();
 

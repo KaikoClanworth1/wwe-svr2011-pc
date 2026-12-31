@@ -7,6 +7,10 @@
 //       one PC or LAN.
 //   SVR2011_TEST_NET_TUNNEL=1  peers on this PC / LAN go through the tunnel
 //       (proxies + kData) too, so the delay above applies to them.
+//   SVR2011_TEST_HOLD_BACK=<player's online name>,<match clock>  from that clock on this game's
+//       game packets no longer reach that one player (pings do): with this game ended a moment
+//       later (svrtest lan --drop at the same clock) the players left have a different last input
+//       of it. Every game of the match needs SVR2011_TEST_NET_TUNNEL=1.
 //   SVR2011_NET_STATS=2  per-peer packet counts in the log every 5 s.
 #pragma once
 
@@ -24,6 +28,10 @@ bool NetSimActive();
 void NetSimSend(std::function<void()> send);
 // Every peer through the tunnel (SVR2011_TEST_NET_TUNNEL).
 bool NetForceTunnel();
+// The match clock now (drop_log.cpp, once a frame), and whether a game packet to this peer is
+// to be dropped (SVR2011_TEST_HOLD_BACK).
+void NetMatchClock(uint32_t clock);
+bool NetHeldBack(uint32_t peer);
 // Tests: the old tunnel packets only, no repeats (SVR2011_TEST_NET_V1=1): before/after.
 bool NetDataV1();
 // A game packet to / from the peer `peer` (its 10.64.x.y address), relayed or not.

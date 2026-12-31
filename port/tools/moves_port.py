@@ -83,13 +83,16 @@ GAMES = [
     dict(id='wwe2k15', name='WWE 2K15', platform='x360', disc_hint='545408B6', status='ready'),
     dict(id='wwe2k16', name='WWE 2K16', platform='x360', disc_hint='315A07D2', status='ready'),
     dict(id='wwe2k17', name='WWE 2K17', platform='x360', disc_hint='545408BA', status='ready'),
+    # (testing: converts, but only a handful of moves has been seen in a game - list / convert only with
+    # SVR2011_PORT_TESTING=1, our own test runs; 'ready' when the first game test has passed. Main, 27 Dec 2026)
+    dict(id='wwe2k24', name='WWE 2K24', platform='pc', disc_hint='PC_WWE2K24', status='testing'),
     dict(id='svr2010', name='WWE SmackDown vs. Raw 2010', platform='x360', disc_hint='54510844', status='research'),
     dict(id='svr2009', name='WWE SmackDown vs. Raw 2009', platform='x360', disc_hint='54510826', status='ready'),
     dict(id='svr2008', name='WWE SmackDown vs. Raw 2008', platform='x360', disc_hint='5451080B', status='ready'),
     dict(id='svr2007', name='WWE SmackDown vs. Raw 2007', platform='x360', disc_hint='545107E0', status='ready'),
 ]
 OLD = ('svr2007', 'svr2008', 'svr2009')
-READY = {g['id'] for g in GAMES if g['status'] == 'ready'}
+READY = {g['id'] for g in GAMES if g['status'] == 'ready' or g['status'] == 'testing' and os.environ.get('SVR2011_PORT_TESTING') == '1'}
 # WWE '12 ZMVM category -> SvR 2011 MVMT bank (moveset menu categories)
 CATS = {'STAT': 'STAT', 'BASE': 'BASE', 'STN1': 'STN1', 'STN2': 'STN2', 'GRND': 'GRND', 'CORN': 'CORN',
         'CETB': 'CETB', 'ROPE': 'ROPE', 'APRO': 'APRO', 'RUN ': 'RUN ', 'TEAM': 'TEAM', 'FINI': 'FINI',
@@ -104,13 +107,22 @@ CATS = {'STAT': 'STAT', 'BASE': 'BASE', 'STN1': 'STN1', 'STN2': 'STN2', 'GRND': 
 # from the victim's (w13_retarget.facing_frame). 2K15: its Attitude Adjustment 2 (2011's 5010 reused) matched
 # 2011's attacker only turned; unturned, the victim played its part metres away (docs/MOVE_PORTING.md).
 FACING_GAP = {'wwe2k15': 1500, 'wwe13': 1500, 'wwe12': 1500,   # (WWE '13: the same layout - its AA 50285 matches
-              'wwe2k14': 1500, 'wwe2k16': 1500, 'wwe2k17': 1500}  # 2011's 5010 only turned; '12, 2K14, 2K16 and 2K17
+              'wwe2k14': 1500, 'wwe2k16': 1500, 'wwe2k17': 1500, 'wwe2k24': 1500}  # 2011's 5010 only turned; '12, 2K14, 2K16 and 2K17
 # alike: their AA 50285 starts 142-160 units apart turned (2011's own: 229), 1641 as stored - a 2K17 Blue Thunder
 # Bomb ported before this started its pair metres apart, "the animation skipped and Edge froze")
 # 2011's own pair layout (SVR2011_TEST_POS_LOG, 29 Oct): each person's body = his base + his root turned by his facing,
 # nothing subtracted; the victim always faces the attacker (facings 180 degrees apart - Texas Piledriver, Powerslam 6,
 # Flip Bottom, Tiger Bomb 2) and a standing grapple's bases end up this many root units apart, straight ahead
 PAIR_GAP = 1500
+# WWE 2K24 (k24_moves.py) keeps the pairs of 2011's own moves in 2011's layout: over the 52 two-person moves both games have
+# with the same animation, the victim's track is 2011's as stored (joints 5-10 cm apart, the root 3 cm) and the attacker's is
+# 2011's once turned to him (a move from the front) or as stored (from behind) and this far back - root units, by where
+# the 2011 move starts (WAZE +0x73): 1 = from behind (measured 970 +- 50), the corner and the turnbuckle 0, else 1500
+# (standing 1330 +- 170, ground 1560 +- 90)
+def gap24(sit):
+    return 1000 if sit == 1 else 0 if sit in (9, 10, 11, 12, 13, 14) else PAIR_GAP
+
+
 # (a corner template's attacker start this much higher or lower than the source's - root units: a top-rope grapple,
 # each person anchored to the template's own start, report 19cc6b)
 CORNER_LAYOUT_OFF = 400
@@ -1789,14 +1801,27 @@ def team_move(g11, mid):
         any((0, 2) in ks for p, kd, ks in g11.banks_of(mid) if kd == 'YMKs')
 
 
+def pin_parts(g11, mid):
+    """does the 2011 move go on in a second two-person part, x 1: a pin of its own - x 1 the hold, looped under the count,
+    x 2 the kick-out, x 80 after the three (31 moves: Powerslam 6, Snap Swing Neckbreaker 5282 ...) -, or a held
+    strike's next hit (Forearm Smash 1 125)"""
+    return {(1, 0), (1, 1)} <= {k for p, kd, ks in g11.banks_of(mid) if kd == 'YMKs' for k in ks}
+
+
+def name_words(name):
+    return {w for w in re.findall(r'[a-z]{4,}|\b[a-z]-\d', name.lower()) if w not in ('attack', 'from', 'with', 'reversal', 'super', 'double')}
+
+
 def choose_template(g11, cat, frames, gap=None, allowed=None, paired=True, attacker_end_y=None, reversals=True,
-                    with_score=False, need_x=(), ringside=True, people=2, sit=None):
+                    with_score=False, need_x=(), ringside=True, people=2, sit=None, pins=True, like=None):
     """the 2011 move in MVMT/<cat> (YMKs only, x0 y0 and x0 y1 both there) most like the source:
     the attacker / victim start distance (a running move needs a running template), for a dive where the
     attacker ends (low: on a lying victim) and the length. people=3: a tag team move's (x0 y2 there too);
-    sit: only moves that start there (WAZE +0x73)"""
+    like: a move's name - one with a word of it is worth 40 frames (its sounds and events fit).
+    sit: only moves that start there (WAZE +0x73). pins=False: none with a pin / second part of its own (pin_parts)"""
     import ymks
     best = None
+    words = name_words(like) if like else set()
     cats = [c.strip() for c in cat] if isinstance(cat, (list, tuple)) else [cat.strip() if cat else '']
     for path, (kind, keys, size) in g11.idx.items():
         if not any(path.startswith('MVMT/' + c) for c in cats) or kind != 'YMKs':
@@ -1851,6 +1876,13 @@ def choose_template(g11, cat, frames, gap=None, allowed=None, paired=True, attac
                     tg = g11.template_gap(path, bank, e)
                     if tg is not None:
                         score += abs(tg - gap) / 100.0
+                # (a move that ends in a pin, for a source that doesn't: the pin's parts have no motion to take and played
+                # the whole move again, once each - 2K14's Military Press Spinebuster on Snap Swing Neckbreaker 5282 ran
+                # four times over, reports 1b3c51 / 00acef)
+                if not pins and paired and pin_parts(g11, e['id']):
+                    continue
+                if words and words & name_words(g11.waze[e['id']][1]):
+                    score -= 4.0
                 if attacker_end_y is not None and hasattr(g11, 'template_attacker_end_y'):
                     ty = g11.template_attacker_end_y(path, bank, e)
                     score += abs(ty - attacker_end_y) / 20.0 if ty is not None else 20.0
@@ -1861,6 +1893,70 @@ def choose_template(g11, cat, frames, gap=None, allowed=None, paired=True, attac
     if with_score:
         return (best[1], best[0]) if best else (None, None)
     return best[1] if best else None
+
+
+SOLO24 = (11, 33, 38, 39, 40, 41, 42, 43, 44, 45)
+
+
+def solo24(area, name, phases=()):
+    """a WWE 2K24 move of one person -> (the 2011 MVMT categories, the moveset slots (WAZE's bits) its base is one of), by 2K24's
+    thousand, its hit parts and the name. Without it a strike got a two-person grapple as its base and passed through the
+    opponent (Back Elbow 44306, first game test 25 Dec)"""
+    n, k = (name or '').lower(), area // 1000
+    if k == 43 or 'apron' in n:
+        return ['APRO'], None
+    if re.search(r'springboard|slingshot|tope|plancha|suicide|rope-assisted', n):
+        return ['ROPE'], None
+    if k == 45 or re.search(r'diving|top rope|middle rope', n):
+        return ['CORN'], None
+    if 25 in phases:
+        return ['STAT'], (48,)                     # (running, onto a man in the corner)
+    if k == 41 or 26 in phases or 27 in phases:
+        return ['STAT'], (46, 47, 49, 52, 60, 61)  # (at a man in the corner)
+    if k == 33 and 10 not in phases:
+        return ['STAT'], (36, 92)                  # (onto a lying man)
+    if k == 42 or 'running' in n:
+        return ['STAT'], (89,)
+    return ['STAT'], (13, 14, 15, 16, 55, 56, 93)
+
+
+# WWE 2K24's strikes, dives and springboards are laid out as 2011's: x 0 the attacker alone, x 10 (a strike), 25-27 (the corner), 30 /
+# 40 / 50 (a dive) the hit with both, 90 up the reversals. Measured on 24 moves both games have (joints 6-18 cm apart): the
+# attacker of x 0 and every victim as stored, the attacker of a hit turned to him, this far back in root units
+def hit_gap24(x):
+    return 1000 if x in (10, 50) else 0
+
+
+def solo_turned(g11, tid, x, keys):
+    """does the hit's attacker (keys: turned to the victim) face as the template's own at its start"""
+    import numpy as np
+    import w13_retarget as WR
+    import ymks
+    for p, kd, ks in g11.banks_of(tid):
+        if kd == 'YMKs' and (x, 0) in [tuple(k) for k in ks] and not p.startswith('MOTP'):
+            bank = g11.bank(p)[1]
+            k = next((k for k in ymks.body_keys(bank.find(tid, x, 0)['data'], bank.T, False) if k.get('has_pose') and k.get('root')), None)
+            if k:
+                S = WR.Skel11('rest')
+                j = S.idx['koshi']
+                mine = S.pose(*keys[0])[j][:3, 2]
+                own = S.pose(k['root'], [[k['bones'][i].get(c, 0) for c in 'xyz'] for i in range(21)])[j][:3, 2]
+                return float(np.dot(mine[[0, 2]], own[[0, 2]])) >= 0
+    return True
+
+
+def solo_template24(g11, area, name, frames, phases, reversals):
+    """the 2011 one-person move for one of 2K24's: of its kind and place (solo24) with the source's hit parts, else with one of them,
+    else of its kind"""
+    cats, slots = solo24(area, name, phases)
+    here = None if slots is None else {i for i, (bits, _n) in g11.waze.items() if any(bits[q >> 3] >> (q & 7) & 1 for q in slots) and
+                                          (89 in slots or not bits[11] >> 1 & 1)}   # (89: a running strike)
+    tries = [(here, phases)] + [(here, [x]) for x in phases] + ([(None, [x]) for x in phases] + [(None, ())] if here is None else [(here, ())])
+    for only, need in tries:
+        t = choose_template(g11, cats, frames, None, only, paired=False, reversals=reversals, need_x=need, like=name)
+        if t:
+            return t, cats
+    return None, cats
 
 
 def coded_category(g, g11, cat0):
@@ -1992,6 +2088,108 @@ def retime(events, scale, n_len, old_id, new_id, limit=0x7f):
     return res
 
 
+def k24_faces(g, area, x, y, n, evs, limit, a, rep):
+    """WWE 2K24: the move's own faces in place of the template's. 2K24 sets a face with "PlayFace" events in the
+    clip, 2011 with `10 00 <id>` (one of its own face motions): each PlayFace becomes the 2011 face that stands for
+    its expression (k24_face.stock_face), at its own moment; the template's face events of that person are dropped.
+    A clip without any keeps the template's. evs: {frame: [event bytes]} -> the same, changed"""
+    if y > 3 or not hasattr(g, 'face_events'):
+        return evs
+    import k24_face
+    try:
+        got = g.face_events(area, x, y)
+    except Exception as e:   # noqa: BLE001  (the faces are an extra: the move is made without them)
+        if not a.get('_k24_face_warned'):
+            a['_k24_face_warned'] = True
+            rep['warnings'].append("2K24's faces not read (%s): the template's stay" % e)
+        return evs
+    if not got or got[0] < 2:
+        return evs
+    frames, faces = got
+    new, last = {}, None
+    for f60, name in faces:
+        face = k24_face.stock_face(name)
+        f = min(n, int(round(f60 * n / float(frames - 1))))
+        if face is None or (last is not None and face == last[1] and f - last[0] < 15):
+            continue
+        new[f] = face          # (two at one frame: the later one)
+        last = (f, face)
+    if not new:
+        return evs
+    a.setdefault('_faces', {})[(x, y)] = len(new)
+    return put_faces(evs, new, n, limit)
+
+
+def put_faces(evs, new, n, limit):
+    """new: {frame: 2011 face id} in place of the face events of evs ({frame: [event bytes]}), n: the last frame"""
+    out = {f: [e for e in ev if not (len(e) >= 2 and e[0] == 0x10 and e[1] == 0)] for f, ev in evs.items()}
+    for f, face in sorted(new.items()):
+        e = struct.pack('<BBH', 0x10, 0, face)
+        while sum(len(z) for z in out.get(f, [])) + len(e) > limit and f < n:
+            f += 1
+        out.setdefault(f, []).append(e)
+    return {f: ev for f, ev in out.items() if ev}
+
+
+# WWE '12 to 2K17 kept 2011's own face motions under 2011's numbers and set them with the same event. Their libraries
+# (ZMOT/CA90 900, 2K17 motParts.pac) against 2011's (MVMT/STAT/99), number by number over every frame: the same face
+# (port/docs/FACE_TRACKS.md section 4) but for the numbers below.
+STOCK_FACES = frozenset((1000, 1001, 1002, 1003, 1010, 1011, 1012, 1013, *range(1020, 1029), 1030, 1031, 1032, 1033, 1040,
+                         1041, *range(1050, 1059), 1099))
+# numbers 2011 lacks that are copies of one it has: WWE '12's, and '13's (the later games' the same where they still have them)
+COPIED_FACES = {'wwe12': {1034: 1033, 1051: 1050, 1059: 1054, 1060: 1054, 1061: 1054, 1062: 1054, 1063: 1054}}
+COPIED_FACES_LATER = {1034: 1033, 1059: 1054, 1060: 1058, 1061: 1040, 1062: 1058, 1063: 1010}
+# numbers not to go by, the template's own faces stay meanwhile: 1011, 1052 (2K14) and 1099 show another face there (5 - 11
+# degrees off, no 2011 face near it); the rest have no motion in that game's library, though its moves call some of them
+OTHER_FACES = {'wwe12': (1099,), 'wwe13': (1051, 1099),
+               'wwe2k14': (1003, 1011, 1031, 1033, 1040, 1050, 1051, 1052, 1053, 1055, 1057, 1059, 1061, 1063, 1099)}
+OTHER_FACES_LATER = (1003, 1011, 1034, 1041, 1051, 1054, 1056, 1058, 1060, 1062, 1099)
+
+
+def block_faces(block, game):
+    """[(frame at 60 a second, 2011 face id, None for a face 2011 does not have)] of a WWE '12 - 2K17 motion block: its commands 0 with slot 0 (1 and 2 are
+    the hands). WWE '12: u32 slot, u32 id, u32 blend; from WWE '13 on u8 slot, u16 id, u8 blend, padding"""
+    out = []
+    for ev in block.get('events') or []:
+        for c in ev['commands']:
+            d = bytes.fromhex(c['data'])
+            if c['id'] != 0 or not d or d[0] != 0:
+                continue
+            if len(d) == 12 or len(d) == 8 and c['type'] == 2:
+                face = struct.unpack_from('<I', d, 4)[0]
+            elif len(d) >= 4:
+                face = struct.unpack_from('<H', d, 1)[0]
+            else:
+                continue
+            known = face not in OTHER_FACES.get(game, OTHER_FACES_LATER)
+            face = COPIED_FACES.get(game, COPIED_FACES_LATER).get(face, face)
+            out.append((ev['frame'], face if known and face in STOCK_FACES else None))
+    return out
+
+
+def own_faces(block, x, y, last, n, evs, limit, a):
+    """WWE '12 - 2K17: the move's own faces at its own moments in place of the template's; a block without any keeps
+    the template's. last: the 2011 frame the block's end falls on, n: the track's last frame"""
+    faces = block_faces(block, a['game']) if block else []
+    if not any(face for _, face in faces):
+        return evs
+    end = max(1, block['frames'] - 1)
+    new = {min(last, int(round(f * last / float(end)))): face for f, face in faces}   # (two at one frame: the later one)
+    a.setdefault('_faces', {})[(x, y)] = sum(face is not None for face in new.values())
+    if None in new.values():   # (a face 2011 does not have: the template's, from the one it shows then to the source's next)
+        own = sorted((f, struct.unpack_from('<H', e, 2)[0]) for f, ev in evs.items() for e in ev
+                     if len(e) >= 4 and e[0] == 0x10 and e[1] == 0)
+        at = sorted(new) + [n + 1]
+        for f, to in zip(at, at[1:]):
+            if new[f] is None:
+                del new[f]
+                before = [face for g, face in own if g <= f]
+                if before:
+                    new[f] = before[-1]
+                new.update({g: face for g, face in own if f < g < to})
+    return put_faces(evs, new, n, limit)
+
+
 def convert(a, rep):
     import ymks
     import yanm_decode as Y
@@ -2003,7 +2201,7 @@ def convert(a, rep):
     # (a['_g'] / a['_g11']: games already opened - moveset_port converts a superstar's moves in a row)
     g = a.get('_g')
     if g is None:
-        src = sp.Src(a['src'], os.path.join(conv_cache(a, outdir), 'src_' + a['game']))
+        src = a['src'] if a['game'] == 'wwe2k24' else sp.Src(a['src'], os.path.join(conv_cache(a, outdir), 'src_' + a['game']))
         progress(2, 'reading the game')
         g = open_game(a, src, os.path.join(conv_cache(a, outdir), 'work_' + a['game']))
     if a['game'] in OLD:
@@ -2024,7 +2222,9 @@ def convert(a, rep):
     best = None
     for x in xs:
         cat_x, path_x = idx[mid][x]
-        bl_x = Y.decode_record(g.record(cat_x, path_x))
+        bl_x = g.record(cat_x, path_x)
+        if a['game'] != 'wwe2k24':
+            bl_x = Y.decode_record(bl_x)
         bl_x = list(bl_x.values()) if isinstance(bl_x, dict) else list(bl_x)
         body = 0
         for b in bl_x:
@@ -2066,10 +2266,18 @@ def convert(a, rep):
         att = max(bl, key=lambda b: b['frames'])
         vic = None
         rep['warnings'].append('no two-person block in the source motion: the attacker only, the victim stays the template\'s')
+    solo = a['game'] == 'wwe2k24' and mid // 1000 in SOLO24 and 0 in by.get('0000', {}) and 1 not in by['0000'] and by['0000'][0]['frames'] > 2
+    if solo:
+        att, vic = by['0000'][0], None
+        hits = sorted(int(p) for p, d in by.items() if p.isdigit() and 0 < int(p) < 90 and 0 in d and 1 in d and d[0]['frames'] > 2)
+        rep['notes'].append("source part 0 the attacker's alone (%d frames at 60 Hz), the hit: %s" % (
+            att['frames'], ', '.join('part %d' % x for x in hits) or 'none of its own'))
+        rep['warnings'] = [w for w in rep['warnings'] if not w.startswith('no two-person block')]
     nf = max(1, (att['frames'] - 1) // 2)
     progress(25, '2011 banks')
     g11 = a.get('_g11') or Game11(a['pac11'], os.path.join(conv_cache(a, outdir), 'work11'))
-    R0 = WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
+    # (WWE 2K24: its own reader and skeleton, the same interface - k24_moves.py)
+    R0 = g.retarget() if a['game'] == 'wwe2k24' else WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
     cat11 = CATS.get(cat0, '')   # ('': every category - 2K14's coded ones)
     if cat0 == 'APR2':   # (WWE '12 / '13 moves from the apron: on an APRO template - check where it starts)
         rep['warnings'].append('an apron move in its game (APR2): in 2011 it plays as an apron move - check it in a match')
@@ -2113,9 +2321,16 @@ def convert(a, rep):
     if tid and not usable11(g11.waze, tid):
         rep['warnings'].append("template %d is a move the game can't play (no move record): picked another" % tid)
         tid, a = None, dict(a, template=None)
+    # (the source's own pin: its phases 1 / 2 / 80 are numbered as 2011's parts - 2K14's S.O.S. 50275, Tombstone 2 50280)
+    src_pin = any(p.isdigit() and int(p) == 1 and 0 in d and 1 in d for p, d in by.items())
     if not tid and not cat11:   # (a coded category, 2K14+: the 2011 move of the same name, else its category's)
-        same = {norm(nm): i for i, (bits, nm) in g11.waze.items() if usable11(g11.waze, i)}.get(norm(name))
-        if same and any(kd == 'YMKs' and p.startswith('MVMT/') for p, kd, xs in g11.banks_of(same)):
+        same = {norm(nm): i for i, (bits, nm) in g11.waze.items() if usable11(g11.waze, i) and (
+            a['game'] != 'wwe2k24' or   # (2011 has some names twice: Chokeslam 5 is 8304 too, a Royal Rumble elimination)
+            any(p.startswith('MVMT/') and p.split('/')[1].strip() in SINGLES for p, kd, ks in g11.banks_of(i)))}.get(norm(name))
+        if same and a['game'] == 'wwe2k24' and vic is None and any((0, 1) in ks for p, kd, ks in g11.banks_of(same) if kd == 'YMKs'):
+            same = None   # (Back Elbow 44306 is a strike, 2011's Back Elbow 4603 a two-person move)
+        if same and any(kd == 'YMKs' and p.startswith('MVMT/') for p, kd, xs in g11.banks_of(same)) and \
+                (src_pin or vic is None or not pin_parts(g11, same)):
             tid = same
             rep['notes'].append('template: the 2011 move of the same name')
         else:
@@ -2135,6 +2350,17 @@ def convert(a, rep):
     # as stored (0 degrees, ~100 root units off) and its attacker only turned 180 degrees, with no gap (2600 Double
     # Suplex: attacker 33, -865 stored, 2011 -657, 994). Before, the partner was the template's own - another move's.
     cats_now = cat11 if isinstance(cat11, list) else ([cat11.strip()] if cat11 else [])
+    k24 = a['game'] == 'wwe2k24'
+    allow24 = None
+    if k24 and vic is not None:   # (a move from behind only on a template from behind, and the other way round)
+        behind = face is None and k1[0][0][1] < -700
+        allow24 = {i for i in g11.waze if (g11.situation.get(i) == 1) == behind}
+        if tid and tid not in allow24:
+            rep['warnings' if a.get('template') else 'notes'].append(
+                'template %d starts %s, this move %s: picked another' % ((tid,) + (('in front', 'behind') if behind else ('behind', 'in front'))))
+            tid, a = None, dict(a, template=None)
+            cat11 = cat11 or coded_category(g, g11, cat0)
+            cats_now = cat11 if isinstance(cat11, list) else ([cat11.strip()] if cat11 else [])
     tag = par is not None and vic is not None and (cats_now == ['TEAM'] or bool(tid and team_move(g11, tid)))
     if par is not None and vic is not None and not tag:
         rep['notes'].append("source person 2 left out (not a tag team move here: the template's own third person, if any)")
@@ -2166,13 +2392,13 @@ def convert(a, rep):
     # its branches, the turn and the travel were left out and the source's x 30 took x 0)
     opt_dive = bool(tid and a.get('template') and any(p.startswith('MVMT/CORN') for p, kd, ks in g11.banks_of(tid)) and
                     not any((0, 1) in ks for p, kd, ks in g11.banks_of(tid) if kd == 'YMKs'))
-    if (not tid or opt_dive) and corner and flight is not None and (vic_y is None or vic_y > -400):
+    if not solo and (not tid or opt_dive) and corner and flight is not None and (vic_y is None or vic_y > -400):
         att, vic, branched_dive = flight, None, True
         nf = max(1, (att['frames'] - 1) // 2)
         rep['notes'].append("source block 00000000 the attacker's flight (%d frames at 60 Hz), %s the branches" %
                             (att['frames'], ' / '.join(p for p in pairs if p.isdigit() and 30 <= int(p) < 90)))
     att_keys = R0.keys(att, nf, face)
-    if (not tid or opt_dive) and (branched_dive or (vic is not None and corner and vic_y > -400 and
+    if not solo and (not tid or opt_dive) and (branched_dive or (vic is not None and corner and vic_y > -400 and
                                                     min(k[0][1] for k in att_keys) < -1100)):
         branches = sorted({int(p) for p, d in by.items() if p.isdigit() and 30 <= int(p) < 90 and 0 in d})
         kin = dive_kin(g11, name) or None
@@ -2241,21 +2467,28 @@ def convert(a, rep):
         if same:
             tid = same[0]
             rep['notes'].append('template: the 2011 move of the same name (a dive onto a standing victim)')
+    if solo and not tid:
+        tid, cat11 = solo_template24(g11, mid, name, nf, hits, rev)
+        if not tid:
+            raise BadInput('2011 has no one-person move of this kind (%s) to build it on' % '/'.join(cat11))
+        corner = cat11 == ['CORN']
+        rep['notes'].append("a move of one person: a 2011 one of its kind (MVMT/%s) as the template" % '/'.join(cat11))
     if not tid:
-        tid, score = choose_template(g11, cat11, nf, gap, reversals=rev, with_score=True)
+        tid, score = choose_template(g11, cat11, nf, gap, allow24, reversals=rev, with_score=True, pins=src_pin, like=name if k24 else None)
         # (a two-person move filed under STAT - strikes and reversals: WWE '12's G.T.S. got Pull-Back Armbar - or a
         # poor fit in its category's own moves also looks among the standing grapples; the better fit wins)
         stat = 'STAT' in (cat11 if isinstance(cat11, list) else [cat11.strip() if cat11 else ''])
         # (not for a corner move from up high - WWE '13's Diving Double Axe Handle 1 onto a standing victim got Roll Up)
         high = corner and min(k[0][1] for k in att_keys) < -1000
         if vic is not None and (tid is None or stat or score > 6) and cat11 not in (['ANAS'], 'ANAS') and not (high and tid) and not (corner_named and tid):
-            t2, s2 = choose_template(g11, ['STN1', 'STN2'], nf, gap, reversals=rev, with_score=True)
+            t2, s2 = choose_template(g11, ['STN1', 'STN2'], nf, gap, allow24, reversals=rev, with_score=True,
+                                     pins=src_pin, like=name if k24 else None)
             if t2 is not None and (tid is None or s2 < score):
                 rep['notes'].append('a poor fit in MVMT/%s (score %.1f): the standing grapples fit better (%.1f)' %
                                     ('/'.join(cat11) if isinstance(cat11, list) else cat11.strip(), score or 0, s2))
                 tid, cat11 = t2, ['STN1', 'STN2']
     if not tid and not a.get('template'):   # (no two-person move of that category in 2011: any category)
-        tid = choose_template(g11, '', nf, gap, reversals=rev)
+        tid = choose_template(g11, '', nf, gap, allow24, reversals=rev, pins=src_pin, like=name if k24 else None)
         cat11 = 'any'
     if not tid or tid not in g11.waze:
         raise BadInput('no 2011 template move (category %s); give --template' % cat11)
@@ -2304,11 +2537,18 @@ def convert(a, rep):
     pd = os.path.join(outdir, pack)
     os.makedirs(os.path.join(pd, 'motions'), exist_ok=True)
     progress(40, 'retargeting')
-    R = WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
+    R = R0 if a['game'] == 'wwe2k24' else WR.Retarget(bind='rest', twist=True, ik=a['game'] != 'wwe12')
     # (a two-person corner move from up high - a dive onto a standing victim - flies the template's heading too: both
     # people turn alike, the pair keeps its relation; the attacker's start is anchored to the template's below)
     vface = None
-    if vic is not None and corner and min(k[0][1] for k in att_keys) < -1000:
+    if k24 and vic is not None and not tag:   # (gap24: the attacker's frame by where the template starts, the victim as stored)
+        import numpy as np
+        back = gap24(g11.situation.get(tid))
+        turned = face is not None
+        face = WR.facing_frame(back)
+        if not turned:
+            face = face @ np.diag([-1.0, 1.0, -1.0, 1.0])
+    if vic is not None and not k24 and corner and min(k[0][1] for k in att_keys) < -1000:
         st = (att_keys[-1][0][0] - att_keys[0][0][0], att_keys[-1][0][2] - att_keys[0][0][2])
         turn, ang = heading_turn(st, template_travel(g11, tid))
         if turn is not None:
@@ -2324,6 +2564,15 @@ def convert(a, rep):
     victim_placed = False
     victim_off = (0.0, 0.0, 0.0)   # (a placed victim's start anchor: corner templates only)
     r0 = template_start(g11, tid) if vic is not None and vface is None and not tag else None
+    if solo:
+        offset = (0.0, 0.0, 0.0)
+    if k24 and r0:
+        dy = r0[1] - keys_of[0][0][0][0][1]
+        offset = (0.0, dy if abs(dy) > CORNER_LAYOUT_OFF else 0.0, 0.0)   # (a corner move's attacker on the mat, not up top)
+        victim_placed, r0 = True, None
+        rep['notes'].append("the pair in 2011's layout (attacker %s, %d root units back%s; victim as stored)" % (
+            'turned to the victim' if turned else 'behind the victim' if g11.situation.get(tid) == 1 else 'as stored', back,
+            ', %+.0f in height' % dy if offset[1] else ''))
     if tag:   # (the three keep the source's relation: no anchor shift, no singles pair layout)
         offset = (0.0, 0.0, 0.0)
         keys_of[0].append(R.keys(par, nf, None))
@@ -2390,7 +2639,7 @@ def convert(a, rep):
     # x 0 / 1 / 2 / 4 / 6 / 7, of like lengths. Each template x takes its own phase (before, every x got phase 0's
     # motion: the hold never turned into the struggle).
     phase_blocks = {}
-    if vic is not None or branched_dive:   # (a dive's 0030 / 0040 / 0050 pairs: 2011's x 30 / 40 / 50)
+    if vic is not None or branched_dive or solo:   # (a dive's 0030 / 0040 / 0050 pairs: 2011's x 30 / 40 / 50)
         for ph, d in by.items():
             if not ph.isdigit():   # (decimal: 2K15's 0090 / 0091 / 0092 are 2011's reversal x 90-92)
                 continue
@@ -2407,14 +2656,25 @@ def convert(a, rep):
 
     scaled_x = set()
 
+    def source_block(x, y):
+        """the source's block whose motion person y gets in part x (phase_keys' choice)"""
+        if x in phase_blocks:
+            return phase_blocks[x][y] if y < 2 else None
+        return (att, vic, par)[y] if y < 3 else None
+
     def phase_keys(x):
         if x not in keys_of and x in phase_blocks:
             ax, vx, nx = phase_blocks[x]
-            ka, kv = R.keys(ax, nx, face), R.keys(vx, nx, vface) if vx is not None else None
+            fa = face
+            if solo:   # (the hit's attacker: turned to the victim or as stored, as the template's own faces)
+                fa = WR.facing_frame(hit_gap24(x))
+                if not solo_turned(g11, tid, x, R.keys(ax, nx, fa)):
+                    fa = None
+            ka, kv = R.keys(ax, nx, fa), R.keys(vx, nx, vface) if vx is not None else None
             if os.environ.get('MOVES_PORT_TRACE'):   # (debug: a phase's attacker root heights)
                 log('trace x%d %s' % (x, [round(k[0][1]) for k in ka]))
             keys_of[x] = [ka, kv, None]
-        if branched_dive and x >= 30 and x not in keys_of:   # (a branch the source lacks: the template's own)
+        if (solo and x > 0 or branched_dive and x >= 30) and x not in keys_of:   # (a branch the source lacks: the template's own)
             return [None, None, None]
         if x in keys_of and travel_k != 1.0 and x not in scaled_x:   # (the branches too, from their own start)
             keys_of[x][0] = scale_travel(keys_of[x][0], travel_k)
@@ -2449,6 +2709,8 @@ def convert(a, rep):
                 if blk is not None:
                     ymb_ns = ymb_ns or YR.nodes11()
                     try:
+                        if ymb_shift is None and k24:
+                            ymb_shift = (0.0, 0.0)
                         if ymb_shift is None:   # (the template attacker's first root vs the source's, x / z)
                             ymb_shift = (0.0, 0.0)
                             k0 = bank.find(tid, 0, 0)
@@ -2530,6 +2792,8 @@ def convert(a, rep):
                     for f, ev in retime([(f - drop, ev) for f, ev in tev if f >= drop], 1.0, n - ns - 1, tid, new_id,
                                         lim).items():
                         evs.setdefault(ns + 1 + f, []).extend(ev)
+                    if a['game'] != 'wwe2k24':
+                        evs = own_faces(source_block(x, y), x, y, ns, n, evs, lim, a)
                     if not landing.get('noted'):
                         landing['noted'] = True
                         rep['notes'].append("the template's drop to the mat after the flight (%d frames: the game lands "
@@ -2537,6 +2801,10 @@ def convert(a, rep):
                 else:
                     n = len(src_keys) - 1
                     evs = retime(tev, n / float(max(1, e['frames'])), n, tid, new_id, lim)
+                    if a['game'] == 'wwe2k24':
+                        evs = k24_faces(g, idx[mid][0][1], x, y, n, evs, lim, a, rep)
+                    else:
+                        evs = own_faces(source_block(x, y), x, y, n, n, evs, lim, a)
                 # A key at frame f with count c is the pose the body reaches at f + c + 1 (ymks.build_motion). The
                 # game's own copies: keyframe banks a key every frame (count 0: the next frame's pose), the packed
                 # match copies (MOTP) a key every 5 frames (count 4: the pose 5 frames on) - a packed copy keyed
@@ -2620,6 +2888,11 @@ def convert(a, rep):
     rep['impact_sounds'] = imp
     open(os.path.join(pd, 'pack.txt'), 'w', newline='\n').write('\n'.join(lines) + '\n')
     rep['notes'].append('%d motions in %d banks, %d frames at 30 Hz' % (nmot, len(g11.banks_of(tid)), nf))
+    if a.get('_faces'):
+        rep['notes'].append(("faces: 2K24's own moments, each as the 2011 face that stands for its expression (%s; first try)"
+                             if a['game'] == 'wwe2k24' else "faces: the source's own, 2011 has the same ones (%s)")
+                            % ', '.join('%s %d' % ('attacker' if y == 0 else 'victim' if y == 1 else 'person %d' % (y + 1), k)
+                                        for (x, y), k in sorted(a['_faces'].items()) if x == 0))
     rep['dropped'].append('finger poses (the template\'s); the source\'s own sounds and damage timing (the template\'s, retimed)')
     for sk in getattr(g, 'skipped', []):
         rep['warnings'].append('not readable, its moves left out: ' + sk)
@@ -2637,6 +2910,9 @@ def convert(a, rep):
 
 
 def open_game(a, src, work=None):
+    if a['game'] == 'wwe2k24':   # (a folder of .cak archives)
+        import k24_moves
+        return k24_moves.Game24(a['src'])
     if a['game'] in OLD:
         return Game0789(src, work or os.path.join(HERE, 'work', 'm0789_' + a['game']))
     if a['game'] in GAME_CLASS and a['game'] != 'wwe12':
@@ -2646,7 +2922,7 @@ def open_game(a, src, work=None):
 
 def cmd_list(a):
     sp = __import__('superstar_port')
-    src = sp.Src(a['src'], os.path.join(a.get('cache') or os.path.join(HERE, 'work', 'src'), a['game']))
+    src = None if a['game'] == 'wwe2k24' else sp.Src(a['src'], os.path.join(a.get('cache') or os.path.join(HERE, 'work', 'src'), a['game']))
     g = open_game(a, src)
     idx = g.index()
     import svr10_superstar as SS
@@ -2684,7 +2960,7 @@ def main(argv):
     rep_path = None
     try:
         if cmd == 'games':
-            res = GAMES
+            res = [g for g in GAMES if g['status'] != 'testing' or g['id'] in READY]   # (a game still being tested isn't offered)
         elif cmd == 'renumber':
             if not a.get('mod'):
                 raise BadInput('renumber needs --mod <installed mod folder>')
@@ -2693,7 +2969,7 @@ def main(argv):
             if a.get('game') not in {g['id'] for g in GAMES}:
                 raise BadInput('unknown --game %r (see games)' % a.get('game'))
             if a['game'] not in READY:
-                raise BadInput('%s is not ready yet (status research)' % a['game'])
+                raise BadInput('%s is not ready yet (status %s)' % (a['game'], next(g['status'] for g in GAMES if g['id'] == a['game'])))
             if not a.get('src'):
                 raise BadInput('--src is needed')
             if cmd == 'list':

@@ -202,6 +202,7 @@ bool AddObjectFile(Arena& a, int model, const std::string& path, const AddOption
     rep.errors.push_back(host.name + " has no plain textured mesh to copy a material from - pick another model");
     return false;
   }
+  const Mesh like = *tmpl;  // (a copy: the list it is in grows as meshes are added)
   if (!host.nodes.empty()) {
     const Node& n = host.nodes[0];
     if (n.t[0] || n.t[1] || n.t[2] || n.r[0] || n.r[1] || n.r[2])
@@ -291,11 +292,11 @@ bool AddObjectFile(Arena& a, int model, const std::string& path, const AddOption
             rep.warnings.push_back("texture of material " + (mat ? Str(mat->name) : std::string("?")) +
                                    ": file not found (the object gets the host's texture)");
           else
-            name = AddTexture(a, file, PathStr(fs::u8path(file).stem()), rep);
+            name = AddTexture(a, file, PathStr(fs::u8path(file).stem()), rep), rep.picture_files.push_back(file);
         }
         tex_of[mat] = name;
       }
-      Mesh s = *tmpl;
+      Mesh s = like;
       s.material = 0;
       s.verts.clear();
       s.uvs.clear();
@@ -309,7 +310,7 @@ bool AddObjectFile(Arena& a, int model, const std::string& path, const AddOption
       }
       s.weights.assign(1, std::vector<Weight>(s.verts.size(), Weight{{0, 0, 0, 0}, 1.f}));
       if (s.palette.empty()) s.palette = {0};
-      s.strips.assign(1, Strip{6, TrianglesToStrip(part.tris)});
+      s.strips.assign(1, Strip{6, opt.runs ? TrianglesToRuns(part.tris) : TrianglesToStrip(part.tris)});
       if (!tex_of[mat].empty()) SetDiffuseSlot(s, TextureSlot(host, tex_of[mat]));
       Bound(s);
       host.meshes.push_back(std::move(s));
@@ -325,7 +326,7 @@ bool AddObjectFile(Arena& a, int model, const std::string& path, const AddOption
   a.models[size_t(model)].changed = true;
   // (the file's budget is the save's: FitFile with file_max, as the arena page does)
   const ArenaGeometry g = GeometryOf(a);
-  if (g.Over()) rep.errors.push_back("the arena now has more 3D detail than the game can hold");
+  if (const std::string big = ArenaBigWarning(g, 0); !big.empty()) rep.warnings.push_back(big);
   else if (g.OverStock()) rep.warnings.push_back("the arena now needs 2.1.6 or newer (more 3D detail than stock arenas)");
   if (const size_t n = MeshCount(a); n >= kMeshDanger)
     rep.warnings.push_back(std::to_string(n) + " objects in the arena: the game may not load it (625 crashed in tests)");
@@ -345,6 +346,15 @@ bool RemoveObject(Arena& a, int model, int mesh, std::string* error) {
   bool any = false;
   for (int i = mesh < 0 ? 0 : mesh; i < (mesh < 0 ? int(m.meshes.size()) : mesh + 1); ++i) {
     Mesh& s = m.meshes[size_t(i)];
+    if (s.shader.empty() || s.params.empty()) {  // (added by Mod Maker 2.1.6-2.2.9 without its material: a good mesh's,
+      for (const auto& g : m.meshes)             //  or the emptied one stays broken)
+        if (IsStatic(g) && DiffuseSlot(g) >= 0) {
+          s.raw = g.raw, s.palette = g.palette, s.material = g.material, s.shader = g.shader, s.vfmt = g.vfmt, s.params = g.params;
+          s.weights.assign(1, std::vector<Weight>(s.verts.size(), Weight{{0, 0, 0, 0}, 1.f}));
+          any = true;
+          break;
+        }
+    }
     if (!IsStatic(s)) {
       if (mesh >= 0) return fail("a rigged object (ropes, apron, crowd) can't be removed");
       continue;  // (a whole model: its rigged parts stay)

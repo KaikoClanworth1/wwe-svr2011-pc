@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <stdio.h>
 #include "mods_tab.h" /* (mods_add_fn: the launcher's control helper) */
 
 /* The online server's base address (e.g. https://sho-ti.me/svr) and the signed-in account: its token, name
@@ -39,6 +40,8 @@ int discover_busy(void);
 int discover_custom_draw(const NMHDR *nm, LRESULT *result);
 /* Tests (--capture): 1 while a download runs; its bar (0.1 %, -1: none), whether Delete shows, the status line. */
 int discover_test_state(int *permille, int *owner_buttons, WCHAR *line, size_t n);
+/* Test aid: the type filter's rows and the upload ticks offered / ticked (--capture discover). */
+void discover_test_kinds(FILE *f);
 /* Its threads' answers (WM_APP + 20); 1 when it was its. */
 #define WM_APP_DISCOVER (WM_APP + 20)
 int discover_message(UINT m, WPARAM wp, LPARAM lp);

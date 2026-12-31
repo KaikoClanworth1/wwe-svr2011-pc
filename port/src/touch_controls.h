@@ -75,6 +75,14 @@ void TouchControlsHeld(uint16_t* buttons, uint8_t* left_trigger, uint8_t* right_
 // Game state (any thread): a match (entrances, then the match) or a menu.
 void TouchGameInMatch(bool in_match);
 
+// A prompt of the port's own waits on a button of player 1's (port 0: the one who plays by touch) - a door, the special
+// referee's call, the way backstage, BACKSTAGE ACCESS on the match card: the on-screen button(s) of `buttons` (XInput bits)
+// show `word` under them in place of their usual caption (FINISHER, ACTION ...) while it is said again within 300 ms (each
+// frame the prompt is up). Other ports: nothing. Any thread.
+void TouchPromptCaption(uint32_t port, uint16_t buttons, const std::string& word);
+// The XInput bit of 'A', 'B', 'X' or 'Y' (0: none).
+uint16_t TouchButtonOf(char button);
+
 // Tests (script_input.h "touch"): a touch at x, y (fractions of the window)
 // by `pointer`; action 0 down, 1 move, 2 up.
 void TouchInject(uint32_t pointer, int action, float x, float y);

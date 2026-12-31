@@ -37,4 +37,8 @@ void TitleModOutsideName(const std::string& key, const std::string& name);
 // The enabled title mods' textures\ folders, in the order they win (texture_packs.cpp).
 std::vector<std::filesystem::path> TitleModTextureFolders();
 
+// The belt picked up in a match of a title (its index: 0-13 the game's, 32 up a new title's) as its mod has it:
+// <mod>\belt\pickup.bin (weapon_mods.cpp PickupForLoad). Empty: none, the game's.
+std::filesystem::path TitlePickupBelt(int title);
+
 }  // namespace svr2011

@@ -11,6 +11,11 @@
 // (Found by tracing: docs/MATCH_TYPES_RESEARCH.md.)
 #include "online_rules.h"
 
+#include "arena_mods.h"
+#include "backstage_choice.h"
+#include "online_access.h"
+#include "online_rooms.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -19,7 +24,9 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <imgui.h>
@@ -40,12 +47,13 @@ namespace {
 
 using svr2011::NowMs;
 
-enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8, kBackstage = 9, kRumbleSize = 10 };
+enum Mode : uint32_t { kNone = 0, kWeapons = 1, kStages = 2, kTablesLadders = 3, kWeaponsInside = 4, kMystery = 5, kGauntletElim = 6, kSlobber = 7, kRoof = 8, kBackstage = 9, kRumbleSize = 10, kAccess = 11 };
 struct Option {
   Mode mode;
   int set;
   const char* name;
   const char* about;
+  int room = -1;  // (a backstage mod's row, online_rooms.h: with BACKSTAGE of that row's own area)
 };
 constexpr Option kOff{kNone, 0, "NONE", "The match as the game has it."};
 constexpr Option kWe{kWeapons, 0, "WEAPONS EVERYWHERE", "Extreme Rules with weapons lying in and around the ring."};
@@ -71,10 +79,36 @@ constexpr Option kSkOpt{kSlobber, 0, "SLOBBER KNOCKER",
 // FATAL-4-WAY, TAG TEAM TORNADO (0x09) and the 1 ON 2 HANDICAP tornado (0x0F) - the online lists have backstage only for one on one (type 5, 0x1B-0x21). Each
 // area's name is the menu's (the TWO ON TWO -> BACKSTAGE row's label, match_types.h BackstageAreaLabel - read once
 // as CREATE SESSION is made, below); "AREA n" when unknown.
-constexpr uint32_t kBackstageFirst = 0x70, kBackstageAreas = 7;
+constexpr uint32_t kBackstageFirst = 0x70, kBackstageAreas = 7, kBackstage1v1First = 0x1B;
 char g_area_name[kBackstageAreas][64] = {"BACKSTAGE: AREA 1", "BACKSTAGE: AREA 2", "BACKSTAGE: AREA 3", "BACKSTAGE: AREA 4",
                                          "BACKSTAGE: AREA 5", "BACKSTAGE: AREA 6", "BACKSTAGE: AREA 7"};
 std::atomic<bool> g_area_names_read{false};
+std::mutex g_area_names_mutex;
+// Read once, when the menu's rows are there (CREATE SESSION's own call; a lobby that names an area): the area rows' labels (string ids of the
+// game's text: GM OFFICE ... PARKING LOT). The names stay where they are: Option points at them.
+void ReadAreaNames() {
+  if (g_area_names_read.load()) return;
+  std::lock_guard lock(g_area_names_mutex);
+  if (g_area_names_read.load()) return;
+  struct Area {
+    uint32_t id;
+    const char* name;
+  };
+  static constexpr Area kAreas[] = {{0xA0D7, "GM OFFICE"},         {0xA0D8, "LOCKER ROOM A"},  {0xA0D9, "LOCKER ROOM B"},
+                                    {0xA0DA, "LARGE LOCKER ROOM"}, {0xA0DB, "INTERVIEW AREA"}, {0xA0DC, "CATERING AREA"},
+                                    {0xA0DD, "PARKING LOT"},       {0xA08B, "GM OFFICE"},      {0xA0AC, "PARKING LOT"}};
+  bool any = false;
+  for (uint32_t a = 0; a < kBackstageAreas; ++a) {
+    const uint32_t id = svr2011::BackstageAreaLabel(kBackstageFirst + a);
+    any = any || id;
+    const char* name = nullptr;
+    for (const Area& k : kAreas)
+      if (k.id == id) name = k.name;
+    if (name) std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name);
+    if (id) REXLOG_INFO("online rules: backstage rule {:02X} - menu label {:X} ({})", kBackstageFirst + a, id, name ? name : "not known");
+  }
+  g_area_names_read = any;
+}
 // (0x09 TAG TEAM TORNADO - 2 on 2, everyone legal; 0x0F is the 1 ON 2 HANDICAP tornado: both played backstage on LAN 13 Dec)
 bool OnlineBackstageRule(uint32_t rule) { return rule == 0x0D || rule == 0x0E || rule == 0x0F || rule == 0x09; }
 
@@ -92,6 +126,39 @@ constexpr uint32_t kRumble30 = 0x18;
 // rule (Weapons Everywhere plays them as they are).
 constexpr uint32_t kNormal[] = {0x00, 0x03, 0x0D, 0x0E}, kExtreme[] = {0x4D, 0x4E, 0x4F, 0x50};
 
+// The rooms of backstage mods (online_rooms.h): in ONE ON ONE - NORMAL, with the game's own BACKSTAGE areas there, and in the matches with more people
+// that were played the same step by step (RoomsForMore). (Test aid SVR2011_TEST_ROOM_PEOPLE=1: in all of them)
+bool OneOnOne(uint32_t rule) { return rule == 0x00 || (rule >= kBackstage1v1First && rule < kBackstage1v1First + kBackstageAreas); }
+constexpr uint32_t kSixManTag = 0x08, kSixLike = 0x23;  // (6-MAN online: three against three; shaped as match_types.cpp's BACKSTAGE for six)
+// 6-MAN's two other kinds, as in the offline BACKSTAGE submenus: in the set, over the area (each game's room code makes the teams and the holder).
+// (2-2-2 twice: the partners are the room's game's own, and the host's room says which - a game without the room must make the same teams)
+constexpr int kSixKinds = 4, kSixSym = 3;
+constexpr const char* kSixKind[kSixKinds] = {"", " 2-2-2", " 10 MINUTES", " 2-2-2"};
+constexpr const char* kSixAbout[kSixKinds] = {"", "Three teams of two: 1P and 3P, 2P and 4P, 5P and 6P (not the lobby's two sides). ",
+                                     "Each for himself, 10 minutes: who beats the holder is the new one, the one at the end wins. ",
+                                     "Three teams of two: 1P and 2P, 3P and 4P, 5P and 6P (not the lobby's two sides). "};
+int AreaOf(uint32_t value) { return int(value & 0xFF); }
+int SixKindOf(uint32_t value) { return int(value >> 8 & 0xFF); }
+constexpr bool kRoomsThree = true, kRoomsFour = true, kRoomsTag = true, kRoomsSix = true;
+bool RoomsForMore(uint32_t rule) {
+  static const bool all = svr2011::EnvFlag("SVR2011_TEST_ROOM_PEOPLE");
+  switch (rule) {
+    case 0x0D: return all || kRoomsThree;  // (TRIPLE THREAT)
+    case 0x0E: return all || kRoomsFour;   // (FATAL 4-WAY)
+    case 0x09: return all || kRoomsTag;    // (TAG TEAM TORNADO)
+    case kSixManTag: return all || kRoomsSix;
+    case 0x0F: return all;  // (1 ON 2 HANDICAP: never played in a room)
+    default: return false;
+  }
+}
+bool RoomsFor(uint32_t rule) { return OneOnOne(rule) || RoomsForMore(rule); }
+
+// (a player with a backstage mod looks for its areas here)
+const char* BackstageText(uint32_t rule) {
+  return svr2011::BackstageRows().empty() || RoomsForMore(rule) ? "A brawl backstage: no ring, no count-outs, anything goes."
+                                          : "A brawl backstage: no ring, no count-outs, anything goes. No rooms from mods in this match.";
+}
+
 std::vector<Option> OptionsFor(uint32_t rule) {
   std::vector<Option> o{kOff};
   const bool normal = std::find(std::begin(kNormal), std::end(kNormal), rule) != std::end(kNormal);
@@ -104,12 +171,12 @@ std::vector<Option> OptionsFor(uint32_t rule) {
     if (rule == 0x08) o.push_back(kSkOpt);       // (6-MAN: the 2 players against 4 CPUs in turn)
     if (OnlineBackstageRule(rule))
       for (uint32_t a = 0; a < kBackstageAreas; ++a)
-        o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
+        o.push_back({kBackstage, int(a), g_area_name[a], BackstageText(rule)});
   } else if (rule == kRumble30) {  // (ROYAL RUMBLE: NONE is the game's 30-man)
     for (const Option& r : kRumbleSizes) o.push_back(r);
   } else if (rule == 0x09) {  // (TAG TEAM TORNADO: its backstage areas)
     for (uint32_t a = 0; a < kBackstageAreas; ++a)
-      o.push_back({kBackstage, int(a), g_area_name[a], "A brawl backstage: no ring, no count-outs, anything goes."});
+      o.push_back({kBackstage, int(a), g_area_name[a], BackstageText(rule)});
   } else if (rule >= 0x4D && rule <= 0x50) {
     o.push_back(kWe);
   } else if (rule >= 0x48 && rule <= 0x4B) {  // (TLC: the table / ladder sets, played in it)
@@ -123,6 +190,45 @@ std::vector<Option> OptionsFor(uint32_t rule) {
   }
   return o;
 }
+// The PORT RULES row's options: with the rooms this player can host with, last (their number grows while they are being checked).
+std::vector<Option> RowOptions(uint32_t rule, std::string* note) {
+  std::vector<Option> o = OptionsFor(rule);
+  if (!RoomsFor(rule) || svr2011::BackstageRows().empty()) return o;
+  static std::vector<std::pair<std::string, std::string>> text(svr2011::BackstageRows().size());  // (name, about: the overlay's thread only)
+  const svr2011::OnlineRoomOffer offer = svr2011::OnlineRoomsToHost(!OneOnOne(rule));
+  *note = offer.note;
+  // (backstage access from the ring, by the same rooms: as in the match card's row, backstage_choice.h. ONE ON ONE - NORMAL for now)
+  static std::vector<std::string> ways(size_t(svr2011::kBackstageChoices) + 1);
+  for (int c = 1; rule == 0x00 && svr2011::OnlineAccessOffered() && c <= svr2011::kBackstageChoices; ++c) {
+    const int row = svr2011::BackstageChoiceRow(c);
+    if (row < 0 || std::find(offer.rows.begin(), offer.rows.end(), row) == offer.rows.end()) continue;
+    if (ways[size_t(c)].empty()) ways[size_t(c)] = svr2011::OnlineAccessName(c);
+    o.push_back({kAccess, c, ways[size_t(c)].c_str(),
+                 "Go backstage from the ring. Every player needs the same file of these rooms installed; without it there is no way backstage.", row});
+  }
+  for (const int row : offer.rows) {
+    auto& [name, about] = text[size_t(row)];
+    const int area = svr2011::BackstageRows()[size_t(row)].area;
+    if (name.empty()) name = svr2011::OnlineRoomName(row);
+    about = "Every player needs the same file of these rooms installed. Without it the match is played in " + svr2011::OnlineAreaName(area) + ".";
+    o.push_back({kBackstage, area, name.c_str(), about.c_str(), row});
+  }
+  static std::vector<std::pair<std::string, std::string>> six(2 * svr2011::BackstageRows().size());
+  for (int kind = 1; rule == kSixManTag && kind < 3; ++kind)
+    for (const int row : offer.rows) {
+      auto& [name, about] = six[size_t(row) * 2 + size_t(kind - 1)];
+      const int area = svr2011::BackstageRows()[size_t(row)].area;
+      if (name.empty()) {  // ("HCTP 2-2-2: ARENA BACK ENTRANCE (HCTP)", as the offline submenu's name)
+        name = svr2011::OnlineRoomName(row);
+        name.insert(std::min(name.find(':'), name.size()), kSixKind[kind]);
+      }
+      const int hctp = svr2011::BackstageRows()[size_t(row)].hctp;
+      const int sent = kind == 1 && hctp >= 100 && hctp < 200 ? kSixSym : kind;
+      about = std::string(kSixAbout[sent]) + "Every player needs the same file of these rooms installed. Without it the match is played in " + svr2011::OnlineAreaName(area) + ".";
+      o.push_back({kBackstage, area | sent << 8, name.c_str(), about.c_str(), row});
+    }
+  return o;
+}
 uint32_t Value(const Option& o) { return o.mode == kNone ? 0 : uint32_t(o.mode) << 16 | uint32_t(o.set); }
 
 std::atomic<int64_t> g_cs_at{0};                  // ms: CREATE SESSION last on top
@@ -132,6 +238,7 @@ std::atomic<uint32_t> g_cs_rule{~0u};             // the match picked on CREATE 
 std::atomic<int> g_choice{0};                     // its row's option (index)
 std::atomic<int> g_step{0};                       // presses / clicks to apply (-1 / +1)
 uint32_t g_set_value = ~0u;                       // last given to SetPortRules
+int g_set_room = -2;                              // ... and to OnlineRoomPick
 uint16_t g_last_buttons = 0;
 
 bool CreateSessionShown() { return NowMs() - g_cs_at.load() < 300; }
@@ -163,15 +270,25 @@ class Overlay final : public rex::ui::ImGuiDialog {
       REXLOG_INFO("online rules: the PORT RULES row {} (rule {:02X})", row ? "shown" : "hidden", rule);
     }
     if (row) {
-      const std::vector<Option> options = OptionsFor(rule);
+      std::string note;  // (why some rooms aren't offered)
+      const std::vector<Option> options = RowOptions(rule, &note);
       int choice = std::clamp(g_choice.load(), 0, int(options.size()) - 1);
       if (const int step = g_step.exchange(0); step && options.size() > 1)
         choice = (choice + step + int(options.size())) % int(options.size());
       if (options.size() == 1) choice = 0;
+      static const std::string test_room = svr2011::Upper(svr2011::Env("SVR2011_TEST_ROOM_PICK"));  // (test aid: this room, by its row= name)
+      if (!test_room.empty() && !choice)
+        for (size_t i = 0; i < options.size() && !choice; ++i)  // (6-MAN: the plain one of the room's three)
+          if (options[i].room >= 0 && svr2011::Upper(svr2011::BackstageRows()[size_t(options[i].room)].label) == test_room) choice = int(i);
+      static const int test_access = std::atoi(svr2011::Env("SVR2011_TEST_ACCESS_PICK").c_str());  // (test aid: this access, 1 to 4)
+      if (test_access && !choice)
+        for (size_t i = 0; i < options.size(); ++i)
+          if (options[i].mode == kAccess && options[i].set == test_access) choice = int(i);
       g_choice = choice;
       const Option& o = options[size_t(choice)];
       const svr2011::HudRowHits hits = svr2011::DrawHudRow(
-          io.DisplaySize.x, io.DisplaySize.y, 0.715f, options.size() > 1 ? "PORT RULES  LB/RB" : "PORT RULES", o.name, "", "");
+          io.DisplaySize.x, io.DisplaySize.y, 0.715f, options.size() > 1 ? "PORT RULES  LB/RB" : "PORT RULES", o.name,
+          (o.mode == kBackstage && !svr2011::BackstageRows().empty()) || o.mode == kAccess ? o.about : o.mode == kNone ? note : "", "");  // (the other texts aren't drawn)
       // (mouse / touch: the arrows)
       if (ImGui::IsMouseClicked(0) && options.size() > 1) {
         const ImVec2 m = io.MousePos;
@@ -180,16 +297,21 @@ class Overlay final : public rex::ui::ImGuiDialog {
         if (in(hits.right)) g_step = 1;
       }
       const uint32_t value = Value(o);
-      if (value != g_set_value) {
-        g_set_value = value;
+      if (value != g_set_value || o.room != g_set_room) {
+        g_set_value = value, g_set_room = o.room;
+        svr2011::OnlineRoomPick(o.room);
         svr2011::SetPortRules(value);
         REXLOG_INFO("online rules: PORT RULES {} ({:08X}) for rule {:02X}", o.name, value, rule);
       }
       return;
     }
-    if (!g_cs_alive.load() && !svr2011::InMatch())
+    if (!g_cs_alive.load() && !svr2011::InMatch() && !svr2011::P2PAtResults())
       if (const auto v = svr2011::PortRules(); v && *v) {
-        svr2011::DrawHudPanel(io.DisplaySize.x, io.DisplaySize.y, "PORT RULES", Describe(*v));
+        std::string room, line;  // (a backstage mod's room: which, and whether everyone has it)
+        const bool in_room = (Mode(*v >> 16) == kBackstage || (Mode(*v >> 16) == kAccess && svr2011::OnlineAccessOffered())) && svr2011::OnlineRoomLobby(&room, &line);
+        if (const int kind = Mode(*v >> 16) == kBackstage ? SixKindOf(*v) : 0; in_room && kind > 0 && kind < kSixKinds)
+          room.insert(std::min(room.find(':'), room.size()), kSixKind[kind]), line = kSixAbout[kind] + line;
+        svr2011::DrawHudPanel(io.DisplaySize.x, io.DisplaySize.y, "PORT RULES", in_room ? room : Describe(*v), line);
         if (Mode(*v >> 16) == kMystery) MysteryCovers(io);
       }
   }
@@ -233,6 +355,13 @@ class Overlay final : public rex::ui::ImGuiDialog {
 namespace svr2011 {
 
 void InstallOnlineRulesOverlay(rex::ui::ImGuiDrawer* drawer) { new Overlay(drawer); }
+
+std::string OnlineAreaName(int area) {
+  if (area < 0 || uint32_t(area) >= kBackstageAreas) return "the game's own area";
+  ReadAreaNames();
+  std::lock_guard lock(g_area_names_mutex);
+  return std::string(g_area_name[area]).substr(sizeof "BACKSTAGE: " - 1);
+}
 
 void OnlineRulesPad(uint16_t buttons) {
   const uint16_t pressed = buttons & ~g_last_buttons;
@@ -288,8 +417,10 @@ OnlineRulesSetup OnlineRulesFor(uint32_t rule) {
   if (!v || !*v) return s;
   const Mode mode = Mode(*v >> 16);
   const int set = int(*v & 0xFFFF);
+  if (mode == kAccess && rule == 0x00 && svr2011::OnlineAccessOffered()) return s;  // (the match as it is; the way backstage comes with its arena: backstage_choice.cpp)
   bool valid = false;
   for (const Option& o : OptionsFor(rule)) valid = valid || (o.mode == mode && o.set == set && mode != kNone);
+  valid = valid || (mode == kBackstage && RoomsFor(rule) && uint32_t(AreaOf(set)) < kBackstageAreas && SixKindOf(set) < (rule == kSixManTag ? kSixKinds : 1));  // (a backstage mod's room, or its area)
   if (!valid) {
     REXLOG_WARN("online rules: {:08X} doesn't fit rule {:02X} - played as it is", *v, rule);
     return s;
@@ -316,9 +447,11 @@ OnlineRulesSetup OnlineRulesFor(uint32_t rule) {
   } else if (mode == kRumbleSize) {
     s.rule = uint32_t(set);  // (the Royal Rumble of that size: the game's own rule)
   } else if (mode == kBackstage) {
-    s.backstage = set;
-    s.like = rule;
-    s.rule = kBackstageFirst + uint32_t(set);  // (the area's 2-on-2 rule, shaped like `rule`: match_types.cpp)
+    const int area = AreaOf(set);
+    s.backstage = area;
+    if (rule == kSixManTag) s.six_sym = SixKindOf(set) == kSixSym, s.six = s.six_sym ? 1 : SixKindOf(set) ? SixKindOf(set) : 3;
+    s.like = OneOnOne(rule) ? ~0u : rule == kSixManTag ? kSixLike : rule;
+    s.rule = (OneOnOne(rule) ? kBackstage1v1First : kBackstageFirst) + uint32_t(area);  // (else the area's 2-on-2 rule, shaped like `rule`: match_types.cpp)
   } else {
     s.weapons = true;  // (Tables & Ladders, Weapons Inside: the structure's weapons)
   }
@@ -384,8 +517,19 @@ REX_HOOK_RAW(sub_824EAD88) {
       g_cs_rule = rule;  // (and the PORT RULES row lists that rule's options: LB / RB pick one - a scripted test)
       // (and SVR2011_TEST_SESSION_KIND=<hex>: its kind, +20 - the MATCH TYPE row's, which a joiner's lobby counts its
       // slots by: 0D with 4B, as report 12ef81's session property 1000000D)
+      // (=auto: the online type that has the rule in its list - the image's table of {type, list of {rule, 0, 0}, count}, match_types.cpp OnlineFirstBlood)
       if (const char* kv = std::getenv("SVR2011_TEST_SESSION_KIND"); kv && *kv) {
-        const uint32_t kind = uint32_t(std::strtoul(kv, nullptr, 16));
+        uint32_t kind = uint32_t(std::strtoul(kv, nullptr, 16));
+        if (std::string_view(kv) == "auto") {
+          kind = rd(settings + 20);
+          constexpr uint32_t kTypes = 0x82028A4C;
+          for (uint32_t t = 0; t < 0x20; ++t) {
+            const uint32_t list = rd(kTypes + t * 12 + 4), n = rd(kTypes + t * 12 + 8);
+            if (rd(kTypes + t * 12) != t || list < 0x82000000 && !(list >= 0x40000000 && list < 0x80000000) || !n || n > 16) continue;
+            for (uint32_t i = 0; i < n; ++i)
+              if (rd(list + i * 12) == rule) kind = t;
+          }
+        }
         uint8_t* w = base + settings + 20;
         w[0] = uint8_t(kind >> 24), w[1] = uint8_t(kind >> 16), w[2] = uint8_t(kind >> 8), w[3] = uint8_t(kind);
         REXLOG_INFO("online rules: test - its kind set to {:02X} (SVR2011_TEST_SESSION_KIND)", kind);
@@ -427,26 +571,7 @@ REX_HOOK_RAW(sub_824CCB38) {
   // (once, on CREATE SESSION's own call: the backstage areas' names - the menu's area rows' labels (string ids of the
   // game's text: GM OFFICE ... PARKING LOT); the rule records' own names (+60) are other texts and the rule-name helper
   // gave none for 0x70-0x76)
-  if (cs && !g_area_names_read.load()) {
-    struct Area {
-      uint32_t id;
-      const char* name;
-    };
-    static constexpr Area kAreas[] = {{0xA0D7, "GM OFFICE"},         {0xA0D8, "LOCKER ROOM A"},  {0xA0D9, "LOCKER ROOM B"},
-                                      {0xA0DA, "LARGE LOCKER ROOM"}, {0xA0DB, "INTERVIEW AREA"}, {0xA0DC, "CATERING AREA"},
-                                      {0xA0DD, "PARKING LOT"},       {0xA08B, "GM OFFICE"},      {0xA0AC, "PARKING LOT"}};
-    bool any = false;
-    for (uint32_t a = 0; a < kBackstageAreas; ++a) {
-      const uint32_t id = svr2011::BackstageAreaLabel(kBackstageFirst + a);
-      any = any || id;
-      const char* name = nullptr;
-      for (const Area& k : kAreas)
-        if (k.id == id) name = k.name;
-      if (name) std::snprintf(g_area_name[a], sizeof g_area_name[a], "BACKSTAGE: %s", name);
-      REXLOG_INFO("online rules: backstage rule {:02X} - menu label {:X} ({})", kBackstageFirst + a, id, name ? name : "not known");
-    }
-    g_area_names_read = any;
-  }
+  if (cs) ReadAreaNames();
   // (ROYAL RUMBLE size: outside CREATE SESSION - the lobby's header, ... - the 30-man rule's name is the chosen size's;
   // the screens said "30-MAN ROYAL RUMBLE" over a 10-man match. Names only: the rule itself is switched at the set-up)
   if (!cs && ctx.r3.u32 == kRumble30 && !g_cs_alive.load())

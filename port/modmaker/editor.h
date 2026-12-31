@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "svrfmt/arena.h"
+#include "svrfmt/arena_build.h"
 #include "svrfmt/ring_kit.h"
 
 namespace editor {
@@ -44,6 +45,18 @@ struct Lighting {
   // manifest titantron=live: the video screens show the match camera in the match (the game's arena_mods.cpp
   // TitantronFile); off, the arena's own screens show then (the entrance video stays either way)
   bool tron_live = false;
+  // The arena's own lights (entry 0x7530, svrfmt LightLook), written into arena.pac when the mod is built: match =
+  // the wrestlers and the ring (sets 10-14, and 200-202 on the stage and ramp, whose coloured key light stays),
+  // hall = every arena model without a light set of its own (set 100; the arena's other sets take the same change
+  // in brightness and tint). Off: as the arena was made. Manifest light.look / light.match / light.hall: what the
+  // panel shows when the mod is opened again (the game doesn't read them).
+  // accents = what tells the game's own arenas apart: the stands' colour (set 108's two fills: RAW's red,
+  // SmackDown's blue) and the entrance's coloured spotlight (channel 12 of sets 200-202: the stage, the ramp, ringside).
+  // Manifest light.accents.
+  bool match_on = false, hall_on = false, accents_on = false;
+  svrfmt::LightLook match, hall;
+  float stands[2][3] = {}, key[3][3] = {};
+  std::string look_name;
 };
 
 struct Hooks {
@@ -52,6 +65,15 @@ struct Hooks {
   std::function<std::string(const char* title)> pick_picture;  // a picture file dialog ("" = none)
   // the prop library: arenas to take models from (name, pac path)
   std::vector<std::pair<std::string, std::string>> library;
+  // and the installed arena mods (name, their arena.pac), read anew each time the list is opened
+  std::function<std::vector<std::pair<std::string, std::string>>()> library_mods;
+  // Lights from a disc or game folder (tools/light_looks.py --text): the discs the Mod Maker knows (label, path; empty
+  // while it still searches), a dialog for another one ("" = none), and the reader - done(ok, the tool's lines) comes
+  // on the UI thread; false when nothing could be started.
+  std::function<std::vector<std::pair<std::string, std::string>>()> discs;
+  std::function<std::string()> pick_disc;
+  std::function<std::string()> pick_game_folder;  // (a newer game's own folder: WWE 2K24)
+  std::function<bool(const std::string& path, std::function<void(bool ok, const std::string& lines)> done)> light_looks;
 };
 
 void Init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Hooks& hooks);
@@ -67,7 +89,7 @@ void Draw();
 // A second, read-only scene (the Installed mods page): an arena shown without touching the one being edited.
 // ViewArena takes the arena (kept alive by the caller until ClearView) and its manifest (ring / lighting keys);
 // DrawView draws it in w x h with an orbit camera only.
-void ViewArena(svrfmt::Arena* arena, const std::string& title, const std::string& manifest);
+void ViewArena(svrfmt::Arena* arena, const std::string& title, const std::string& manifest, bool keep_camera = false);  // (keep_camera: the view's camera stays where it is)
 // An arena's ring kit as the game puts it out (its own rope heights): each part's model (index into arena.models)
 // with its world matrix (row-major, row vectors, game space: y down) - for views that draw a ring without the
 // editor's scene (char_preview's basic ring).
@@ -78,6 +100,8 @@ struct RingPart {
 std::vector<RingPart> RingPlacements(const svrfmt::Arena& a);
 void DrawView(float w, float h);
 void ClearView();
+// Where the view's own camera looks: a point, how far from it, round (yaw) and down (pitch), radians.
+void AimView(const float at[3], float dist, float yaw, float pitch);
 // The view's camera given by the caller (the Full preview: an entrance's camera track): view and projection,
 // game coordinates, row vectors (HLSL row_major + mul(v, M)) - DrawView uses it and the mouse doesn't move it,
 // until ClearViewCamera. The projection's depth range should be 1 .. 5000 (the editor's).
@@ -102,11 +126,32 @@ void SetStageTime(float seconds, bool entrance);
 using ViewExtraFn = std::function<void(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h,
                                        const float view[16], const float proj[16])>;
 void SetViewExtra(ViewExtraFn fn);
+// The read-only view's ropes bent (rope_sim.h: the Full preview): 4 sides (the rope models 962, 961, 960, 963) x 3
+// heights x 25 points of 4 floats, each point's shift in the arena's space; copied. nullptr: straight.
+void SetRopeBend(const float* offsets);
 // The view's labels / mouse hint shown (the Full preview turns them off).
 void SetViewHint(bool on);
+// The read-only view for one object on its own (the Weapons page): a mid-grey background, and every picture's alpha is
+// its shine, not holes.
+void SetObjectView(bool on);
 bool Busy();
 bool HasArena();   // an arena is set
+// The "Entrance stage" section's rows (where the superstars walk in: the green line, the arena's own stage height and
+// ramp, Measure) - also the Simple arena's Start step.
+void StageWalkRows();
+// The walk-in line as the 3D view draws it, for Blender's guide (arena.open "stage"): flat, or the height (units of
+// 10 cm) reached at ramp z1 from the floor at z0.
+void StageGuide(bool& flat, float& height, float& z0, float& z1);
+// The ids of the models the game draws twice, the second time mirrored across x = 0 (the object list's flag "r").
+std::vector<int> MirroredIds();
+// The ids of the effect models (light rigs, beams, glows: the view doesn't draw them) - Blender shows them as wires.
+std::vector<int> EffectIds();
 int EditCount();   // grows with every edit (the project's dirty check)
+// The manifest's stage= value for the arena in the editor: its own "<height> <ramp starts z> <ramp ends z>" when one is
+// set there (units of 10 cm), else "". StageSwitch: numbers may be written - always, since the game reads them for
+// everybody (2.3.0; the Arena page measures the saved arena itself when none is set). It was a test switch until then.
+std::string StageLine();
+bool StageSwitch();
 // The size budget (measured in the background after edits): the arena's file
 // and unpacked sizes against the shipped one's, and the biggest model you
 // changed or added (unpacked), for the problems list. False until measured.
@@ -114,8 +159,15 @@ struct BudgetInfo {
   size_t file = 0, file_max = 0, unpacked = 0, unpacked_max = 0;
   size_t biggest = 0;          // the biggest changed / added model, unpacked
   uint32_t biggest_id = 0;
+  size_t points = 0, corners = 0, pieces = 0;
+  bool can_grow = false;       // its file may be bigger than file_max (what every device plays): saved as it is unless asked
+  bool smaller = false;        // (the creator asked: "Make its pictures smaller")
 };
 bool Budget(BudgetInfo& out);
+// Over what every device plays: the creator's warning (svrfmt ArenaBigWarning), "" when it isn't - or won't be once saved smaller.
+std::string BigWarning(const BudgetInfo& b);
+// The creator's choice (the project's fit=1): saving halves its biggest pictures until every device plays it.
+bool& MakeSmaller();
 void Shutdown();
 // test aid: a camera preset (0 hard camera, 1 top, 2 from the stage; -1 none)
 // and an object to select (by name) once an arena is set

@@ -12,7 +12,11 @@ void PerfHintThread();
 // Once a frame, on the frame's thread (native_renderer OnPresent): the
 // thread's CPU time since the last call is reported as the frame's work.
 void PerfHintFrame(int fps);
+// The calling thread kept on the phone's slowest cores, when its cores differ in speed (their top clocks, from
+// /sys/devices/system/cpu); nothing on a phone whose cores are all alike. Logged once with `who`.
+void KeepOnSlowCores(const char* who);
 #else
+inline void KeepOnSlowCores(const char*) {}
 inline void PerfHintThread() {}
 inline void PerfHintFrame(int) {}
 #endif

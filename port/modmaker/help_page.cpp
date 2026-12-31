@@ -25,8 +25,40 @@ const char* const kFormat =
 int g_doc = 0;
 char g_find[64] = "";
 
+// *a button's name* -> **a button's name**: the manual writes names in single stars, and the reader knows `code` and
+// **bold** only, so the stars stood in the text. A pair counts when the text right inside both stars is no space and
+// it is not inside `code`; a star by itself ("attire * 10") and one without its partner stay as they are.
+std::string StarsToBold(const std::string& t) {
+  std::string out;
+  bool code = false;
+  for (size_t i = 0; i < t.size(); ++i) {
+    const char c = t[i];
+    if (c == '`') code = !code;
+    const bool single = c == '*' && !code && (i == 0 || t[i - 1] != '*') && (i + 1 >= t.size() || t[i + 1] != '*');
+    if (single && i + 1 < t.size() && t[i + 1] != ' ') {
+      size_t end = std::string::npos;
+      bool in = false;
+      for (size_t k = i + 1; k < t.size(); ++k) {
+        if (t[k] == '`') in = !in;
+        if (t[k] == '*' && !in) {
+          if (t[k - 1] != ' ' && t[k - 1] != '*' && (k + 1 >= t.size() || t[k + 1] != '*')) end = k;
+          break;  // (the next star decides: its partner, or not a name)
+        }
+      }
+      if (end != std::string::npos) {
+        out += "**" + t.substr(i + 1, end - i - 1) + "**";
+        i = end;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out;
+}
+
 // `code` and **bold** inline: drawn as runs.
-void Inline(const std::string& text) {
+void Inline(const std::string& source) {
+  const std::string text = StarsToBold(source);
   size_t at = 0;
   bool first = true;
   auto run = [&](const std::string& s, bool code, bool bold) {
@@ -63,6 +95,11 @@ void Inline(const std::string& text) {
       if (any && x + ImGui::CalcTextSize(cand.c_str()).x > wrap_x) {
         run(line + " ", code, bold);
         first = true;  // (a new line)
+        line = word;
+      } else if (!any && !first && x + ImGui::CalcTextSize(cand.c_str()).x > wrap_x) {
+        // (a run that begins at the line's end - right after a bold name or a `code` word: its first word goes to
+        // the next line. Without this it was drawn past the edge, a letter a line)
+        first = true;
         line = word;
       } else {
         line = cand;

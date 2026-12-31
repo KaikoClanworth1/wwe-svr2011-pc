@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -50,5 +51,8 @@ bool TouchIconGet(const std::string& name, TouchIcon* out);
 // Forget which pictures failed to load, so the next draw tries them again
 // (the editor calls it when it opens: a file may have been added).
 void TouchIconsRetry();
+
+// Any thread. A PNG file's bytes as RGBA; false: no PNG, or a side over max_side pixels.
+bool DecodePng(const std::vector<uint8_t>& bytes, int max_side, int* width, int* height, std::vector<uint8_t>* rgba);
 
 }  // namespace svr2011

@@ -13,7 +13,8 @@
 // Here the relay (online_net.h) sends those uploads to the server as before
 // (so Community Creations works as it did) and keeps a copy in
 // Saves\.online (<file id>.cas, r<record id>.txt); when the server doesn't
-// take them, they're kept only here, under an id of this player's own
+// take them (an upload, or its record: RecordLimitReached - report
+// c5e5d1), they're kept only here, under an id of this player's own
 // (0x40000000 and up), and the game stamps the Superstar with that. A game
 // asking for such a record or file - or for one the server can't give - gets
 // it from its owner over P2P (p2p.h; kept in Saves\.online\cache), with the

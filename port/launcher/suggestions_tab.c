@@ -21,7 +21,7 @@
 #include "report_send.h"
 
 enum { S_INTRO, S_NEW, S_TITLE_L, S_TITLE, S_TEXT_L, S_TEXT, S_PICS, S_PICS_L, S_SEND, S_MINE, S_LIST, S_EMPTY,
-       S_DETAIL, S_REFRESH, S_STATUS, S_DISC_L, S_DISC, S_SIGNIN, S_COUNT };
+       S_DETAIL, S_REFRESH, S_STATUS, S_DISC_L, S_DISC, S_SIGNIN, S_CLOSED, S_COUNT };
 enum { SUG_MAX_PICS = 3 };
 /* (above the form, and again before Send: game features and what mod makers want to mod - no mod requests; the
    words are report_english.py's SUGGEST_ABOUT, the server's too) */
@@ -41,18 +41,40 @@ static int s_npics;
 static void (*s_sign_in)(void);
 static int s_blocked, s_blk_busy;   /* the blacklist keeps this account off Suggestions (s_blk_text: its words) */
 static WCHAR s_blk_text[600];
+static WCHAR s_closed[600];         /* the dashboard closed Suggestions for everyone: its text ("": open) */
 static int s_draft_note;            /* a report's text was put in the box (DRAFT_NOTE stays until it's sent) */
 #define DRAFT_NOTE L"Your report's text is here: check its title, then Send idea."
 static WCHAR s_kept[220];           /* "Thanks - your idea was sent": kept until the next send or Refresh */
 
 void suggestions_set_sign_in(void (*go)(void)) { s_sign_in = go; }
 
+static void (*s_panel_title)(int id, const WCHAR *title);
+void suggestions_set_panel_title(void (*set)(int id, const WCHAR *title)) { s_panel_title = set; }
+
+/* Suggestions closed (the dashboard's switch, 2.3.0): its text in the form's place; what was sent before, and our
+   answers, stay below. */
+static void form_view(void)
+{
+    static const int form[] = { S_INTRO, S_TITLE_L, S_TITLE, S_TEXT_L, S_TEXT, S_DISC_L, S_DISC, S_PICS, S_PICS_L, S_SEND };
+    const int closed = s_closed[0] != 0;
+    int i;
+    if (closed && GetFocus() && (GetFocus() == s_c[S_TITLE] || GetFocus() == s_c[S_TEXT] || GetFocus() == s_c[S_DISC]))
+        SetFocus(s_c[S_REFRESH]);
+    for (i = 0; i < (int)(sizeof form / sizeof *form); i++) ShowWindow(s_c[form[i]], closed ? SW_HIDE : SW_SHOW);
+    if (closed) {
+        ShowWindow(s_c[S_SIGNIN], SW_HIDE);
+        SetWindowTextW(s_c[S_CLOSED], s_closed);
+    }
+    ShowWindow(s_c[S_CLOSED], closed ? SW_SHOW : SW_HIDE);
+    if (s_panel_title) s_panel_title(s_base + S_NEW, closed ? L"Suggestions are closed" : L"Send an idea");
+}
+
 /* The Sign in button: shown while signed out (2.2.1: an idea comes from an online account). */
 static int signed_in(void)
 {
     char token[200] = "";
     if (s_token) s_token(token, sizeof token);
-    ShowWindow(s_c[S_SIGNIN], token[0] ? SW_HIDE : SW_SHOW);
+    ShowWindow(s_c[S_SIGNIN], token[0] || s_closed[0] ? SW_HIDE : SW_SHOW);
     return token[0] != 0;
 }
 
@@ -163,10 +185,10 @@ static DWORD WINAPI status_thread(void *arg)
     return 0;
 }
 
-/* The blacklist's open check (wp 3): receipts_blocked on a thread. */
+/* The open check (wp 3): the blacklist, and whether Suggestions are closed - receipts_forms on a thread. */
 typedef struct {
-    int ok, suggestion;
-    WCHAR msg[600];
+    int ok;
+    ReportForms f;
 } BlockedJob;
 
 static DWORD WINAPI blocked_thread(void *arg)
@@ -174,10 +196,9 @@ static DWORD WINAPI blocked_thread(void *arg)
     BlockedJob *j = (BlockedJob *)arg;
     WCHAR server[300];
     char token[200];
-    int report = 0;
     s_server(server, 300);
     s_token(token, sizeof token);
-    j->ok = receipts_blocked(server, token, &report, &j->suggestion, j->msg, 600);
+    j->ok = receipts_forms(server, token, &j->f);
     PostMessageW(s_wnd, WM_APP_SUGGESTIONS, 3, (LPARAM)j);
     return 0;
 }
@@ -186,10 +207,7 @@ static void ask_blocked(void)
 {
     BlockedJob *j;
     HANDLE h;
-    char token[200] = "";
-    if (s_blk_busy || !s_token) return;
-    s_token(token, sizeof token);
-    if (!token[0] || !(j = (BlockedJob *)calloc(1, sizeof *j))) return;
+    if (s_blk_busy || !s_token || !(j = (BlockedJob *)calloc(1, sizeof *j))) return;
     s_blk_busy = 1;
     if ((h = CreateThread(NULL, 0, blocked_thread, j, 0, NULL)) != NULL) CloseHandle(h);
     else { free(j); s_blk_busy = 0; }
@@ -250,6 +268,7 @@ static void send_idea(void)
     WCHAR title[130], text[4000];
     HANDLE h;
     if (s_busy) return;
+    if (s_closed[0]) return;
     if (s_blocked) { status(s_blk_text); return; }   /* (the blacklist) */
     s_kept[0] = 0;   /* (a new send: the last "Thanks" goes) */
     GetWindowTextW(s_c[S_TITLE], title, 130);
@@ -391,6 +410,8 @@ void suggestions_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_
     C(S_DETAIL, L"Edit", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 28, 468, 560, 60);
     C(S_REFRESH, L"Button", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 28, 536, 90, 28);
     C(S_STATUS, L"Static", L"", SS_LEFT | SS_NOPREFIX, 128, 536, 460, 40);
+    C(S_CLOSED, L"Edit", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 42, 76, 532, 166);
+    ShowWindow(s_c[S_CLOSED], SW_HIDE);
 #undef C
     pics_text();
     detail();
@@ -406,6 +427,7 @@ void suggestions_show(const WCHAR *game_dir)
             report_discord_load(s_game, saved, 80);
             SetWindowTextW(s_c[S_DISC], saved);
         }
+        form_view();   /* (the last answer's; ask_blocked below asks again) */
         signed_in();
     }
     if (!s_busy) {
@@ -415,7 +437,7 @@ void suggestions_show(const WCHAR *game_dir)
     } else {
         fill();
     }
-    {   /* (a report that read like a suggestion - Report a problem's YES, the game's, the Mod Maker's: its text here) */
+    if (!s_closed[0]) {   /* (a report that read like a suggestion - Report a problem's YES, the game's, the Mod Maker's: its text here) */
         static char draft[8192], crlf[16384];
         static WCHAR w[8000];
         if (report_draft_take(s_game, draft, sizeof draft) && draft[0]) {
@@ -488,9 +510,17 @@ int suggestions_message(UINT m, WPARAM wp, LPARAM lp)
     if (wp == 3) {   /* (the blacklist's open check) */
         BlockedJob *j = (BlockedJob *)lp;
         s_blk_busy = 0;
-        s_blocked = j->ok && j->suggestion;
+        s_blocked = j->ok && j->f.suggestion;
+        if (j->ok && wcscmp(s_closed, j->f.closed)) {
+            wcscpy_s(s_closed, 600, j->f.closed);
+            if (GetWindowLongW(s_c[S_REFRESH], GWL_STYLE) & WS_VISIBLE) {   /* (else the tab's next opening shows it) */
+                form_view();
+                signed_in();
+                if (s_closed[0] && s_draft_note) s_draft_note = 0, status(L"");
+            }
+        }
         if (s_blocked) {
-            wcscpy_s(s_blk_text, 600, j->msg);
+            wcscpy_s(s_blk_text, 600, j->f.message);
             status(s_blk_text);
         }
         EnableWindow(s_c[S_SEND], !s_busy && !s_blocked);

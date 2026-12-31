@@ -61,6 +61,9 @@ struct Arena {
   // whole file and its unpacked total are no bigger than shipped.
   std::vector<std::string> FitFile(const std::vector<std::string>& keep);
   size_t original_unpacked = 0;  // all entries, unpacked, as shipped
+  size_t saved_unpacked = 0;     // all entries, unpacked, as the last FitFile left them (0: none yet)
+  // The unpacked size that goes with a file of `file` bytes: the shipped arena's own proportion.
+  size_t UnpackedFor(size_t file) const;
   // Rebuild the .pac: changed models/bundles re-compressed, the rest as read.
   // *error is set if a changed entry would not load (packed >= unpacked).
   Bytes Save(std::string* error = nullptr) const;
@@ -87,6 +90,20 @@ constexpr size_t kMaxArenaMeshes = 446, kMaxArenaMeshesNew = 900;
 // An arena's file may outgrow its slot's shipped one since 2.1.6 (the game reads its stage entry at its own size:
 // src/arena_mods.cpp ServedStageUnits) - tested to 21.5 MB (above); FitFile keeps it under this (file_max).
 constexpr size_t kArenaFileMax = size_t(21) << 20;
+// Since 2.3.0 none of the three (kMaxArena...New, kArenaFileMax) stops an arena: they are what every device plays. Above them the
+// tools warn (ArenaBigWarning), the manifest says needs= kArenaNeedsBig, and the game measures the arena on the device it runs on
+// (src/arena_room.h): one it has no room for isn't loaded, the game's own arena is played with a notice. Pictures are only made
+// smaller when the creator asks for it (file_max = kArenaFileMax), else file_max is this:
+constexpr size_t kArenaFileAny = size_t(1) << 30;
+constexpr const char* kArenaNeedsBig = "2.3.0";
+// What a PC takes (src/arena_room.cpp's own numbers; measured: docs/ARENA_LIMITS.md).
+constexpr size_t kPcArenaVerts = 1150000, kPcArenaIndices = 2400000, kPcArenaMeshes = 4000, kPcArenaFile = size_t(62) << 20;
+// What an arena takes of the game's 512 MB, the same on every device: its models (unpacked) twice, its pictures about 0.72 times.
+// Fitted to three 6-mans (30 Dec): 22.1 + 6.8 MB of models + pictures left 13,606 pages free, 34.7 + 6.8 left 7,170, 3.2 + 46.8 left 15,906.
+// Up to 76 MB of it on every device; on a PC a city of 130 MB left 28 MB free in a 6-man (31 Dec: part of it lies in the fallback memory).
+constexpr size_t kArenaMemoryAny = size_t(76) << 20, kArenaMemoryMax = size_t(132) << 20;
+constexpr size_t ArenaMemory(size_t models, size_t pictures) { return models * 2 + pictures / 100 * 72; }
+size_t ArenaMemoryOf(const Bytes& pac);  // (of a saved arena.pac)
 struct ArenaGeometry {
   size_t verts = 0, indices = 0, meshes = 0;
   bool Over() const { return verts > kMaxArenaVertsNew || indices > kMaxArenaIndicesNew || meshes > kMaxArenaMeshesNew; }
@@ -98,6 +115,12 @@ ArenaGeometry GeometryOf(const Arena& a);
 // The arena saved as `saved_size` bytes needs 2.1.6: bigger than its slot's shipped file, or more 3D detail than the
 // game's own arenas (older games crash loading it).
 bool ArenaNeedsNew(const Arena& a, size_t saved_size);
+// The game version it needs: "" any, `big_model` (2.1.6) as above, kArenaNeedsBig over what every device plays.
+std::string ArenaNeeds(const Arena& a, size_t saved_size, const char* big_model);
+// The creator's warning for an arena over what every device plays ("" when it isn't): the same words in every tool -
+// "Bigger than 350,000 points: it may run slowly or not load on phones, the Switch and older PCs." Over what a PC takes too, it
+// says that the game plays its own arena instead. tools/arena_port.py big_warning() is the same.
+std::string ArenaBigWarning(const ArenaGeometry& g, size_t saved_size, size_t memory = 0);
 
 // The visibility tree (entry 0xC364: a text of named boxes, one per arena model, in metres on 3ds Max axes -
 // X = x / 10, Y = +-z / 10, Z = -y / 10 - under a root box): every changed model's box, and its parents' up to
@@ -127,5 +150,21 @@ bool ExportArena(const Arena& a, const std::string& out_dir, const std::string& 
 // 2011 ramp), or "" (no stage floor along the aisle: the game reads the collision); `warn` set when the stage is
 // neither (superstars float or sink there - the Mod Maker's save and doctor say so).
 std::string ArenaStageKey(const Arena& a, std::string& warn);
+// The manifest's stage= for this arena, measured from its visible floor along the aisle: "flat", "raised" (the game's own
+// 18 and its ramp z 90-238 fit to 15 cm), "" (nothing there), else "<height> <ramp starts z> <ramp ends z>" in units of
+// 10 cm (the game's arena_mods.cpp StageLineOf). `off`: the most the floor is off that line on ramp and stage.
+// tools/stage_line.py is the same in Python: change both.
+std::string ArenaStageLine(const Arena& a, float* off = nullptr);
+// The same line's numbers from the arena's own stage collision (arena_stage.h StageFloorFromCollision; Main + Extras,
+// 30 Dec: what a height is filled in from): "<height>" or "<height> <ramp starts z> <ramp ends z>", within what the game
+// takes (1-40, ramp 65-300, 10 or more long); "raised" when the floor is within 1 of the game's own 18; "" where the
+// collision has no raised floor along the aisle (nothing is filled in then).
+std::string ArenaStageLineFromCollision(const Arena& a);
+// What is filled in, warned about and fixed: the drawn floor's line (in an entrance the people walk by stage= alone, so
+// it has to fit what is seen - Extras, 30 Dec), the collision's only where no drawn floor is found; "" without either.
+inline std::string ArenaStageOwnLine(const Arena& a, float* off = nullptr) {
+  const std::string drawn = ArenaStageLine(a, off);
+  return drawn.empty() ? ArenaStageLineFromCollision(a) : drawn;
+}
 
 }  // namespace svrfmt

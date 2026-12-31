@@ -265,9 +265,10 @@ def keys(data, wide=False):
     return out
 
 
-def sample(data, nframes=None, wide=False):
+def sample(data, nframes=None, wide=False, loop=False):
     """per-frame absolute pose (held values, linear blend toward each key like the game:
-    the key at frame f with count c is reached at f+c+1). -> list of (root, angles[21][3] s16-float)"""
+    the key at frame f with count c is reached at f+c+1). loop: the second time round, so the first
+    keys blend in from the loop's own end (else they are held until reached). -> list of (root, angles[21][3] s16-float)"""
     ks = keys(data, wide)
     root = [0.0, 0.0, 0.0]
     ang = [[0.0, 0.0, 0.0] for _ in range(21)]
@@ -287,10 +288,14 @@ def sample(data, nframes=None, wide=False):
     cur = {}
     idx = {c: 0 for c in chans}
     state = {}   # chan -> (f0, v0, f1, v1)
-    for fr in range(nframes):
+    for n, fr in enumerate([*range(nframes), *range(nframes)] if loop else range(nframes)):
+        if n == nframes:   # (from the top again, from the pose he has)
+            idx, state = {c: 0 for c in chans}, {}
         for c, lst in chans.items():
             while idx[c] < len(lst) and lst[idx[c]][0] <= fr:
                 f, tgt, v = lst[idx[c]]
+                if c in state and state[c][2] <= f:   # (the key before is reached as this one starts)
+                    cur[c] = state[c][3]
                 v0 = cur.get(c, v)
                 if c[0] != 'r':
                     # shortest-path unwrap (s16 angles)
@@ -305,7 +310,7 @@ def sample(data, nframes=None, wide=False):
         r = [cur.get(('r', a), 0.0) for a in range(3)]
         A = [[cur.get((b, a), 0.0) for a in range(3)] for b in range(21)]
         frames.append((r, A))
-    return frames
+    return frames[-nframes:]
 
 
 if __name__ == '__main__':

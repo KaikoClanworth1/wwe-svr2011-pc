@@ -1,0 +1,25 @@
+# A helper, not a test (its name starts with "_"): the pause menu's RESTART MATCH, so the next test of the same
+# game start begins in a new match - nothing of the one before is left. Used with ctest.ps1 --between.
+# RESTART MATCH asks "Are you sure?" with NO chosen: LEFT, then A.
+# ("wall on": the steps count pad reads, since the match clock stands in the pause menu and while the match loads.)
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+limit  6000
+
+wall on
+p1 release
+p2 release
+frames 30
+p1 press START
+frames 60
+p1 press DOWN
+frames 20
+shot
+p1 press A
+frames 50
+p1 press LEFT
+frames 20
+shot
+p1 press A
+frames 600
+shot
+wall off

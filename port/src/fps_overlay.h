@@ -21,6 +21,9 @@ class FpsOverlay : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override;
 };
 
+// The font of the main menu's credit line (null: ImGui's default).
+void SetCreditFont(ImFont* font);
+
 // Creates the counter (shown if show_fps is set) and registers the F2 bind.
 void InstallFpsOverlay(rex::ui::ImGuiDrawer* drawer);
 

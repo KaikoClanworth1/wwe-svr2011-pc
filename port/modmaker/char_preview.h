@@ -49,10 +49,10 @@ void ClearMotion();
 // A move as the game plays it: its phases (x under 100, in order; `alt` >= 0 adds that other ending - a miss, a
 // reversal), each person on its own track (y 0 the superstar, y 1 the dummy) played to its own end and then held,
 // then each person's follow-up motion (its last event op 49: the victim's lying / selling, ...) - from the same bank,
-// else `load(id)` (m.pac's, a pack's). Loops with half a second held at the end. False (with why) when nothing reads.
+// else `load(id)` (m.pac's, a pack's). `situation`: how it starts (MoveInfo::situation), for where the victim stands. Loops with half a second held at the end. False (with why) when nothing reads.
 using MotionLoader = std::function<std::shared_ptr<const std::vector<uint8_t>>(int id)>;
 bool SetMove(std::shared_ptr<const std::vector<uint8_t>> bank, int id, int alt, const MotionLoader& load,
-             std::string* err = nullptr);
+             std::string* err = nullptr, int situation = -1);
 // The move's phase ids (x) in a bank, for both people's tracks (y 0 / 1), sorted.
 std::vector<int> MovePhases(const std::vector<uint8_t>& bank, int id);
 // What the move set by SetMove plays ("x 0 (one) > x 10 (both); the partner then 476"; "" for none).
@@ -80,6 +80,7 @@ Playback& Play();
 // The preview, w x h: left drag turns, right drag tilts, wheel zooms, middle drag pans.
 void Draw(float w, float h);
 void ResetCamera();
+void SetCamera(float yaw, float pitch, float zoom);  // (from ResetCamera's place)
 // The view as it is now, size x size RGBA: the model alone on a clear background (alpha 0), no floor - a picture.
 bool Capture(int size, std::vector<uint8_t>& rgba, bool both = false);  // (both: the dummy too)
 // The blood overlays (the model's blood_* parts, as matches show them) on / off.
@@ -121,9 +122,24 @@ struct TraceKey {
   float x = 0, z = 0, foot = -1e30f;
 };
 std::vector<TraceKey> ClipTrace(const Clip& clip);
+// Some of the model's bones at a key of a clip, where RenderInto would put them without its offset (the size from
+// SetHeight about the root's x / z and pivot_y, game y; no hair or jiggle): each one's place and its own x axis (down
+// the limb). ok false: the model has no such bone. False: no model yet.
+struct Joint {
+  bool ok = false;
+  float t[3] = {0, 0, 0}, x[3] = {1, 0, 0};
+};
+bool ClipJoints(const Clip& clip, float key, float pivot_y, const std::vector<const char*>& names, std::vector<Joint>& out);
 // offset: added to the posed model (game coordinates; nullptr = none) - the Full preview's ground.
 void RenderInto(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, const float view[16],
                 const float proj[16], const Clip* clip, float key, const float offset[3] = nullptr);
+// The Room Maker's preview (room_preview.cpp): the model (0) or the second character (1) standing in the idle in another
+// view's scene, as RenderInto; its soles at y 0, unscaled (the caller's `view` places, turns and sizes it). StandingReady
+// (outside any drawing) puts one that is loaded on the card. ModelFile: what is set now, to put back later.
+bool StandingReady(int who);
+void RenderStanding(int who, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, const float view[16],
+                    const float proj[16], float key);
+std::wstring ModelFile(int who);
 
 // Props (the Full preview): an entrance's evtobj.pac SOBJ models, drawn with the entrant. AddProp parses one (any
 // thread; uploaded when first drawn) -> its index, -1 on error; ClearProps frees them all.
@@ -168,5 +184,48 @@ using PropBones = std::vector<PropBone>;
 void RenderProp(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, const float view[16],
                 const float proj[16], int prop, const float place_r[9], const float place_t[3], const PropBones& bones,
                 const float offset[3] = nullptr);
+
+// ---- a weapon in the superstar's right hand (weapon_view.cpp)
+// The weapon (its pack as stored) and its hit spheres (x y z radius, in its model's frame). Kept while KeepWeapon is
+// called every frame; left alone it goes, with its motion and the dummy.
+void SetWeapon(std::shared_ptr<const std::vector<uint8_t>> pack, const std::vector<std::array<float, 4>>& spheres);
+void KeepWeapon();
+// One of the game's weapon motions, each track from where the game takes it (no bank: none): the person's (none: the
+// idle), the opponent's and the weapon's. free: the weapon lies by itself on the floor, beside him. alone: the opponent isn't shown. False with why.
+struct WeaponTrackAt {
+  std::shared_ptr<const std::vector<uint8_t>> bank;
+  int x = 0, y = 0;
+};
+bool SetWeaponMotion(int id, const WeaponTrackAt& person, const WeaponTrackAt& opponent, const WeaponTrackAt& weapon, bool free, bool alone,
+                     std::string* err = nullptr);
+bool HasWeaponMotion();
+// The model's own turn and place on top (row-major, model units): p' = r p + t, what svrfmt::HoldWeapon bakes in.
+struct WeaponFit {
+  float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, t[3] = {0, 0, 0};
+};
+void SetWeaponFit(const WeaponFit& f);
+const WeaponFit& GetWeaponFit();
+// What the mouse does in the view: look round, or the weapon moved / turned by dragging, or a click that puts that spot
+// of the weapon in the palm. WeaponEdited: the fit was changed that way and the button is up again (once).
+enum class WeaponTool { kLook, kMove, kTurn, kGrip };
+void SetWeaponTool(WeaponTool t);
+bool WeaponEdited();
+bool WeaponDragging();
+// For handles drawn over the view (weapon_gizmo.cpp), as drawn last, in the game's coordinates: the camera (half: the tangent of half its upright angle), the frame
+// the fit is measured in (a row-major turn and a place) and the palm. False: no weapon in the hand to be seen.
+struct WeaponEye {
+  float eye[3], fwd[3], right[3], up[3], half;
+  float r[9], t[3], palm[3];
+};
+bool GetWeaponEye(WeaponEye& out);
+void KeepMouse();  // (the left button is somebody else's at the next Draw: no turning, no weapon tool)
+// While the weapon's hit window is open and one of its spheres is in one of the opponent's: the first such key of the
+// motion set (-1: none), and the window's keys (-1: it has none).
+// closest / furthest: how far ahead an opponent may stand to be met, game units (10 cm); he is shown between the two.
+struct WeaponReach {
+  int from = -1, to = -1, hit = -1;
+  float closest = 0, furthest = 0;
+};
+WeaponReach Reach();
 
 }  // namespace char_preview

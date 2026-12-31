@@ -661,9 +661,9 @@ void Draw() {
     ImGui::TextDisabled("No game folder.");
     return;
   }
-  ImGui::BeginChild("left", ImVec2(300 * g_scale, 0), true);
+  BeginPane("left", ImVec2(300 * g_scale, 0), true);
   Left();
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("view", ImVec2(0, 0), false);
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -675,6 +675,11 @@ void Draw() {
   Controls();
   ImGui::EndChild();
 }
+
+// The move whose record a pack's move copies (pack.txt `wazecopy <id> <from>`): the last bank PackBank built is that
+// move's, so it starts as the copied one does.
+std::weak_ptr<const Bytes> g_pack_bank;
+int g_pack_copy_of = 0;
 
 // A pack's motions for one move as a bank the 3D view plays: the target bank's header (pack.txt `motion` lines name
 // it: <pac> <GROUP/ENTRY/child>), then the pack's entries and data.
@@ -689,6 +694,7 @@ std::shared_ptr<const Bytes> PackBank(const std::filesystem::path& pack, int id)
   };
   std::vector<Part> parts;
   std::string pac, where;
+  int copy_of = 0;
   for (size_t at = 0; at < text.size();) {
     size_t nl = text.find('\n', at);
     if (nl == std::string::npos) nl = text.size();
@@ -696,6 +702,7 @@ std::shared_ptr<const Bytes> PackBank(const std::filesystem::path& pack, int id)
     at = nl + 1;
     char word[16] = "", p[64] = "", w[96] = "", file[260] = "", hex[64] = "";
     int mid = 0, x = 0, y = 0, frames = 0;
+    if (int to = 0, from = 0; std::sscanf(line.c_str(), "wazecopy %d %d", &to, &from) == 2 && to == id) copy_of = from;
     if (std::sscanf(line.c_str(), "%15s %63s %95s %d %d %d %d %259s %63s", word, p, w, &mid, &x, &y, &frames, file, hex) >= 8 &&
         !std::strcmp(word, "motion") && mid == id) {
       if (pac.empty()) pac = p, where = w;
@@ -748,6 +755,7 @@ std::shared_ptr<const Bytes> PackBank(const std::filesystem::path& pack, int id)
     PutLe32(&(*bank)[at], (Le32(&head[db0]) & 0xFFFF0000u) | (n & 0xFFFF));
     bank->insert(bank->end(), hdrs.begin(), hdrs.end());
     bank->insert(bank->end(), data.begin(), data.end());
+    g_pack_bank = bank, g_pack_copy_of = copy_of;
     return bank;
   }
   bank->resize(0x114 + 16 * size_t(n));
@@ -764,12 +772,17 @@ std::shared_ptr<const Bytes> PackBank(const std::filesystem::path& pack, int id)
     data.insert(data.end(), d.begin(), d.end());
   }
   bank->insert(bank->end(), data.begin(), data.end());
+  g_pack_bank = bank, g_pack_copy_of = copy_of;
   return bank;
 }
 
 
 bool PlayMove(std::shared_ptr<const Bytes> bank, int id, int alt, std::string* err) {
-  return char_preview::SetMove(bank, id, alt, [](int nid) { return GameBank(nid); }, err);
+  // how the move starts, from its record - a pack's move from the one it copies
+  const bool packed = bank && g_pack_bank.lock() == bank;
+  const auto it = MoveInfos().find(packed && g_pack_copy_of ? g_pack_copy_of : id);
+  const int situation = it == MoveInfos().end() || (packed && !g_pack_copy_of) ? -1 : it->second.situation;
+  return char_preview::SetMove(bank, id, alt, [](int nid) { return GameBank(nid); }, err, situation);
 }
 
 }  // namespace anims_page

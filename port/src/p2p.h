@@ -46,6 +46,8 @@ std::optional<std::string> P2PFetch(uint8_t kind, const std::string& key, std::c
 bool P2PSessionInfo(uint8_t* out, uint32_t* slots = nullptr);
 // The match session this game is in: 0 none, 1 it hosts it, 2 it joined it (the presence poll's place).
 int P2PSessionRole();
+// An online match is over and its session still there: the results show.
+bool P2PAtResults();
 // An invited game, before the game joins: reaches the session's host (directly
 // or through the relay) so its packets get through; true if it still has it.
 bool P2PReachHost(const uint8_t* info);
@@ -102,6 +104,7 @@ std::optional<bool> P2PRanked();
 struct P2PLobby {
   bool in = false, host = false;
   uint64_t session = 0;
+  uint32_t match = 0;  // (the matches started in it so far, XSessionStart: all who were in it from the start count alike)
   std::vector<uint64_t> members;
 };
 P2PLobby P2PMatchLobby();

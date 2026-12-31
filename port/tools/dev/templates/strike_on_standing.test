@@ -1,0 +1,16 @@
+# TEMPLATE: a move on a standing, passive opponent - here the plain strike. PROVEN only as far as: X with empty
+# hands starts motion 3128 seven frames later (23 Dec). NOT YET RUN as a whole: the reach of a bare strike and the
+# health it takes are not measured, so the distance below is a first guess - read the trace of your first run
+# (the "press" line tells how far the two stand) and set it from that.
+# For a grapple or a move by its motion id there is no step yet: ask the Testing chat.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=0      # << who; rule 0 = a normal one on one
+seed   1
+limit  900
+
+place  p1 centre yaw 3.1416
+place  p2 0,6 yaw 0                # << the victim in front; try 4 to 8
+frames 20
+p1 press X                         # << the press of the move under test
+wait   not p1 standing within 30   # the move started (FAIL: the press did nothing)
+wait   p2 hurt within 120          # FAIL: it didn't connect
+wait   p2 standing within 900      # he gets up again by himself

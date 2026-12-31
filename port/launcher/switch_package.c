@@ -342,7 +342,7 @@ int switch_package(const WCHAR *game_dir, const WCHAR *nsp, const WCHAR *out_fol
     static const WCHAR *const files[] = { L"default.xex", L"plist360.arc", L"plist360_4x3.arc", L"nxeart" };
     static const WCHAR *const folders[] = { L"pac", L"sound", L"movies", L"DLC", L"pad_icons" };
     static const WCHAR *const no_mods[] = { L"ArenaOverlay", L"SuperstarOverlay", L".backup", L".install.log", NULL };
-    static const WCHAR *const no_saves[] = { L".mount", NULL };
+    static const WCHAR *const no_saves[] = { L".mount", L".previous", L".aside", NULL };
     Job j;
     WCHAR to[MAX_PATH], s[MAX_PATH], d[MAX_PATH], root[MAX_PATH], fs[32] = L"";
     ULARGE_INTEGER free_bytes;
@@ -394,10 +394,19 @@ int switch_package(const WCHAR *game_dir, const WCHAR *nsp, const WCHAR *out_fol
         swprintf_s(d, MAX_PATH, L"%s\\Mods", to);
         if (!add_folder(&j, s, d, no_mods, 0))
             goto out_of_memory;
+    } else {  /* (the HCTP and SYM rooms come with the game: also without "My mods"; switched off on the PC, off there too) */
+        swprintf_s(s, MAX_PATH, L"%s\\Mods\\Backstage\\backstage_classics", game_dir);
+        swprintf_s(d, MAX_PATH, L"%s\\Mods\\Backstage\\backstage_classics", to);
+        if (!add_folder(&j, s, d, NULL, 0))
+            goto out_of_memory;
     }
     if (opt && opt->music) {
         swprintf_s(s, MAX_PATH, L"%s\\Music", game_dir);
         swprintf_s(d, MAX_PATH, L"%s\\Music", to);
+        if (!add_folder(&j, s, d, NULL, 0))
+            goto out_of_memory;
+        swprintf_s(s, MAX_PATH, L"%s\\Sounds", game_dir);  /* (Story Designer's own sounds) */
+        swprintf_s(d, MAX_PATH, L"%s\\Sounds", to);
         if (!add_folder(&j, s, d, NULL, 0))
             goto out_of_memory;
         swprintf_s(s, MAX_PATH, L"%s\\Custom Movies", game_dir);

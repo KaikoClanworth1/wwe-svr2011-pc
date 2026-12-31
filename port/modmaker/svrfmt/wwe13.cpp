@@ -1540,12 +1540,94 @@ int LiftTableLids(Arena& a) {
   return n;
 }
 
+// A converted prop's pictures whose alpha is no opacity. Every game from WWE '12 to 2K15, and 2011 itself, keeps a shine
+// level in the alpha of the pictures of a prop's SOLID part (the scan of 30 Dec: 165 / 143 / 203 / 172 such pictures in
+// '12 / '13 / 2K14 / 2K15, 133 in 2011's own props - John Cena's cap 2081 among them, alpha 0 to 137, average 3). The
+// part of a prop that is meant see-through or glowing is a model of its own in the pack: entries 4, 5, 6 and 9 (a
+// window, a lens, a light beam, a car's shadow); the solid part is entry 0. 2011's own solid parts are drawn solid with
+// such pictures; our converted ones were not - the converted material is the arena's (yDefault), not the prop's own
+// bump one - and 2K14's cap 2718 / 2719 came out as a faint outline (hctp-baseline, 30 Dec, exe_m38i).
+// So: a picture used ONLY by the solid part (entry 0), with an alpha that is nowhere even half opaque and not 0
+// everywhere, is made fully opaque. Left alone: every picture a see-through or glowing part uses, pictures with opaque
+// places (a cut-out), pictures that are 0 everywhere, and pictures named like fire, light, glass or smoke (five of
+// them sit on a solid part in '12 and 2K15). -> pictures changed
+bool FaintByName(const std::string& name) {
+  std::string n = name;
+  for (auto& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+  for (const char* w : {"fire", "flame", "light", "lamp", "glow", "beam", "smoke", "fog", "spark", "laser", "flare", "glass", "lens", "_win", "shad"})
+    if (n.find(w) != std::string::npos) return true;
+  return false;
+}
+int OpaqueShinePictures(Bytes& bundle, const std::set<std::string>& solid_only) {
+  std::vector<BundleTexture> tex;
+  if (!IsTextureBundle(bundle) || !BundleRead(bundle, tex)) return 0;
+  int n = 0;
+  for (auto& t : tex) {
+    DdsInfo info;
+    Image img;
+    std::string low = t.name;
+    for (auto& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (!solid_only.count(low) || FaintByName(t.name)) continue;
+    if (!DdsInfoOf(t.data, info) || info.format == DxtFormat::kDxt1 || !DdsDecode(t.data, img) || img.rgba.empty()) continue;
+    uint8_t top = 0;
+    for (size_t k = 3; k < img.rgba.size(); k += 4) top = std::max(top, img.rgba[k]);
+    if (top >= 128 || top == 0) continue;
+    for (size_t k = 3; k < img.rgba.size(); k += 4) img.rgba[k] = 255;
+    t.data = DdsEncode(img, DxtFormat::kDxt1, info.mips > 1);
+    ++n;
+  }
+  if (n) bundle = BundleWrite(tex);
+  return n;
+}
+// The pictures only a prop's solid part (entry 0) uses, by name: every texture of the models' meshes, by their entry.
+void PropPictureUse(uint32_t entry, const Model& m, std::set<std::string>& solid, std::set<std::string>& other) {
+  for (const Mesh& mesh : m.meshes)
+    for (const Param& q : mesh.params) {
+      if (q.type != 0x0f || q.value.size() < 4) continue;
+      const int32_t slot = int32_t(uint32_t(q.value[0]) << 24 | uint32_t(q.value[1]) << 16 | uint32_t(q.value[2]) << 8 | q.value[3]);
+      if (slot < 0 || size_t(slot) >= m.textures.size()) continue;
+      std::string name = m.textures[size_t(slot)];  // (lower case: the bundle's names and the model's can differ in it)
+      for (auto& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+      // (the solid part's COLOUR pictures only: a normal map may keep a direction in its alpha)
+      const bool colour = q.name == "texDiffuse" || q.name == "sampDiffusePrm" || q.name == "g_texDiffuse";
+      if (entry != 0) other.insert(name);
+      else if (colour) solid.insert(name);
+      else other.insert(name);
+    }
+}
+
+// The same on a prop pack that is already converted (svrmod prop-opaque). -> pictures changed, -1: no PACH
+int OpaquePropPictures(const Bytes& in, Bytes& out) {
+  std::vector<PachEntry> ents;
+  if (!PachRead(in, ents)) return -1;
+  std::set<std::string> solid, other;
+  for (const auto& e : ents) {
+    Model m;
+    if (JboyRead(Unpack(e.data), m)) PropPictureUse(e.id, m, solid, other);
+  }
+  for (const auto& name : other) solid.erase(name);
+  int n = 0;
+  for (auto& e : ents) {
+    Bytes r = Unpack(e.data);
+    if (const int k = OpaqueShinePictures(r, solid)) n += k, e.data = Pack(r);
+  }
+  out = n ? PachWrite(ents) : in;
+  return n;
+}
+
 bool ConvertProp13(const Bytes& in, Bytes& out, float scale, std::string* error) {
   std::vector<PachEntry> ents;
   if (!PachRead(in, ents)) {
     if (error) *error = "not a PACH";
     return false;
   }
+  std::set<std::string> solid, other;  // (the pictures the solid part uses, and those a see-through part uses)
+  for (const auto& e : ents) {
+    const Bytes r = Unpack(e.data);
+    Model m;
+    if (IsJboy13(r) && Jboy13Read(r, m)) PropPictureUse(e.id, m, solid, other);
+  }
+  for (const auto& name : other) solid.erase(name);
   for (auto& e : ents) {
     const Bytes r = Unpack(e.data);
     if (IsJboy13(r)) {
@@ -1555,7 +1637,9 @@ bool ConvertProp13(const Bytes& in, Bytes& out, float scale, std::string* error)
       ConvertModel13(m, scale, st);
       e.data = Pack(JboyWrite(m));
     } else {
-      e.data = Pack(r);  // (2K14 and later keep their parts in ZLIB: the game's are BPE)
+      Bytes pictures = r;
+      OpaqueShinePictures(pictures, solid);
+      e.data = Pack(pictures);  // (2K14 and later keep their parts in ZLIB: the game's are BPE)
     }
   }
   out = PachWrite(ents);
@@ -2186,7 +2270,7 @@ bool BuildArenaFromWwe13(const Bytes& wwe13, const Bytes& host_file, const Wwe13
   }
   // (the canvas is the picture most on screen: something else gives way)
   a.fit_margin = opt.fit;
-  a.file_max = kArenaFileMax;  // (bigger than the host's file: 2.1.6 - the Arena page's save says needs=)
+  a.file_max = kArenaFileAny;  // (bigger than the host's file: 2.1.6 - the Arena page's save says needs=)
   rep.halved = a.FitFile({"rin_mat00"});
   out = a.Save(error);
   if (error && !error->empty()) return false;
@@ -2194,15 +2278,7 @@ bool BuildArenaFromWwe13(const Bytes& wwe13, const Bytes& host_file, const Wwe13
     rep.notes.push_back("bigger than the host file (" + std::to_string(out.size()) + " bytes): it needs a newer game (the manifest says needs=)");
   if (GeometryOf(a).OverStock())
     rep.notes.push_back("more 3D detail than the game's own arenas: it needs a newer game (the manifest says needs=)");
-  // (more geometry than any 2011 arena: the game crashes loading it - WWE 2K16 bg06 / bg12 / bg15)
-  if (const ArenaGeometry g = GeometryOf(a); g.Over()) {
-    if (error)
-      *error = "this arena has more 3D detail than SvR 2011 can load (" + std::to_string(g.verts) + " points, " +
-               std::to_string(g.indices) + " corners and " + std::to_string(g.meshes) + " meshes; it takes up to " +
-               std::to_string(kMaxArenaVertsNew) + ", " + std::to_string(kMaxArenaIndicesNew) + " and " +
-               std::to_string(kMaxArenaMeshesNew) + "): it would crash the game in the match";
-    return false;
-  }
+  if (const std::string big = ArenaBigWarning(GeometryOf(a), out.size(), ArenaMemoryOf(out)); !big.empty()) rep.notes.push_back(big);
   return true;
 }
 

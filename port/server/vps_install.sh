@@ -37,7 +37,7 @@ unit=/etc/systemd/system/svr2011.service
 ngx_dir=/etc/nginx/svr2011
 ngx_file=$ngx_dir/svr-location.conf
 files="server.py admin_auth.py gamespy.py leaderboards.py match_names.py media.py relay.py relay_link.py thumbs.py lb_reset.py
-       signup.py namefilter.py supporters.py storage.py discovery.py discovery_social.py reports.py report_english.py report_blacklist.py ports.py ports.html ports_svr11.png dashboard.html leaderboards.json requirements.txt"
+       signup.py namefilter.py supporters.py storage.py discovery.py discovery_social.py reports.py report_english.py report_blacklist.py ports.py issues.py ports.html ports_svr11.png dashboard.html leaderboards.json requirements.txt"
 pw_tool=/usr/local/sbin/svr2011-admin-password
 
 # run CMD...: does it (or prints it with --dry-run)
@@ -231,7 +231,8 @@ location = /svr-admin {
     return 301 /svr-admin/;
 }
 
-# Discovery uploads: a .svrmod up to 250 MB and its four pictures (discovery.py)
+# Discovery uploads: a .svrmod and its four pictures. The server's own limit is the dashboard's discovery_max_mod_mb
+# (250 MB unless raised); this one only has to be above it: 1 GB and some room
 location = /svr/api/mods {
     proxy_pass http://127.0.0.1:8101;
     proxy_http_version 1.1;
@@ -245,7 +246,7 @@ location = /svr/api/mods {
     proxy_request_buffering off;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
-    client_max_body_size 260m;
+    client_max_body_size 1100m;
 }
 # ...and an owner's update of one (PUT /svr/api/mods/{id}/file: the same limit; GET downloads pass too)
 location ~ ^/svr/api/mods/[0-9]+/file$ {
@@ -261,7 +262,7 @@ location ~ ^/svr/api/mods/[0-9]+/file$ {
     proxy_request_buffering off;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
-    client_max_body_size 260m;
+    client_max_body_size 1100m;
 }
 
 # problem reports: a 25 MB zip, up to five 8 MB pictures, the match folder (5 MB) and the mods the check asked

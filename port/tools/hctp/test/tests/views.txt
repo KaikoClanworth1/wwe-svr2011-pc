@@ -1,0 +1,16 @@
+# Fixed cameras for picture checks (build 3: SVR2011_TEST_HCTP_VIEW=ex,ey,ez,tx,ty,tz - world units, y down (-y is up),
+# not during door shots). room.ps1 -View <name> takes a line from here, or six numbers. Places from mods_next hctp.txt.
+# name          room    eye x,y,z                 target x,y,z            what to see
+steam32         hctp30  150,-55,-485              122,-45,-535            valve 210's jet (from (119.8,-45,-538.4) toward +x +z): -Env SVR2011_TEST_HCTP_ROOF=steam
+steam34         hctp30  205,-35,-455              225,-14,-492            valve 215's jet (from (234.3,-13.3,-495) toward -x): ROOF=steam
+fountain35w     hctp35  109,-45,-305              109,-12,-364            fountain 706_4's water (always on)
+fountain35e     hctp35  361,-45,-305              361,-12,-364            fountain 705_3's water
+fountain36w     hctp36  109,-45,-285              109,-12,-343            room 36 fountain 706_4
+lions35         hctp35  235,-40,-395              235,-12,-444            both lions 700_0 / 701_1 (x 280.8 / 190.8, z -444.2): the dark bars
+wall32          hctp32  131,-30,-450              131,-15,-418            the breakable wall 430_9 from inside the room (z -418): before and after ROOF=props breaks it (420 / 480)
+forkseat31      hctp31  195,-28,-350              195,-12,-381            the forklift 320_9 (195.2,-381.3), driver seat from the side: ROOF=fork
+sky34           hctp34  125,-15,-440              125,-90,-330            room 34 looking up and out: the sky
+door202         hctpworld 132.6,-45.0,-503.8      105.75,-42.0,-533.49    door leaf 202 (room 30, TRAINING ROOM) square on, shut: flush in its frame?
+door204         hctpworld 252.9,-45.0,-506.6      254.96,-42.0,-546.50    door leaf 204 (room 30, PARKING) square on, shut
+door203         hctp32  75.5,-15.0,-378.0         77.50,-12.0,-417.97     door leaf 203 (room 32) square on, shut
+door205         hctp31  186.4,-15.0,-397.0        216.06,-12.0,-423.76    door leaf 205 (room 31) square on, shut

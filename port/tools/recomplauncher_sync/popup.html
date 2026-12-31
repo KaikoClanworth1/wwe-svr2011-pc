@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>RecompLauncher sync</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 14px/1.5 system-ui, "Segoe UI", sans-serif; width: 300px; margin: 14px; }
+h1 { font-size: 15px; margin: 0 0 6px; } p { margin: 0 0 10px; }
+input { width: 100%; box-sizing: border-box; padding: 6px 8px; margin: 3px 0 10px; font: inherit; }
+button { font: inherit; padding: 5px 12px; margin-right: 6px; }
+</style></head><body>
+<h1>RecompLauncher sync</h1>
+<p>Sends your RecompLauncher player reports to Kaiko's Ports every 15 minutes while Chrome is open.</p>
+<label>Sync key (from the Kaiko's Ports page)<input id="key" type="password" autocomplete="off"></label>
+<button id="save">Save and sync</button><button id="now">Sync now</button>
+<p id="state" role="status" style="margin-top:10px"></p>
+<script type="module" src="popup.js"></script>
+</body></html>

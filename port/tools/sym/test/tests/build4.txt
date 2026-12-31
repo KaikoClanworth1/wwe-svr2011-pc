@@ -1,0 +1,574 @@
+# exe_s4 with mods_4: the user's 13 points first (docs/sym_modding/90_testing.md). Format: first.txt. "sec" pictures: raw shot <name>.
+# Directions: 0 = +z, 90 = +x; in rooms with a turning camera less atan2(x - pivot x, z - pivot z). Doors and SYM's things: Y. 2011's weapons: A picks up, X swings, B drops.
+# (50_camera.md's SVR2011_TEST_PLACE does not work here: room.ps1 cuts -Env at each ";". The men start on those places instead.)
+# No env line (or only _LOG / _TRACE) = no aid: only then can a run be a PASS.
+
+[cam120: Corridor, 200 apart along the ring, then man 0 runs to the other side (C4b, C4)]
+room sym120
+start 25,-260,90;225,-260,270
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 17000
+raw shot c4b
+run 90 6000
+raw shot c4_a
+wait 6000
+raw shot c4_b
+run 90 3000
+wait 6000
+raw shot c4_c
+secs 50
+expect room 120: \d+ objects of SYM's table
+note sym camera .*started
+
+[lap: Corridor, once round, nothing pinned (C1, C7)]
+room symworld
+start 125,-232,90;150,-225,90
+wait 500
+run 90 24000
+run 270 12000
+secs 45
+expect room 120: \d+ objects of SYM's table
+
+[cam138: Plaza B, 200 apart, one behind the other (C3)]
+room sym138
+start 95,-170,180;95,-370,0
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 18000
+raw shot c3
+walk 180 5000
+raw shot c3_near
+secs 32
+expect room 138: \d+ objects of SYM's table
+
+# The user's point 2: out by gate 119, down the stairs, back, and out by it again.
+[stairs: Corridor, down the stairs of gate 119 and back (A1)]
+room symworld
+start 260,-444,22;125,-232,90
+wait 500
+press Y 1 300
+raw shot st1
+raw wait 250
+raw shot st2
+raw wait 250
+raw shot st3
+raw wait 250
+raw shot st4
+raw wait 250
+raw shot st5
+raw wait 250
+raw shot st6
+raw wait 250
+raw shot st7
+raw wait 250
+raw shot st8
+raw wait 6000
+raw shot arr128
+walk 200 900
+press Y 2 600
+raw wait 6000
+raw shot arr1
+raw wait 250
+raw shot arr2
+raw wait 250
+raw shot arr3
+raw wait 250
+raw shot arr4
+secs 45
+expect door 119 \(room 120\) -> door 139 \(room 128\)
+note act 12907 .*collision nostage
+note door 139 \(room 128\) -> door 119 \(room 120\)
+
+# The user's point 9: the ladder, then down the stairs of the Boiler Room; the rail; both men live.
+[climb129: Boiler Room, ladder, walk on, rail, stairs (A3, A4, A5)]
+room sym129
+start 75,-359.1,270;200,-440,90,-32
+wait 300
+run 270 1300
+wait 1500
+raw shot ladder
+wait 2500
+raw shot ladder_top
+walk 270 700
+raw shot gallery
+secs 25
+expect climb end: fighter 0 .*act 12503 .*-> on it
+never climb end: .*no top
+
+[rail129: Boiler Room, the rail, down and up the stairs (A3, A5)]
+room sym129
+start 200,-325,270,-32;100,-476,270,-32
+wait 300
+run 270 900
+wait 3000
+raw shot rail
+walk 90 2000
+wait 1500
+walk 180 6000
+walk 270 3000
+walk 180 2500
+walk 0 2500
+raw shot stairs_down
+walk 0 3500
+raw shot stairs_foot
+run 180 2000
+raw shot stairs_up
+secs 45
+expect climb end: fighter 0 .*act 12542 .*-> on it
+never climb end: .*no top
+
+[climb120: Corridor, the counter (A9)]
+room sym120
+start 125,-515,180;60,-240,90
+wait 300
+run 0 1000
+wait 3500
+raw shot counter
+secs 15
+expect climb end: fighter 0 .*act 12541 .*-> on it
+never climb end: .*no top
+
+[climb125: The World, the stage (A8)]
+room sym125
+start 125,-388,180;80,-440,180,-12
+wait 300
+run 180 1000
+wait 3500
+raw shot stage
+secs 15
+expect climb end: fighter 0 .*act 12501 .*-> on it
+never climb end: .*no top
+
+# The light pair: played with mods_4 and with the old line (mods_4L), the same script, nothing pressed.
+[light127: Stock Room, two men stand (E1)]
+room sym127
+start 135,-400,90;155,-400,270
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 16000
+raw shot light
+secs 22
+expect light: room 127
+
+[light129: Boiler Room, light and floor cage (E1, E2)]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 10000
+raw shot light
+walk 0 1700
+wait 3000
+raw shot cage1
+walk 0 3500
+wait 2500
+raw shot cage2
+secs 32
+expect light: room 129
+
+[glass128: Outside Corridor, light, then windows 247, 249 and 248 (E1, E3, E4)]
+room sym128
+start 111,-392,0;150,-400,270
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 5000
+raw shot light
+walk 0 500
+raw shot before
+press X 2 500
+raw shot hit1
+raw wait 400
+raw shot hit2
+raw wait 1500
+raw shot after
+walk 180 300
+walk 90 1300
+walk 0 400
+press X 2 500
+wait 1500
+raw shot second
+secs 35
+never panes are drawn see-through
+note hits g247_\d+
+
+[light133: Locker Room, the light to compare with; kendo stick picked up and swung (E1, W)]
+room sym133
+start 148.8,-404,0;110,-385,90
+env SVR2011_TEST_WEAPON_MOTION_TRACE=1
+wait 300
+walk 0 300
+press A 1 900
+wait 1000
+raw shot held
+press X 1 300
+raw shot swing1
+raw wait 200
+raw shot swing2
+wait 1500
+run 270 700 X
+raw shot runswing
+wait 2000
+raw shot held2
+secs 25
+expect room 133: \d+ objects of SYM's table
+
+[bench133: Locker Room, the bench (A10), the lockers by his own run]
+room sym133
+start 159,-405,0;95,-430,90
+wait 300
+run 0 1000
+wait 3500
+raw shot bench
+secs 15
+expect climb end: fighter 0 .*act 12542 .*-> on it
+never climb end: .*no top
+
+# The user's point 4. No aid.
+[sofa132: VIP Room, a walk into each piece of furniture (G1)]
+room sym132
+start 137,-396,180;95,-392,270
+wait 300
+walk 180 600
+walk 90 1800
+raw shot chair165_3
+walk 270 2300
+raw shot table164
+walk 90 400
+walk 180 1300
+walk 90 1800
+raw shot sofa163
+walk 270 2300
+raw shot chair165_4
+walk 0 900
+run 270 1000
+raw shot last
+secs 30
+expect room 132: .*4 solid things \(0 without a prop\)
+note pushes fighter 0
+
+# The user's point 6: his own runs into objects, then a whip (the whip is an aid run of its own).
+[own128: Outside Corridor, own runs into the cart 295 and the thing 243]
+room sym128
+start 168,-417,90;90,-395,90
+wait 300
+run 90 900
+wait 1000
+raw shot cart
+run 270 300
+walk 180 500
+run 270 900
+wait 800
+raw shot thing243
+secs 20
+expect room 128: \d+ objects of SYM's table
+never fighter 0 \(run\) hits
+never fighter 0 runs into
+
+[own133: Locker Room, own run into locker 281]
+room sym133
+start 87.1,-425,180;156,-380,270
+wait 300
+run 190 1300
+wait 1500
+raw shot locker
+secs 15
+expect room 133: \d+ objects of SYM's table
+never fighter 0 runs into g281
+
+[whip128: Outside Corridor, man 1 whipped into cart 295]
+room sym128
+start 140,-417,90;150,-417,90
+env SVR2011_TEST_HCTP_WHIP=g295_15;SVR2011_TEST_HCTP_IDLE1=1
+wait 9000
+raw shot whip
+secs 16
+expect hits g295_\d+
+
+[hctpweapon: Plaza, HCTP's trash can lid picked up and swung]
+room sym122
+start 185,-366,0,-1.7;120,-330,90,-1.7
+env SVR2011_TEST_WEAPON_MOTION_TRACE=1
+wait 300
+walk 17 300
+press A 1 900
+wait 1000
+raw shot held
+press X 1 300
+raw shot swing
+wait 2000
+secs 18
+expect room 122: \d+ objects of SYM's table
+never isn't in Mods/Backstage/_hctp_weapons
+
+# Which button sets the table up is not known: A and Y are tried with it in hand; the motions tell (15080 up, x 11).
+[table133: Locker Room, the table picked up and set up]
+room sym133
+start 117.8,-415,180;160,-425,270
+env SVR2011_TEST_WEAPON_MOTION_TRACE=1
+wait 300
+walk 180 250
+press A 1 900
+wait 1000
+raw shot table_held
+press A 1 900
+wait 1500
+raw shot table_A
+press Y 1 900
+wait 1500
+raw shot table_Y
+secs 20
+expect has a table - the game's table motions load too
+never the steel chair's instead
+
+# Prints are drawn see-through too (sym-effects): soft on the snow, none where nobody walked.
+[snow134: Winter Plaza, foot prints]
+room sym134
+start 180.5,-380,180;120,-340,90
+wait 1000
+raw shot untouched
+walk 198 2500
+walk 108 2500
+raw shot prints
+walk 18 2000
+raw shot prints2
+secs 18
+expect 10 of 10 panes are drawn see-through
+
+# The user's game from play4 (24 Dec, 05:51; user_feedback_1223.md at the end): by the stairs into 128, then a picture every half second for five seconds.
+[user128: Corridor, by the pad down the stairs into Outside Corridor, the gate's camera, the first five seconds (U1, U2, GC2)]
+room symworld
+start 260,-444,22;125,-232,90
+wait 500
+press Y 1 300
+raw wait 600
+raw shot g1
+raw wait 600
+raw shot g2
+raw wait 600
+raw shot g3
+raw wait 600
+raw shot g4
+raw wait 600
+raw shot g5
+raw wait 600
+raw shot g6
+raw wait 600
+raw shot g7
+raw until arrival: held after
+raw shot u01
+raw wait 500
+raw shot u02
+raw wait 500
+raw shot u03
+raw wait 500
+raw shot u04
+raw wait 500
+raw shot u05
+raw wait 500
+raw shot u06
+raw wait 500
+raw shot u07
+raw wait 500
+raw shot u08
+raw wait 500
+raw shot u09
+raw wait 500
+raw shot u10
+raw wait 500
+raw shot u11
+# (a pause in normal play: is the dark blue border 2011's own pause screen? U3)
+raw press START 150
+raw wait 700
+raw shot pause1
+raw wait 1500
+raw shot pause2
+raw press A 150
+raw wait 1000
+raw shot after
+secs 32
+expect door 119 \(room 120\) -> door 139 \(room 128\)
+expect arrival: held
+expect a moving one: camera
+note stage model\(s\) behind the door shown
+note sym camera
+never panes are drawn see-through
+
+# The user's pictures 1 to 3: the log has all three pauses in 128 inside act 13916 (194 updates) on the man whipped into g299_19.
+[whip299: Outside Corridor, man 1 whipped into cart 299, act 13916 picture by picture (U1)]
+room sym128
+start 167,-403,180;160,-417,180
+env SVR2011_TEST_HCTP_WHIP=g299_19;SVR2011_TEST_HCTP_IDLE1=1
+raw until act 13916 (0, 0) on fighter
+raw shot w01
+raw wait 250
+raw shot w02
+raw wait 250
+raw shot w03
+raw wait 250
+raw shot w04
+raw wait 250
+raw shot w05
+raw wait 250
+raw shot w06
+raw wait 250
+raw shot w07
+raw wait 250
+raw shot w08
+raw wait 250
+raw shot w09
+raw wait 250
+raw shot w10
+raw wait 250
+raw shot w11
+raw wait 250
+raw shot w12
+raw wait 250
+raw shot w13
+raw wait 250
+raw shot w14
+raw wait 250
+secs 22
+expect act 13916 .*g299_19
+never panes are drawn see-through
+
+# For the build after exe_s4 (137c2d88), first of all there. Pause 1.4 s after the gate's start, 8 s in the menu, then on. Right: the gate waits, "door 119 (room 120) -> door 139" only comes after "music resume".
+[pausegate: Corridor, START on the stairs of gate 119 (U4), and the pause screen itself (U3)]
+room symworld
+start 260,-444,22;125,-232,90
+wait 500
+press Y 1 300
+raw wait 1400
+raw press START 150
+raw wait 300
+raw shot p1
+raw wait 1000
+raw shot p2
+raw wait 7000
+raw shot p3
+raw press A 150
+raw wait 500
+raw shot p4
+raw wait 5000
+raw shot p5
+secs 35
+expect paused: the passage waits
+expect pause over after \d+ updates: the passage goes on
+expect door 119 \(room 120\) -> door 139 \(room 128\)
+expect arrival: held
+never arrival: not held
+
+# sym-effects 2a016170 (no `glass` lines any more): the whole pane goes, splinters fly and fade, nothing stays.
+[whip247: Outside Corridor, man 1 whipped into window 247 (E3)]
+room sym128
+start 125,-400,0;111,-392,0
+env SVR2011_TEST_HCTP_WHIP=g247_10;SVR2011_TEST_HCTP_IDLE1=1
+raw shot before
+raw until (whiprun) hits g247
+raw shot hit1
+raw wait 200
+raw shot hit2
+raw wait 300
+raw shot hit3
+raw wait 500
+raw shot hit4
+raw wait 3000
+raw shot after
+secs 22
+expect hits g247_\d+
+never panes are drawn see-through
+
+# The build after exe_s4 (137c2d88). The aid counts passages with act 12900 / 12901 only: here gate 139 (128 -> 120), three times; the way down by 119 (12907)
+# is not counted. It opens and closes the menu itself (150 updates). If the third START comes too late: 195 instead of 203. Not for exe_s4 (no such aid there).
+[sympause: Outside Corridor to Corridor three times, START early, in the fade, in the black (U4)]
+room symworld
+start 260,-444,22;125,-232,90
+env SVR2011_TEST_SYM_PAUSE=20,150,203
+wait 500
+press Y 1 300
+raw until arrival: held after
+wait 500
+walk 200 900
+press Y 1 300
+raw until START pressed in the passage
+raw wait 500
+raw shot p1_a
+raw wait 1500
+raw shot p1_b
+raw until arrival: held after
+raw shot p1_c
+wait 500
+walk 263 800
+press Y 1 300
+raw until arrival: held after
+wait 500
+walk 200 900
+press Y 1 300
+raw until START pressed in the passage
+raw wait 500
+raw shot p2_a
+raw wait 1500
+raw shot p2_b
+raw until arrival: held after
+raw shot p2_c
+wait 500
+walk 263 800
+press Y 1 300
+raw until arrival: held after
+wait 500
+walk 200 900
+press Y 1 300
+raw until START pressed in the passage
+raw wait 500
+raw shot p3_a
+raw wait 1500
+raw shot p3_b
+raw until arrival: held after
+raw shot p3_c
+wait 500
+secs 100
+expect START pressed in the passage
+expect paused: the passage waits
+expect pause over after \d+ updates: the passage goes on
+expect arrival: held
+never arrival: not held
+
+# GC8, for the build after exe_s4: the match is ended out of the pause menu while the man is on the stairs of gate 119; then the idle ring.
+# (Restart instead of the end: the pause menu's restart row can't be scripted, hctp_room.cpp - see the test aid there.)
+[quitgate: Corridor, quit in the middle of the passage, then the idle ring (GC8)]
+room symworld
+start 260,-444,22;125,-232,90
+wait 500
+press Y 1 300
+raw wait 1400
+raw press START 150
+raw wait 1500
+raw shot menu
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw shot idle0
+raw stick L 32767 0 700 - 0
+raw shot idle1
+raw wait 1500
+raw shot idle2
+secs 40
+expect door scene: door 119
+never door 119 \(room 120\) -> door 139
+
+# GC8, the other half, aid only: the room loaded again as RESTART MATCH does it, 6 s into play, in the middle of the passage.
+[reloadgate: Corridor, the room loaded again in the middle of the passage (GC8)]
+room symworld
+start 260,-444,22;125,-232,90
+env SVR2011_TEST_HCTP_RELOAD=6
+wait 500
+press Y 1 300
+raw until test reload
+raw shot r1
+raw wait 1000
+raw shot r2
+raw wait 4000
+raw shot r3
+secs 20
+expect door scene: door 119
+expect test reload

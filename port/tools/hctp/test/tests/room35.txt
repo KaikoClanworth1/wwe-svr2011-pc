@@ -1,0 +1,26 @@
+# Room 35 (Fountain Square): re_hctp_rules.md 2.5. Format: see room30.txt.
+room hctp35
+
+[700_lion_run_35: running straight at a lion climbs it (12005/12006/12007), A or 601 frames dives off (3550)]
+start 280.8,-421,180;150,-400,0
+park 150,-400
+run 180 900
+wait 3000
+raw hold A 500
+wait 3000
+expect fighter 0 climbs 700_0
+expect he dives off 700_0
+
+[fountain_throw_35: whipped near a basin: both thrown into the fountain (12027)]
+start 109,-318,180;109,-325,0
+env SVR2011_TEST_HCTP_WHIP=706_4;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect thrown into the fountain
+
+[pickup_35_can: walking to the trash can at (255,-440) from the open side and pressing A picks it up]
+start 250,-435,135;150,-400,0
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 135 250
+press A 2 800
+wait 2000
+expect weapon: fighter 0 picks up

@@ -262,6 +262,9 @@ final class Drivers {
         // Only what the GPU needs: the look (setMali) is set once, so a player can change it afterwards.
         if (settings_.getBool(kMaliKey, false)) {
             setMaliNeeds(true);
+            // (2.3.0: phones that had the mode on before it - the record thread's setting, and the two looks the
+            // mode now picks, each only when the player has no value of their own in the file)
+            setMaliSpeed(true);
             settings_.save();
         }
         LinearLayout card = a_.card(column, "Mali GPU (alpha)");
@@ -313,6 +316,39 @@ final class Drivers {
         // 57/60 (the game's logic thread is the limit at half resolution, not the GPU). The
         // launcher's Frame rate choice (Display) keeps whatever the player picks.
         if (on && settings_.getString("frame_rate", "").isEmpty()) settings_.setInt("frame_rate", 30);
+        // 30 Dec 2026, the A51 again: with the four settings below its plain-arena match went from 45 to 57-60
+        // frames a second at the 60 setting (arena 1: 57), until the phone's heat control caps its clocks.
+        setMaliSpeed(on);
+    }
+
+    // 2.3.0's part of the mode (also given to a phone that had the mode on already: buildMali).
+    void setMaliSpeed(boolean on) {
+        // The record thread off the fast cores and no longer spinning (recording_list.cpp):
+        settings_.setBool("native_record_light", on);
+        // No glare in the game's own scenes (scene_glare.cpp): about 16 fewer render passes a frame in the winner's
+        // scene and the menu after a match (40-47 a second there on a Galaxy A51, 57 in the match before).
+        settings_.setBool("scene_glare", !on);
+        // A 720-line surface, stretched by the phone's display hardware (GameActivity.createSDLSurface), and no
+        // light beams (a quarter fewer draws) - unless the player chose (Display -> Screen resolution, Quality ->
+        // Light beams keep whatever they pick).
+        // What the mode wrote is noted (mali_set_*: the value it last wrote), so the mode can take it back and
+        // set it again: a value still as the mode left it follows the mode (720 / no beams with it on, the screen's
+        // own lines / beams with it off); one the player has changed since stays as they chose. (A player who
+        // picks the very value the mode last wrote can't be told from the mode: that one follows the mode too.)
+        String lines = settings_.getString("android_surface_lines", "");
+        if (lines.isEmpty() || lines.equals(settings_.getString("mali_set_surface_lines", ""))) {
+            if (on || !lines.isEmpty()) {
+                settings_.setInt("android_surface_lines", on ? 720 : 0);
+                settings_.setInt("mali_set_surface_lines", on ? 720 : 0);
+            }
+        }
+        String beams = settings_.getString("native_light_beams", "");
+        if (beams.isEmpty() || beams.equals(settings_.getString("mali_set_light_beams", ""))) {
+            if (on || !beams.isEmpty()) {
+                settings_.setBool("native_light_beams", !on);
+                settings_.setBool("mali_set_light_beams", !on);
+            }
+        }
     }
 
     // Before the game starts on a Mali GPU: the warning (each time, until the

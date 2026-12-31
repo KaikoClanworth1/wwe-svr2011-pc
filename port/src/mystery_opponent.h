@@ -7,6 +7,9 @@
 
 #include <cstdint>
 
+#include <string>
+#include <vector>
+
 #include <rex/ppc.h>
 
 namespace rex::memory {
@@ -24,7 +27,17 @@ uint32_t MysteryOpponentString(uint32_t id, rex::memory::Memory* memory);  // (0
 
 // A match is set up (sub_827374A0, before the game's own): on for a MYSTERY
 // OPPONENT one (the 1 on 1 rule 0x00, not in a story).
-void MysteryOpponentSetup(uint8_t* base, bool on);
+// `given` (KING OF THE RING): the opponent is the one it names for the player's pick, and nobody hides them - no "?",
+// no held controller, the game's own entrance order and entrances setting.
+using MysteryGiven = uint32_t (*)(uint8_t* base, uint32_t player);
+void MysteryOpponentSetup(uint8_t* base, bool on, MysteryGiven given = nullptr);
+
+// Someone the player can meet: not themselves nor anyone of `taken` (by id, name or same person), their gender unless
+// mixed_gender_matches is on. 0: nobody left. (Also their name - "" when there is no such record - and that comparison.)
+uint32_t RandomSuperstar(uint8_t* base, uint32_t player, const std::vector<uint32_t>& taken);
+std::string SuperstarName(uint8_t* base, uint32_t id);
+bool SameSuperstar(uint8_t* base, uint32_t a, uint32_t b);
+
 // An ONLINE MYSTERY OPPONENT match (online_rules.cpp's port rules; set up
 // by match_types.cpp): the lobby's CPU is the hidden one - it enters last.
 void MysteryOpponentOnline(bool on);

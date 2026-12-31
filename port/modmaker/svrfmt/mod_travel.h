@@ -24,8 +24,14 @@ bool CosmeticFile(const std::filesystem::path& file);
 // blank lines. The same mod on two PCs has the same key.
 std::string ManifestKeyText(const std::string& manifest);
 
+// Whether a mod folder is a backstage mod: in Mods/Backstage (its shared folders too), or type=backstage. None is ever sent to
+// another player (Main, 24 Dec 2026): rooms are made from the player's own discs, or with the Room Maker, and big.
+bool IsBackstageMod(const std::filesystem::path& dir);
+// The highest room number (hctp=) in it, its own manifest's or any folder's in rows/; 0: none.
+int BackstageRoomOf(const std::filesystem::path& dir);
+
 // A whole mod folder: true if it can be sent to players who join; else unsendable = the first file that
-// can't ("tool.exe (a file type that isn't sent: ...)"). The game's host decides with this too.
+// can't ("tool.exe (a file type that isn't sent: ...)"). (The game's host checks file by file and leaves the Backstage kind out.)
 bool ModCanTravel(const std::filesystem::path& dir, std::string* unsendable = nullptr);
 
 }  // namespace svrfmt

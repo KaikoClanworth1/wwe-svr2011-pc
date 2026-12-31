@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 /* (TaskDialogIndirect is in Common Controls 6 only: the launcher asks for it already, the Mod Maker through this) */
@@ -21,11 +22,29 @@ static int file_exists(const WCHAR *path)
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* 1 when a pack.txt has lines that aren't SOBJ objects: a title's own belt (title_port / the Mod Maker: "pacentry
+   evt\\evtobj.pac SOBJ <id> belt/<id>.bin") brings objects, not moves. */
+static int pack_has_moves(const WCHAR *path)
+{
+    FILE *f;
+    char line[512];
+    int moves = 0;
+    if (_wfopen_s(&f, path, L"rb") || !f) return 0;
+    while (!moves && fgets(line, sizeof line, f)) {
+        const char *c = line;
+        while (*c == ' ' || *c == '\t') ++c;
+        if (!*c || *c == '\r' || *c == '\n' || *c == '#') continue;
+        if (!strstr(c, " SOBJ ")) moves = 1;
+    }
+    fclose(f);
+    return moves;
+}
+
 int move_warning_dir_has_moves(const WCHAR *dir)
 {
     WCHAR p[MAX_PATH];
     swprintf_s(p, MAX_PATH, L"%s\\pack.txt", dir);
-    if (file_exists(p)) return 1;
+    if (file_exists(p) && pack_has_moves(p)) return 1;
     swprintf_s(p, MAX_PATH, L"%s\\moves\\pack.txt", dir);
     return file_exists(p);
 }

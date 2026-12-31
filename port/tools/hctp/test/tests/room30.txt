@@ -1,0 +1,265 @@
+# Room 30 (Back Entrance): one scripted test per HCTP object - re_hctp_rules.md 2.0 (what HCTP does) and 1.1-1.3
+# (what triggers it). Run: py objtest.py tests/room30.txt [--only <name>] [--dry]
+#
+# Format: a test starts with [name: what must happen]. Then
+#   room <item>            the mod (default: the file's first room line below)
+#   start x,z,deg[,y];...  start places (person 1; person 2); deg = the way he faces, 0 = +z, 90 = +x (objtest turns it
+#                          into the manifest's yaw: a fighter at yaw y faces (-sin y, -cos y) - 17 Dec calibration)
+#   park x,z | auto        pin person 2 (SVR2011_TEST_HCTP_PARK1) - he is a CPU
+#   mode script | ai       script: person 1 plays the steps; ai: both CPU, no steps
+#   env NAME=v;...         more test switches
+#   secs n                 how long (default 25)
+#   walk <deg> <ms> [buttons]   stick toward world direction deg (0 = +z, 90 = +x) for ms, buttons held meanwhile
+#   run <deg> <ms> [buttons]    the same with LB held - the run
+#   press <buttons> [n] [gap ms]  tap n times
+#   wait <ms> | raw <script_input line>
+#   expect <regex>         a log line (after "hctp: ") that must come;  never <regex>  one that must not
+# Strikes turn the striker toward his opponent wherever he is (17 Dec): a strike test parks person 2 beyond the
+# object, in line. Run = LB with the stick (r2_calib2: 0.74 a update against 0.29 walking; RT, RB, LT, LS, A, B: walk);
+# the run stays act 20500, pose idle - not 2011's Dash acts 50 / 51.
+# Buttons: X = strike [C calibration: act 3128, mask 1] and HCTP's action button in this port (input +52 bit 0x80);
+# A grapple [L: act 220 about a second later]; Y and B did nothing standing alone.
+# Climbs: T22 spots ("pressed into a climb wall ... climbs (motion N)") or, in a climbattr room (build 2 + mods_next),
+# the core's wall climbs ("climb: fighter N walked into it attr XX ... -> act N") - the tests take either.
+# Places are 2011 world units (hctp.txt / objects.py 30), y down: the walkway and cage roof are at -30.
+room hctp30
+
+[202_stack_running_strike: a running strike knocks the cardboard stack over (mask 12), a weapon comes out]
+start 145,-452,0;250,-430,0
+park auto
+run 0 900
+run 0 300 X
+wait 3000
+expect 202_1 knocked over
+expect 202_1: \d+ collision triangles out
+expect weapon 17 at .*made
+
+[202_stack_walk_no_trigger: walking into the stack does nothing (standing / walking never trigger, 1.1)]
+start 145,-452,0;250,-430,0
+park auto
+walk 0 4000
+wait 1000
+never 202_1 knocked over
+
+[203_cage_front_grab_tear: X pushing toward the front panel grabs it (12507), 11 more presses tear it down]
+start 130,-450,180;250,-430,0
+park auto
+walk 180 600
+walk 180 300 X
+press X 14 250
+wait 2000
+expect fighter 0 grabs 203_4
+expect fighter 0 tears 203_4 down
+expect 203_4: \d+ collision triangles out
+
+[203_cage_grab_let_go: grabbed and left alone, he lets go (181 frames without a press in HCTP; the port lets go on stick-away or B)]
+start 110,-450,180;250,-430,0
+park auto
+walk 180 600
+raw stick L 0 32767 100 X 0
+wait 4000
+walk 0 800
+expect fighter 0 grabs 203_5
+expect fighter 0 lets go of 203_5
+never tears 203_5 down
+
+[206_railing_strike: strikes at the walkway railing knock it off (mask 13); the walkway edge is open after]
+start 204,-510,0,-30;250,-430,0
+park 204,-465
+press X 4 400
+wait 3000
+expect 206_6 (knocked over|falls)
+
+[207_crate_run_in: running head-on into the equipment crate shuts him in, he climbs out at HCTP 420]
+start 212,-452,90;250,-420,0
+park auto
+run 90 2500
+wait 12000
+expect runs into the crate
+secs 30
+
+[208_switch_ground: X toward the green button: shutter up, cart rolls, cycle re-arms]
+start 168.5,-492,180;250,-430,0
+park auto
+walk 180 400
+walk 180 300 X
+wait 20000
+expect fighter 0 presses 208_9
+expect the shutter is up - the cart rolls
+expect the shutter is down - the button works again
+secs 45
+
+[208_switch_upper: the walkway button does the same]
+start 233,-536,180,-31;250,-430,0
+park auto
+walk 180 400
+walk 180 300 X
+wait 3000
+expect fighter 0 presses 208_10
+expect the shutter is up - the cart rolls
+
+[209_pipes_strike: strikes at the pipe stand knock it over; a lead pipe weapon follows 60 frames later]
+start 158,-538,180,-30;250,-430,0
+park 158,-565
+press X 4 400
+wait 3000
+expect 209_11 (knocked over|falls)
+expect weapon 88 at .*made
+
+[210_valve_steam_drums: X at valve 210 opens it: steam 32 on, the drum stack 218 falls; it closes itself after 250 frames]
+start 189.6,-538,180,-31;250,-430,0
+park auto
+walk 180 400
+walk 180 300 X
+wait 8000
+expect fighter 0 opens 210_12
+expect steam 32 on
+expect 218_16 (knocked over|falls)
+expect steam 32 off
+
+[215_valve_steam: X at valve 215: steam 34 on, no drums]
+start 213.5,-538,180,-31;250,-430,0
+park auto
+walk 180 400
+walk 180 300 X
+wait 8000
+expect fighter 0 opens 215_15
+expect steam 34 on
+never 218_16 (knocked over|falls)
+
+[218_drums_strike: strikes at the drums knock them over (mask 13), a barrel weapon comes out]
+start 135,-505,180,-30;250,-430,0
+park 135,-565
+press X 4 400
+wait 3000
+expect 218_16 (knocked over|falls)
+
+[212_roof_knockdowns: knock-downs on a roof half shake it, the second breaks both halves (player strikes the CPU from the west, on the roof)]
+start 116,-480,90,-30.6;130,-480,270,-30.6
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+walk 90 250 X
+wait 600
+press X 2 350
+wait 900
+secs 60
+expect the cage roof shakes
+expect the cage roof breaks
+
+[climb_cage_front: walking into the cage front climbs it (T22 at (120,-458.7), 12503), facing the cage]
+start 120,-448,180;250,-430,0
+park auto
+walk 180 3000
+wait 3000
+expect (fighter 0 pressed into a climb wall at .*climbs \(motion 12503\)|climb: fighter 0 .* -> act 12503)
+
+[climb_ladder: walking into the ladder at (226,-497) climbs it]
+start 226,-487,180;250,-430,0
+park auto
+walk 180 3000
+wait 4000
+expect (fighter 0 pressed into a climb wall at .*climbs \(motion|climb: fighter 0 .* -> act )
+
+[climb_crate_stack: walking into the crate stack at (246,-476) climbs it (12541)]
+start 238,-468,135;200,-430,0
+park auto
+walk 135 3000
+wait 4000
+expect (fighter 0 pressed into a climb wall at .*climbs \(motion 12541\)|climb: fighter 0 .* -> act 12541)
+
+[cage_jump_down: from the cage top, X while walking toward the front edge plays the jump down (12505; HCTP GapIn)]
+start 145,-470,0,-30.6;250,-430,0
+park auto
+walk 0 700
+walk 0 400 X
+walk 0 800
+wait 3000
+expect fighter 0 jumps down off the cage
+
+[cage_jump_down_east: the same toward the east edge (x 160)]
+start 150,-480,90,-30.6;250,-430,0
+park auto
+walk 90 500
+walk 90 400 X
+walk 90 800
+wait 3000
+expect fighter 0 jumps down off the cage
+
+[cage_walk_off: walking off the front edge with no X is the game's own drop (20500, lands in 285) - not a fault]
+start 145,-470,0,-30.6;250,-430,0
+park auto
+walk 0 2500
+wait 3000
+never fighter 0 jumps down off the cage
+
+[212_roof_ai: the two CPUs fight on the roof (build 3's AI run: 221/222 boxed the roof in, 5c0c9ecb); knock-downs there shake and break it]
+start 140,-480,90,-30.6;125,-480,270,-30.6
+mode ai
+secs 120
+expect the cage roof shakes
+never first attr 000000DB
+
+[207_crate_whip: whipped into the equipment crate: shut in (12034/12032), climbs out at 420]
+start 230,-452,90;235,-452,90
+env SVR2011_TEST_HCTP_WHIP=207_8;SVR2011_TEST_HCTP_IDLE1=1
+wait 12000
+expect is shut in 207_8
+
+[212_roof_aid: two knock-downs on roof half 212 (ROOFDOWN aid): the first shakes it, the second breaks both halves]
+start 200,-430,0;140,-480,0,-30.6
+env SVR2011_TEST_HCTP_ROOFDOWN=1;SVR2011_TEST_HCTP_IDLE1=1
+wait 20000
+expect the cage roof shakes
+expect the cage roof breaks
+secs 25

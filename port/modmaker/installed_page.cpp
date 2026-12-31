@@ -19,6 +19,8 @@
 #include "svrfmt/arena.h"
 #include "svrfmt/pac.h"
 #include "svrfmt/mod_travel.h"
+#include "../src/backstage_rows.h"
+#include "../src/no_mods.h"
 
 namespace mm {
 namespace installed_page {
@@ -28,7 +30,9 @@ using namespace svrfmt;
 namespace {
 
 // The type folders the launcher installs into (the *Overlay folders are the game's own output).
-const char* const kKinds[] = {"Superstars", "Attires", "Arenas", "Moves", "Media", "Signs", "Backgrounds", "Backstage", "MatchTypes", "CawParts", "Staff", "Shows", "Cutscenes"};
+// (every kind mod_check.cpp's KindOfType knows: "Titles" was missing - a title mod the game loaded was not listed,
+// seen 31 Dec 2026)
+const char* const kKinds[] = {"Superstars", "Attires", "Arenas", "Moves", "Media", "Signs", "Backgrounds", "Titles", "Backstage", "MatchTypes", "CawParts", "Staff", "Shows", "Cutscenes", "Weapons"};
 
 struct Mod {
   std::string kind;  // its folder's type ("Superstars")
@@ -36,7 +40,7 @@ struct Mod {
   std::string text;  // manifest.txt
   std::string name, version, author, made_with;
   bool off = false;  // the launcher's "disabled" file
-  bool locked = false;  // a backstage mod (src/no_mods.h BackstageModsOff) or the removed free_roaming_backstage type: shown off
+  bool locked = false;  // a backstage mod the game doesn't load (src/no_mods.h, src/backstage_rows.h) or the removed free_roaming_backstage type: shown off
 };
 std::vector<Mod> g_mods;
 std::wstring g_scanned_for;
@@ -52,6 +56,7 @@ void Scan() {
     std::vector<Mod> found;
     for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / fs::u8path(kind), ec)) {
       if (!e.is_directory(ec) || e.path().filename().wstring().rfind(L".", 0) == 0) continue;
+      if (!std::strcmp(kind, "Backstage") && !fs::exists(e.path() / L"manifest.txt", ec)) continue;  // (no mod: the rooms' shared weapons)
       Mod m;
       m.kind = kind, m.dir = e.path();
       Bytes t;
@@ -59,7 +64,7 @@ void Scan() {
       m.name = Value(m.text, "name");
       if (m.name.empty()) m.name = Utf8(e.path().filename().wstring());
       m.version = Value(m.text, "version"), m.author = Value(m.text, "author"), m.made_with = Value(m.text, "made_with");
-      m.locked = m.kind == "Backstage" || (m.kind == "MatchTypes" && e.path().filename() == L"free_roaming_backstage");
+      m.locked = (m.kind == "Backstage" && (svr2011::BackstageModsOff() || svr2011::BackstageRowsOf(e.path()).empty())) || (m.kind == "MatchTypes" && e.path().filename() == L"free_roaming_backstage");
       m.off = m.locked || fs::exists(e.path() / L"disabled", ec);
       found.push_back(std::move(m));
     }
@@ -201,6 +206,26 @@ std::shared_ptr<const Bytes> PackBank(int id) {
 
 std::wstring ChPac(int id) { return (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(id) + L".pac")).wstring(); }
 
+// The highest room number (hctp=) in a backstage mod, its own or its rows'; 0: none. (1-199: made from
+// a mod maker's own discs; 200 and up: the Room Maker's. Main, 24 Dec: no backstage mod is ever sent to other players.)
+int HctpRoom(const fs::path& dir) {
+  std::vector<std::string> rows;
+  std::vector<fs::path> of = {dir};
+  if (svr2011::BackstageRowNames(dir, &rows)) {
+    of.clear();
+    for (const auto& r : rows) of.push_back(dir / "rows" / r);
+  }
+  int most = 0;
+  for (const auto& d : of) {
+    std::ifstream in(d / "manifest.txt", std::ios::binary);
+    int room = 0;
+    for (std::string l; std::getline(in, l);)
+      if (l.rfind("hctp=", 0) == 0) room = std::atoi(l.c_str() + 5);  // (the last one counts, as in the game)
+    most = std::max(most, room);
+  }
+  return most;
+}
+
 void Select(int i) {
   if (g_arena) editor::ClearView(), g_arena.reset();
   g_sel = i;
@@ -210,12 +235,16 @@ void Select(int i) {
   const Mod& m = g_mods[size_t(i)];
   std::error_code ec;
   // online: the game sends a joiner the host's gameplay mods it lacks (the same check as the game's host)
-  if (m.kind == "Superstars" || m.kind == "Moves" || m.kind == "Arenas" || m.kind == "Backstage") {
+  if (m.kind == "Backstage") {
+    const int room = HctpRoom(m.dir);
+    g_view.online = room > 0 && room < 200 ? "Online: not sent to other players. Each player installs the same .svrmod of these rooms."
+                                           : "Online: not sent to other players. Each player installs this mod on their own.";
+  } else if (m.kind == "Superstars" || m.kind == "Moves" || m.kind == "Arenas") {
     std::string why;
     g_view.online_ok = ModCanTravel(m.dir, &why);
     g_view.online = g_view.online_ok ? "Online: can be sent to players who join you" : "Online: can't be sent - " + why;
   } else {
-    g_view.online = "Online: not sent (only superstars, move packs, arenas and backstage mods travel)";
+    g_view.online = "Online: not sent (only superstars, move packs and arenas travel)";
   }
   // pictures (here and one folder down: an arena's vs\), other files
   auto add_pictures = [&](const fs::path& dir, const std::string& prefix) {
@@ -454,6 +483,9 @@ std::vector<Problem> g_file_problems;  // the last "Check a .svrmod..."
 std::string g_file_checked;
 
 void Draw() {
+  static int last_frame = 0;  // (another page - Weapons - may have used the 3D view since)
+  if (ImGui::GetFrameCount() > last_frame + 1) RestoreView();
+  last_frame = ImGui::GetFrameCount();
   if (g_scanned_for != g_game) Scan();
   if (g_set_for != g_game) g_set_problems = CheckInstalledSet(), g_set_for = g_game;
   static int fixes_seen = 0;
@@ -485,7 +517,7 @@ void Draw() {
   }
   Heading("Installed mods", "Every mod in the game folder's Mods, to look at: superstars with their model, attires and moves "
                             "played here, move packs on any superstar, arenas and the picture mods. Read-only unless you click.");
-  ImGui::BeginChild("mods_list", ImVec2(300 * g_scale, 0), true);
+  BeginPane("mods_list", ImVec2(300 * g_scale, 0), true);
   if (ImGui::SmallButton("Rescan")) Scan(), g_set_problems = CheckInstalledSet();
   ImGui::SameLine();
   if (ImGui::SmallButton("Check a .svrmod...")) {
@@ -523,7 +555,7 @@ void Draw() {
     if (ImGui::Selectable(label.c_str(), g_sel == i)) Select(i);
     if (m.off) ImGui::PopStyleColor();
   }
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("mod_view", ImVec2(0, 0), false);
   if (g_sel < 0 || g_sel >= int(g_mods.size())) {
@@ -547,7 +579,10 @@ void Draw() {
   // the actions: only on a click
   if (m.locked)
     ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.25f, 1), "%s",
-                       m.kind == "Backstage" ? "Backstage mods are switched off: Backstage Brawl plays the game's own "
+                       m.kind == "Backstage" && !svr2011::BackstageModsOff()
+                           ? svr2011::BackstageLayout(m.dir) > svr2011::kBackstageLayout ? "Made for a newer version: update the game first."
+                                                                                         : "Made for an older version: convert it again with the Mod Maker."
+                       : m.kind == "Backstage" ? "Backstage mods are switched off: Backstage Brawl plays the game's own "
                                                "backstage. This one stays installed but the game doesn't load it."
                                              : "FREE-ROAMING BACKSTAGE is removed from the game for now: this stays "
                                                "installed but the game doesn't use it.");

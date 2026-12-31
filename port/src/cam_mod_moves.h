@@ -17,4 +17,8 @@ bool MotionInMatchBanks(uint8_t* base, uint16_t id);
 // record is empty or past the 130 records gets its category's default move (report 35cad9) - the Created
 // Superstars' move-sets in the save and every roster profile (stock, mods, big-roster ids). Returns the slots healed.
 int HealCreatedFinishers(uint8_t* base);
+// CREATE A MOVE-SET's motion block: the game's 43 MB (sub_82389350), grown for the packs' menu motions
+// (CamMotionGrowth). CamBlockShrunk: the allocation (superstar_mods.cpp) had room for the game's size only.
+constexpr uint32_t kCamBlockBytes = 0x2B00000;
+void CamBlockShrunk(uint32_t bytes);
 }

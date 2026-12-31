@@ -56,6 +56,16 @@ void NoteMatchLoading(bool loading);
 // A block CawHeapFallback gave is freed (operator delete's hook,
 // frame_rate.cpp): true when it was one of them (freed here).
 bool CawHeapFree(uint32_t ptr);
+
+// A block of the match's block heap that has no room there (or must not take it), from the fallback memory: a handle {data, size} as the
+// game's own, 0 without room. Given back by the block heap's free (sub_821DB638, reel_save.cpp); what is left when the block heap itself goes
+// (a match's end, a restart) is given back then.
+uint32_t OutsideBlock(uint8_t* base, uint32_t size, const char* what);  // (what: for the log, nullptr: no line)
+bool OutsideFree(uint32_t handle);  // false: not one of them
+void OutsideBlocksGone();
+uint32_t OutsideBlocksTimesGone();  // (a handle kept from before the last time is no longer ours)
+// The block for one of a replay's bigger weapon tables that is being made now (replay_weapons.cpp), 0: none is.
+uint32_t WeaponTableBlock(uint8_t* base, uint32_t size);
 // Whether `address` lies in a fallback block given now (a game object there - the stage's, from its full heap - lives
 // at a system-heap address, outside the game heaps' ranges: frame_rate.cpp's render-command check asks).
 bool InFallbackBlock(uint32_t address);
@@ -63,5 +73,8 @@ bool InFallbackBlock(uint32_t address);
 uint32_t FallbackBytesInUse();
 // The fallback blocks given now: {guest pointer, size}, by address (model_mem.cpp's list at a match load).
 std::vector<std::pair<uint32_t, uint32_t>> FallbackBlockList();
+// CREATE A MOVE-SET's menu motion files (MVMT/..) left in the fallback memory by earlier visits - no cache entry
+// holds them, no bank list points into them - given back (model_mem.cpp); returns how many.
+uint32_t ReclaimMenuMotionFiles(uint8_t* base, const char* why);
 
 }  // namespace svr2011

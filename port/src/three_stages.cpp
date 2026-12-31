@@ -5,7 +5,7 @@
 // triple threat 0x0D, fatal-4-way 0x0E, 6-man tag 0x08, one on two tornado
 // 0x0F.
 //
-// Its submenu has six sets of three stages (ThreeStagesSetup's set):
+// Its submenu has sets of three stages (ThreeStagesSetup's set):
 //   0 NORMAL / FALLS COUNT ANYWHERE / LAST MAN STANDING (below);
 //   1 NORMAL / FIRST BLOOD / FINISHERS;
 //   2 NORMAL / LAST MAN STANDING / SUBMISSION;
@@ -14,7 +14,12 @@
 //   4 HELL IN A CELL: FIRST BLOOD / LAST MAN STANDING / SUBMISSION - played as
 //     the mode's cell match (0x31-0x34: the cell stands from the bell);
 //   5 TABLE / LADDER / TABLE - played as the mode's TLC match too (one prize
-//     fall, between two table falls).
+//     fall, between two table falls);
+//   6-8 PICK THE FALLS (based on Chanakya's match tools): the player's own
+//     three, in the normal ring, the TLC match's or the cell - each one of
+//     what that ring can play (kPickKinds) or RANDOM, drawn as the match is
+//     set up. Chosen in a panel over the menu while the cursor is on the row
+//     (class Pick, menu_panel.h), kept in the setting three_stages_falls. Offline only.
 // Sets 3 and 5 are the switch mod three_stages_tables_ladders.
 // What loads at the bell (a cell, a cage, the prize, the table and ladder
 // models) can't change mid-match: a set needing one is played in that rule
@@ -67,10 +72,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <mutex>
+#include <random>
 #include <string>
+#include <vector>
 
 #include <imgui.h>
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ui/imgui_dialog.h>
 
@@ -78,9 +88,15 @@
 
 #include "frame_rate.h"
 #include "generated/default/svr2011_init.h"
+#include "graphics_page.h"
 #include "match_hud.h"
+#include "match_tools.h"
 #include "match_types.h"
+#include "menu_panel.h"
 #include "util.h"
+
+REXCVAR_DEFINE_STRING(three_stages_falls, "", "UI",
+                      "THREE STAGES OF HELL -> PICK THE FALLS: the falls last chosen, by ring (written by the game's menu)");
 
 namespace {
 
@@ -92,10 +108,10 @@ uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) <
 
 using svr2011::NowMs;
 
-enum Kind { kNormal, kFca, kLms, kNoDq, kFirstBlood, kFinishers, kSubmission, kTable, kTlc, kLadder, kTablesLadders };
+enum Kind { kNormal, kFca, kLms, kNoDq, kFirstBlood, kFinishers, kSubmission, kTable, kTlc, kLadder, kTablesLadders, kRandom };
 constexpr const char* kKindName[] = {"NORMAL", "FALLS COUNT ANYWHERE", "LAST MAN STANDING", "NO DISQUALIFICATION",
                                      "FIRST BLOOD", "FINISHERS", "SUBMISSION", "TABLE", "TLC", "LADDER",
-                                     "TABLES & LADDERS"};
+                                     "TABLES & LADDERS", "RANDOM"};
 constexpr Kind kSets[svr2011::kThreeStagesSets][3] = {
     {kNormal, kFca, kLms},
     {kNormal, kFirstBlood, kFinishers},
@@ -107,7 +123,19 @@ constexpr Kind kSets[svr2011::kThreeStagesSets][3] = {
 constexpr uint32_t kSixManTag = 0x08;  // (LAST MAN STANDING: NO DISQUALIFICATION, see above)
 constexpr int64_t kFinisherWindow = 10000;  // ms
 std::atomic<int> g_set{0};
+// PICK THE FALLS, by ring (set - kThreeStagesPick): what a fall there can be. No FIRST BLOOD (a fall won by it never
+// reaches the falls judge: match_types.cpp SetsFor). The cell loads no tables, and nobody leaves it for a pin outside.
+const std::vector<Kind> kPickKinds[svr2011::kThreeStagesPicks] = {
+    {kNormal, kFca, kLms, kNoDq, kFinishers, kSubmission, kRandom},
+    {kNormal, kFca, kLms, kNoDq, kFinishers, kSubmission, kTable, kTlc, kLadder, kRandom},
+    {kNormal, kLms, kFinishers, kSubmission, kRandom},
+};
+constexpr Kind kPickFirst[svr2011::kThreeStagesPicks][3] = {
+    {kNormal, kFca, kLms}, {kTable, kNormal, kLadder}, {kNormal, kSubmission, kLms}};
+std::atomic<int> g_choice[svr2011::kThreeStagesPicks][3];  // the player's choice (Kind)
+std::atomic<int> g_picked[3];                              // this match's: the RANDOM ones drawn
 Kind KindOf(int stage) {
+  if (g_set.load() >= svr2011::kThreeStagesPick) return Kind(g_picked[std::clamp(stage, 0, 2)].load());
   Kind k = kSets[std::clamp(g_set.load(), 0, svr2011::kThreeStagesSets - 1)][std::clamp(stage, 0, 2)];
   return k;
 }
@@ -173,7 +201,10 @@ void ApplyStage(uint8_t* base, int stage) {
   Kind kind = KindOf(stage);
   if (kind == kLms && live[0] == kSixManTag) kind = kNoDq, g_no_dq = true;
   switch (kind) {
-    case kNormal: break;  // (the rule's own)
+    case kRandom: break;  // (drawn by now: DrawFalls)
+    case kNormal:  // (the rule's own; PICK THE FALLS in the TLC match: a pin or give up)
+      if (g_set.load() == svr2011::kThreeStagesPick + 1) only(1, 1);
+      break;
     case kFca:
       only(2, live[7]);
       live[17] = 1, live[3] = 0, live[5] = 0, live[27] = 0;
@@ -218,7 +249,8 @@ void ApplyStage(uint8_t* base, int stage) {
   // every hit posted Play_weapon_table_placeOnRope, no impact sound (485 to 0 in a hidden CPU run; stock TLC: impacts),
   // and a whip into it gave no lean-over (reports 63da60, 2b8cc7). A prize grab in a stage not for the prize is taken
   // back below, so +24 doesn't let the prize win a TABLE fall.
-  if (g_live0[24] && (kind == kTable || kind == kLadder)) live[24] = 1;
+  // (PICK THE FALLS there: every fall)
+  if (g_live0[24] && (kind == kTable || kind == kLadder || g_set.load() >= svr2011::kThreeStagesPick)) live[24] = 1;
   REXLOG_INFO("three stages: fall {} - {}", stage + 1, StageName(stage));
 }
 
@@ -271,15 +303,95 @@ class Score final : public rex::ui::ImGuiDialog {
   int64_t banner_from_ = 0;
 };
 
+// The choices from the setting ("0,1,2;7,0,9;0,6,2": Kind numbers, a ring's three between the semicolons; one that
+// doesn't fit its ring is its first choice). Once, before the first use.
+void LoadChoice() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::string s = REXCVAR_GET(three_stages_falls);
+    if (const std::string test = svr2011::Env("SVR2011_TEST_3S_FALLS"); !test.empty()) s = test;  // (test aid: the same)
+    size_t at = 0;
+    for (int r = 0; r < svr2011::kThreeStagesPicks; ++r)
+      for (int i = 0; i < 3; ++i) {
+        int k = -1;
+        if (at < s.size() && s[at] >= '0' && s[at] <= '9') {
+          k = 0;
+          while (at < s.size() && s[at] >= '0' && s[at] <= '9') k = std::min(k * 10 + (s[at++] - '0'), 1000);
+        }
+        if (at < s.size()) ++at;  // (the comma or semicolon)
+        const auto& can = kPickKinds[r];
+        g_choice[r][i] = std::find(can.begin(), can.end(), Kind(k)) != can.end() ? k : int(kPickFirst[r][i]);
+      }
+  });
+}
+void SaveChoice() {
+  std::string s;
+  for (int r = 0; r < svr2011::kThreeStagesPicks; ++r)
+    for (int i = 0; i < 3; ++i) s += (i ? "," : r ? ";" : "") + std::to_string(g_choice[r][i].load());
+  rex::cvar::SetFlagByName("three_stages_falls", s);
+  svr2011::SaveConfigSetting("three_stages_falls", "\"" + s + "\"");
+}
+
+// This match's falls: the choice, a RANDOM one drawn from what the ring can play - not one of the others while there
+// is another.
+void DrawFalls(int ring) {
+  LoadChoice();
+  static std::mt19937 rng{std::random_device{}()};
+  Kind falls[3];
+  for (int i = 0; i < 3; ++i) falls[i] = Kind(g_choice[ring][i].load());
+  for (Kind& f : falls) {
+    if (f != kRandom) continue;
+    std::vector<Kind> can;
+    for (Kind k : kPickKinds[ring])
+      if (k != kRandom && std::find(std::begin(falls), std::end(falls), k) == std::end(falls)) can.push_back(k);
+    f = can.empty() ? kNormal : can[std::uniform_int_distribution<size_t>(0, can.size() - 1)(rng)];
+  }
+  for (int i = 0; i < 3; ++i) g_picked[i] = falls[i];
+}
+
+// PICK THE FALLS' panel (menu_panel.h): the three falls.
+class Pick final : public svr2011::MenuPanel {
+ public:
+  bool For(uint32_t label) override {
+    if (label < svr2011::kPickFallsLabel || label > svr2011::kPickFallsCellLabel) return false;
+    ring_ = int(label - svr2011::kPickFallsLabel) / 2;
+    LoadChoice();
+    return true;
+  }
+  int Lines() override { return 3; }
+  std::string Name(int line) override { return "FALL " + std::to_string(line + 1); }
+  std::string Value(int line) override { return kKindName[g_choice[ring_][line].load()]; }
+  void Step(int line, int by) override {
+    const auto& can = kPickKinds[ring_];
+    const int n = int(can.size());
+    const int at = int(std::find(can.begin(), can.end(), Kind(g_choice[ring_][line].load())) - can.begin());
+    g_choice[ring_][line] = can[size_t((at + by + n) % n)];
+    changed_ = true;
+    REXLOG_INFO("three stages: PICK THE FALLS (ring {}) fall {}: {}", ring_, line + 1, Value(line));
+  }
+  void Gone() override {
+    if (changed_) SaveChoice();
+    changed_ = false;
+  }
+
+ private:
+  int ring_ = 0;
+  bool changed_ = false;
+};
+
 }  // namespace
 
 namespace svr2011 {
 
-void InstallThreeStagesOverlay(rex::ui::ImGuiDrawer* drawer) { new Score(drawer); }
+void InstallThreeStagesOverlay(rex::ui::ImGuiDrawer* drawer) {
+  new Score(drawer);
+  new Pick();
+}
 
 void ThreeStagesSetup(bool on, int set) {
   g_on = on;
-  g_set = std::clamp(set, 0, kThreeStagesSets - 1);
+  g_set = std::clamp(set, 0, kThreeStagesAll - 1);
+  if (on && g_set.load() >= kThreeStagesPick) DrawFalls(g_set.load() - kThreeStagesPick);
   g_cinematic_at = 0;
   g_live0_saved = false;
   g_stage_at = 0;
@@ -288,8 +400,7 @@ void ThreeStagesSetup(bool on, int set) {
   g_sides = 0;
   g_prize_since = 0;
   for (auto& f : g_falls) f = 0;
-  if (on) REXLOG_INFO("three stages: on - {} / {} / {}", kKindName[kSets[g_set][0]], kKindName[kSets[g_set][1]],
-                      kKindName[kSets[g_set][2]]);
+  if (on) REXLOG_INFO("three stages: on - {} / {} / {}", kKindName[KindOf(0)], kKindName[KindOf(1)], kKindName[KindOf(2)]);
 }
 
 void ThreeStagesCinematic() {
@@ -404,12 +515,13 @@ void ThreeStagesBeforeJudge(PPCContext& ctx, uint8_t* base) {
     return;
   }
   // Test aid: SVR2011_TEST_3S_FALL=<s> - every <s> seconds a person of the
-  // second side (then the first, in turn) loses a fall - falls 1 and 2 only.
+  // second side (then the first, in turn) loses a fall; the last fall gets four times as long to come by itself.
   static const int every = [] { const char* v = std::getenv("SVR2011_TEST_3S_FALL"); return v ? std::atoi(v) : 0; }();
   static int64_t next = 0;
-  if (every > 0 && g_stage.load() < 2 && g_sides.load() >= 2) {  // (falls 1 and 2: the third as it comes)
+  static int stage = -1;
+  if (every > 0 && g_sides.load() >= 2) {
     const int64_t now = NowMs();
-    if (!next) next = now + every * 1000;
+    if (g_stage.load() != stage) stage = g_stage.load(), next = now + every * (stage < 2 ? 1000 : 4000);
     if (now >= next) {
       next = now + every * 1000;
       const int loser_side = (g_stage.load() % 2) ? 0 : 1, winner_side = 1 - loser_side;

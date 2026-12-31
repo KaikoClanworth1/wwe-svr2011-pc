@@ -24,7 +24,9 @@
 // table (as if not installed).
 
 #include "online_mods.h"
+#include "mod_folder.h"
 #include "no_mods.h"
+#include "backstage_rows.h"
 
 #include <algorithm>
 #include <atomic>
@@ -52,14 +54,19 @@
 
 #include "generated/default/svr2011_init.h"
 #include "arena_mods.h"
+#include "arena_room.h"
+#include "backstage_rows.h"
 #include "fps_overlay.h"
 #include "frame_rate.h"
 #include "match_types.h"
 #include "move_packs.h"
+#include "online_access.h"
+#include "online_rooms.h"
 #include "online_rules.h"
 #include "online_files.h"
 #include "p2p.h"
 #include "superstar_mods.h"
+#include "weapon_grips.h"
 #include "weapon_mods.h"
 #include "weapons_page.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -94,6 +101,7 @@ struct Mine {
   std::map<std::string, uint32_t> id_of;    // key -> superstar id
   std::map<std::string, std::string> label;  // key -> "Sabu 1.3" (superstars and arenas)
   std::map<std::string, std::string> arena_folder;  // arena key -> folder
+  std::map<std::string, std::string> arena_big;     // the installed ones this device has no room for (arena_room.h): key -> why
   std::map<std::string, std::pair<std::string, std::string>> pack_of;  // move pack key -> (kind, folder)
   std::set<std::string> backstage;  // backstage mod keys ("bs:" + its key)
   std::map<std::string, int> weapon_id;  // weapon mod key -> its weapon id here (weapon_mods.h)
@@ -136,6 +144,14 @@ std::set<std::string> Hidden() {
   return out;
 }
 
+// The weapon grips as a pack key of the lobby. Known gap, the same as the move packs': with three or more players, when
+// the only one without the key leaves in the last 1.5 s before the match (LobbyShows), the host can still turn it on and
+// another player's game may not have heard of it. Raise the "1" when the rules in weapon_grips.cpp change.
+std::string GripsKey() {
+  const uint64_t check = svr2011::WeaponGripsCheck();
+  return check ? fmt::format("pack:weapon grips\t1\t{:016X}", check) : std::string();
+}
+
 const Mine& MyMods() {
   if (svr2011::NoMods()) {
     static const Mine none;
@@ -154,8 +170,10 @@ const Mine& MyMods() {
     for (const auto& e : fs::directory_iterator(rex::filesystem::GetExecutableFolder() / "Mods" / "Arenas", ec)) {
       const std::string folder = e.path().filename().string();
       std::string key, label;
-      if (!e.is_directory() || hidden.count(folder) || !svr2011::ModKey("Arenas", folder, &key, &label)) continue;
-      m.label[key] = label, m.arena_folder[key] = folder;
+      if (!svr2011::IsModFolder(e) || hidden.count(folder) || !svr2011::ModKey("Arenas", folder, &key, &label)) continue;
+      m.label[key] = label;
+      if (const std::string why = svr2011::ArenaTooBig((e.path() / "arena.pac").string()); !why.empty()) m.arena_big[key] = why;
+      else m.arena_folder[key] = folder;
     }
     // (move packs: Mods/Moves/<pack>, a superstar mod's moves/ - by its mod's key; "pack:" keys)
     for (const auto& [kind, folder] : svr2011::MovePacks()) {
@@ -163,11 +181,15 @@ const Mine& MyMods() {
       if (hidden.count(folder) || !svr2011::ModKey(kind, folder, &key, &label)) continue;
       m.pack_of["pack:" + key] = {kind, folder}, m.label["pack:" + key] = label;
     }
+    // (the weapon grips' motion sets: agreed on as a pack - no moves of its own, so only its key counts)
+    if (const std::string key = GripsKey(); !key.empty()) m.pack_of[key] = {"", ""}, m.label[key] = "weapon grips";
     for (const auto& e : fs::directory_iterator(rex::filesystem::GetExecutableFolder() / "Mods" / "Backstage", ec)) {
       if (svr2011::BackstageModsOff()) break;  // (no_mods.h: none offered)
+      if (svr2011::BackstageRowsOf(e.path()).empty()) continue;  // (none of its rows plays)
       const std::string folder = e.path().filename().string();
       std::string key, label;
-      if (!e.is_directory() || hidden.count(folder) || !svr2011::ModKey("Backstage", folder, &key, &label)) continue;
+      if (!svr2011::IsModFolder(e) || hidden.count(folder) || !svr2011::ModKey("Backstage", folder, &key, &label)) continue;
+      if (svr2011::BackstageRowsOf(e.path()).empty()) continue;  // (no area this game can show: it changes nothing)
       m.backstage.insert("bs:" + key), m.label["bs:" + key] = label;
     }
     // (the superstar mods' entrance media: names, ids and file hashes - suggestion 3a7e5a)
@@ -180,9 +202,9 @@ const Mine& MyMods() {
       e.movie_hash = md.movie ? MediaHash(md.movie_file) : 0;
       m.media[key] = e;
     }
-    if (svr2011::OnlineModsAllowed())  // (weapon mods: by their own keys - not in the gameplay set, online_files.h)
+    if (svr2011::OnlineModsAllowed())  // (weapon mods: by their own keys - not in the gameplay set, online_files.h; a backstage mod's own aren't for other matches)
       for (const auto& w : svr2011::WeaponMods())
-        if (w.extreme && !w.key.empty() && !hidden.count(w.folder)) m.weapon_id[w.key] = w.id, m.label[w.key] = w.name;
+        if (w.extreme && !w.hctp && !w.key.empty() && !hidden.count(w.folder)) m.weapon_id[w.key] = w.id, m.label[w.key] = w.name;
     REXLOG_INFO("online mods: {} superstar and {} arena mods, {} move packs, {} weapon mods for online lobbies",
                 m.key_of.size(), m.arena_folder.size(), m.pack_of.size(), m.weapon_id.size());
     return m;
@@ -226,6 +248,8 @@ uint64_t g_session = 0;
 std::map<uint64_t, Theirs> g_theirs;  // by online id
 std::vector<std::string> g_chat;      // CHAT lines to add (the game's thread)
 std::string g_arena_lacking;          // (a client) the session's arena this game lacks: its label
+bool g_arena_too_big = false;         // (it is installed, but this device has no room for it)
+constexpr const char* kTooBigHere = "This session's arena is too big for your device: ";
 uint64_t g_host = 0;                  // the session's host
 bool g_retranslate = false;           // (a client: the host's table just came - the records before it in its numbering)
 // The move packs this lobby's match plays: every player has them (the host decides, everyone echoes - the
@@ -234,6 +258,7 @@ bool g_retranslate = false;           // (a client: the host's table just came -
 std::vector<std::string> g_agreed;
 uint64_t g_agreed_hash = 0;
 std::string g_off_said;               // (the CHAT line about packs off, once a change)
+std::string g_grips_said;             // (the CHAT line about the weapon grips, once a change)
 // The host's mod weapons for this lobby's Extreme Rules matches that every player has ({key, count}, sorted): the
 // host decides, everyone echoes them with the packs (Echo) - the WEAPONS page's choice online (weapons_page.h).
 std::vector<std::pair<std::string, int>> g_wpicks;
@@ -260,6 +285,7 @@ uint64_t HashKeys(const std::vector<std::string>& keys) {
 
 // The moves the agreed packs give (a match's lookup, rebuilt outside matches).
 std::shared_ptr<const std::vector<bool>> g_allowed_moves;
+std::atomic<bool> g_grips_agreed{false};  // (the agreed list has the weapon grips' key)
 std::atomic<bool> g_restricted{false};  // (an online match session: moves off agreed packs play defaults)
 
 void SetAgreed(std::vector<std::string> keys) {  // (under g_mutex)
@@ -267,6 +293,8 @@ void SetAgreed(std::vector<std::string> keys) {  // (under g_mutex)
   if (keys == g_agreed && g_agreed_hash) return;
   g_agreed = std::move(keys);
   g_agreed_hash = HashKeys(g_agreed);
+  const std::string grips = GripsKey();
+  g_grips_agreed = !grips.empty() && std::binary_search(g_agreed.begin(), g_agreed.end(), grips);
   auto allowed = std::make_shared<std::vector<bool>>(65536, false);
   for (const auto& k : g_agreed) {
     const auto it = MyMods().pack_of.find(k);
@@ -277,7 +305,8 @@ void SetAgreed(std::vector<std::string> keys) {  // (under g_mutex)
   // (the CHAT: this game's packs off for the match)
   std::vector<std::string> off;
   for (const auto& [key, pack] : MyMods().pack_of)
-    if (!std::binary_search(g_agreed.begin(), g_agreed.end(), key)) off.push_back(MyMods().label.at(key));
+    if (key != grips && !std::binary_search(g_agreed.begin(), g_agreed.end(), key))  // (the grips: SayGripsOff)
+      off.push_back(MyMods().label.at(key));
   std::string line;
   if (!off.empty()) {
     line = g_packs_off ? "Move packs off for this match (a player's game didn't take the list): "
@@ -372,8 +401,10 @@ void SendTable(const svr2011::P2PLobby& lobby) {
   o.push_back(uint8_t(tile < 0 ? 0xFF : tile));
   Put16(o, uint16_t(m.key_of.size()));
   for (const auto& [id, key] : m.key_of) Put16(o, uint16_t(id)), PutStr(o, key), PutStr(o, m.label.at(key));
-  Put16(o, uint16_t(m.arena_folder.size()));
+  // (one this device has no room for goes as "big:<key>": nobody's arena, so a host that plays it hears why - TooBigFor)
+  Put16(o, uint16_t(m.arena_folder.size() + m.arena_big.size()));
   for (const auto& [key, f] : m.arena_folder) PutStr(o, key), PutStr(o, m.label.at(key));
+  for (const auto& [key, why] : m.arena_big) PutStr(o, "big:" + key), PutStr(o, m.label.at(key));
   Put16(o, uint16_t(m.pack_of.size()));
   for (const auto& [key, pack] : m.pack_of) PutStr(o, key), PutStr(o, m.label.at(key));
   {
@@ -487,6 +518,15 @@ std::vector<std::string> Lacking(const std::string& key, const std::vector<uint6
     const std::string other = OtherCopy(key, t.label);  // (another version of it?)
     out.push_back(t.name + (other.empty() ? "" : " (has " + other + ")"));
   }
+  return out;
+}
+
+// Who in the lobby has this arena, but no room for it; under g_mutex.
+std::vector<std::string> TooBigFor(const std::string& key, const std::vector<uint64_t>& members) {
+  std::vector<std::string> out;
+  for (uint64_t x : members)
+    if (const auto it = g_theirs.find(x); x != MyXuid() && it != g_theirs.end() && it->second.arenas.count("big:" + key))
+      out.push_back(it->second.name);
   return out;
 }
 
@@ -651,6 +691,32 @@ void OnMessage(const uint8_t* data, size_t size) {
   if (kind == 1) OnTable(r);
   else if (kind == 2) OnNote(r);
   else if (kind == 3) OnPart(r);
+  else if (kind == svr2011::kOnlineRoomMessage) svr2011::OnlineRoomMessage(data, size);
+  else if (kind == svr2011::kOnlineAccessMessage) svr2011::OnlineAccessMessage(data, size);
+}
+
+// The CHAT: the weapon grips are off for this lobby, and whose game hasn't got them (its game files differ, or it was
+// started without mods) - only once that player's table is here, so not for a moment at every join. Under g_mutex.
+void SayGripsOff(const svr2011::P2PLobby& lobby) {
+  if (svr2011::NoMods() || g_packs_off) return;
+  const std::string grips = GripsKey();
+  std::string line;
+  if (grips.empty()) {
+    if (lobby.members.size() >= 2) line = "Weapon grips off: your game doesn't have them";
+  } else {
+    for (const uint64_t x : lobby.members) {
+      const auto t = g_theirs.find(x);
+      if (x == MyXuid() || t == g_theirs.end() || !t->second.packs_known || t->second.packs.count(grips)) continue;
+      line = "Weapon grips off: " + t->second.name + "'s game doesn't have them";
+      break;
+    }
+  }
+  if (line == g_grips_said) return;
+  if (!line.empty()) {
+    g_chat.push_back(line);
+    REXLOG_INFO("online mods: {}", line);
+  }
+  g_grips_said = line;
 }
 
 // Every 2 s: this game's table to the lobby; the others' kept while they're
@@ -668,13 +734,18 @@ void Loop() {
       if (!lobby.in || lobby.session != g_session) {
         if (g_session && LogOn()) REXLOG_INFO("online mods: lobby {:016X} over", g_session);
         g_theirs.clear(), g_chat.clear(), g_arena_lacking.clear(), g_host = 0;
-        g_agreed.clear(), g_agreed_hash = 0, g_off_said.clear(), g_wpicks.clear();
+        g_agreed.clear(), g_agreed_hash = 0, g_off_said.clear(), g_grips_said.clear(), g_wpicks.clear();
+        g_grips_agreed = false;
         g_echo_since.clear(), g_packs_off = false;
         g_session = lobby.in ? lobby.session : 0;
         apply = true;  // (back to no arena: below)
       }
       for (auto it = g_theirs.begin(); it != g_theirs.end();)
         it = std::find(lobby.members.begin(), lobby.members.end(), it->first) == lobby.members.end() ? g_theirs.erase(it)
+                                                                                                      : std::next(it);
+      // (a player who left: its wait for the list too - back in the lobby later, its 30 s start again)
+      for (auto it = g_echo_since.begin(); it != g_echo_since.end();)
+        it = std::find(lobby.members.begin(), lobby.members.end(), it->first) == lobby.members.end() ? g_echo_since.erase(it)
                                                                                                       : std::next(it);
       g_restricted = lobby.in;
       const bool shows = lobby.in && LobbyShows();
@@ -718,6 +789,7 @@ void Loop() {
           g_wpicks = h->second.weapons_known ? h->second.wpicks : std::vector<std::pair<std::string, int>>{};
         }
       }
+      if (shows) SayGripsOff(lobby);
       if (lobby.in && !lobby.host) {
         if (auto h = g_theirs.find(g_host); h != g_theirs.end()) {
           arena = h->second.arena, tile = h->second.tile, apply = true;
@@ -728,14 +800,16 @@ void Loop() {
     if (apply && !lobby.host) {
       // (the host's custom arena here too, or none)
       const auto f = MyMods().arena_folder.find(arena);
-      std::string lacking;
+      std::string lacking, line = "You don't have this session's arena, or you have another version of it: ";
       if (arena.empty()) svr2011::UseArenaMod("", -1);
-      else if (f != MyMods().arena_folder.end()) svr2011::UseArenaMod(f->second, tile);
-      else lacking = arena_label;
+      else if (const auto big = MyMods().arena_big.find(arena); big != MyMods().arena_big.end())
+        lacking = arena_label + " (" + big->second + ")", line = kTooBigHere;
+      else if (f == MyMods().arena_folder.end()) lacking = arena_label;
+      else if (!svr2011::UseArenaMod(f->second, tile)) lacking = arena_label, line = "Your PC can't put this session's arena in place (is the drive full?): ";
       std::lock_guard lock(g_mutex);
       if (lacking != g_arena_lacking && !lacking.empty())
-        g_chat.push_back("You lack this session's arena: " + lacking);
-      g_arena_lacking = lacking;
+        g_chat.push_back(line + lacking);
+      g_arena_lacking = lacking, g_arena_too_big = line == kTooBigHere;
     }
     if (lobby.in && lobby.members.size() >= 2) SendTable(lobby);
   }
@@ -809,6 +883,7 @@ void InstallOnlineMods(rex::memory::Memory* memory) {
   g_chat_text = memory->SystemHeapAlloc(128);
   SetP2PModHandler(OnMessage);
   std::thread(Loop).detach();
+  InstallOnlineRooms();
 }
 
 void OnlineModsPick(PPCContext& ctx, uint8_t* base, uint32_t msg) {
@@ -981,12 +1056,17 @@ bool OnlineModsMayStart(uint8_t* base, uint32_t L) {
   std::string why, detail;  // (detail: the log's only)
   {
     std::lock_guard lock(g_mutex);
-    if (!g_arena_lacking.empty()) why = "You don't have this session's arena: " + g_arena_lacking;
+    if (!g_arena_lacking.empty())
+      why = (g_arena_too_big ? kTooBigHere : "You don't have this session's arena, or you have another version of it: ") + g_arena_lacking;
     if (why.empty() && lobby.host) {
       int tile = -1;
       if (const std::string arena = HostArena(&tile); !arena.empty()) {
         const auto lacking = Lacking(arena, lobby.members, true);
-        if (!lacking.empty()) why = Join(lacking) + " lacks this session's arena: " + MyMods().label.at(arena);
+        if (const auto big = TooBigFor(arena, lobby.members); !big.empty())
+          why = "This session's arena is too big for the device of " + Join(big) + ": " + MyMods().label.at(arena) + ". Pick a smaller one.";
+        else if (!lacking.empty())
+          why = Join(lacking) + (lacking.size() > 1 ? " don't have this session's arena, or have another version of it: " : " doesn't have this session's arena, or has another version of it: ") +
+                MyMods().label.at(arena);
       }
     }
     if (why.empty() && lobby.host) {  // (every game plays the same move packs: they echo the host's list)
@@ -1017,29 +1097,32 @@ bool OnlineModsMayStart(uint8_t* base, uint32_t L) {
                         "{:016X}) - move packs and mod weapons off for this match", t->second.name, t->second.echo, Echo());
           }
           why = t->second.name + (g_packs_off ? "'s game doesn't answer the move packs list (it can leave and join again)"
-                                              : " is still taking the move packs list");
+                                              : " is still getting ready");
           detail = fmt::format(" (its echo {:016X}, this host's {:016X}; packs {} / {}, weapons {} / {})", t->second.echo,
                                Echo(), t->second.packs.size(), g_agreed.size(), t->second.wpicks.size(), g_wpicks.size());
           break;
         }
       }
     }
-    // (a backstage match plays its rooms with each game's backstage mods: they must be the same)
-    if (why.empty() && lobby.host && BackstageRule(OnlineCreateSessionRule())) {
+    // (the test aid's match in a backstage mod's area - any match while it is set, on every game: they need the same mods. The game's own backstage areas are never held back.
+    // The host looks at everyone, a client at the host: both sides are told)
+    if (why.empty() && BackstageRowTestAid()) {
       for (const uint64_t x : lobby.members) {
-        if (x == MyXuid()) continue;
+        if (x == MyXuid() || (!lobby.host && x != g_host)) continue;
         const auto t = g_theirs.find(x);
         if (t == g_theirs.end() || !t->second.backstage_known || t->second.backstage == MyMods().backstage) continue;
-        std::vector<std::string> diff;
+        std::vector<std::string> they, here;  // (what each lacks, by name and version)
         for (const auto& k : MyMods().backstage)
-          if (!t->second.backstage.count(k)) diff.push_back(MyMods().label.at(k));
+          if (!t->second.backstage.count(k)) they.push_back(MyMods().label.at(k));
         for (const auto& k : t->second.backstage)
-          if (!MyMods().backstage.count(k)) diff.push_back(t->second.label[k]);
-        why = "your backstage mods differ from " + t->second.name + "'s (" + Join(diff) +
-              "): pick a match outside the backstage";
+          if (!MyMods().backstage.count(k)) here.push_back(t->second.label[k]);
+        why = "the backstage mods differ -";
+        if (!they.empty()) why += " " + t->second.name + " doesn't have your " + Join(they);
+        if (!here.empty()) why += std::string(they.empty() ? "" : ";") + " you don't have " + t->second.name + "'s " + Join(here);
         break;
       }
     }
+    if (why.empty() && lobby.host) OnlineRoomMayStart(&why);  // (online_rooms.h: every game knows where the match is played)
     const uint32_t slots = std::min<uint32_t>(Rd32(base + L + 28), 12);
     for (uint32_t j = 0; j < slots && why.empty(); ++j) {
       const uint8_t* rec = base + L + kSlots + j * kSlotSize;
@@ -1077,6 +1160,17 @@ bool OnlinePackMoveAllowed(uint16_t id) {
   if (!g_restricted.load() || StockPlays(id)) return true;
   const auto allowed = std::atomic_load(&g_allowed_moves);
   return allowed && (*allowed)[id];
+}
+
+bool OnlineWeaponGripsAllowed() { return !g_restricted.load() || g_grips_agreed.load(); }
+
+std::string OnlineSuperstarName(uint32_t id) {
+  if (!P2PMatchLobby().in) return std::to_string(id);  // (offline nobody compares: the mods' table isn't made for it)
+  const auto k = MyMods().key_of.find(id);
+  if (k == MyMods().key_of.end()) return std::to_string(id);
+  uint32_t h = 2166136261u;
+  for (const char c : k->second) h = (h ^ uint8_t(c)) * 16777619u;
+  return fmt::format("mod-{:08X}", h);
 }
 
 bool OnlineModEveryoneHas(uint32_t id) {

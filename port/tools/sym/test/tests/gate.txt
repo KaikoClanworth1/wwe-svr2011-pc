@@ -1,0 +1,369 @@
+# The release gate (SYM Main, 24 Dec; 90_testing.md "The gate"): every room without an aid, the CPU opponent free. One game a room: he loses standing
+# still, REMATCH, he fights until he wins, REMATCH, quit from the pause menu. played by realmatch.py --tests gate.txt
+
+[gate120: Corridor, loss, rematch, win, rematch, quit]
+room sym120
+mode idle
+secs 600
+never no such act
+
+[gate122: Plaza, loss, rematch, win, rematch, quit]
+room sym122
+mode idle
+secs 600
+never no such act
+
+[gate123: Station, loss, rematch, win, rematch, quit]
+room sym123
+mode idle
+secs 600
+never no such act
+
+[gate124: Times Square, loss, rematch, win, rematch, quit]
+room sym124
+mode idle
+secs 780
+never no such act
+
+[gate125: The World, loss, rematch, win, rematch, quit]
+room sym125
+mode idle
+secs 600
+never no such act
+
+[gate126: Parking, loss, rematch, win, rematch, quit]
+room sym126
+mode idle
+secs 600
+never no such act
+
+[gate127: Stock Room, loss, rematch, win, rematch, quit]
+room sym127
+mode idle
+secs 600
+never no such act
+
+[gate128: Outside Corridor, loss, rematch, win, rematch, quit]
+room sym128
+mode idle
+secs 600
+never no such act
+
+[gate129: Boiler Room, loss, rematch, win, rematch, quit]
+room sym129
+mode idle
+secs 600
+never no such act
+
+[gate132: VIP Room, loss, rematch, win, rematch, quit]
+room sym132
+mode idle
+secs 600
+never no such act
+
+[gate133: Locker Room, loss, rematch, win, rematch, quit]
+room sym133
+mode idle
+secs 720
+never no such act
+
+[gate134: Winter Plaza, loss, rematch, win, rematch, quit]
+room sym134
+mode idle
+secs 660
+never no such act
+
+[gate136: Winter Times Square, loss, rematch, win, rematch, quit]
+room sym136
+mode idle
+secs 660
+never no such act
+
+[gate138: Plaza B, loss, rematch, win, rematch, quit]
+room sym138
+mode idle
+secs 600
+never no such act
+
+[soak_symworld: SYM BACKSTAGE, 20 minutes through its rooms (the three: an hour)]
+room symworld
+mode idle
+secs 1200
+
+[soak_symcity: SYM NEW YORK, 20 minutes through its rooms (the three: an hour)]
+room symcity
+mode idle
+secs 1200
+
+[soak_symwinter: SYM WINTER, 20 minutes through its rooms (the three: an hour)]
+room symwinter
+mode idle
+secs 1200
+
+[tour1: SYM Backstage, 7 rooms: a fight in every room, by the gates; the TOUR lines tell]
+room symworld
+mode idle
+secs 560
+never no such act
+
+[tour2: SYM New York, 6 rooms, a weapon, the train: a fight in every room, by the gates; the TOUR lines tell]
+room symcity
+mode idle
+secs 520
+never no such act
+
+[tour3: SYM Winter, 6 rooms, a weapon: a fight in every room, by the gates; the TOUR lines tell]
+room symwinter
+mode idle
+secs 520
+never no such act
+
+[tour4: Plaza B, a weapon: a fight in every room, by the gates; the TOUR lines tell]
+room sym138
+mode idle
+secs 90
+never no such act
+
+[cover125: NB1: the chair, then a cover, three times; for the shared exe after exe_s10]
+room sym125
+mode idle
+start 115,-400,270;115,-372,90
+secs 170
+
+[moves125: NB2: grapples from the front and from behind on the stage (a height); for the shared exe after exe_s10]
+room sym125
+mode idle
+secs 260
+
+[moves129: NB2: grapples from the front and from behind on the gallery of the Boiler Room; for the shared exe after exe_s10]
+room sym129
+mode idle
+secs 260
+
+[moves120: NB2: grapples from the front and from behind between the walls of the Corridor; for the shared exe after exe_s10]
+room sym120
+mode idle
+secs 260
+
+[dive126: NB4: dives from car 102; the CPU after a missed one; for the shared exe after exe_s10]
+room sym126
+mode idle
+start 215,-320,180;185,-320,180
+secs 160
+
+[moves126: NB2: grapples from the front and from behind beside car 102; for the shared exe after exe_s10]
+room sym126
+mode idle
+start 190,-328,90;204,-326,270
+secs 260
+
+[tourrows: P5, the trial package of test/rows_trial.py: the match starts in the VIP Room, second row on SYM Backstage's files; every room once by the gates, back to the start]
+room symrows
+mode idle
+secs 520
+expect room data .room 132.
+never hctp: no room
+
+[gaterows: P5, the same row: loss, rematch, win, rematch, quit]
+room symrows
+mode idle
+secs 600
+never hctp: no room
+
+[tour9: the test set mods_9r (nine_rooms.py), SYM Backstage with the Plaza and the Station: a fight in each of the nine rooms, by the gates; the train without Times Square (V17)]
+room symworld
+mode idle
+secs 760
+never hctp: no room
+
+[tour1easy: as tour1, DIFFICULTY EASY (the opponent plays by himself): SYM Backstage, 7 rooms: a fight in every room, by the gates; the TOUR lines tell]
+room symworld
+mode idle
+env SVR2011_TEST_DIFFICULTY=0
+secs 560
+never no such act
+
+[tour2easy: as tour2, DIFFICULTY EASY (the opponent plays by himself): SYM New York, 6 rooms, a weapon, the train: a fight in every room, by the gates; the TOUR lines tell]
+room symcity
+mode idle
+env SVR2011_TEST_DIFFICULTY=0
+secs 520
+never no such act
+
+# (short tours, SYM Main and Main, 25 Dec: a gate and back, then a fight to the end. A loss costs little)
+
+[tour2a: route 122-123-122: Plaza, Station, back, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room symcity
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 400
+never no such act
+
+[tour1a: route 120-132-120: Corridor, VIP Room, back, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room symworld
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 400
+never no such act
+
+[tour2b: route 122-126-122: Plaza, Parking, back, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room symcity
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 400
+never no such act
+
+[tour1b: route 120-133-120: Corridor, Locker Room, back, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room symworld
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 400
+never no such act
+
+[gate122easy: Plaza, loss, rematch, win, rematch, quit, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room sym122
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 600
+never no such act
+
+[gate120easy: Corridor, loss, rematch, win, rematch, quit, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room sym120
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 600
+never no such act
+
+# (the step after EASY, Main 25 Dec, hctp-baseline's line: a player can set all of it in the menus. The computer then hardly reverses, never pins and takes no weapon, so ONLY for places,
+# gates and objects, never for damage, pins, match length or a win; the row names every setting)
+
+[tour2soft: route 122-123-122: Plaza, Station, back, DIFFICULTY EASY and the CPU settings turned down: reversal chance 0, damage level 0, no pins, no weapons]
+room symcity
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 400
+never no such act
+
+[tour1soft: route 120-132-120: Corridor, VIP Room, back, DIFFICULTY EASY and the CPU settings turned down: reversal chance 0, damage level 0, no pins, no weapons]
+room symworld
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 400
+never no such act
+
+[gate122soft: Plaza, win, rematch, quit (no loss: he never pins), DIFFICULTY EASY and the CPU settings turned down: reversal chance 0, damage level 0, no pins, no weapons]
+room sym122
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 620
+never no such act
+
+# (AID ONLY, SYM Main 25 Dec: the opponent is held; every room, every gate, the train, the cars)
+
+[tour1idle: SYM Backstage, 7 rooms, every gate; the opponent held, AID ONLY]
+room symworld
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 760
+never no such act
+
+[tour2idle: SYM New York, 6 rooms, every gate, the train; the opponent held, AID ONLY]
+room symcity
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 760
+never no such act
+
+[tour3idle: SYM Winter, 6 rooms, every gate, the train; the opponent held, AID ONLY]
+room symwinter
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 760
+never no such act
+
+[tour138idle: Plaza B by itself, no gate; the opponent held, AID ONLY]
+room sym138
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 60
+never no such act
+
+[gate122worn: Plaza, WIN AND ITS ENDING SHOWN, AID BEFORE THE COVER (Main, 26 Dec; never an unaided win): the opponent is free, but kept at no health for the first 25 seconds, then let go (SVR2011_TEST_SYM_HURT=1,25, from exe_m10 on); no cover is tried before, DIFFICULTY EASY, the CPU settings turned down; win, rematch, quit]
+room sym122
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1,25
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 180
+never no such act
+
+[gate132worn: P5, the VIP Room as a row on the shared world (mods_rows), WIN AND ITS ENDING SHOWN, AID BEFORE THE COVER (Main, 26 Dec; never an unaided win): the opponent is free, but kept at no health for the first 25 seconds, then let go (SVR2011_TEST_SYM_HURT=1,25, from exe_m10 on); no cover is tried before, DIFFICULTY EASY, the CPU settings turned down; win, rematch, quit]
+room symrows
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1,25
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 180
+never no such act
+never hctp: no room
+
+[gate120worn: Corridor, WIN AND ITS ENDING SHOWN, AID BEFORE THE COVER (Main, 26 Dec; never an unaided win): the opponent is free, but kept at no health for the first 25 seconds, then let go (SVR2011_TEST_SYM_HURT=1,25, from exe_m10 on); no cover is tried before, DIFFICULTY EASY, the CPU settings turned down; win, rematch, quit]
+room sym120
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1,25
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 180
+never no such act
+
+[gate134worn: Winter Plaza, WIN AND ITS ENDING SHOWN, AID BEFORE THE COVER (Main, 26 Dec; never an unaided win): the opponent is free, but kept at no health for the first 25 seconds, then let go (SVR2011_TEST_SYM_HURT=1,25, from exe_m10 on); no cover is tried before, DIFFICULTY EASY, the CPU settings turned down; win, rematch, quit]
+room sym134
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1,25
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 180
+never no such act
+
+[tour9gates: route 120-122-126-122-120: the nine-room SYM Backstage (mods_11), its two new gates to the Plaza each way, DIFFICULTY EASY, UNDERTAKER against ZACK RYDER (who plays by himself)]
+room symworld
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0
+secs 420
+never no such act
+never hctp: no room
+
+[tour9idle: the nine-room SYM Backstage (mods_11), every room and every gate both ways, so the way home too (Main, 26 Dec); the opponent held, AID ONLY]
+room symworld
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 1000
+never no such act
+never hctp: no room

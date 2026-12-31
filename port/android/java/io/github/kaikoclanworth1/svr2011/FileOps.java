@@ -44,17 +44,23 @@ final class FileOps {
         to.setLastModified(from.lastModified());
     }
 
-    // Copies a folder's contents (skipping .mount: the game's scratch folder).
+    // Copies a folder's contents (skipping .mount: the game's scratch folder, and
+    // .previous / .aside: the game's copy of the last whole save set and damaged
+    // saves it put aside - see save_safe.h).
     static void copyTree(File from, File to) throws IOException {
         to.mkdirs();
         File[] list = from.listFiles();
         if (list == null) return;
         for (File f : list) {
-            if (f.getName().equals(".mount")) continue;
+            if (gameOwn(f.getName())) continue;
             File t = new File(to, f.getName());
             if (f.isDirectory()) copyTree(f, t);
             else copyFile(f, t);
         }
+    }
+
+    static boolean gameOwn(String n) {
+        return n.equals(".mount") || n.equals(".previous") || n.equals(".aside");
     }
 
     static void deleteTree(File f) {

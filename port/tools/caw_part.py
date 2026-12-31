@@ -32,7 +32,7 @@ from svr11_build import stripify  # noqa: E402
 
 REC = 60
 # (categories played: glasses. Piercings (44) list but don't draw yet; hair and hats have rigs and chains)
-SIMPLE = {18}
+SIMPLE = {18, 44}   # (glasses; ear piercings - the other rigid kind without nodes of its own, not seen in a game yet)
 
 
 def unpack(b):
@@ -139,10 +139,20 @@ def build_mesh(mesh, verts, uvs, tris, weights):
     mesh.sphere = c + (math.sqrt(max(sum((v[a] - c[a]) ** 2 for a in range(3)) for v in verts)),)
 
 
+def vertex_weights(mesh):
+    """a mesh's weights per vertex: [[(bone of the shared skeleton, weight)]]. The file stores them vertex after vertex
+    (weight-block-count entries each, unused ones bone 255), and every vertex adds up to 1.0; jboy's `weights` list cuts
+    the same bytes block after block, so it is flattened first. (Read block-wise the sums ran from 0 to 2.8.)"""
+    nw = len(mesh.weights)
+    flat = [e for blk in mesh.weights for e in blk]
+    return [[(mesh.palette[bones[0]], w) for bones, w in flat[v * nw:(v + 1) * nw] if bones[0] != 255 and w > 0]
+            for v in range(len(mesh.verts))]
+
+
 def rebuild(model_bytes, parts, bone):
     """a template JBOY with its meshes' shapes replaced: parts = [(points, normals, uvs, triangles)], one per mesh. Each
-    vertex is on one bone at full weight, the head's: the in-game model's own blocks aren't plain weights
-    (they don't add up to 1), so they can't be moved to another vertex (it flew off)."""
+    vertex is on one bone at full weight, the head's (a rigid part: glasses). The template's own weights are plain ones
+    (vertex_weights); taking them over for a new shape is caw_cloth.py's ground, not done here."""
     m = jboy.read(model_bytes)
     if len(m.meshes) != len(parts):
         raise ValueError('the template has %d meshes' % len(m.meshes))
@@ -156,13 +166,11 @@ def rebuild(model_bytes, parts, bone):
 
 def main_bone(model_bytes):
     """the in-game template's bone most vertices use (the two models' bones are numbered apart: the editor's isn't in a match)"""
-    m = jboy.read(model_bytes).meshes[0]
     n = {}
-    for blk in m.weights:
-        for bones, _ in blk:
-            if bones[0] != 255:
-                n[bones[0]] = n.get(bones[0], 0) + 1
-    return m.palette[max(n, key=n.get)]
+    for ws in vertex_weights(jboy.read(model_bytes).meshes[0]):
+        for bone, _ in ws:
+            n[bone] = n.get(bone, 0) + 1
+    return max(n, key=n.get)
 
 
 def vertex_list(blob, counts):
@@ -255,11 +263,24 @@ def make_thumb(path):
     return head + dxt1(c)
 
 
+def first_template(pac, cat):
+    """the category's first record with colour slots and a model (a part built on one without slots does not draw)"""
+    for r in range(200):
+        try:
+            rec = menu_record(pac, cat, r)
+        except ValueError:
+            break
+        if rec[20] != 0 and struct.unpack_from('<H', rec, 12)[0] != 0xFFFF:
+            return r
+    raise ValueError('category %d has no part to build on' % cat)
+
+
 def cmd_make(a):
-    cat, tpl = int(a.get('--category', 18)), int(a.get('--template', 5))
+    cat = int(a.get('--category', 18))
     if cat not in SIMPLE:
         raise ValueError('category %d: only %s so far' % (cat, sorted(SIMPLE)))
     pac = a['--game-pac']
+    tpl = int(a['--template']) if '--template' in a else 5 if cat == 18 else first_template(pac, cat)
     rec = menu_record(pac, cat, tpl)
     if rec[20] == 0:
         raise ValueError('template %d has no colour slots: pick another (a part with none does not draw in this category)' % tpl)

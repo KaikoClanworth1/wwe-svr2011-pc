@@ -184,13 +184,13 @@ it installs one (`launcher/mods_tab.c install_file`; Android
 | `media` | `Mods\Media\<id>` | nothing | `src/media_mods.cpp`, `hd_movies.cpp` |
 | `matchtype` | `Mods\MatchTypes\<id>` | nothing | `src/match_types.cpp` (switches only, see 3.9) |
 | `cutscene` | `Mods\Cutscenes\<id>` | `scenes.txt` | `src/cutscene_mods.cpp` (see 3.12) |
+| `weapon` | `Mods\Weapons\<id>` | `weapon.pac` | `src/weapon_mods.cpp` (2.3.0, see 3.10) |
 | `title` | `Mods\Titles\<id>` | `title=` key | `src/title_mods.cpp` (see `port/docs/TITLE_MODS.md`) |
 
 Any other type is refused with "this version installs ...".
 
 These also exist, but have no `.svrmod` route yet:
 
-- weapon mods (`Mods\Weapons\<folder>`, 3.10);
 - texture packs (`Texture Packs\`, 3.11).
 
 ### 3.1 type=superstar
@@ -296,6 +296,7 @@ LoadCustomArenas`). Older mods may have `info.txt` in place of
 | `titantron=live` | keep the match camera on the arena's screens (models 800-899); default: entrances only ([5.8](#58-media-theme-titantron)) |
 | `source=` | Mod Maker: where the arena came from (not read by the game) |
 | `crowd_source=own` / `host` / `none` | arena_port (SvR 2007-2010, LoW ports): whose crowd the arena carries - the source game's own, 2011 RAW's, or none (`crowd=0` too). A note, not read by the game |
+| `stage=<height>` or `stage=<height> <ramp start> <ramp end>` | optional, from 2.3.0: how high the entrance stage is, in units of 10 cm (1 to 40; the game's own is 18), and the two places along the aisle (z, 65 to 300, at least 10 apart) where the ramp leaves the floor and where it reaches the stage; without them the game's own ramp, 90 to 238. Superstars walk at that height in their entrances, and when they come in or are eliminated during a match. Needs the arena's own collision raised to the same height: in the match people stand on that. A height outside 1 to 40 is left out, a wrong ramp is replaced by the game's. `stage=flat` / `stage=raised`: the game's floor or its own raised stage. Both players need the same number online, as with every line of an arena |
 | `ring.tints=`, `ring.turnbuckles=`, `ring.pads=`, `light.color=`, `light.strength=`, `crowd=0`, `crowd.light=neutral | as made | <r g b>`, `crowd.bright=`, `crowd.parts=<stand>:<rows>,...` | Mod Maker notes. Already baked into `arena.pac`, read back when the mod reopens (`modmaker/svrfmt/ring_kit.cpp`, `modmaker/editor.cpp`). `crowd.parts=`: the crowd stands (in the seat file's order) and how many of their rows from the ring keep their people; the people left out stay in the seat files as `; off <seat>` comments, so they come back when the mod reopens and the rows are put back (`modmaker/svrfmt/arena_build.cpp CropCrowd`) |
 
 ### 3.4 type=backstage
@@ -307,15 +308,36 @@ row (`arena_mods.cpp LoadBackstage`; `modmaker/arena_page.cpp`).
 |---|---|
 | `arena.pac` | **required**: the whole `bg78.pac` with one room rebuilt |
 | `area=<0-6>` | the room: 0 parking lot, 1 GM's office, 2 locker room A, 3 locker room B, 4 large locker room, 5 interview area, 6 catering |
-| `row=<label>` | optional: an area of its own, as a row in ONE ON ONE -> BACKSTAGE after its room's row; the mod plays only there. At most 8 such rows. Without `row=`, the mod replaces the room for every backstage match; of several, one plays (the last enabled folder by name) |
+| `row=<label>` | optional: an area of its own, as a row in ONE ON ONE -> BACKSTAGE after its room's row; the mod plays only there. At most 24 such rows, all backstage mods together (8 before 2.3.0). Without `row=`, the mod replaces the room for every backstage match; of several, one plays (the last enabled folder by name) |
 | `box=x,z,hx,hz` | optional (with `row=`): the fight box's centre and half sizes, in game units |
 | `camera=<units>` | optional: caps the match camera's distance |
 | `camera_height=<units>` | optional: the camera's eye at least this high |
-| `gimmick=<4 chars>` + `gimmick.pac` | optional (with `row=`): a pac holding only `GMGB/<name>`, the area's cars, props and hot spots, played instead of the room's |
+| `gimmick=<4 chars>` + `gimmick.pac` | optional (with `row=`): a pac holding only `GMGB/<name>`, the area's cars, props and hot spots, played instead of the room's. Exactly 4 characters (a space counts) and different in every mod, else the game leaves the room out; codes that start with `78`, `SY` or `SR` are taken |
+| `menu=<up to 24 letters>` | optional (with `row=`): the submenu the room is in; without it, rooms with `hctp=` 200 and up are in MORE ROOMS |
 | `start=x,z,facing[,y];...` | optional: the wrestlers' start places |
-| `weapons=model,x,y,z,yaw;...` / `weapons=none` | optional: placed weapons (a model number below 256, or a weapon mod folder with `pool=backstage`), or none |
-| `load_weapons=a,b,...` | optional: weapons to load for the area (numbers or weapon mod folders) |
+| `weapons=model,x,y,z,yaw;...` / `weapons=none` | optional: placed weapons (a number of the game's own weapons, below 160, or a weapon mod's folder with `pool=backstage`), or none |
+| `load_weapons=a,b,...` | optional: weapons to load for the area (the game's own numbers, below 160, or weapon mod folders - a mod's number differs from install to install) |
+| `rows=<a>,<b>,...` | instead of everything above but `name=`, `id=`: several areas in one mod, in the menu's order. See below |
 | `hctp=<room>` | optional: an HCTP (SmackDown! Here Comes the Pain) room ported by the converters, e.g. 30 the Back Entrance. Turns on that room's rules (doors, climb walls) from the mod's `hctp.txt` (`hctp_room.cpp`) |
+| `needs=2.3.0` | with `hctp=`: a room is loaded only when its own manifest has `type=backstage`, `row=`, `hctp=` above 0 and `needs=` 2.3.0 or later (`src/backstage_rows.h`). In a `rows=` mod each room says so itself. Anything else stays installed, switched off |
+| `world=<folder>` | optional, in a `rows=` mod: this room starts in the world of `rows/<folder>/`, whose `arena.pac`, `gimmick.pac`, `hctp.txt` and sounds it uses; its own folder then has only `manifest.txt` and `vs/`. A folder name: with more than that, or no `arena.pac` there, the room counts as missing. That folder needn't be named in `rows=` |
+| `layout=1` | optional, in the mod's own manifest: the way its files lie (`kBackstageLayout`, `src/backstage_rows.h`). A mod with a higher number than the game knows isn't installed or loaded: "update the game first" |
+
+Beside `rows/`, a mod with several areas may have `weapons/`, `sounds/<game>/`, `music/<game>/` and `moves/<game>/` (not read by the game yet).
+All are optional. The launcher and Android install every file of the package as it is, also those nothing names.
+
+**Several areas in one mod** (`rows=`, from 2.3.0; `src/backstage_rows.h`).
+The mod's own manifest has `type=backstage`, `id=`, `name=`, `version=`,
+`needs=` and `rows=`. There is no `arena.pac` beside it. Each name is a folder
+`rows/<name>/` laid out like a mod with one area (its own `manifest.txt` with
+`row=` and `hctp=`, `arena.pac`, `gimmick.pac`, `hctp.txt`, ...).
+
+- `weapons/<folder>/` in the mod holds the weapons the areas name.
+- The lists show one mod: it is installed, switched and removed as one.
+- A name with `/`, `\` or `:` in it, or a dot in front, is left out. A folder
+  in `rows/` that isn't named is not used.
+- The launcher (`mod_rows.h`) and Android refuse the mod when an area it names
+  has no `arena.pac`. A launcher older than 2.3.0 refuses it too.
 
 ### 3.5 type=moves
 
@@ -406,19 +428,69 @@ A manifest only (`docs/MATCH_TYPE_MODS.md`).
 
 Match type switches are not part of the online mod set.
 
-### 3.10 Weapon mods (folder only)
+### 3.10 type=weapon
 
-`Mods\Weapons\<folder>\` (`src/weapon_mods.h`):
+A new weapon (`.svrmod` since 2.3.0; before, a folder made by hand).
+`Mods\Weapons\<id>\` (`src/weapon_mods.h`, `modmaker/svrfmt/weapon.h`):
 
 - `weapon.pac`: a PACH like a `bgEtc.pac STG/WPON` entry (model JBOY at 0x0,
   texture set at 0xA, ...);
-- `manifest.txt`: `name=`, `like=<stock weapon id>` (its settings are
-  copied: grip type, sounds, weight, hits to break, damage, hit spheres),
-  and `pool=extreme` / `backstage` (both when not given).
+- `icon.png` (optional): the weapon's picture on the wheel under the ring
+  (`src/weapon_icon.cpp`): a square PNG with see-through corners, up to
+  512 x 512 and 1 MB; the Mod Maker makes it 256 x 256. Its top points
+  outwards on the wheel. Without one, or with one the game can't take, the
+  picture of the `like=` weapon is shown. Not read before 2.3.0. No manifest
+  key, and not part of the online check.
+- `manifest.txt`:
 
-Each mod gets a weapon id from 160-255, kept in `Mods\Weapons\ids.txt`. The
-game's weapon tables are rebuilt in memory at start; the game's file is
-never written.
+| key | | |
+|---|---|---|
+| `type=weapon` | **required** | (a folder made by hand works without it; the launcher, Android and Discovery need it) |
+| `like=<stock weapon id>` | **required** | the game's weapon it acts like: its settings are copied (grip and swings, sounds, weight, damage, hit spheres, hits to break) |
+| `name=` | | the name on the game's WEAPONS page |
+| `pool=extreme` / `backstage` | optional | where it can be chosen; both when not given |
+| `break_hits=<0-99>` | optional | hits before it breaks, 0 never; `like=`'s when not given |
+| `sounds=<stock weapon id>` | optional | that weapon's sounds when it hits, is knocked about, lands and breaks; `like=`'s when not given. Not its commentary. The baseball bat, dumbbell and tire have few of their own: only thrown, landing and breaking |
+| `source=stock` | optional | it was made from one of the game's own models (the Mod Maker writes it) |
+
+Tested `like=` ids (`kActsLike`): 4 steel chair, 5 table, 11 ladder,
+15 title belt, 21 baseball bat, 27 dumbbell, 60 crutch, 63 trash can,
+65 fire extinguisher, 84 tire, 87 drink cup, 88 kendo stick, 89 guitar,
+90 mop, 102 sledgehammer. Others may freeze the game at the pick-up (70 did).
+
+**Thrown with B** (after 2.3.0's test build m12; not played yet). The game
+throws a mod when it throws the `like=` weapon itself and the mod's model
+(entry 0x0) has the bones that weapon's physics body moves:
+
+| `like=` | bones the model needs |
+|---|---|
+| 15 title belt, 60 crutch, 63 trash can, 88 kendo stick, 89 guitar, 102 sledgehammer | `root` |
+| 4 steel chair | `root`, `bone03` |
+| 90 mop | `root`, `bone01` |
+
+Nothing goes into the manifest for it. The names must match exactly. The mod
+flies and lands with the `like=` weapon's shape and weight, so one much
+bigger or smaller may sink in or float a little. It isn't thrown, and stays
+in the hand, with any other `like=`: 5, 11, 65 and 87 have no throw motion,
+21, 27 and 84 no physics body. HCTP's and SYM's backstage rooms have throws
+of their own. `CanBeThrown` in `modmaker/svrfmt/weapon.h` is the rule, for
+the game and the Mod Maker; the game's log says for each mod at the start
+whether it can be thrown, and which bone is missing.
+
+A weapon counts as its pack unpacked. A match holds nine weapons and
+1318 KB of them; the Mod Maker warns over 250 KB for one and refuses over
+620 KB.
+
+Each mod gets a weapon id from 160-201 at the game's start, kept in
+`Mods\Weapons\ids.txt` (a mod never names one). It keeps the id when it
+is switched off or removed; only when all 42 are given out does a new mod
+get the id of one that was removed, or else of one that is switched off.
+With more than 42 on, the rest are left out (the log names them). The
+game's weapon tables
+are rebuilt in memory at start; the game's file is never written. Online a
+weapon is known by its folder, its pack's hash, `like=` and a hash of the
+settings it ends up with (2.3.0; before, without the last): a value left
+out and the same value written out are the same weapon.
 
 ### 3.11 Texture packs (not .svrmod)
 
@@ -748,7 +820,7 @@ and the generated attire packs. Then:
 
 - Room replacements (no `row=`) apply to every backstage match. Of several,
   one plays: the last enabled folder by name.
-- Rows (`row=`, at most 8) appear in ONE ON ONE -> BACKSTAGE after their
+- Rows (`row=`, at most 24) appear in ONE ON ONE -> BACKSTAGE after their
   room's row.
 - A gimmick pac goes through the move-pack merge.
 - `hctp=` rows load the HCTP room rules from `hctp.txt`.

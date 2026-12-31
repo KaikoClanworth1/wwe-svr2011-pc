@@ -181,7 +181,7 @@ In the launcher's **Mods** page:
 - **Installed Mods** lists them. **+** adds a file, and the tick turns a mod on or off.
 - **Discovery** finds mods other players have shared, and lets you share yours.
 - **Texture Packs** is for new textures (see [above](#texture-packs)).
-- The mods that come with the port are off at first. Turn on the ones you want.
+- The mods that come with the port are off at first, all but the HCTP and SYM backstage rooms. Turn on the ones you want.
 
 If a mod keeps you out of an online match, **Start Without Mods** on the Play page starts the game without any.
 
@@ -190,6 +190,24 @@ If a mod keeps you out of an online match, **Start Without Mods** on the Play pa
 - [The full guide, with pictures](https://kaikoclanworth1.github.io/wwe-svr2011-pc/)
 - [What can be brought over from which game](OTHER_GAMES.md)
 - [The `.svrmod` format](SVRMOD_FORMAT.md)
+
+### Custom arenas in Story Designer
+
+A story's matches and scenes can play in a custom arena that is installed and turned on.
+
+- **A match**: its **ARENA** row opens SELECT ARENA, with the custom arenas' pages.
+- **A scene**: its place list has a row for each custom arena, after the game's own rows, on the tab of the arena it was made from. A scene that can't be played in that arena can't take its custom arenas either.
+- Each match and scene keeps its own arena. The next one plays in its own arena, custom or not.
+- If the custom arena is removed or turned off, the arena it was made from plays. The story keeps the choice, so the custom arena comes back when the mod does.
+- Before the first custom arena goes into a story, all your stories are copied to `Saves\.universe\story_backups`. If that copy can't be made, the arena isn't set and a notice says so.
+- Limits:
+  - A scene's people and camera stand where they would in the arena it was made from. A custom arena with another ring or stage height can make a scene look wrong: someone in the air or under the floor, or the camera inside a wall.
+  - The scene's arena row may still show the name of the arena it was made from. The scene plays in the custom one.
+  - A story copied to a game older than 2.3.0 plays its scenes in the arena they were made from.
+
+### Backstage access online
+
+Online, backstage access works in **ONE ON ONE - NORMAL**: two players, Player Match, not Ranked. The host picks it under **PORT RULES** on CREATE SESSION; with other match types the choice isn't shown. Both players need the same file of these rooms installed.
 
 ## Achievements
 

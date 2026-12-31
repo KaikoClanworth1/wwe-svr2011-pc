@@ -535,3 +535,12 @@ void reports_test_dump(FILE *f)
              editing() ? L" (a change)" : L"");
     fwprintf(f, L"edit button: %s\n", IsWindowVisible(s_c[R_EDIT]) ? L"shown" : L"hidden");
 }
+
+int reports_done(char (*ids)[40], int max)
+{
+    int i, n = 0;
+    for (i = 0; i < s_n && n < max; i++)
+        if (!strcmp(s_items[i].state, "fixed") || !strcmp(s_items[i].state, "done") || !strcmp(s_items[i].state, "duplicate"))
+            strcpy_s(ids[n++], 40, s_items[i].id);
+    return n;
+}

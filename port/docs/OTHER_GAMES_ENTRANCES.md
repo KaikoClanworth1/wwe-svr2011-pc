@@ -26,7 +26,7 @@ the state of the converter. Linked from docs/OTHER_GAMES.md (Superstar Porting's
 | SmackDown! vs. Raw 2006 (PS2) | SLES_536.76 / SLUS_212.86 | 93 | `svr06_entrance.py` (game svr06) | ready, played in game (JYD 4080 as 492); all 93 convert offline (JYD 4080, La Resistance 4202, Team Angle 4252); 2/3 also in SvR 2007 |
 | WWF SmackDown! Just Bring It (PS2) | SLES_504.77 / SLUS_203.16 | 348 | `jbi_entrance.py` (game jbi; SYM's back end) | ready, played in game (Chris Benoit, JBI 1, as 499; again with the mapped fingers); all 348 convert offline, named from the ELF |
 | SvR 2007-2010 (PS2) | SLES_544.89 / 548.79 / 552.51 / 555.45, SLUS_214.27 / 216.45 / 218.10 / 219.01 | same as 360 | `ps2_entrance.py` (games svr07-svr10 read PS2 discs) | ready: 2008 / 2009 output byte-identical to the 360's |
-| WWE 2K15 / 2K16 / 2K17 (X360) | 545408B6 / 315A07D2 / 545408BA | 138 / 236 / 315 | `wwe13_entrance.py --game wwe2k15/16/17` | ready, played in game (2K15 Rollins 369, 2K16 Owens 458, 2K17 Asuka 292); 2K15 one-takes warned |
+| WWE 2K15 / 2K16 / 2K17 (X360) | 545408B6 / 315A07D2 / 545408BA | 138 / 236 / 315 | `wwe13_entrance.py --game wwe2k15/16/17` | ready, played in game (2K15 Rollins 369, 2K16 Owens 458, 2K17 Asuka 292); 2K15 282 as a one-take |
 | SvR 2007 (X360) | 545107E0 | 150 (58 in 2011) | `entrance_port.py` (2008 path) | ready, played in game (Andre 4109 as 496) |
 | SvR 2008 (X360) | 5451080B | 136 (78 in 2011) | `svr08_entrance.py` | ready, played in game (Sandman) |
 | SvR 2009 (X360) | 54510826 | 168 (149 in 2011) | `entrance_port.py` (2010 rules) | ready, played in game (Mr. Kennedy 4062 as 495) |
@@ -156,8 +156,8 @@ PS2 textures (not portable). The 360 discs are the better source.
   names): `scene_entries` reads 2K16/2K17's per-scene pacs (EPAC 20-byte entries or HSPC + SHDC),
   `evp_788_to_212` the 788-byte slots, mode-4 YANM blocks skipped, a one-take entrance (only segment 0)
   is converted but warned. Pyro: 2K15 `prtcls.pac`, 2K16/2K17 `pac/particle/pce6NNNN.pac`. Converted
-  offline: 2K15 369 Seth Rollins, 466 Cesaro (one-take, warned), 2K16 458 Kevin Owens, 2K17 292 Asuka
-  (HSPC). Not played yet. Prop 2755 (in nearly every new entrance) and 159 are not in 2011 (warned).
+  offline: 2K15 369 Seth Rollins, 466 Cesaro (one-take), 2K16 458 Kevin Owens, 2K17 292 Asuka
+  (HSPC). Not played yet. Prop 2755 is the source's ring floor (the mat as a prop: WWE 2K14 0 of 347 entrances, 2K15 55 of 138 - its one-takes; in 2K16 / 2K17 it is in the script without a model): never brought, 2011 has its own; 159 is not in 2011 (warned).
 
 - **2K15:** `pac/evt/Entrance00-10.pac`, xcompressed EPK8 (groups `EVP2`, `EVZ `): 138 entrances (a
   cut-down 2K14: 291 numbers shared, 42 new). **2K16/2K17:** one pac per scene `pac/evt/NNNNN.pac`
@@ -169,11 +169,17 @@ PS2 textures (not portable). The 360 discs are the better source.
   lists (up to 32 keys, 2011 holds 8: resample 26 / 124 / 199 slots).
 - **Motion:** same records at 60 Hz, same Biped skeleton; 2K15 YANM v4, 2K16/2K17 v5 (`yanm_decode`
   reads it: same pose within 0-1.7 cm); mode-4 YANM blocks (boned props only) must be skipped; y1 is a
-  32-track face rig (dropped; 2011's own face stands in: Faces). Checked: 2K15 Austin vs 2011's own 0-2 cm on segments not re-cut.
-- **One-take entrances (2K15):** ~61 put the whole entrance in segment 0 (2011 hides segment 0): use
-  2K16's re-cut of the same take (37 of 61) or an HCTP-style split.
+  32-track face rig (read since 30 Dec: Faces). Checked: 2K15 Austin vs 2011's own 0-2 cm on segments not re-cut.
+- **One-take entrances** (counted from the discs: 2K15 56 of 138, 2K16 16 of 236, 2K17 30 of 315, 2K14 only 445): the whole entrance is in
+  segment 0. 2011 plays them as they are. Played 30 Dec: 2K15's 282 as 690 - the arena, then he is on the stage from the
+  moment the script shows him to the ring, name card, crowd and lights as usual.
+  What hides an entrant is the script, not the segment: command 149 (2011's op 80) hides, until 148 (op 81) or the next
+  segment. 111 of 2011's own 220 entrances have the 80 at the start and no 81. Of the 102, 94 hide and show inside
+  segment 0 (after 6.7 s in the median, 28 s at most), 8 never hide. `never_shown` (wwe13_entrance.py) refuses, and greys
+  in the lists, only a one-take that hides its entrant for good. None of the 1036 entrances of 2K14 to 2K17 does. Refusing them all (30 Dec, a few hours) rested on "2011
+  hides segment 0", read into HCTP_ENTRANCES.md section 3 and never tested.
 - **Other:** lights object moved to `pac/evt/light/elNNNNN.pac` (2011 donor used anyway); the event
-  table covers 82% (2K15) / 95% (2K16-17); new prop 2755 in nearly every new entrance, 2K17 uses 63
+  table covers 82% (2K15) / 95% (2K16-17); prop 2755 = the ring floor, never brought (2K14 0 of 347, 2K15 55 of 138, 2K16 / 2K17 in the script without a model), 2K17 uses 63
   props 2011 lacks; pyro PCE6 (2K16-17 in `pac/particle/pce6NNNN.pac`); titantrons Bink 2.
 
 ## SvR 2007 (Xbox 360)
@@ -391,6 +397,27 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
   for mods: 32 tag (712, 717-719, 731 ... 769) and 24 trios (776-799) on a stock game. Team entrances on the discs (all /
   2011 lacks): 2007 15 / 13, 2008 23 / 12, 2009 28 / 13, Legends 34 / 24, 2010 36 / 0, '12 42 / 16, '13 50 / 26, 2K14
   58 / 35.
+- **The PS2 games' team entrances** (22 Dec, report 76f6f0: the tab was empty for them, every row said singles;
+  `tools/ps2_teams.py`): their numbers say nothing, the games' own CREATE A SUPERSTAR lists do - HCTP 8 (+ 8 arena
+  floor versions at +200 / +100), Shut Your Mouth 22, Just Bring It 11 (the ELF's lists); SvR 2006 11 by range
+  (4200-4249 tag, 4250 up trio). SvR 2004 has none (its partner characters are valets). Their scripts have the partners
+  on objects 1 and 2: moved, with their tracks and what hangs on them, to 2011's 4 and 5.
+  Seen in CREATE AN ENTRANCE's preview (SYM Hardy Boyz 712, HCTP Dudley Boyz 717, SYM nWo 776): every member, stage to ring.
+- **The people already out (22 Dec):** 2011's objects 1-6 (those no member uses) and 8 are where everyone else waits
+  during an entrance (8: a person in the ring at 21, -12, -10.5; y points down, 0 the floor, -12 the mat) - all 239 stock scripts give them a place, nearly always the same ones (1 and 2 at 10, 0, -46 or
+  7.5, -12, -21.5, 3 at 45, 0, -40, parent 0; object 6 a set of five): on the floor beside the ring. With no place they
+  stand at 0, 0, 0, to the waist in the ring's middle. A preview has no other side: only a real match shows it. A PS2 script
+  gets the empty ones from 2011's 112 (singles) / 702 (tag) / 770 (trio) (`ps2_teams.members`); a valet with moves of
+  their own stays. SvR 2006 and 2007 fill them themselves, but count heights from the mat (the floor is 12;
+  2007's 4252 against Yuke's own 772 agrees to the unit; Legends has a few 2007 scripts left as they were, 4170): `svr06_entrance.
+  waiting_places` takes 12 off - before, the people beside the ring stood under the floor and the one in the ring stood
+  to the waist in the mat. Singles too: entrances ported before need porting again. Seen in an exhibition tag match (TWO ON TWO > TAG TEAM,
+  The Miz picked, the game offers Jericho): SYM's Hardy Boyz (712), both members stage to ring, the opponents beside the
+  ring, the match starts. The random ambush cut about half of the runs short.
+- **A body's facing in a turned slot (22 Dec):** SYM and JBI bake a slot's yaw into the body. The root bone's x is the
+  way he faces (0 = towards the ring, relative to the slot), so the yaw goes round x; it went round y, and people in a
+  turned slot (mostly in the ring) lay in the air. 68 of SYM's 114 entrances and 63 of JBI's 79 have one, singles too:
+  entrances ported before keep the fault until they are ported again.
 - With it: the Move pack page takes an entrance pack (pacentry / propfallback lines; it said "no motion or waze lines"
   and wouldn't install one) and names it by the pack's label; free numbers skip `Mods\.convert` (a convert done again
   took a new number each time); a convert again into the same folder empties the pack's entrance / props / pyro
@@ -407,12 +434,13 @@ low 16 bits of +0x40 (the high half is kept). This also round-trips 2011's own 4
   - PREVIEW (X) on those rows: WWE '13's Too Cool (712) played by the Hart Dynasty's two members (Smith, Kidd) with
     its moves, The Brood (776) by all three (Natalya, Smith, Kidd), stage to ring - the members on objects 0 / 4 / 5.
   - The Brood at singles number 699 as a superstar mod's entrance: the entrant walked out alone, no stand-ins.
-- **Not seen yet: a team entrance in a match.** A test match's people are picked one by one. Marking the members'
+- **A team entrance in a match** (seen 22 Dec through TWO ON TWO > TAG TEAM, above; the test aid's way does not get there):
+  a test match's people are picked one by one. Marking the members'
   slots (+40 -> +48), the game block's team slot (+9968) and filling the match screen's team copy (+0xFA6C) made
   the team's slots ask no singles number, but the match then played no entrance for them at all (only the first
   opponent's): the select screen's team pick sets more than that. A player's path is the game's own - TEAM MANAGER or
-  CREATE AN ENTRANCE (TEAM) picks the MOD row, the team is then picked as a team in the select screen - but it
-  wasn't played in a match here. The test aid does those three writes (test games only), for a later look.
+  CREATE AN ENTRANCE (TEAM) picks the MOD row, the team is then picked as a team in the select screen.
+  The test aid does those three writes (test games only), for a later look.
 
 ## Per-attire entrances and entrance outfits (game side)
 
@@ -495,8 +523,20 @@ number); created entrances load kind 5 (`/PCCH/%04d`) per part number (`sub_8275
 the arena's set. `sub_8275F490(kind, n)` -> `sub_82152518` builds the request, `sub_82152B20`
 formats the name from the table at 0x82D60EC0 (kind 0 = `/PCE6/%04d`, 1 `/PCOT`, 7 `/PCCH` ...),
 `sub_826A17D0` checks the entry exists, `sub_826A31B8` loads it. So an added `PCE6/<0nnn>` is
-loaded for entrance nnn; whether every source game's emitter ids match the converted EVT's
-events is checked per game (2010 -> 2011 sets are byte-identical for shared entrances).
+loaded for entrance nnn (2010 -> 2011 sets are byte-identical for shared entrances).
+
+**What starts them** is not in the script or its tracks but in a timetable, `pac/gm.pac` `GMEV/<0nnn>` (format, code and
+counts: PRTC_PARTICLES.md, "Firing"). Until 30 Dec 2026 the converter left it out, so no stage effect of any ported entrance
+started (2010 411's missing difference above). Now `timetable()` adds `pacentry gm.pac GMEV <0nnn> pyro/GMEV_<nnnn>.bin` for
+SvR 2010 to 2K17: rows, moments and places as the source has them. Sounds 2011's own timetables never play are set to
+none (60 to 270 rows a game from '12 on); the report says how many. A row naming an effect that the packed set lacks is
+left out, so no unknown number reaches the game (30 rows of 2010, 115 to 192 of each later game; 98.6 to 99.8 % stay). The places need
+no shift: the common stage lights stand at the same coordinates in every game's timetables, and the converter moves no
+one else either. Scenes keep their numbers and lengths. A created entrance (CREATE AN ENTRANCE) asks for its parts' own effects
+and timetables (`/PCCH`, `/GMCH`, `sub_8275F8A0`), not the script's number: a mod's motion picked there comes without the mod's fireworks. A set with nothing below emitter 110 has no fireworks of its
+own, only the common stage lights (2K15's 282, 2K17's 715). The same change reads 2K17's 34 or more particle sets that sit in an HSPC
+(102, 107 ...): before, they were dropped with a note. Needs move_packs.cpp of 4424c36fa: an older game deletes the merged gm.pac and
+plays the entrance dark. Not seen in a game yet.
 
 ## Hands (fingers)
 
@@ -528,7 +568,7 @@ stays on through a converted entrance played after hers (report a1b6b1).
 | converter | face |
 |---|---|
 | SvR 2007-2010, LoW (and their PS2 discs) | the source's y1 is kept (2011's format) |
-| WWE '12 - 2K17 | the source's face is hashed bones inside the body record ('12: ~38 between `Bip Head` and the clavicles; 2K15+: a 32-track y1 rig), no map to 2011's rig: **2011's own face stands in** (`tools/face_tracks.py`) |
+| WWE '12, '13, 2K14 - 2K17 | **the source's own face** (`tools/w13_face.py`, FACE_TRACKS.md section 5); 2011's stands in on segments where the source's face does not move |
 | HCTP, SvR 2004, Shut Your Mouth, Just Bring It | none in the source (face cues by op 16 only): 2011's face stands in |
 | SvR 2006 | its y1 (`0x77` face joint-mask groups) is not 2011's face rig: dropped, 2011's face stands in |
 
@@ -550,6 +590,27 @@ else its entrant's. The report's `face` note names the donor.
   root = 10 x (x, z, -y), angles = zyx of M R13 (M the same axis change; fitted on 3009 in 800-824, 20 of 20 keys); not in a
   hand: the vehicles' frame (root x 10, `_yxz`). Before, such a prop had events only and never showed (held in no hand).
 - Checked in game (Gangrel 53 as 120): the goblet in his right hand on the ramp and at the steps, set down on the steps.
+
+## A prop's own motion (29 Dec, the user's "Jake Roberts bag from his WWE 13 entrance")
+
+Potential: checked against 2011's own data, not played yet. `tools/prop_motion.py`, WWE '12 - 2K17.
+
+- **What was wrong.** Jake's bag is prop 2551, which 2011 has too (its own Jake Roberts, entrance 132). For such a prop the
+  converter took ONE of 2011's tracks for that prop number and gave it to every segment and every copy: the bag in his
+  hand (object 12) and the bag put down in the ring (object 13) had the same track, with that track's length.
+- **Now** the prop keeps its source track. The frame depends on what it is on (the last attach event, an earlier segment's
+  too): none / 179 as it is; 161 and 220 on a body part (x, -y, -z), 2011's op 184 n (was dropped); 167 right hand
+  (x, z, -y); 166 left hand (x, -z, y) (had the right hand's: turned over).
+  164 on the head (2011's 183: hats, sunglasses) as it is; a guess turned it like the right hand's until 30 Dec. Against 2011's
+  own in the entrances both ship ('12, '13, 2K14: 139, 520, 602, 713, 714): 0 of 36 segments before, 20 now, the other 16
+  ('12's sunglasses) turned alike and 0.6 - 1 cm off. 51 entrances use it (10 in '12, 12 in '13, 10 in 2K14, 18 in 2K15, 1 in 2K17).
+- **Joints:** bit N of 2011's 0x75 mask is the joint named `bone0N`, bit 0 the prop itself. The bag against 2011's 132:
+  position within 0.1 cm at every key, joints 0.02 - 0.74 degrees (median per track).
+- Kept as before: belts round a waist (5002 - 5010), the bike 2540, prop 2253, Story Designer scenes.
+- **Can't come:** a prop that is a whole person with a motion of their own (the Godfather's guests 2601 / 2602, Val Venis' 2722,
+  channels named `Bip ...`): a warning. 2K16 / 2K17's jointed props (mode-4 blocks) are not decoded.
+- **Mod Maker:** "Put it in this mod" left the pack's props behind (`TakeEntrance`); the Full preview only knew the
+  game's own `evtobj.pac` and turned joints by their place in the list, not their name.
 
 ## The global object (lights and effects)
 

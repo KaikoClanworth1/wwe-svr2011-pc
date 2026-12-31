@@ -15,10 +15,14 @@
 // Every 5 s of a match the log gets a line: frames, frames waited, the waits'
 // count and longest, and which entries the waits were for. The ping indicator
 // (fps_overlay.cpp) reads NetStatsNow().
+#include "drop_takeover.h"
 #include "net_stats.h"
 #include "match_diag.h"
+#include "match_types.h"
 #include "online.h"
 #include "p2p.h"
+#include "backstage_match.h"
+#include "online_access.h"
 #include "online_chat.h"
 #include "pad_types.h"
 
@@ -36,6 +40,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -194,8 +199,11 @@ std::vector<RumblePerson> RumblePeople(const uint8_t* base) {
 }
 
 // Research aid SVR2011_TEST_STEP_LOG=<file>: every match clock value once, this game's state (two lockstep games'
-// files are the same, line by line): the random numbers' counters, then each character slot - entrant, state,
-// controller, motion, its frame, root and body.
+// files are the same, line by line): the random numbers' counters, the way the men turned the last step's stick by
+// (v: sub_82892F80's hook), then each character slot - entrant, state, controller, motion, its frame, root and body.
+// SVR2011_TEST_STEP_RAND=1 (both games): g, the next word of the Mersenne Twister (sub_826AB848, sub_826AB9E0), at the line's end; r holds the fight's own
+// two counters only. The ring match's camera draws from the Twister while the picture shakes.
+uint32_t g_stick_used = 0;
 void StepLog(const uint8_t* base, uint32_t clock) {
   static FILE* f = [] {
     const char* p = std::getenv("SVR2011_TEST_STEP_LOG");
@@ -204,14 +212,20 @@ void StepLog(const uint8_t* base, uint32_t clock) {
   static uint32_t last = 0xFFFFFFFF;
   if (!f || clock == last) return;
   last = clock;
-  std::string s = fmt::format("{} r {:02X}{:02X} t {:08X}", clock, base[0x82ED6A2C], base[0x82ED6A2D], Rd32(base + 0x82E3689C));
+  std::string s = fmt::format("{} r {:02X}{:02X} t {:08X} v {:08X}", clock, base[0x82ED6A2C], base[0x82ED6A2D], Rd32(base + 0x82E3689C), g_stick_used);
   for (const RumblePerson& p : RumblePeople(base)) {
     const uint8_t* c = base + p.ch;
     s += fmt::format(" | {} e{} s{:02X}{:02X}{:02X} m{} f{:08X} r{:08X},{:08X},{:08X}", p.slot, int32_t(p.entrant), c[444], c[446],
                      c[447], p.motion, Rd32(c + 24), Rd32(c + 288), Rd32(c + 292), Rd32(c + 296));
     if (p.body) s += fmt::format(" b{:08X},{:08X},{:08X}", Rd32(base + p.body), Rd32(base + p.body + 4), Rd32(base + p.body + 8));
   }
+  static const bool twister = std::getenv("SVR2011_TEST_STEP_RAND") != nullptr;
+  if (twister) s += fmt::format(" g {}", Rd32(base + 0x82DB10F8));
   std::fprintf(f, "%s\n", s.c_str());
+#if defined(__SWITCH__)
+  static uint32_t lines = 0;
+  if (++lines % 60) return;  // (about once a second: the SD card is slow)
+#endif
   std::fflush(f);
 }
 
@@ -225,6 +239,34 @@ FILE* InputLog() {
   }();
   return f;
 }
+
+// A player is lost (the network layer's connection 10 or 11 at 0x82EE1650, drop_log.cpp) and the match still stands long after he should have
+// been the CPU's: it would stand for good. Then it ends for everyone who is in that wait, as when the host is lost: the game's own "session
+// lost" (+5500 of *0x82EDE930, sub_828AA458 sets it, not once +5504 is set). The time covers a second player lost after the first.
+constexpr uint32_t kTransport = 0x82EE1650, kSessionState = 0x82EDE930;
+bool g_ended_stuck = false;
+void EndIfStuck(uint8_t* base, double waited_s) {
+  if (g_ended_stuck || waited_s < std::max(20.0, 2.0 * std::clamp<uint32_t>(rex::cvar::Query<uint32_t>("p2p_drop_seconds"), 3, 15) + 4) || !svr2011::MatchClock(base)) return;
+  int lost = 0;
+  for (uint32_t k = 0; k < std::min<uint32_t>(Rd32(base + kTransport + 2784), 16); ++k) {
+    const uint32_t connection = Rd32(base + kTransport + 608 + k * 136 + 16);
+    lost += connection == 10 || connection == 11;
+  }
+  const uint32_t state = Rd32(base + kSessionState);
+  if (!lost || !state || Rd32(base + state + 5504)) return;
+  g_ended_stuck = true;
+  REXLOG_WARN("net: the match has stood for {:.0f} s since a player was lost ({} gone): it ends, as with a lost host (clock {})", waited_s, lost, svr2011::MatchClock(base));
+  const uint8_t one[4] = {0, 0, 0, 1};
+  std::memcpy(base + state + 5500, one, 4);
+}
+
+std::atomic<uint32_t> g_steps_taken{0};   // (OnlineStepsTaken; counted on the drawing thread)
+std::atomic<uint32_t> g_entries_got{0};   // (the entries whose word came with the last step: a bit each)
+uint32_t g_world_steps = 0;               // (the steps taken when the world's last update began)
+bool g_world_waited = false;              // (OnlineWorldWaited)
+bool g_world_asked = false;               // (g_world_steps is of the update under way)
+// (does each step reach the world? The game waits for the drawing thread between two updates, so both of the others should stay 0: OnlineStepsTold)
+std::atomic<uint32_t> g_steps_used{0}, g_steps_lost{0}, g_steps_early{0};
 
 // The lockstep send, once a frame (r3 = the match net object).
 REX_EXTERN(__imp__sub_82893BD0);
@@ -241,6 +283,7 @@ REX_HOOK_RAW(sub_82893BD0) {
     for (uint32_t k = 0; k < g_entries; ++k)
       if (Rd32(o + k * kEntrySize + 4) == Rd32(o + kLocal)) g_local = k;
     const bool waiting = Rd32(o + kWaiting) != 0;
+    if (now - g_last_frame > std::chrono::seconds(2)) g_was_waiting = g_ended_stuck = false;  // (another match: its wait begins now)
     ++g_window.frames;
     if (waiting) {
       ++g_window.waited;
@@ -250,7 +293,9 @@ REX_HOOK_RAW(sub_82893BD0) {
       for (uint32_t k = 0; k < g_entries; ++k) {
         if (k != g_local && Rd32(o + k * kEntrySize + kGotInput) == 0) ++g_window.blamed[k];
       }
+      EndIfStuck(base, std::chrono::duration<double>(now - g_wait_start).count());
     } else if (g_was_waiting) {
+      g_ended_stuck = false;
       g_window.longest_ms =
           std::max(g_window.longest_ms, std::chrono::duration<double, std::milli>(now - g_wait_start).count());
     }
@@ -285,13 +330,37 @@ REX_HOOK_RAW(sub_82893BD0) {
     svr2011::OnlineCpuPadScope pads(base, obj);  // (online.h: a human in a slot past the CPUs')
     __imp__sub_82893BD0(ctx, base);
   }
-  if (!off && obj) {   // (the step check, online_chat.h: each time the match clock reaches a multiple of 300)
+  if (obj) {  // (asked first in every update of the world: does this one stand for an input that hasn't come?)
+    const uint32_t taken = g_steps_taken.load();
+    g_world_waited = taken == g_world_steps && Rd32(base + obj + kWaiting) != 0;
+    g_world_steps = taken, g_world_asked = true;
+  }
+  // (the step check, online_chat.h: each time the match clock reaches a multiple of 300; in a backstage mod's room, where far more can go
+  // apart, of 60 - and what the room stands at is in it, group by group: kStepGroups there)
+  if (!off && obj) {
     const uint32_t clock = svr2011::MatchClock(base);
     StepLog(base, clock);
-    if (static uint32_t last_clock = 0xFFFFFFFF; clock != last_clock && clock && clock % 300 == 0) {
+    static uint32_t last_clock = 0xFFFFFFFF;
+    std::array<uint32_t, 5> room{};
+    const bool due = clock != last_clock && clock && clock % 60 == 0, in_room = due && svr2011::BackstageSums(base, &room);
+    if (due && (in_room || clock % 300 == 0)) {
       last_clock = clock;
       StepHash h;
       std::string summary;
+      if (in_room) {
+        // (last the way "up" on the stick means: each game turns the synced pad words with its own, +696 of *0x82E3CD4C, in sub_82892F80,
+        // later in this update of the world [C asm sub_82894B78]. It was read where the words are taken, sub_82893E18: that runs on the
+        // drawing thread, beside the world's, so it was now this update's and now the last one's in matches the same to their end)
+        const uint32_t view = Rd32(base + 0x82E3CD4C);
+        // (test aid SVR2011_TEST_STICK_WRONG=<clock>: from that clock on it is another one here - the check must tell, the men still turn by the right one)
+        static const uint32_t wrong = [] { const char* v = std::getenv("SVR2011_TEST_STICK_WRONG"); return v ? uint32_t(std::atoi(v)) : 0u; }();
+        if (wrong && view && clock >= wrong) base[view + 699] ^= 1;
+        summary = "sums";
+        const auto add = [&](uint32_t v) { h.mix(v), summary += fmt::format(" {:08X}", v); };
+        for (const uint32_t v : room) add(v);
+        add(Rd32(base + 0x82E3689C)), add(view ? Rd32(base + view + 696) : 0);
+        summary += " |";
+      }
       for (const auto& m : svr2011::MatchPeople(base)) {
         h.mix(m.person), h.mix(m.motion), h.mix(m.root_x), h.mix(m.root_y), h.mix(m.root_z);
         if (m.has_position) h.mix(m.x), h.mix(m.y), h.mix(m.z);
@@ -312,6 +381,22 @@ REX_HOOK_RAW(sub_82893BD0) {
       if (Rd32(o + k * kEntrySize + 4) == Rd32(o + kLocal))
         std::fprintf(f, "S %lld %08X\n", static_cast<long long>(NowMs()), Rd32(o + k * kEntrySize + 48));
   }
+}
+
+// The ROYAL RUMBLE's lockstep (a net object of its own, below): its tick runs once a frame, also while it stands; +6212 is its "waiting", set where sub_82897C90 finds an input missing. A wait that isn't for an
+// input keeps the word as it was, so the clock has to stand as well.
+REX_EXTERN(__imp__sub_8289CBA8);
+REX_HOOK_RAW(sub_8289CBA8) {
+  const uint32_t net = ctx.r3.u32;
+  __imp__sub_8289CBA8(ctx, base);
+  if (!net) return;
+  static Clock::time_point since{}, last{};
+  static uint32_t clock_then = 0;
+  const auto now = Clock::now();
+  const uint32_t clock = svr2011::MatchClock(base);
+  if (!Rd32(base + net + 6212) || clock != clock_then || now - last > std::chrono::seconds(2)) since = now, clock_then = clock, g_ended_stuck = false;
+  last = now;
+  EndIfStuck(base, std::chrono::duration<double>(now - since).count());
 }
 
 // The same step check in a ROYAL RUMBLE (report 93bfd9: five online Rumbles, the players' matches apart, and not a
@@ -353,6 +438,17 @@ REX_HOOK_RAW(sub_82893E18) {
     svr2011::OnlineCpuPadScope pads(base, ctx.r3.u32);  // (online.h)
     __imp__sub_82893E18(ctx, base);
   }
+  // (this is the drawing thread, the world's last update may still be at work beside it: nothing here may go by the match. What a room or
+  // backstage access does to the words is done where the world uses them, sub_82892F80 below)
+  if (net) {
+    const uint8_t* o = base + net;
+    uint32_t got = 0;
+    for (uint32_t k = 0; k < std::min(Rd32(o + kCount), kMaxEntries); ++k)
+      if (Rd32(o + k * kEntrySize + kGotInput) == 1) got |= 1u << k;
+    g_entries_got.store(got);
+    ++g_steps_taken;
+    svr2011::DropInputsTaken(base, net);  // (drop_takeover.h)
+  }
   if (net) {   // (each entry's input as this frame applies it: +52)
     const uint8_t* o = base + net;
     std::lock_guard lock(g_mutex);
@@ -370,6 +466,42 @@ REX_HOOK_RAW(sub_82893E18) {
     line += fmt::format(" | {}:{} {:08X} {:08X}", Rd32(e + 4), Rd32(e + kGotInput), Rd32(e + 48), Rd32(e + 52));
   }
   std::fprintf(f, "%s\n", line.c_str());
+}
+
+// The world uses the step's words (r3 the match net object): asked by sub_82894B78 as the groups' eighth, in an update that doesn't wait [C asm],
+// on the world's thread. So here, at the same place of the same update on every machine, each word that came is made ready, once for each
+// step: a backstage room takes its own A out or stops the pads, backstage access reads its marks. A CPU's slots are past the count: theirs is
+// made here, not sent. (Until 29 Dec that was done as the words were taken, on the drawing thread, beside the end of the world's last update:
+// whether a door had just stopped the pads was then a matter of time, on each machine its own.)
+REX_EXTERN(__imp__sub_82892F80);
+REX_HOOK_RAW(sub_82892F80) {
+  const uint32_t net = ctx.r3.u32, taken = g_steps_taken.load();
+  static uint32_t done = 0;
+  if (net && taken != done) {
+    const uint32_t lost = g_steps_used++ ? taken - done - 1 : 0;  // (the match's first: the steps before it starts aren't used)
+    const bool early = g_world_asked && taken != g_world_steps;   // (the next step was taken while this update already ran)
+    if ((lost && !g_steps_lost) || (early && !g_steps_early))
+      REXLOG_WARN("net: {} at match clock {} (step {})", lost ? "a step's words were never used" : "a step was taken in the middle of the world's update",
+                  svr2011::MatchClock(base), taken);
+    g_steps_lost += lost, g_steps_early += early;
+    done = taken;
+    uint8_t* o = base + net;
+    const uint32_t got = g_entries_got.load();
+    uint32_t places = 0;
+    for (uint32_t k = 0; k < std::min(Rd32(o + kCount), kMaxEntries); ++k) {
+      if (!(got >> k & 1)) continue;
+      uint8_t* e = o + k * kEntrySize;
+      const uint32_t word = Rd32(e + 52), place = Rd32(e + 4);
+      const uint32_t now = svr2011::HctpOnlineWord(base, place, svr2011::OnlineAccessTake(place, word));
+      if (place < 8) places |= 1u << place, svr2011::OnlineAccessNoteWord(place, now);
+      if (now != word) e[52] = uint8_t(now >> 24), e[53] = uint8_t(now >> 16), e[54] = uint8_t(now >> 8), e[55] = uint8_t(now);
+    }
+    svr2011::OnlineAccessStep(places, Rd32(base + 0x82E3CD0C));  // (backstage access: does the way open at this step?)
+  }
+  g_world_asked = false;
+  if (net) svr2011::BackstageStickAtStep(base);  // (the men turn the words by it now)
+  if (const uint32_t view = Rd32(base + 0x82E3CD4C)) g_stick_used = Rd32(base + view + 696);
+  __imp__sub_82892F80(ctx, base);
 }
 
 // (with the input log: every packet the game hands its socket - the guest's
@@ -558,6 +690,12 @@ uint32_t NetLeadNow() {
   return lead;
 }
 
+uint32_t OnlineStepsTaken() { return g_steps_taken.load(); }
+void OnlineStepsTold(bool tell) {
+  const uint32_t used = g_steps_used.exchange(0), lost = g_steps_lost.exchange(0), early = g_steps_early.exchange(0);
+  if (tell && used) REXLOG_INFO("net: {} steps reached the world, {} never used, {} taken in the middle of an update{}", used, lost, early, lost || early ? " - NOT AS IT SHOULD BE" : "");
+}
+bool OnlineWorldWaited() { return std::exchange(g_world_waited, false); }
 NetStats NetStatsNow() {
   std::lock_guard lock(g_mutex);
   NetStats s = g_now;

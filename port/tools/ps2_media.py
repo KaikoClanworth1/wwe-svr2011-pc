@@ -356,7 +356,7 @@ def theme(g, number, out_mp3, work, vgmstream=None, lufs=-24.0):
     r = subprocess.run([vg, '-o', wav, src], capture_output=True)
     if r.returncode or not os.path.exists(wav):
         return None, 'vgmstream could not decode music %d (%s)' % (mi, nm)
-    gain = lufs - S.loudness(wav)
+    gain, _ = S.level_gain(wav, lufs)
     subprocess.run([S.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-af', 'volume=%.2fdB' % gain,
                     '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True, stdout=subprocess.DEVNULL)
     for f in (src, wav):

@@ -15,6 +15,7 @@ namespace svrfmt {
 
 struct CharExportReport {
   int bones = 0, models = 0, meshes = 0, vertices = 0, triangles = 0, textures = 0;
+  int shape_keys = 0;  // (clothing: body-size keys written, per mesh)
   std::vector<std::string> warnings;
 };
 
@@ -34,6 +35,18 @@ bool IsClothBoneName(const std::string& name);
 // FBX import takes the alpha as shine only when asked, so nothing is lost coming back.
 bool ExportCharacterFbx(const Bytes& pac, int attire, const std::string& out_dir, const std::string& name, CharExportReport& rep,
                         bool opaque_colour = false);
+
+// A model's size in its bind pose, for a look from the command line (svrmod char-size): the mesh's bounds, the bones'
+// lowest and highest, and the head, neck, pelvis and foot bones by name.
+bool CharacterSize(const Bytes& pac, int attire, std::vector<std::string>& lines, std::string& err);
+
+// Create A Superstar clothing (tools/caw_cloth.py, docs/CAW_PARTS.md). Export: the part's cloth_model.json (its biggest cut
+// with the superstar skeleton and weights) as <out_dir>/<name>.fbx - it bends with the bones in Blender; `pictures`: texture
+// name -> PNG file, copied to textures/ and linked. Import: the FBX's pieces (objects still named c<cut>_m<mesh>) in the
+// game's axes as the JSON `caw_cloth.py make --model` takes; lines: a line per piece, and what was left out.
+bool ExportClothFbx(const std::string& model_json, const std::string& out_dir, const std::string& name,
+                    const std::map<std::string, std::string>& pictures, CharExportReport& rep);
+bool ClothFbxToModel(const std::string& fbx_path, const std::string& out_json, std::vector<std::string>& lines, std::string& err);
 
 // An FBX's skeleton: every bone node (a skeleton node, or one a skin cluster uses), parent index (-1: none), in
 // file order, and for each its world rest position; false with err when the file doesn't read.
@@ -73,7 +86,12 @@ struct FbxImportReport {
   // Reduce detail per mesh: "<name>: <before> -> <after> vertices[, <n> merges across bones]" (small meshes: "kept")
   std::vector<std::string> reduced_lines;
   int cross_merges = 0;  // vertices merged into one weighted to other bones (a stretched finger, a torn seam)
+  std::string face_shapes[3];  // the shape keys used for the face: jaw open, left blink, right blink ("" none)
 };
+// A shape key's part in the game's face, by its name (VRChat visemes, ARKit, MMD, plain English): 0 the jaw opens,
+// 1 the left eye closes, 2 the right eye closes, 3 both eyes close, -1 no use. The builder turns these into weights
+// on the game's face bones (tools/face_shapes.py); every other shape key has no counterpart in the game.
+int FaceShapeRole(const std::string& name);
 // The user's choices per mesh (by FbxMeshInfo::name): on / off (default: the visible ones), its kind ("skin", "eye",
 // "hair", "lash"; default by its name), a picture file in place of its material's.
 // A mesh's material for svr11_build ("material" in build.json): every field optional (-1 / empty: the builder's own).
@@ -90,6 +108,7 @@ struct FbxMaterial {
 struct FbxImportOptions {
   std::map<std::string, FbxMaterial> material;  // by mesh name (as `include`)
   std::map<std::string, bool> include;
+  bool only_included = false;  // parts `include` doesn't name are left out (else: taken when visible in the FBX)
   std::map<std::string, std::string> kind, picture;
   int max_vertices = 0;      // Reduce detail: all meshes together cut to about this (0 = as they are; never on its own)
   bool keep_face = true;     // ... the head's vertices kept (only the rest is reduced)

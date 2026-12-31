@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "app.h"
+#include "full_preview.h"
 
 namespace mm {
 namespace star_page {
@@ -27,6 +28,10 @@ extern const Style kStyles[kStyleCount];
 
 struct StarProject {
   int style = 0;
+  // The base superstar of a mod that was not made from a fighting style - a converted superstar: base=145, the game's own
+  // Shawn Michaels, for 2K17's. -1: the style's. Kept through open, save and install (before 30 Dec the style's took its
+  // place: Big Show's size, moves and commentary for anybody opened and installed from the page). Picking a style clears it.
+  int base = -1;
   int ratings[7] = {74, 74, 74, 74, 74, 74, 74};
   bool ratings_set = false;  // (the style's, until moved)
   char name[32] = "", short_name[32] = "", author[64] = "", version[16] = "1.0";
@@ -80,6 +85,14 @@ struct StarProject {
   std::wstring fbx;
   std::map<std::string, std::string> fbx_map;  // source bone -> 2011 bone ("" = folds into its parent)
   std::map<std::string, std::string> fbx_on, fbx_kind, fbx_pic;  // per mesh ("node / material"): "1"/"0", kind, picture file
+  // The Outfit step's "only in the entrance" parts (fbx_on "g") as last fitted: the FBX they came from, their names and
+  // pictures - kept apart from `fbx`, which a trip to Blender replaces: they are fitted from here after every Make.
+  // gear_body: the made model before the fitting (what goes to Blender: the body without the gear; not saved).
+  std::wstring gear_fbx, gear_body;
+  // The pictures picked per FBX (path -> fbx_pic as it stood while that file was the page's): a trip to Blender drops
+  // the picks for the parts that come back, and going back to the first FBX would mean picking them again (PicsPerFbx).
+  std::map<std::wstring, std::map<std::string, std::string>> fbx_pic_of;
+  std::map<std::string, std::string> gear_parts;  // part name -> its picture file ("" none picked)
   // Simple mode (simple_star.cpp): the guided view of this same project, and its step
   bool simple = false;
   int simple_step = 0;
@@ -93,6 +106,7 @@ struct StarProject {
   bool fbx_keep_face = true;   // ... the head left as it is
 };
 extern StarProject g_star;
+inline int BaseId() { return g_star.base > 0 ? g_star.base : kStyles[g_star.style].template_id; }  // the base superstar's id
 // The overall rating as the game works it out (sub_828B7950, used by the select screen's OVERALL list and ~28 more
 // places): the seven attributes summed, x 10/63 (a float), + 0.5 cut toward zero, + 1, at most 100.
 inline int OverallRating(const int r[7]) {
@@ -107,6 +121,8 @@ extern int g_view_attire;  // the attire the preview shows (1-4)
 void MaterialsSection(bool simple, bool header = true, bool show_list = true);
 // The Full preview window (full_preview.cpp) of entrance n for this project (star_page.cpp).
 void OpenFullPreview(int n, int start_part = 0);  // (start_part: full_preview::Request)
+// The project's superstar (body, attire, gear, theme, titantron, pack, height, title) into a Full preview request.
+void FillPreviewLook(full_preview::Request& r, int n);
 
 // Simple mode's steps; Problems tag each problem with the step that fixes it (Problem::step).
 enum SimpleStep { kStepName, kStepLook, kStepAttires, kStepMusic, kStepEntrance, kStepMoves, kStepTaunts, kStepPictures,
@@ -116,6 +132,10 @@ void Problems(std::vector<Problem>& p);
 void Preview();  // the 3D view, the attire buttons, the select picture
 bool EntrancePicker(const char* label, int& value, const char* none, float width = 320);
 void ThemeGainRow();
+void CallGainRow();  // (how loud the own name recording plays)
+// "From another game...": the ring announcer's call of another game's superstar as the name recording (call_pick.h).
+// The button, and its window while open - once on a page, every frame.
+void CallFromGameButton();
 // "A game theme...": the game's own themes by superstar, each with a play button; sets g_star.music.
 void StockThemeRow();
 // "A game titantron...": the game's own entrance movies by superstar, each with a preview; sets g_star.titantron.
@@ -127,6 +147,13 @@ void SetPicture(const Image& src);
 std::wstring StyleChPac();  // the fighting style's superstar's model (pac\ch\ch<id>.pac)
 void SimpleDraw();          // simple_star.cpp
 void FbxRows(bool simple);  // the FBX import, step by step
+// The Blender link: the style's model as a template (edit false), or the made model to change (true). mine (template
+// only): an FBX of the player's that Blender imports beside the template by itself ("Import my model" done for them).
+// reference (with edit): the fighting style's model goes along as a height reference - "Launch in Blender with a height
+// reference" once a model is made: the MADE model stands in the game's own pose, as the reference does, and what comes
+// back is made at the size it has in Blender (the Height it had is not put back).
+void ToBlender(bool edit, bool reference = false);
+bool MadeModel();           // the page's model is one made here (from an FBX or a conversion)
 bool FbxMaterials(bool simple, bool intro = true);  // the FBX's materials (its step 3; Simple's Materials tab)
 void FbxMakeButton(const char* label, float width);
 void GearRows(bool simple);  // entrance gear per attire: has it, show it, leave it out, give it another attire's

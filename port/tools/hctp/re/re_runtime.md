@@ -300,7 +300,7 @@ text is partly stale.
 | offset | contents |
 |---|---|
 | +0..+63 | world -> triangle-local 4×4 matrix (sub_8216B248 transforms the body position) |
-| **+12 / +28** | the **y range**, used as max and min in the broad phase |
+| **+12 / +28** | the **x range** (world x; not y, as this said before 24 Dec), used as max and min in the broad phase |
 | +64.. | in-plane triangle data (sub_826A9770 / 826AA5D0 / 826AA780) |
 | +88 | half-extent in local x/z |
 | +92 | near flag, **rewritten on every query** |
@@ -332,7 +332,7 @@ The only callers are in sub_821E5910: the stage query passes `li r7,255` at 821E
 
 **Moving triangles (the cart)** [L]:
 - Translate a triangle by d: subtract `d·R` from the matrix translation (rows 0-2 are the rotation, row 3 /
-  +48..+56 the translation, in the game's row-vector convention [L]). For a pure y move, also shift +12/+28.
+  +48..+56 the translation, in the game's row-vector convention [L]). For a move in x, also shift +12/+28.
 - **The z-cells are static** (120 bands of 10 by |z|).
   - Build the index so the cart's triangles are listed in **every band along their travel** (data side,
     `index_build`).

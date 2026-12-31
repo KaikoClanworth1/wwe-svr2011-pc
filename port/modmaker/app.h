@@ -42,6 +42,8 @@ extern ID3D11Device* g_dev;
 extern ID3D11DeviceContext* g_ctx;
 extern HWND g_wnd;
 extern std::wstring g_game;  // the installed game folder ("" = none)
+extern float g_status_keep;      // room the status line keeps free before its chips (0; the phone's Ctrl switch sits there)
+extern float g_status_text_end;  // screen x where the status text ended up being cut (StatusBar sets it)
 extern float g_scale;        // UI scale (1 at 96 dpi with the 17 px font)
 extern bool g_behind;        // --behind: a test run; the window is never shown, games it starts stay hidden too
 // Opens a file, folder or link with the shell (Explorer, the browser) - never in a --behind test (logged instead),
@@ -50,7 +52,11 @@ void ShellOpen(const std::wstring& what);
 
 // An RGBA picture as a shader resource (nullptr for an empty picture).
 ID3D11ShaderResourceView* MakeTexture(const Image& img);
+#ifdef _WIN32
 inline ImTextureID Tex(ID3D11ShaderResourceView* v) { return ImTextureID(reinterpret_cast<uintptr_t>(v)); }
+#else
+ImTextureID Tex(ID3D11ShaderResourceView* v);  // (the picture's OpenGL texture: android/app_android.inc)
+#endif
 // A texture let go of while the UI is being built is released after the frame is drawn and presented: this frame's
 // draw list may still hold it (a picture box's thumbnail replaced by the picture just picked - report
 // 20261102-050209: Intel's D3D11 driver crashed binding the freed view when the frame was drawn).
@@ -353,7 +359,7 @@ struct ProjectIn {
 
 // The project's type is its page. Pages the rail shows.
 enum class PageId { kArena, kEditor, kBackstage, kStar, kMoves, kSigns, kBackgrounds, kMedia, kMatch, kOther, kCaw, kAssets, kAnims, kIcons, kHelp, kPort, kAttire, kInstalled, kDiscs, kPortEntrance, kPortMoves, kPortTaunts,
-                    kStarPort, kArenaPort, kMovesPort, kBelts, kThreads, kTitle, kForFun, kCawPart, kStaff, kShow, kCutscenes, kCount };  // (the last four: "From another game" / belt tabs)
+                    kStarPort, kArenaPort, kMovesPort, kBelts, kThreads, kTitle, kForFun, kCawPart, kStaff, kShow, kCutscenes, kWeapon, kRooms, kNewer, kRoomDiscs, kCount };  // (the last four: "From another game" / belt tabs)
 // What only a project holds (materials, the FBX steps, Reduce detail, gear picks, an arena's camera...) for a mod:
 // the page's project keys without its files, every absolute path cut to its file name (nothing of the author's
 // folders goes out with a shared mod). UI thread (it reads the page). "" for a page with no project keys.
@@ -391,6 +397,8 @@ bool ProjectOpen(const std::wstring& file);
 // An installed mod's folder (Mods\<type>\<folder>) opened as a project, as its .svrmod would be (the folder is only read).
 bool ProjectOpenFolder(const std::wstring& dir);  // .svrproj or .svrmod
 void ProjectReset();
+// The open project came from a file of the Mod Maker's own (a work folder): it has no name yet, Save asks for one.
+void ProjectUnname();
 
 // ---------------------------------------------------------------- settings
 
@@ -401,6 +409,9 @@ struct Settings {
   bool maximized = false;
   bool log_open = false;
   int font = 17;
+  std::wstring preview_arena;  // the arena the entrance viewer and the basic ring show ("" = the practice arena)
+  bool font_set = false;  // the text size was picked by hand (else it follows the screen's height)
+  std::map<std::string, float> panes;  // BeginPane: a panel's dragged width (or the log's height), px at scale 1
   std::vector<std::wstring> disc_folders;  // where the disc images are ("" list = the defaults)
   std::wstring bink2_tool;                 // radvideo64.exe / a Bink 2 ffmpeg the player chose ("" = look for one)
   // My game discs (disc_list.h): a game's disc image or extracted folder, and the disc id read from it
@@ -412,11 +423,19 @@ struct Settings {
   std::vector<MyDisc> my_discs;
   bool discs_seeded = false;  // the old disc folders were searched once to fill My game discs
   bool keep_bik = false;      // mods keep a movie's Bink beside its .mp4 (the game's fallback where MP4 can't play)
+  bool blender_link = false;  // the Blender link is on (blender_link.h): off = no listener is opened at all
+  std::wstring blender_exe;   // Settings > Blender integration: the blender.exe the player picked ("" = the newest one found)
   bool moves_warning_off = false;  // "Don't show this again" on the move-converting warning
+  bool fast_songs = false;  // Settings > Speed: a theme for the entrance viewer is kept as WAV (about 55 MB a song, ready in under 2 s) instead of MP3
   std::vector<std::pair<std::string, std::wstring>> other_game;  // OtherGamePicked: game key ("" any) -> the path
 };
 extern Settings g_settings;
 void SaveSettings();
+// The arena file the entrance viewer and the basic ring show: the one picked (PreviewArenaCombo), else the practice
+// arena pac\bg\bg29.pac. The combo lists the practice arena, the game's arenas and the installed arena mods; true when
+// another was picked (saved).
+std::wstring PreviewArenaPac();
+bool PreviewArenaCombo(const char* label, float width);
 void AddRecent(const std::wstring& file);
 
 // ---------------------------------------------------------------- disc images (checklist D1)
@@ -452,6 +471,11 @@ void Hint(const char* text);  // (?) with a tooltip
 // event "drop <x> <y> <file>".
 bool DroppedOnLastItem(std::vector<std::wstring>& files);
 void Heading(const char* title, const char* about);
+// A child window beside another whose width the user can drag (the user's 29 Dec: "resize any part of the app"): as
+// ImGui::BeginChild / EndChild, with a thin grip after it on the same line - drag it, double-click for the page's own
+// width. A negative width (the room left for what follows) is dragged the same way. Remembered per page and id.
+bool BeginPane(const char* id, const ImVec2& size, int child_flags = 0, int window_flags = 0);
+void EndPane();
 void PushAccent();  // the red main-action button colours
 void PopAccent();
 const ImVec4 kAccent{0.78f, 0.06f, 0.18f, 1};
@@ -461,7 +485,9 @@ const ImVec4 kBad{1, 0.35f, 0.35f, 1};
 
 // ---------------------------------------------------------------- pages
 
-namespace arena_page { extern PageHooks hooks; void Tick(); void OpenEditor(int tile); void OpenModFile(const std::wstring& f);
+// (arena_desk.cpp: an arena mod's own announce table - its pictures, the packs and manifest lines that go into the mod)
+namespace arena_desk { void Reset(); bool Has(); std::string ManifestLines(); void AddFiles(std::vector<ZipEntry>& files); void Read(const ProjectIn& in); bool Draw(); }
+namespace arena_page { extern PageHooks hooks; void Tick(); void AskBox(); void LinkInit(); void LinkTest(int tile); void OpenEditor(int tile); void OpenModFile(const std::wstring& f);
                        void SetVsTest(const std::string& spec);  // (--vs-test: the VS screen tab's steps, arena_page.cpp)
                        void TestInGame(); void SetTestSave(const std::wstring& f, int lib); void StartNew(int tile);
                        void StartBackstage(int area);
@@ -475,10 +501,15 @@ namespace arena_page { extern PageHooks hooks; void Tick(); void OpenEditor(int 
                        void SetBackstageFromPac(const Bytes& pac, int area, const std::string& name,
                                                 const std::wstring& gimmick_pac, const std::string& gimmick); }
 namespace backstage_page { extern PageHooks hooks; }
-namespace star_page { void TestMaterials(const std::string& spec, bool open);
+// The backstage rooms of HCTP and SYM from the player's own discs (--rooms-test <hctp>,<sym>[,go])
+namespace backstage_discs { void Draw(); void TestStart(const std::string& spec); }
+namespace star_page { void LinkTest(bool edit); void LinkInit();  // (the Blender link's requests: blender_link.h)
+                      void TestMaterials(const std::string& spec, bool open);
 extern PageHooks hooks; std::string SlotName(int slot); void ShowPose(int motion); void TestStart(int id, const std::wstring& model, const std::string& name,
                       const std::wstring& picture, const std::wstring& save);
                       void SetModel(const std::wstring& ch_pac);  // (a converted model)
+                      void SetHeight(float scale);  // (its height= against the style's base, 0.8 - 1.25)
+                      void SetRealSize(float to_real);  // (its real size against the model as built: height= follows the base)
                       void TestFiles(const std::wstring& song, const std::wstring& movie, const std::wstring& voice, int call);
                       void TestHeight(float scale); void TestCallGain(float db); void TestVictorySong(const std::wstring& file, float db); void TestMoveset(const std::string& spec); void ThreadsDraw(); void ThreadsTest(const std::string& spec); void TestCae(const std::string& id); void TestImportMoveset(const std::string& spec); void TestEntrance(int n); void TestVictory(int n); void TestVictoryPort(const std::string& spec); void TestInstall(); void TestWatchSlot(int off); void TestFull(const std::wstring& png); void TestLoad(const std::wstring& png); void TestHometown(const std::string& h); void TestPose(int id);
                       void TestFbx(const std::wstring& fbx, const std::string& map); void TestSimple(int step); void TestSimpleFrom(int step); void TestSimpleChain(const std::string& spec);
@@ -505,6 +536,12 @@ namespace caw_part_page { extern PageHooks hooks; void TestStart(const std::wstr
 namespace show_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save); }
 namespace cutscenes_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save); }
 namespace staff_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save); }
+// the Room Maker (rooms joined by doors; its mods are type=backstage with a rooms.txt)
+namespace room_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save); bool IsRoomMod(const std::vector<ZipEntry>& files); void AddFile(const std::wstring& file);
+                      void OpenRooms(const std::wstring& rooms_txt); }  // (a rooms.txt with its models beside it, as a new project)
+namespace newer_page { void Draw(); void TestStart(const std::wstring& spec); bool ConvertRaw(const std::wstring& file, std::function<void(std::wstring, std::string)> done); }
+namespace weapon_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save);
+                        void LinkInit(); void LinkTest(int like); }  // (the Blender link's requests: blender_link.h)
 namespace title_page { extern PageHooks hooks; void TestStart(const std::wstring& spec, const std::wstring& save); }
 namespace backgrounds_page { extern PageHooks hooks; void TestStart(const std::vector<std::wstring>& files, const std::wstring& save); }
 namespace media_page { extern PageHooks hooks; void SetTab(int tab); int Tab(); void TestVictory(int id, const std::wstring& song);  // 0 videos, 1 menus & renders, 2 audio
@@ -529,10 +566,11 @@ namespace other_page { void Draw();
 namespace match_page { extern PageHooks hooks; void TestTab(int tab, int rule); }
 namespace port_page { void Draw();
                       // only the kinds in mask (bit k: Superstars, Moves, Entrances, Arenas, Attires, Belts, Weapons,
-                      // Backstage), for the pages' "From another game" tabs; Kind(): the shown kind's bit number
+                      // VS screens), for the pages' "From another game" tabs; Kind(): the shown kind's bit number
                       enum : unsigned { kSuperstars = 1, kMovesKind = 2, kEntrances = 4, kArenas = 8, kAttires = 16, kBelts = 32,
-                                        kWeapons = 64, kBackstageKind = 128, kVsScreens = 256,
-                                        kTeamEntrances = 512 };  // (Tag & trio entrances: the last tab)
+                                        kWeapons = 64, kVsScreens = 128,
+                                        kTeamEntrances = 256,  // (Tag & trio entrances)
+                                        kBackstages = 512 };   // (whole backstages, into the Room Maker: the last tab)
                       void DrawKinds(unsigned mask); int Kind();
                       void TestAsAttire(const std::string& spec);  // (--port-as-attire)
                       void TestStart(const std::string& spec); void TestClear(); void TestClearWork(); void TestTrim(); void TestFullPreview();
@@ -592,7 +630,13 @@ struct ModelPages {
   std::string entry;  // the EMD entry ("00013902": attire 1)
   int pages = 0;
   int blood = 0;  // of them, the blood overlays' (JBOY children 0x7530-0x7532: the game drops them first when over)
+  int bones = 0;  // the bones the game has for it once loaded: body x 3 + its other parts without the blood overlays
+                  // (the port's own overlays carry the body's skeleton - tools/bone_limits.py game_count)
 };
+// The replay recorder's old room: a wrestler over kBonesOld bones (ModelPages::bones) breaks a match's set-up before
+// kBonesNeedsVersion, which sizes the tables per person - such a mod's manifest says needs=kBonesNeedsVersion.
+constexpr int kBonesOld = 512;
+constexpr const char* kBonesNeedsVersion = "2.3.0";
 const std::vector<ModelPages>& ModelBudget(const std::wstring& pac);  // (cached by file time / size)
 // The entrance gear entries' pages (EMD kind 4: "<id><attire-1>4"): it loads instead of the attire's model for the
 // entrance (stock Undertaker's gear + attire together are ~370 pages and play), so each counts against 192 alone.

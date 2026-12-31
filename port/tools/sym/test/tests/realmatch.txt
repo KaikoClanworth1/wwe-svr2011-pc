@@ -1,0 +1,842 @@
+# Real matches (Main's condition, 24 Dec): about 3 minutes, the CPU opponent free, NO aid; my man is played by realmatch.py
+# (pad only). A picture every 5 s and at each place he visits. Everything that looks wrong counts.
+
+[sq: Times Square, a real match]
+room sym124
+mode idle
+secs 180
+
+[sub: Subway, a real match; the rooms behind the train and the gate are there]
+room symktrain
+mode idle
+secs 180
+
+[car: Parking, a real fight at and on car 102 (V4 sunk in a bonnet, V5, A20 to A22)]
+room sym126
+mode idle
+start 180,-330,90;205,-325,270
+secs 120
+
+# ---- errands (realmatch.py's tours): the same man, but with the aids named here
+
+[chain: Parking, 1105 explodes, the man flies into car 102; out by gate 123 and back: still broken? (K1 b, K2, V2, V3)]
+room symkcar
+mode idle
+start 125,-308,0;269,-336,0
+env SVR2011_TEST_HCTP_WHIP=g264_15;SVR2011_TEST_HCTP_IDLE1=1
+secs 90
+expect thrown by fire from
+expect hurt on g102_1 \(thrown by fire\)
+expect door 124 \(room 122\) -> door 123
+note g102_1 stands there broken
+
+[climb: Parking, a healthy man climbs car 102 by its side and by its front (A21, V5)]
+room sym126
+mode idle
+start 198,-330,180;120,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 45
+expect fighter 0 .*attr FE
+expect climb end: fighter 0 .*on it at
+never put on top of
+never no top found
+
+[hurt: the same, badly hurt (A18, V5)]
+room sym126
+mode idle
+start 198,-330,180;120,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SYM_HURT=0
+secs 45
+expect fighter 0 .*attr FE
+expect climb end: fighter 0 .*on it at
+never put on top of
+never no top found
+
+[side: Times Square, he runs into the side of a car that drives past (K7, V10)]
+room sym124
+mode idle
+start 120,-396,270;230,-480,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 130
+expect is touched
+
+[weapons: Corridor, Outside Corridor, back and there again: whose weapons lie there (K8)]
+room symworld
+mode idle
+start 246,-466,22;125,-232,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 80
+expect door 139 \(room 128\) -> door 119 \(room 120\)
+note had come back, put away again
+note weapons back at their places
+
+[ride: Subway, he boards the train and rides to Times Square (K6)]
+room symktrain
+mode idle
+start 125,-403,270,-9.8;180,-460,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 80
+expect is shut in
+expect is aboard
+expect door 900 \(room 123\) -> door 140
+expect arrival: held
+
+[shutin: Subway, the opponent alone is in the train as it leaves: he rides away and comes back, walks out, a fight, the next train (K6, V16, SG7, V9b; NB16 on a build with c03ed8c1)]
+room symktrain
+mode idle
+start 125,-403,270,-9.8;140,-403,270,-9.8
+# (no aid: IDLE1 keeps the opponent on his spot, s9_wall, so he can never come aboard)
+secs 330
+note fighter 1 is shut in
+
+[cart: Times Square, the shopping cart taken, pushed, run with, shoved (V12)]
+room sym124
+mode idle
+start 45,-455,224;75,-465,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 50
+expect fighter 0 takes pushcart10_
+note the shopping cart is shoved into him
+
+[wall: Station, 8 s walking at the closed wall of the standing train from outside (K9); the opponent stays where he is (V16: shutin)]
+room symktrain
+mode idle
+start 125,-425,270,-9.8;180,-460,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 100
+expect the train's doors are open
+
+[inside: Station, 3 s walking at the closed wall from inside the train, then out by its door (K9)]
+room symktrain
+mode idle
+start 110,-403,270,-9.8;180,-460,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 50
+expect the train pushes fighter 0
+
+[edge: Station, from the track at the platform's edge, walking, then running (V15); needs a set from mods_9 on]
+room symktrain
+mode idle
+start 125,-431,270,-9.8;180,-460,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 80
+expect the train leaves
+
+[lets133: Locker Room: 2011's table, the extinguisher and the kendo stick picked up and let go with B, twice each: does one fall through the floor (tm23_e2)]
+room sym133
+mode idle
+start 125,-410,270;148,-388,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 120
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[lets133s: Locker Room: 2011's table, the extinguisher and the kendo stick picked up and let go with B, twice each, the stick first: does one fall through the floor (tm23_e2)]
+room sym133
+mode idle
+start 125,-410,270;148,-388,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 120
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[glass128table: the user's point 10: the room's table swung and run into the panes 249 and 248, the opponent whipped into 247, the table set up; the GLASS lines tell, then test/glass_hit.py; the opponent held]
+room sym128
+mode idle
+start 150,-392,0;111,-412,180
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 230
+
+[glass128beside: after m32_glasstable, for m33 (59830057): the same swing with the other man standing where the table's end falls; test/glass_hit.py's line 'the other man' says whether it still pushes him; he is held]
+room sym128
+mode idle
+start 150,-392,0;128.5,-387,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 70
+
+[glass128free: the user's point 10 as it was: the computer man free, difficulty NORMAL (the user's), our man before a pane once he has the table; the GLASS lines tell, then test/glass_hit.py]
+room sym128
+mode idle
+start 150,-400,0;150,-386,0
+env SVR2011_TEST_DIFFICULTY=1
+secs 170
+
+[throw125: NB61: The World: the lid thrown along the floor, the chair up on the stage, each picked up again where it rests; the THROW lines tell; exe_m29 or later]
+room sym125
+mode idle
+start 115,-388,270;85,-340,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 120
+
+[throw123: NB61: Station: the lid thrown along the platform, each picked up again where it rests; the THROW lines tell; exe_m29 or later]
+room sym123
+mode idle
+start 125,-440,180;176,-383,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 120
+
+[arms125: V12a, V12b: every weapon on the floor of 125 (chair, bat, lid, can, extinguisher) picked up, swung, hit with six times, dropped; the ARMS lines tell]
+room sym125
+mode idle
+start 115,-400,270;115,-372,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SOUND_LOG=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 300
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[arms122: V12a, V12b: every weapon on the floor of 122 (lid, can, extinguisher, pipe) picked up, swung, hit with six times, dropped; the ARMS lines tell]
+room sym122
+mode idle
+start 200,-372,270,-1.7;200,-345,90,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SOUND_LOG=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 260
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[arms134: V12a, V12b: every weapon on the floor of 134 (bat, lid, hammer) picked up, swung, hit with six times, dropped; the ARMS lines tell]
+room sym134
+mode idle
+start 170,-345,270,-1.7;60,-345,90,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SOUND_LOG=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 220
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[arms127: V12a, V12b: every weapon on the floor of 127 (chair, steel sheet) picked up, swung, hit with six times, dropped; the ARMS lines tell]
+room sym127
+mode idle
+start 150,-385,270;110,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SOUND_LOG=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 150
+never the steel chair's instead
+never isn't in Mods/Backstage/_hctp_weapons
+
+[backfin125: NB2 (g): THE MIZ, finisher from behind, Skull Crushing Finale 7309; the meter filled by an aid, so aid only; for the shared exe after exe_s10]
+room sym125
+mode idle
+p1 THE MIZ
+env SVR2011_TEST_MOMENTUM=255
+secs 200
+
+[backsig125: NB2 (g): RICKY STEAMBOAT, signature from behind, Double Chicken Wing 7449; the meter filled by an aid, so aid only; for the shared exe after exe_s10]
+room sym125
+mode idle
+p1 RICKY STEAMBOAT
+env SVR2011_TEST_MOMENTUM=255
+secs 200
+
+[rank125: NB5: ZACK RYDER covers THE UNDERTAKER after a chair blow, before and after his finisher; the meter filled by an aid, so aid only; for a build with 205afe14]
+room sym125
+mode idle
+p1 ZACK RYDER
+p2 UNDERTAKER
+env SVR2011_TEST_MOMENTUM=255
+start 115,-400,270;115,-372,90
+secs 300
+
+[hold125: NB7: CHRIS JERICHO, Walls of Jericho from the front, then ordinary holds; the meter filled by an aid, so aid only; for a build with 56a316b7]
+room sym125
+mode idle
+p1 CHRIS JERICHO
+env SVR2011_TEST_MOMENTUM=255
+secs 280
+
+[cartown: V12, Times Square of SYM New York: the shopping cart with HCTP's motions, as the user wants it (set mods_10d, made by test/cart_trial.py from mods_10); taken, pushed, turned, run with, sent off and let go standing and running, sent into the opponent]
+room symcity
+mode idle
+start 45,-460,224;165,-476,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 130
+expect fighter 0 takes pushcart10_
+
+[cartrun: V12 from exe_m17 on: running with the cart as in HCTP (fa663880), in the open, into a wall, again, on the slant; a set whose symcity starts in 124 (test/cart_trial.py)]
+room symcity
+mode idle
+start 45,-460,224;165,-476,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 90
+expect fighter 0 takes pushcart10_
+
+[hands: NB33 to NB41, Corridor: each of the nine foam hands taken, two rounds of its own stand, walks off, strikes (set the next set with the foam hands by sym-weapons, exe_m17 on)]
+room sym120
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 520
+expect armed walk: fighter 0 weapon
+never no such act
+
+[hands_hit: NB33 to NB41's last part: he stands with a foam hand until the opponent has hit him, no aid (the next set with the foam hands, exe_m17 on)]
+room sym120
+mode idle
+secs 130
+expect armed walk: fighter 0 weapon
+never no such act
+
+[furn: G1, the user's point 4: VIP Room, he walks and runs into each of the four pieces of furniture, no aid; the FURNITURE lines tell]
+room sym132
+mode idle
+secs 280
+expect 4 solid things \(0 without a prop\)
+never no such act
+
+[furnheld: the user's point 4 with the turned balls (set mods_10v): each piece from four sides, walking, running, and the opponent whipped at it; he does nothing (aid SVR2011_TEST_HCTP_IDLE1: aid only)]
+room sym132
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 330
+expect 4 solid things \(0 without a prop\)
+never no such act
+
+[walk120: Corridor: a foam hand in his hand; he stands, walks the four ways and runs with it, then lets go (sym-weapons, 70_weapons.md 2.11); set mods_10w, a build from m4 on]
+room symworld
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 130
+expect hctp: armed_walk.ymb: \d+ motions, \d+ bytes at
+never the game's own walk with a weapon
+never hung in the air in act (?!15170)
+never no such act
+
+[walk134: Winter Plaza: a snowball from a heap in his hand; he stands, walks the four ways and runs with it, then lets go (sym-weapons, 70_weapons.md 2.11); set mods_10w, a build from m4 on]
+room symwinter
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 130
+expect hctp: armed_walk.ymb: \d+ motions, \d+ bytes at
+never the game's own walk with a weapon
+never hung in the air in act (?!15170)
+never no such act
+
+# SG4 and SG3 on a build with a5aceb65 (m5): the ride back by gate 140
+
+[trainback: symktrain, out by the train and back by gate 140, twice, the opponent held, AID ONLY]
+room symktrain
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 420
+never no such act
+
+[station: F8 of the plan, SYM New York (symcity): the Station without a train, the closed wall from both sides, the edge, a walk beside the coming train, the ride out and back; the opponent held, AID ONLY]
+room symcity
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 660
+never no such act
+
+[beams: NB14, Winter Times Square with the beams as objects of their own (a trial set): over the ground, the men, the can, crossing; into two snow heaps; the opponent held, AID ONLY]
+room sym136
+mode idle
+start 150,-462,0;165,-374,180
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 230
+never no such act
+
+[furnback: the user's point 4, the one side of a sofa furnheld never reached: a man walks and runs at the back of sofa 165_3 from the strip at the wall (set mods_10f); the stool with the lamp from its two open sides; the coffee table with our five balls, each corner, the opponent whipped at it; a pair in a move between table and side sofa; the opponent held, AID ONLY]
+room sym132
+mode idle
+start 156,-389,180;138,-406,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 165
+never no such act
+
+[specials125: NB11 (N2 of the plan), The World: a normal match on normal, no aid; the COM's specials by the rule, our man's own finisher at a man who lies or is dazed; for a build with b7f7ca3f]
+room sym125
+mode idle
+secs 480
+never no such act
+
+[nowhere: V17, the test set mods_9r (nine_rooms.py), SYM Backstage with the Plaza and the Station but without Times Square: the train leads nowhere, it stands open as long as a man is inside; the opponent held, AID ONLY]
+room symworld
+mode idle
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 330
+never no such act
+never is aboard
+
+[shutinheld: NB16, V16: the opponent is whipped into the train just before the doors shut and rides away ALONE, our man stays on the platform; the opponent held, AID ONLY: that he walks out by himself and fights is not shown by this]
+room symktrain
+mode idle
+start 135,-403,270,-9.8;118,-403,90,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 260
+never no such act
+
+[slideheld: NB17, the VIP Room's furniture slides (c8fb8c7f and later, not in exe_m7): each piece pushed, into a wall, into another piece, against the held opponent, against a loose weapon, the opponent whipped at the table; the opponent held, AID ONLY]
+room sym132
+mode idle
+start 142,-416,180;97,-406,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 240
+never no such act
+
+[slidewin: NB17, three pieces pushed away, the match won, REMATCH: all back in place; DIFFICULTY EASY and the CPU settings turned down, named beside the result; the opponent free but kept at no health, and declared beaten at 180 s if no cover has won by then (it asks for the places only, it is no win)]
+room sym132
+mode idle
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1;SVR2011_TEST_LOSE=1,180
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 300
+never no such act
+
+[look122: the choice of the weapons' light, sets mods_TRIAL_light_a, _b, _c: lid in the hand beside the can; the opponent held; pictures only, no row]
+room sym122
+mode idle
+start 194,-357,270,-1.7;222,-362,270,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 60
+never isn't in Mods/Backstage/_hctp_weapons
+
+[look123: the choice of the weapons' light, sets mods_TRIAL_light_a, _b, _c: steel sheet in the hand beside the extinguisher; the opponent held; pictures only, no row]
+room sym123
+mode idle
+start 162,-401,270,-9.8;190,-395,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 60
+never isn't in Mods/Backstage/_hctp_weapons
+
+[look120: the choice of the weapons' light, sets mods_TRIAL_light_a, _b, _c: foam hand; the opponent held; pictures only, no row]
+room sym120
+mode idle
+start 86,-226,270;104,-236,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 60
+never isn't in Mods/Backstage/_hctp_weapons
+
+[lookcan126: the shared weapons' light, look C (light=code), HCTP's can where it lies in room 126, set mods_TRIAL_light_can; the opponent held; pictures for sym-effects to measure, no row]
+room sym126
+mode idle
+start 139,-330,270;111,-330,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 60
+never isn't in Mods/Backstage/_hctp_weapons
+
+[lookcan136: the shared weapons' light, look C (light=code), HCTP's can where it lies in room 136, set mods_TRIAL_light_can; the opponent held; pictures for sym-effects to measure, no row]
+room sym136
+mode idle
+start 121,-476,270;93,-476,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 100
+never isn't in Mods/Backstage/_hctp_weapons
+
+[look133: the weapons' light, look C, Locker Room, set mods_TRIAL_light_can: 2011's own kendo stick and table beside the shared extinguisher, as it is; the opponent held; pictures only, no row]
+room sym133
+mode idle
+start 140,-405,270;125,-388,180
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 95
+never isn't in Mods/Backstage/_hctp_weapons
+
+[look133s: the weapons' light, look C, Locker Room, set mods_TRIAL_light_can: 2011's own kendo stick and table beside the shared extinguisher, with core's switch; the opponent held; pictures only, no row]
+room sym133
+mode idle
+start 140,-405,270;125,-388,180
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_STOCK_WEAPON_LIGHT=1
+secs 95
+never isn't in Mods/Backstage/_hctp_weapons
+
+[trainmoves: NB57, exe_m25 the BEFORE, then a build with 863b0470: moves aboard the standing train at the far wall, a door leaf, the doorway; the opponent free, no aid]
+room sym123
+mode idle
+start 125,-403,270,-9.8;140,-403,270,-9.8
+secs 260
+never no such act
+
+[trainthrow: faa24e39 and 3a2f0d92, exe_m34 or later: the same throws in the standing train and on the platform, then holds beside the Station's round post; the opponent free, no aid]
+room sym123
+mode idle
+start 125,-403,270,-9.8;140,-403,270,-9.8
+secs 360
+never no such act
+
+[trainsheet: NB58, exe_m25 the BEFORE, then a build with 4a941026: our man waits in the train, the computer comes from beside the steel sheet; the opponent free, no aid]
+room sym123
+mode idle
+start 112,-403,270,-9.8;154,-380,270,-9.8
+env SVR2011_TEST_COM_STEER=10
+secs 110
+never no such act
+
+[nowhere123: V17 in short, the Station on its own (sym123, no Times Square behind the train, so it leads nowhere): our man inside for 13 s, then off; then the opponent whipped in from straight before the doorway; the opponent held, AID ONLY]
+room sym123
+mode idle
+start 108,-385,90,-9.8;150,-403,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 130
+never is aboard
+
+[slidegap: NB20, for a build with 92599a53 and 1e98b771: sofa 165_3 pushed at the opponent who stands between it and the wall, then he is thrown there, four times, from both ends; the opponent held, AID ONLY]
+room sym132
+mode idle
+start 136,-400,90;159,-407,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 130
+never no such act
+
+[arms126: E19 and the seven shared weapons, the trial set mods_TRIAL_p126 on exe_m10: the men's shadows on Parking's floor, each weapon lying, in the hand, one blow, thrown, lying again; no shadow under a weapon; the opponent held, AID ONLY]
+room sym126
+mode idle
+start 139.9,-362,90;109.9,-362,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 240
+never isn't in Mods/Backstage/_hctp_weapons
+
+[look128: 5145ebe8, the weapons' own light in the Outside Corridor (line 'symlight weapons'), set mods_TRIAL_p126 on exe_m10: two cans and a lid lying, the lid in the hand, beside both men's skin; the opponent held; pictures only]
+room sym128
+mode idle
+start 139,-410.2,90;118,-410.2,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 75
+never isn't in Mods/Backstage/_hctp_weapons
+never line can't be read
+
+[look128n: as look128, the lying weapons only, set mods_TRIAL_p126_noline: the same room without that line, for the pair of pictures]
+room sym128
+mode idle
+start 139,-410.2,90;118,-410.2,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 40
+never isn't in Mods/Backstage/_hctp_weapons
+never line can't be read
+
+[slidegap2: NB20, as slidegap, but the coffee table is pushed against the front of sofa 165_3 first, so the pair in the hold can't push it away: thrown where there is no room; the opponent held, AID ONLY]
+room sym132
+mode idle
+start 113,-400,90;159,-407,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 130
+never no such act
+
+[arms126b: the four weapons m10_arms126 did not take up (can, pipe, bat, hammer), as arms126; A is pressed from 6 away too; the opponent held, AID ONLY]
+room sym126
+mode idle
+start 139.9,-362,90;109.9,-362,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 200
+never isn't in Mods/Backstage/_hctp_weapons
+
+[arms126c: the hammer alone, the one m10_arms126 and m10_arms126b had no time for; the opponent held, AID ONLY]
+room sym126
+mode idle
+start 109.9,-372,0;60,-345,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_WEAPON_MOTION_TRACE=1
+secs 90
+never isn't in Mods/Backstage/_hctp_weapons
+
+[bike138: E24, NB22, SG2: Plaza B's bike driven, braked and spun to both sides, then the two cars; a set from 850098d8 on for the shadows; the opponent held where the bike's left spin passes, AID ONLY]
+room sym138
+mode idle
+start 145,-262,90;113,-290,90
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 170
+never no such act
+
+[specials138: NB24 and NB25 by the way, Plaza B: both men begin with a full stock (AID SVR2011_TEST_MOMENTUM, named), else as specials125: a special reversed costs both men a stock; a man grabbed in the air; needs a set with 272 blow lines]
+room sym138
+mode idle
+env SVR2011_TEST_MOMENTUM=255
+secs 300
+never no such act
+
+[bike138hit: Plaza B's bike and a car driven at the opponent, then against a wall, backwards and off; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 145,-262,90;125,-345,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 170
+never no such act
+
+[bike138worn: Plaza B's bike: pause and RESTART MATCH from the saddle; then left elsewhere, a win and REMATCH, WIN AND ITS ENDING SHOWN, AID BEFORE THE COVER as gate132worn; the opponent held since 27 Dec (m15_bikeworn: he knocked our man off in each drive, so nothing was shown from the saddle), AID ONLY]
+room sym138
+mode idle
+start 145,-262,90;60,-330,270
+p1 UNDERTAKER
+p2 ZACK RYDER
+env SVR2011_TEST_HCTP_IDLE1=2;SVR2011_TEST_DIFFICULTY=0;SVR2011_TEST_SYM_HURT=1,25
+settings --cpu_reversal_chance=0 --cpu_damage_level=0 --cpu_ai_pins=0 --cpu_ai_weapons=0
+secs 300
+never no such act
+
+[bike138car: Plaza B's car 101 by itself (on exe_m11 nobody gets off a vehicle, so one a game): curves, at the opponent, against a wall, back, off; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 160,-262,270;125,-400,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 75
+never no such act
+
+[bike138free: Plaza B's car 103 with the opponent free: driven into him, stood beside him, pause and RESTART MATCH from the seat; DIFFICULTY EASY, no other aid]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_DIFFICULTY=0
+secs 150
+never no such act
+
+# exe_m12 and later, on a sym138 with the symballs lines (mods_11)
+[bike138off: m12: off the bike and both cars with RB, at a standstill and at speed, and on again; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 200
+never gives way with fighter
+never no such act
+
+[bike138walk: by foot against the parked bike and both cars, from two sides, walking and running; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 200
+never no such act
+
+[bike138place: doors' P0 and P0b's texts, exe_m25 on, the set with Plaza B at +400 (mods_13): walls, texts, on and off, the pause; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 490,-262,90;465,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 260
+never no such act
+
+[bike138onoff: NB27, exe_m18 on: on the cars and the bike from both sides, sitting, steering, off, without a jump; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 230
+never no such act
+
+[bike138wall: NB31, exe_m18 on: off the bike and both cars right beside a wall, on the side he gets off to; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 200
+never no such act
+
+[bike138push: NB43, a build with c676166d: by foot against bike and car from side, front and corner, then both driven slowly into the opponent; he stands but is NOT held on his spot (IDLE1=2), AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 270
+never no such act
+
+[bike138thru: NB43, nobody gets through: each parked vehicle walked and run against for ten seconds from side, front and corner; he is not held (IDLE1=2), AID ONLY; judged by through.py]
+room sym138
+mode idle
+start 90,-240,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 420
+never no such act
+
+[bike138thru2: NB43, what bike138thru left open: the bike's deepest moment in free view, run against from four sides; car 103's front and corner; AID ONLY; judged by through.py]
+room sym138
+mode idle
+start 90,-240,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 300
+never no such act
+
+[bike138thrucorner: NB43, nobody gets through: the same with each vehicle driven into a corner of the room, where it cannot be shoved on; he is not held (IDLE1=2), AID ONLY; judged by through.py]
+room sym138
+mode idle
+start 90,-240,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 600
+never no such act
+
+[bike138thruwhip: NB43, nobody gets through: the opponent whipped at each vehicle; he is not held (IDLE1=2), AID ONLY; judged by through.py]
+room sym138
+mode idle
+start 90,-240,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 540
+never no such act
+
+[bike138thruwall: NB43, nobody gets through: car 101, then the bike, driven at the opponent with a wall behind him; he is not held (IDLE1=2), AID ONLY; judged by through.py]
+room sym138
+mode idle
+start 200,-240,90;14,-400,-90
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 480
+never no such act
+
+# (27 Dec, sym-code: with the new pushing, c676166d, never IDLE1=1 at a vehicle: it puts a man back on his spot before each frame. So =2 in every bike138 test)
+[bike138hurt: m12: our man sits on the bike, then in a car; the free opponent is to knock him off, again and again, until the match is lost; DIFFICULTY EASY, no other aid]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_DIFFICULTY=0
+secs 330
+never no such act
+
+[bike138spin: m12: the bike's spin at the opponent from several distances and sides, by the bike's balls; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 100,-256,150;110,-275,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 240
+expect 3 vehicles to drive, 12 hit balls
+never no such act
+
+[bike138back: m12: bike and car against the walls, front first and backwards, held off by their own balls; the opponent held, AID ONLY]
+room sym138
+mode idle
+start 90,-262,90;65,-340,0
+env SVR2011_TEST_HCTP_IDLE1=2
+secs 180
+expect 3 vehicles to drive, 12 hit balls
+never no such act
+
+[bike138seat: a build with 04d0344a: the computer sits on the bike by a test switch and does nothing; a weapon thrown at him three times, then a blow by hand, then a throw while he gets on. The opponent is held till then and between, AID ONLY; The aid only seats him; throw, hit and fall are the game's]
+room sym138
+mode idle
+start 90,-300,90;65,-340,0
+env SVR2011_TEST_HCTP_RIDER=44;SVR2011_TEST_HCTP_IDLE1=2
+secs 260
+expect test aid, the computer's fighter 1 is put on it
+never no such act
+
+[bike138runner: NB29, a build with 04d0344a: the free opponent runs after our rider, the bike spins as he comes; DIFFICULTY EASY, no other aid. He begins 175 away, our man beside the bike (m15_bikerunner: from 80 he knocked our man off before he had driven a yard)]
+room sym138
+mode idle
+start 139,-265,90;125,-440,0
+env SVR2011_TEST_DIFFICULTY=0
+secs 240
+expect 3 vehicles to drive, 12 hit balls
+never no such act
+
+[bike138grapple: NB30, exe_m12: our man grapples the computer, seated by a test switch on the bike: from the front, the side and behind. The opponent is held till then and between, AID ONLY; The aid only seats him; the grapple is the game's]
+room sym138
+mode idle
+start 90,-300,90;65,-340,0
+env SVR2011_TEST_HCTP_RIDER=44;SVR2011_TEST_HCTP_IDLE1=2
+secs 170
+expect test aid, the computer's fighter 1 is put on it
+never 2011 starts nothing
+never no such act
+
+[bike138grapplecar: NB30 at the car, only on a build with 128711d1: our man grabs at the computer, seated by a test switch in car 101, from the passenger's side, the front, behind and the driver's side, the stick at rest and held towards the car. The opponent is held, AID ONLY; The aid only seats him; the grab is the game's]
+room sym138
+mode idle
+start 90,-300,90;65,-340,0
+env SVR2011_TEST_HCTP_RIDER=101;SVR2011_TEST_HCTP_IDLE1=2
+secs 330
+expect test aid, the computer's fighter 1 is put on it
+never 2011 starts nothing
+never no such act
+
+[specials125weak: NB19, The World: our man hardly fights, so the computer gets him dazed or down beside it; both begin with a full stock (AID SVR2011_TEST_MOMENTUM, named: it fills the meter only, the permission and the special are the computer's)]
+room sym125
+mode idle
+env SVR2011_TEST_MOMENTUM=255
+secs 300
+never no such act
+
+[slidegap3: NB20, as slidegap2, but the table is lined up and pushed until it touches sofa 165_3 (the log says whether it holds it), and he stands 8 further up, so that he lands beside the sofa and not past its end; the opponent held, AID ONLY]
+room sym132
+mode idle
+start 113,-406.7,90;159,-399,270
+env SVR2011_TEST_HCTP_IDLE1=1
+secs 170
+never no such act
+
+[bike138win: NB27, exe_m13 (5a4f34ff): the match is decided for our man while he sits on the bike; the results must come 245 updates later, the pads dead till then. The opponent is held and the end is brought about by a test switch, AID ONLY; what follows the decision is the game's]
+room sym138
+mode idle
+start 100,-262,90;65,-340,0
+env SVR2011_TEST_LOSE=1,45;SVR2011_TEST_HCTP_IDLE1=2
+secs 150
+never fighter 0 hit its time limit
+never no such act
+
+[user120: the user's own points of 24 Dec in room 120 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym120
+mode idle
+secs 260
+never no such act
+
+[user122: the user's own points of 24 Dec in room 122 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym122
+mode idle
+secs 240
+never no such act
+
+[user124: the user's own points of 24 Dec in room 124 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym124
+mode idle
+secs 240
+never no such act
+
+[user125: the user's own points of 24 Dec in room 125 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym125
+mode idle
+secs 240
+never no such act
+
+[user126: the user's own points of 24 Dec in room 126 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym126
+mode idle
+secs 320
+never no such act
+
+[user127: the user's own points of 24 Dec in room 127 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym127
+mode idle
+secs 240
+never no such act
+
+[user128: the user's own points of 24 Dec in room 128 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym128
+mode idle
+secs 280
+never no such act
+
+[user129: the user's own points of 24 Dec in room 129 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym129
+mode idle
+secs 240
+never no such act
+
+[user132: the user's own points of 24 Dec in room 132 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym132
+mode idle
+secs 300
+never no such act
+
+[user133: the user's own points of 24 Dec in room 133 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym133
+mode idle
+secs 280
+never no such act
+
+[user134: the user's own points of 24 Dec in room 134 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym134
+mode idle
+secs 240
+never no such act
+
+[user136: the user's own points of 24 Dec in room 136 (user_points.py), no aid, the opponent free; a folder made by start_rooms.py]
+room sym136
+mode idle
+secs 240
+never no such act
+
+[hurtpart: NB67, a move at a badly hurt leg, later arm: he holds it as he stands; his health is kept at 0 for the first 20 s only, he is free (hurt_part.py)]
+room sym133
+mode idle
+start 125,-410,270;148,-388,90
+env SVR2011_TEST_SYM_HURT=1,20
+secs 300
+never NOT THERE
+
+[hurtpartoff: NB67, a move at a badly hurt leg, later arm: switched off: nothing plays; his health is kept at 0 for the first 20 s only, he is free (hurt_part.py)]
+room sym133
+mode idle
+start 125,-410,270;148,-388,90
+env SVR2011_TEST_SYM_HURT=1,20;SVR2011_TEST_SYM_NO_PAIN=1
+secs 300
+never NOT THERE
+never hurt part: fighter

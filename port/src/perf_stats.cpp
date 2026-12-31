@@ -252,7 +252,17 @@ void LogThread(int every) {
 // after 10-20 minutes, no crash - and nothing in the log to tell growth from a full phone): the process's RAM, on
 // Linux / Android its proportional share (PSS, what the low-memory killer weighs) and swap, and what the system has
 // left. Its own thread: smaps_rollup takes a while on a big address space.
+#if defined(__SWITCH__)
+}  // namespace
+namespace nx {
+std::string MemoryText();  // (switch/nx_stubs.cpp)
+}
+namespace {
+#endif
 std::string MemoryLine() {
+#if defined(__SWITCH__)
+  return nx::MemoryText();
+#endif
   PerfSample s;
   Memory(s);
   char b[256];
@@ -289,6 +299,41 @@ std::string MemoryLine() {
 #endif
   return out;
 }
+
+#if defined(__SWITCH__)
+}  // namespace
+extern "C" const char* NxTestValues(void);  // (switch/nx_main.cpp: null without test_values.txt)
+namespace nx {
+double HeapInUseMb();  // (switch/nx_stubs.cpp)
+}
+namespace {
+// With test_values.txt on the card: the three memories that can run out, every 30 s, looked at once a second - now, and the
+// worst of those seconds.
+void TestMemoryLogThread() {
+  rex::thread::set_current_thread_name("test memory log");
+  for (;;) {
+    double free_mb = 0, least = 1e9, used_mb = 0, most = 0, budget_mb = 0, room = 1e9;
+    bool driver = false;
+    for (int k = 0; k < 30; ++k) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      PerfSample s;
+      GuestMemory(s);
+      free_mb = s.guest_physical_total_mb - s.guest_physical_mb, least = std::min(least, free_mb);
+#if !defined(SVR2011_D3D_TRACE)
+      uint64_t used = 0, budget = 0;
+      if (native::backend::VideoMemory(&used, &budget)) {
+        driver = true, used_mb = used / 1048576.0, budget_mb = budget / 1048576.0;
+        most = std::max(most, used_mb), room = std::min(room, budget_mb - used_mb);
+      }
+#endif
+    }
+    char b[256];
+    std::snprintf(b, sizeof b, "driver %.0f of %.0f MB (most %.0f, least room %.0f)", used_mb, budget_mb, most, room);
+    REXLOG_INFO("[svr2011] test memory: the game's 512: {:.0f} MB free (least {:.0f}) | the port's own: {:.0f} MB in use, {} | {}{}",
+                free_mb, least, nx::HeapInUseMb(), nx::MemoryText(), driver ? b : "driver: not known", InMatch() ? " | in a match" : "");
+  }
+}
+#endif
 
 void MemoryLogThread() {
   rex::thread::set_current_thread_name("memory log");
@@ -331,6 +376,9 @@ std::string PerfLine(const PerfSample& s) {
 void InstallPerfStats(rex::memory::Memory* memory) {
   g_memory = memory;
   std::thread(MemoryLogThread).detach();
+#if defined(__SWITCH__)
+  if (NxTestValues()) std::thread(TestMemoryLogThread).detach();
+#endif
   const int every = REXCVAR_GET(perf_log_seconds);
   if (every > 0) {
     REXLOG_INFO("[svr2011] perf: a line every {} s (perf_log_seconds), and a warning when RAM / VRAM keeps growing", every);

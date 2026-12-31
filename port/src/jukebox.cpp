@@ -125,6 +125,7 @@ int g_stop_in = -1, g_play_in = -1, g_restore_in = -1;  // under g_mutex
 // entrance themes (a Royal Rumble's entrants: ORIGINAL THEME n) - never
 // stopped as songs that are off, no user song started for them.
 std::atomic<bool> g_menus{false};
+std::atomic<bool> g_hold{false};  // (an HCTP room's music plays: JukeboxHold)
 int g_preview = -1;   // the song every item plays for a preview (under g_mutex)
 int g_previewed = -1; // the song last previewed: left to play out even if off
 bool g_previewed_started = false;  // (it has started: until then the song fading out isn't judged)
@@ -330,6 +331,7 @@ void MuteGameMusicLocked(bool mute) {
 
 // Starts user song `song` (-1: a shuffled one that is on). False: none.
 bool StartUserLocked(int song, uint8_t* base) {
+  if (g_hold) return false;
   if (song < 0) {
     std::vector<int> on;
     for (size_t i = 0; i < g_user_on.size(); ++i)
@@ -542,6 +544,33 @@ void JukeboxStopMyMusic() {
   StopUserLocked(-1);
 }
 
+void JukeboxHold(bool on) {
+  std::lock_guard lock(g_mutex);
+  if (g_hold.exchange(on) == on) return;
+  if (on) {
+    StopUserLocked(0);
+    g_muted = false;            // (the mute is sent again, whatever was sent last)
+    MuteGameMusicLocked(true);  // (clears g_unmute_in)
+  } else if (g_muted) {
+    g_unmute_in = 150;  // (as after a user song: the stopped music has faded)
+  }
+  REXLOG_INFO("[svr2011] jukebox: {}", on ? "held (HCTP's music plays)" : "let go");
+}
+
+void JukeboxLetGoNow() {
+  std::lock_guard lock(g_mutex);
+  g_hold = false;
+  if (g_user_handle < 0) MuteGameMusicLocked(false);  // (clears g_unmute_in)
+}
+
+void JukeboxStopMatchMusic() {
+  std::lock_guard lock(g_mutex);
+  g_menus = false;  // (as at the game's own stop: no other song comes up in its place)
+  g_stop_in = 0, g_play_in = -1;
+}
+
+bool JukeboxPosts() { return g_own_post; }
+
 void JukeboxUpdate(PPCContext& ctx, uint8_t* base) {
   if (!g_memory) return;
   bool stop = false, play = false, restore = false;
@@ -557,7 +586,7 @@ void JukeboxUpdate(PPCContext& ctx, uint8_t* base) {
     std::lock_guard lock(g_mutex);
     const auto now = Clock::now();
     if (g_user_start_in >= 0 && g_user_start_in-- == 0) StartUserLocked(g_user_start_song, base);
-    if (g_unmute_in >= 0 && g_unmute_in-- == 0 && g_user_handle < 0) MuteGameMusicLocked(false);
+    if (g_unmute_in >= 0 && g_unmute_in-- == 0 && g_user_handle < 0 && !g_hold) MuteGameMusicLocked(false);
     if (g_user_handle >= 0) {
       static int volume_in = 0;
       if (++volume_in >= 30) {

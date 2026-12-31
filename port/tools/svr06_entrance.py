@@ -207,6 +207,24 @@ def _off_slot(j, obj):
     return bytes(s)
 
 
+MAT = 12.0    # (the mat's height over the floor)
+
+
+def waiting_places(e11, kinds, evt):
+    """the places of the people already out (characters 1-6 and 8, the referee): 2006 and 2007 count them from the mat (y 0; the
+    floor 12), 2011 from the floor (0; the mat -12) - as they were, the referee stood in the mat to his waist and the
+    other side under the floor. (Not a member with a track: his slot is the scene's, already 2011's.)"""
+    tracked = {x['id'] - S.ID_SHIFT for x in Y.read_bank(evt).entries if x.get('data')}
+    for i, o in enumerate(e11['objs']):
+        if i in (1, 2, 3, 4, 5, 6, 8) and kinds[i] == 'char' and i not in tracked:
+            for k, s in enumerate(o['slots']):
+                f = struct.unpack_from('>3f', s, 16)
+                if any(f) and (i != 6 or f[1]):      # (6 waits by the stage: y 0 there in both games, but for the intro's)
+                    s = bytearray(s)
+                    struct.pack_into('>f', s, 20, struct.unpack_from('>f', s, 20)[0] - MAT)
+                    o['slots'][k] = bytes(s)
+
+
 def convert_script(e6, number, name, rep):
     """2006 script dict -> 2011 EVP dict"""
     lines = []
@@ -458,6 +476,7 @@ def convert(src, entrance, number, name, rep, *more, game_pac=None):
     e11, kinds, fill0 = convert_script(e6, number, name, rep)
     on = [x for x in SEGS if e11['objs'][0]['slots'][x][2]] if kinds and kinds[0] == 'char' else []
     evt = convert_bank(banks[entrance], kinds, on, rep, fill0, game_pac=game_pac)
+    waiting_places(e11, kinds, evt)
     s7 = IN_SVR07.get(entrance)
     if s7:
         rep['notes'].append('SvR 2007 (X360) has this entrance as %d%s: entrance_port.py --game svr07 keeps its '

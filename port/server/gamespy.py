@@ -22,6 +22,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import struct
 import threading
@@ -211,6 +212,26 @@ class LocalBlobs:
                 raise StorageFull("the disk is full (%d bytes for %s)" % (len(data), sha[:12])) from e
             raise
 
+    def put_file(self, sha, src, packed=False):
+        """The file src as a stored blob: moved there, or copied from another disk. Never in memory."""
+        path = self.path(sha, packed)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        try:
+            try:
+                os.replace(src, tmp)
+            except OSError:
+                shutil.copyfile(src, tmp)
+            os.replace(tmp, path)
+        except OSError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            if disk_full(e):
+                raise StorageFull("the disk is full (for %s)" % sha[:12]) from e
+            raise
+
     def get(self, sha):
         """-> (bytes as stored, packed) or None."""
         for packed in (False, True):
@@ -390,6 +411,25 @@ class RemoteBlobs:
                 raise StorageFull("the storage node is full (%d bytes for %s)" % (len(data), sha[:12])) from None
             raise
 
+    def put_file(self, sha, src):
+        """The file src to the node as it is read (a big mod is never in memory here). The node answers once it is
+        on its disk: a busy one takes a while for hundreds of MB."""
+        import urllib.error
+        import urllib.request
+        size = os.path.getsize(src)
+        with open(src, "rb") as body:
+            r = urllib.request.Request("%s/blob/%s?packed=0" % (self.url, sha), data=body, method="PUT",
+                                       headers={"X-Storage-Key": self.key, "Content-Length": str(size),
+                                                "Content-Type": "application/octet-stream"})
+            try:
+                with urllib.request.urlopen(r, timeout=max(self.timeout, 600)) as f:
+                    if f.status != 200:
+                        raise OSError("storage refused %s" % sha)
+            except urllib.error.HTTPError as e:
+                if e.code == 507:
+                    raise StorageFull("the storage node is full (%d bytes for %s)" % (size, sha[:12])) from None
+                raise
+
     def get(self, sha):
         try:
             with self._req("GET", sha) as f:
@@ -472,6 +512,7 @@ class Store:
         self.quota = quota
         self.db = sqlite3.connect(os.path.join(folder, "community.db"), check_same_thread=False)
         self.lock = threading.RLock()
+        self.staging = {}  # (sha -> how many uploads are putting it in place: stage_file)
         self.cache = collections.OrderedDict()   # sha -> decompressed bytes (recently downloaded)
         self.cache_bytes = 0
         self.cache_max = cache_bytes
@@ -696,6 +737,35 @@ class Store:
                         (sha, len(data), len(packed), (row[0] if row else 0) + 1))
         return sha
 
+    # A big file (a Discovery mod): stage_file, then add_staged under the lock, then unstage in any case. The file goes
+    # to the storage node BEFORE the lock is taken - everything else on the server waits for that lock, and hundreds of
+    # MB to the node take a while.
+
+    def stage_file(self, src, sha):
+        """The file's bytes to the storage node, without the lock (this machine's own folder: add_staged moves it)."""
+        with self.lock:
+            self.staging[sha] = self.staging.get(sha, 0) + 1  # (_drop_blob leaves its bytes alone meanwhile)
+            row = self.db.execute("SELECT refs FROM blobs WHERE sha = ?", (sha,)).fetchone()
+        if not isinstance(self.blobs, LocalBlobs) and not (row and self.blobs.exists(sha)):
+            self.blobs.put_file(sha, src)
+
+    def add_staged(self, src, sha, size):
+        """One reference to a staged file. Caller holds the lock."""
+        row = self.db.execute("SELECT refs FROM blobs WHERE sha = ?", (sha,)).fetchone()
+        if isinstance(self.blobs, LocalBlobs) and not (row and self.blobs.exists(sha)):
+            self.blobs.put_file(sha, src)
+        self.db.execute("INSERT OR REPLACE INTO blobs VALUES (?, ?, ?, ?)", (sha, size, size, (row[0] if row else 0) + 1))
+        return sha
+
+    def unstage(self, sha):
+        """After add_staged, or instead of it (something failed: bytes nothing refers to go again)."""
+        with self.lock:
+            n = self.staging.pop(sha, 1) - 1
+            if n > 0:
+                self.staging[sha] = n
+            elif not self.db.execute("SELECT 1 FROM blobs WHERE sha = ?", (sha,)).fetchone():
+                self.blobs.delete(sha)
+
     def _drop_blob(self, sha):
         """One reference fewer; the content goes with the last. Caller holds the lock."""
         if not sha:
@@ -704,7 +774,8 @@ class Store:
         row = self.db.execute("SELECT refs FROM blobs WHERE sha = ?", (sha,)).fetchone()
         if row and row[0] <= 0:
             self.db.execute("DELETE FROM blobs WHERE sha = ?", (sha,))
-            self.blobs.delete(sha)
+            if sha not in self.staging:  # (the same file is being uploaded again just now)
+                self.blobs.delete(sha)
             if sha in self.cache:
                 self.cache_bytes -= len(self.cache.pop(sha))
 
@@ -1266,6 +1337,9 @@ class Sake:
     refuse_unmarked = None
     # (set by the service: name_check(owner, values) -> why a record's names are refused (the name filter), or None)
     name_check = None
+    # (the most records one player may own in a table: server.py gives CASData its live setting
+    # cas_record_limit; None = RECORD_LIMIT for every table)
+    record_limit = None
 
     def news_panel(self):
         """The NEWS panel's whole text as the game's fetch gets it (the prefix, then
@@ -1332,6 +1406,9 @@ class Sake:
                 out.append(rec)
         return out
 
+    def limit_for(self, tableid):
+        return self.record_limit(tableid) if self.record_limit else RECORD_LIMIT
+
     def handle(self, func, call, owner, xuid, modfree=False, notes=None):
         """A Sake call from the player with profile `owner` and XUID `xuid`. `notes` (a list) gets what the
         player is told on screen (the server's X-Svr-Notice: a refused name)."""
@@ -1346,6 +1423,27 @@ class Sake:
             return why
         fields = [s.text or "" for s in (child(call, "fields") or [])]
 
+        def files_refused(values):
+            """A record's files: uploaded by the same player, the size the record says (a big upload - a story, a
+            highlight reel - comes in 2 MB parts, F00 on: FileSize is all of them). Create and update alike (an
+            edited Paint Tool attire updates its record: report c5e5d1)."""
+            total = 0
+            for name in FILE_FIELDS:
+                v = values.get(name)
+                fid = int(v[1] or 0) if v and v[0] == "intValue" else 0
+                if fid <= 0:
+                    continue
+                size, _ = self.store.file_info(fid)
+                total += size
+                if self.store.file_owner(fid) != owner:
+                    log("sake: %s record refused: file %d is not this player's upload" % (tableid, fid))
+                    return True
+            expected = int(values.get("FileSize", [None, 0])[1] or 0)
+            if expected and total and expected != total:
+                log("sake: %s record refused: its files are %d bytes, not %d" % (tableid, total, expected))
+                return True
+            return False
+
         def reply(result, extra=""):
             return envelope('<%sResponse xmlns="http://gamespy.net/sake"><%sResult>%s</%sResult>%s</%sResponse>'
                             % (func, func, result, func, extra, func))
@@ -1357,7 +1455,10 @@ class Sake:
                 values["AuthorName"] = [values["AuthorName"][0], str(signed64(xuid))]
             if "UserID" in values and values["UserID"][0] == "binaryDataValue":
                 values["UserID"] = ["binaryDataValue", base64.b64encode(xuid.to_bytes(8, "big")).decode()]
-            if self.store.count_owned(tableid, owner) >= RECORD_LIMIT:
+            owned, limit = self.store.count_owned(tableid, owner), self.limit_for(tableid)
+            if owned >= limit:
+                log("sake: %s record from %d refused: %d records already (the limit is %d)"
+                    % (tableid, owner, owned, limit))
                 return reply("RecordLimitReached")
             if names_refused(values):
                 return reply("NoPermission")
@@ -1369,23 +1470,7 @@ class Sake:
                     return reply("NoPermission")
                 log("sake: UserContent record from a build that doesn't check for mods (allowed: cc_unmarked / "
                     "latest_release)")
-            # its files: uploaded by the same player, the size the record says (a
-            # big upload - a story, a highlight reel - comes in 2 MB parts, F00
-            # on: FileSize is all of them)
-            total = 0
-            for name in FILE_FIELDS:
-                v = values.get(name)
-                fid = int(v[1] or 0) if v and v[0] == "intValue" else 0
-                if fid <= 0:
-                    continue
-                size, _ = self.store.file_info(fid)
-                total += size
-                if self.store.file_owner(fid) != owner:
-                    log("sake: %s record refused: file %d is not this player's upload" % (tableid, fid))
-                    return reply("NoPermission")
-            expected = int(values.get("FileSize", [None, 0])[1] or 0)
-            if expected and total and expected != total:
-                log("sake: %s record refused: its files are %d bytes, not %d" % (tableid, total, expected))
+            if files_refused(values):
                 return reply("NoPermission")
             recordid = self.store.create(tableid, owner, values)
             log("sake: %s record %d created by %d: %s" % (tableid, recordid, owner, short(values)))
@@ -1401,9 +1486,10 @@ class Sake:
             values = read_values(child(call, "values"))
             values.pop("AuthorName", None)
             values.pop("UserID", None)
-            if names_refused(values):
+            if names_refused(values) or files_refused(values):
                 return reply("NoPermission")
             self.store.update(tableid, recordid, values)
+            log("sake: %s record %d updated by %d: %s" % (tableid, recordid, owner, short(values)))
             return reply("Success")
         if func == "DeleteRecord":
             recordid = int(text_of(call, "recordid", "0") or 0)
@@ -1447,7 +1533,7 @@ class Sake:
             return reply("Success", self.records_xml(tableid, records, fields, owner))
         if func == "GetRecordLimit":
             return reply("Success", "<limitPerOwner>%d</limitPerOwner><numOwned>%d</numOwned>"
-                         % (RECORD_LIMIT, self.store.count_owned(tableid, owner)))
+                         % (self.limit_for(tableid), self.store.count_owned(tableid, owner)))
         if func == "RateRecord":
             recordid = int(text_of(call, "recordid", "0") or 0)
             if not self.store.get(tableid, recordid):

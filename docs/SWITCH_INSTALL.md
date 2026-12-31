@@ -29,6 +29,7 @@ Switch
 2. In the launcher, sign in on the **Online** tab if you want to send reports from the console. Your sign-in goes to the card with the game.
 3. Open **Setup → Switch**.
 4. Tick anything you want to add: your saves, mods, or music and custom movies.
+   **The HCTP and SYM backstage rooms are always copied** (about 400 MB) once the launcher has installed them on the PC. Tick My mods for your other mods. The console can't unpack `.svrmod` files itself.
 5. Click **Make Switch files**, then choose the top of the SD card. You can also choose a folder and copy its contents to the top of the card later.
 
 The card then has:
@@ -52,7 +53,7 @@ You can delete `svr2011.nsp` from the card once it's installed.
 
 ## Saves, mods and music
 
-Everything is in the `SvR2011` folder on the card, so you can also copy files there yourself: `Saves`, `Mods`, `Music` and `Custom Movies`.
+Everything is in the `SvR2011` folder on the card, so you can also copy files there yourself: `Saves`, `Mods`, `Music` and `Custom Movies`. Copy mods as the unpacked folders from the PC's `Mods` folder, not as `.svrmod` files.
 
 ## First start
 
@@ -98,6 +99,7 @@ If the console can't connect, the logs are in `SvR2011/logs` on the card: `svr20
 - Switch Lite, OLED, or patched and later consoles
 - Other firmware or Atmosphère versions
 - exFAT SD cards
-- Online play
+- Online play: not available on the Switch yet (reports can be sent)
 - Mods, custom music and custom movies on the console
+- The HCTP and SYM backstage rooms on the console. Going backstage from a ring match, SYM has nine of its eleven rooms there: Times Square and The World are left out
 - Running with an overclocking tool

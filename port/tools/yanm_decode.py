@@ -599,6 +599,10 @@ def _cross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
+# the bone with an IK stream -> the chain's (first, end) bones: the stream's point is where the end bone goes
+IK_CHAIN = {'Calf': ('Thigh', 'Foot'), 'Forearm': ('UpperArm', 'Hand')}
+
+
 def pose(m, nodes, f, cubic=False, ik=True):
     """Full pose at frame f against a WWE'13 node table (list of {'name','t','r','parent'}).
     Returns (local, world): local = {name: (t, q)} and world = list of 4x4 matrices (model space, cm, -Y up)."""
@@ -633,10 +637,11 @@ def pose(m, nodes, f, cubic=False, ik=True):
             mode = tr['parts']['ik']['mode']
             if mode not in (1, 2):
                 continue
-            calf = idx[n['name']]
-            side = n['name'].split()[1]                  # 'L' / 'R'
-            thigh = idx.get('Bip %s Thigh' % side)
-            foot = idx.get('Bip %s Foot' % side)
+            calf = idx[n['name']]                        # (or the forearm: its chain is the arm's)
+            up, end = IK_CHAIN.get(n['name'].split()[-1], (None, None))
+            side = n['name'].split()[1] if up else ''    # 'L' / 'R'
+            thigh = idx.get('Bip %s %s' % (side, up))
+            foot = idx.get('Bip %s %s' % (side, end))
             if thigh is None or foot is None:
                 continue
             _solve_ik(nodes, loc, W, world, thigh, calf, foot, e['ik'], mode)

@@ -3,6 +3,8 @@
 #if defined(__ANDROID__)
 
 #include <dlfcn.h>
+#include <sched.h>
+#include <cstdio>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -91,6 +93,38 @@ void PerfHintThread() {
   if (std::find(g_tids.begin(), g_tids.end(), tid) != g_tids.end()) return;
   g_tids.push_back(tid);
   Rebuild();
+}
+
+void KeepOnSlowCores(const char* who) {
+  long top[64] = {};
+  int cores = 0;
+  long least = 0, most = 0;
+  for (; cores < 64; ++cores) {
+    char path[96];
+    std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cores);
+    FILE* f = std::fopen(path, "r");
+    if (!f) break;
+    if (std::fscanf(f, "%ld", &top[cores]) != 1) top[cores] = 0;
+    std::fclose(f);
+    if (top[cores] <= 0) continue;
+    if (!least || top[cores] < least) least = top[cores];
+    most = std::max(most, top[cores]);
+  }
+  if (!least || least == most) {
+    REXLOG_INFO("android perf: {} stays where the phone puts it ({} cores, all alike or not readable)", who, cores);
+    return;
+  }
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  int kept = 0;
+  for (int i = 0; i < cores; ++i)
+    if (top[i] == least) {
+      CPU_SET(i, &set);
+      ++kept;
+    }
+  const int rc = sched_setaffinity(0, sizeof(set), &set);
+  REXLOG_INFO("android perf: {} on the {} slow cores ({} MHz of {}){}", who, kept, least / 1000, most / 1000,
+              rc ? " - refused" : "");
 }
 
 void PerfHintFrame(int fps) {

@@ -26,7 +26,12 @@ move pack's `pacentry <pac> EVPx <n> <file>` adds a scene of any number.
   victory scene by its number (6000-9999).
 - [C] John Cena (139) winning a singles match: 6139. [L] a superstar without a scene of his own gets a generic
   one; title and match-type wins use 8000+ / 9000+.
-- Not traced: where +416 is written (26 Oct: not in the 65 callers of the queue getter sub_82573EF8, not stored
+- **Where +416 is written (24 Dec) [C asm]:** sub_823323D8, called by sub_82333A00 when the match is decided. It fills the entry at queue + 408
+  (+0 the winner, +8 the scene, +12 how many men) and answers 1, kept in the match's +283 (0x82E3DE00). It picks none in an arena without a ring
+  (sub_821871B0: numbers from 40 on but for 76, 77, 79 and what sub_828B56F8 / sub_828B5638 let through) - so none backstage, arena 78.
+  The end task (sub_82323070 -> sub_82322C00) goes on to highlights and scene only with +283 and +10314 not 0, a mode other than 7, 16, 18,
+  camera mode 0x82E3CCF8 not 6 and the replay recorder there. Then sub_82323810 -> sub_82753038 opens it: no stage is loaded in between.
+- Before that, untraced: where +416 is written (26 Oct: not in the 65 callers of the queue getter sub_82573EF8, not stored
   at *(0x82E3DDFC) + 6288 directly; the 6288 stores in sub_824324C0 / sub_82431A40 are another object). In the test matches (SVR2011_TEST_LOSE, an attract match before) Matt
   Striker (149) winning also got 6139 - probably a stale value from the attract match's Cena, not a rule.
 

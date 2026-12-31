@@ -434,9 +434,10 @@ std::string g_test_answer;          // (its answer= line: yes / no to the sugges
 // launcher's Suggestions tab (report_draft_save), NO sends the report.
 bool g_asking = false;
 std::string g_moved;                // (YES: what the window says)
-// The blacklist's open check (receipts_blocked, on a thread when the window opens): kept off Report a Problem.
+// The open check (receipts_forms, on a thread when the window opens): the blacklist - kept off Report a Problem - and
+// the dashboard's notice for everyone (2.3.0; "" when off).
 bool g_blocked = false;
-std::string g_blocked_text;
+std::string g_blocked_text, g_notice;
 
 // What the report needs from the UI thread, taken before the worker starts.
 struct Snapshot {
@@ -454,7 +455,7 @@ std::string ModDoctor(const std::wstring& game) {
   };
   put("(set)", CheckInstalledSet());
   std::error_code ec;
-  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes"})
+  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes", "Weapons"})
     for (const auto& e : fs::directory_iterator(fs::path(game) / L"Mods" / kind, ec))
       if (e.is_directory(ec) && e.path().filename().wstring()[0] != L'.')
         put(std::string(kind) + "/" + Utf8(e.path().filename().wstring()), CheckModFolder(kind, e.path()));
@@ -483,7 +484,7 @@ void GameFiles(const fs::path& game, const std::function<void(std::string, const
     add("game/logs/" + PathStr(p.filename()), ReadTail(p, kSmallCap));
   for (const auto& [t, p] : newest(game / L"UserData" / L"crashes", L"crash_", L".txt", 3))
     add("game/crashes/" + PathStr(p.filename()), ReadTail(p, kSmallCap));
-  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes"})
+  for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "Cutscenes", "Weapons"})
     for (const auto& e : fs::directory_iterator(game / L"Mods" / kind, ec)) {
       if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
       const std::string at = std::string("game/mods/") + kind + "/" + Utf8(e.path().filename().wstring()) + "/";
@@ -822,6 +823,12 @@ void Window() {
                         "installed mod - a big Mods folder takes a little while.");
     ImGui::PopTextWrapPos();
   } else if (g_made.empty()) {
+    if (!g_notice.empty()) {
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.24f, 1), "%s", g_notice.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::Spacing();
+    }
     ImGui::TextWrapped("Tell us what went wrong. The report also has the Mod Maker's own record of what it did "
                        "(pages, projects, converters and their output) - no passwords, no internet addresses, no "
                        "disc images or game files.");
@@ -1038,11 +1045,10 @@ void Tick() {
       if (!g_pic_why.empty()) Log("report test: picture refused - " + g_pic_why);
       // (the Send button's checks: no web addresses, English only - unless the test wants the server's own refusal)
       {  // (the window's open check: kept off Report a Problem - Send refuses with the admin's words)
-        int report = 0, suggestion = 0;
-        WCHAR msg[600];
+        ReportForms forms;
         const std::string token = ReportToken();
-        if (receipts_blocked(ReportServer().c_str(), token.c_str(), &report, &suggestion, msg, 600) && report) {
-          Log("report test: not sent - " + Utf8(std::wstring(msg)));
+        if (receipts_forms(ReportServer().c_str(), token.c_str(), &forms) && forms.report) {
+          Log("report test: not sent - " + Utf8(std::wstring(forms.message)));
           PostMessageW(g_wnd, WM_CLOSE, 0, 0);
           Window();
           return;
@@ -1103,16 +1109,17 @@ void OpenReport(std::function<std::string()> project_state) {
   g_asking = false, g_moved.clear();
   g_signed_in = !ReportToken().empty();
   g_blocked = false, g_blocked_text.clear();
-  if (g_signed_in) {  // (the blacklist's open check, on a thread; the answer on the UI thread)
-    std::thread([server = ReportServer(), token = ReportToken()] {
-      int report = 0, suggestion = 0;
-      WCHAR msg[600];
-      if (receipts_blocked(server.c_str(), token.c_str(), &report, &suggestion, msg, 600) && report) {
-        const std::string text = Utf8(std::wstring(msg));
-        OnUiThread([text] { g_blocked = true, g_blocked_text = text; });
-      }
-    }).detach();
-  }
+  g_notice.clear();
+  std::thread([server = ReportServer(), token = ReportToken()] {  // (the open check; the answer on the UI thread)
+    ReportForms forms;
+    if (!receipts_forms(server.c_str(), token.c_str(), &forms)) return;
+    const std::string text = forms.report ? Utf8(std::wstring(forms.message)) : std::string();
+    std::string notice = Utf8(std::wstring(forms.notice));
+    std::erase(notice, '\r');
+    OnUiThread([blocked = forms.report != 0, text, notice] {
+      g_blocked = blocked, g_blocked_text = text, g_notice = notice;
+    });
+  }).detach();
   if (!g_contact[0] && !g_game.empty()) {  // (the Discord name sent last from any form in this game folder)
     WCHAR saved[80];
     report_discord_load(g_game.c_str(), saved, 80);

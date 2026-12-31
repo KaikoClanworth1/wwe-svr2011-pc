@@ -116,6 +116,13 @@ int ExtraUniverseBeltClass(uint32_t title);
 // For title_new.cpp's hook of the contender-row lookup, sub_825B6BE0(list, title, slot): the row's guest address when
 // a custom show has belts of its own (an own belt's row beside the save; a brand title's by our table), 0: the game's.
 uint32_t ExtraUniverseOwnRow(uint32_t list, int title, uint32_t slot);
+// For title_new.cpp (a new title, index 32 up, that CREATE BELT gave a custom show: extra_titles.txt
+// show:<folder>=...,m:<mod folder>,...): the show's base brand, 0 RAW / 1 SmackDown, that its holder pick, its
+// rankings row and its defences go by instead of brand=; -1 not a show's belt (brand= as ever). OnToday: its show is
+// the day's show (its defences are booked on those nights only). Safe from the game thread; -1 / false with
+// extra_universe off.
+int ExtraUniverseNewTitleShowBrand(int index);
+bool ExtraUniverseNewTitleOnToday(int index);
 void TodayBelts(uint8_t* base);
 // CREATE BELT (EXTRA_UNIVERSE.md 38): a show's own belts by place - 0 world, 1 tag team, 2 mid-card, 3 women's; -1:
 // the base brand's. The titles free for a place. A belt made the show's starts vacant; -1 gives the place back.
@@ -308,9 +315,19 @@ std::vector<ExtraRank> ExtraUniverseRankingOf(void* guest_context, uint8_t* base
 // the last one the main event). From the pad hook (guest_context: its PPCContext, left as it was).
 void ExtraUniverseFillMatches(void* guest_context, uint8_t* base);
 
-// Pick the winner: the next match simulated in the hub (within a few seconds) is won by this side of its card
-// (0 the names on the left, 1 on the right). From the hub's pad reading: LB / RB held as SIMULATE is pressed.
-void ExtraUniverseSimPick(int side);
+// Pick the winner (report 31066d): on the MATCHES list LB / RB step left / right through the cursor's match's sides
+// in the order the card draws them - the first press goes to the left-most (LB) or the right-most (RB), so two
+// sides work as LB / RB + X always did; a Triple Threat's or Fatal 4-Way's every wrestler can be picked. SIMULATE
+// (X) with a shoulder held, or alone once one is chosen (dir 0), makes the chosen side win the next match
+// simulated (within a few seconds). A step past the left-most / right-most clears the choice (X is the game's own
+// result again), and so do the cursor moving to another match and the list leaving the screen (B). The hint: the
+// chosen side's names ("" none chosen). From the hub's pad reading and its button bar.
+void ExtraUniversePickStep(void* guest_context, uint8_t* base, int dir);  // (guest_context: its PPCContext - Created Superstars' names)
+void ExtraUniversePickCommit(void* guest_context, uint8_t* base, int dir);
+// (the hint's label: the chosen side's names, shortened or the team's when they don't fit in `fits` letters, then
+// `most`, cut last; where the side is drawn - "LEFT SIDE", "MIDDLE", "TOP LEFT" - when a name isn't found)
+std::string ExtraUniversePickHint(void* guest_context, uint8_t* base, size_t fits, size_t most);
+void ExtraUniversePickClear();  // (the list off the screen: no choice kept for a later visit)
 // More than 8 matches (EXTRA_UNIVERSE.md 32.8): the MATCHES page in pages of 8 - the button bar's hint ("" while today
 // has 8 or fewer) and LT / RT on the list (-1 / +1, taken by the page's next function).
 std::string ExtraUniversePageHint(uint8_t* base);
@@ -337,5 +354,13 @@ void ExtraUniverseForSave(uint8_t* base, bool before);
 
 // Test aid SVR2011_TEST_EXTRA_VIEW (extra_universe.cpp); from the mods' frame tick.
 void ExtraUniverseTestTick(uint8_t* base);
+
+// OPTIONS -> GAME -> CUTSCENES (universe_scene_rate; extra_universe.cpp): how often a played WWE Universe match gets a
+// story scene - -1 the game's own, 0-100. Works in Extra Universe Mode and without it. Until seen in a game, only with
+// SVR2011_SCENE_RATE set: else the row is hidden (UniverseSceneRateRow) and the rate is the game's own.
+bool UniverseSceneRateRow();
+int UniverseSceneRate();
+void StepUniverseSceneRate(int dir);  // (one step of the row, round: GAME'S OWN, 0, 10 ... 100 - set and saved)
+std::string UniverseSceneRateText();  // (the row's value: GAME'S OWN or the number)
 
 }  // namespace svr2011

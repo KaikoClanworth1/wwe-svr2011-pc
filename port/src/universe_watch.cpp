@@ -35,6 +35,7 @@
 
 #include "generated/default/svr2011_init.h"
 
+#include "backstage_choice.h"
 #include "extra_universe.h"
 
 REX_EXTERN(sub_827323D8);
@@ -127,6 +128,7 @@ REX_EXTERN(__imp__sub_8247A3D8);
 REX_HOOK_RAW(sub_8247A3D8) {
   using namespace svr2011;
   const uint32_t screen = ctx.r3.u32;
+  BackstageChoiceVsScreen(base, screen);  // (the BACKSTAGE ACCESS row)
   if (screen >= 0x10000 && g_picked.load() && ExtraUniverseOption()) {
     g_vs_seen_at = Now();
     const uint16_t buttons = PadButtons();

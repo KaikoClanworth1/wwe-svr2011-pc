@@ -49,6 +49,7 @@
 //    the game's music / SFX / voice settings (*(0x82EC4C18)+36: floats).
 #include "big_roster.h"
 #include "media_mods.h"
+#include "mod_folder.h"
 #include "no_mods.h"
 
 #include <algorithm>
@@ -127,7 +128,7 @@ std::vector<Pack> ReadPacks() {
   std::vector<Pack> packs;
   std::error_code ec;
   for (const auto& e : fs::directory_iterator(Game() / "Mods" / "Media", ec)) {
-    if (!e.is_directory() || fs::exists(e.path() / "disabled", ec)) continue;
+    if (!svr2011::IsModOn(e)) continue;
     Pack p;
     p.folder = e.path();
     p.name = e.path().filename().string();
@@ -498,6 +499,15 @@ void svr2011::SetVictoryTrack(uint32_t id, const fs::path& file, float gain_db) 
   std::lock_guard lock(g_win_mutex);
   g_victory_tracks[id] = {file, std::clamp(gain_db, -20.0f, 6.0f)};
   REXLOG_INFO("[svr2011] victory track: superstar {}: {}", id, file.filename().string());
+}
+
+bool svr2011::VictoryTrackOf(uint32_t id, fs::path* file, float* gain_db) {
+  std::lock_guard lock(g_win_mutex);
+  const auto t = g_victory_tracks.find(id);
+  if (t == g_victory_tracks.end()) return false;
+  *file = t->second.file;
+  *gain_db = t->second.gain_db;
+  return true;
 }
 
 void svr2011::WinMusicOn() {

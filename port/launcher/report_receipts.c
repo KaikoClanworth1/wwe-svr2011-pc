@@ -320,23 +320,41 @@ static int post(const WCHAR *server, const WCHAR *path, const char *ctype, const
     return ok;
 }
 
-int receipts_blocked(const WCHAR *server, const char *token, int *report, int *suggestion, WCHAR *message,
-                     int message_n)
+/* A text of the answer, for a window: its line ends as \r\n. */
+static void form_text(const char *obj, const char *end, const char *key, WCHAR *out, int out_n)
 {
+    char v[1800], w[2000];
+    const char *p;
+    size_t k = 0;
+    out[0] = 0;
+    if (!field(obj, end, key, v, sizeof v)) return;
+    for (p = v; *p && k + 3 < sizeof w; p++) {
+        if (*p == '\r') continue;
+        if (*p == '\n') w[k++] = '\r';
+        w[k++] = *p;
+    }
+    w[k] = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, w, -1, out, out_n)) out[out_n - 1] = 0;
+}
+
+int receipts_forms(const WCHAR *server, const char *token, ReportForms *f)
+{
+    static const char body[] = "{\"app\": \"launcher\"}";
     DWORD status = 0;
-    char *answer = NULL, v[16], msg[1200];
+    char *answer = NULL, v[16];
     int ok = 0;
-    *report = *suggestion = 0;
-    if (message_n) message[0] = 0;
-    if (!server || !server[0] || !token || !token[0]) return 0;
+    ZeroMemory(f, sizeof *f);
+    if (!server || !server[0]) return 0;
     if (s_guard && s_guard(server, "/api/reports/blocked")) return 0;
-    post(server, L"/api/reports/blocked", "application/json; charset=utf-8", "{}", 2, token, &status, &answer);
+    post(server, L"/api/reports/blocked", "application/json; charset=utf-8", body, sizeof body - 1, token, &status,
+         &answer);
     if (status == 200 && answer) {
         const char *end = answer + strlen(answer);
-        *report = field(answer, end, "report", v, sizeof v) && !strcmp(v, "true");
-        *suggestion = field(answer, end, "suggestion", v, sizeof v) && !strcmp(v, "true");
-        if (field(answer, end, "message", msg, sizeof msg) && message_n)
-            MultiByteToWideChar(CP_UTF8, 0, msg, -1, message, message_n);
+        f->report = field(answer, end, "report", v, sizeof v) && !strcmp(v, "true");
+        f->suggestion = field(answer, end, "suggestion", v, sizeof v) && !strcmp(v, "true");
+        form_text(answer, end, "message", f->message, 600);
+        form_text(answer, end, "suggestions_closed", f->closed, 600);
+        form_text(answer, end, "notice", f->notice, 600);
         ok = 1;
     }
     free(answer);

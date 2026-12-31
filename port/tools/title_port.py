@@ -4,7 +4,7 @@
     py tools/title_port.py make --game <SvR 2011 game folder or ISO> --title <key> --out <dir> [--name <name>]
         [--short <name>] [--champion <name>] [--picture <png>] [--art <png>] [--set <belt texture>=<picture> ...] [--id <folder>] [--author <name>] [--version <v>] [--svrmod]
     py tools/title_port.py make --new --name <name> --out <dir> [--belt <key>] [--like <key>] [--brand raw|smackdown|both]
-        [--tag] [--short <name>] [--champion <name>] [--id <folder>] [--author <name>] [--version <v>] [--svrmod]
+        [--tag] [--art <picture>] [--champion-id <id>|m:<mod folder>] [--short <name>] [--champion <name>] [--id <folder>] [--author <name>] [--version <v>] [--svrmod]
 
 titles lists the keys (IC, US, WWE, WHC, WWE_TAG, WORLD_TAG, ECW, DIVAS, WOMENS, HARDCORE, CRUISER, MILLION, WCW)
 with their names, belt textures (data/belt_weapon_textures.json) and menu pictures (data/title_pictures.json).
@@ -58,10 +58,12 @@ def titles():
                 for t in o['textures']:
                     used[t['hash16']] = True
         out.append({'key': k, 'name': b.get('name', NAMES.get(k, k)), 'belt_textures': [t['name'] for t in b.get('textures', [])],
-                    'belt': [{'name': t['name'], 'width': t['width'], 'height': t['height'], 'shared': t['hash16'] in used}
+                    'belt': [{'name': t['name'], 'width': t['width'], 'height': t['height'], 'shared': t['hash16'] in used,
+                              'entrance': t['where'].startswith('SOBJ')}  # (in the SOBJ entries: a new title's copy has it)
                              for t in b.get('textures', [])],
                     'pictures': [{x: p[x] for x in ('name', 'owner', 'width', 'height')} for p in pics.get(k, [])],
-                    'art': [{x: p[x] for x in ('name', 'owner')} for p in pictures('art').get(k, [])]})
+                    'art': [{x: p[x] for x in ('name', 'owner')} for p in pictures('art').get(k, [])],
+                    'sobj': b.get('sobj', [])})  # (its belt's SOBJ entries in pac/evt/evtobj.pac: a copy's ids)
     return out
 
 
@@ -72,8 +74,10 @@ NEW_KEYS = ['WWE', 'WHC', 'WWE_TAG', 'WORLD_TAG', 'IC', 'US', 'CRUISER', 'WOMENS
 def make_new(a):
     if not (a.name or '').strip():
         raise BadInput('a new title needs --name')
-    if a.title or a.picture or a.art or a.set:
-        raise BadInput('--new makes a title of its own: no --title, --picture, --art or --set yet')
+    if a.title or a.picture or a.set:
+        raise BadInput('--new makes a title of its own: no --title, --picture or --set yet (--art: its own picture)')
+    if a.art and not os.path.exists(a.art):
+        raise BadInput('--art %s: not found' % a.art)
     if a.belt_from and not a.belt_title:
         raise BadInput('--belt-from with --new needs --belt-title: which of that game\'s title belts (%s)' % ', '.join(KEYS))
     for opt, v in (('--belt', a.belt), ('--like', a.like)):
@@ -86,11 +90,24 @@ def make_new(a):
         raise BadInput('--id: letters or digits, please (the name has none)')
     mod = os.path.join(a.out, folder_id)
     os.makedirs(mod, exist_ok=True)
-    lines = ['type=title', 'new=1', 'id=' + folder_id, 'name=' + a.name]
+    lines = ['type=title', 'new=1', 'id=' + folder_id, 'name=' + a.name, 'needs=2.3.0']  # (new titles: 2.3.0 on)
     notes = ['new title "%s"%s' % (a.name, ' in Universe' if a.brand else '')]
     if a.belt_from:
         band, own = add_own_belt(a, folder_id, mod, notes)
         lines += ['belt_band=%d' % band, 'belt_ids=' + ','.join(str(i) for i in own), 'belt_from=' + a.belt_from]
+    if a.art:  # (its picture: the whole picture stretched to 256 x 256 DXT5, one level - the game's small render - and
+        # its shape in picture_aspect, which the screens keep)
+        from math import gcd
+        from PIL import Image
+        img = Image.open(a.art).convert('RGBA')
+        g = gcd(img.width, img.height) or 1
+        img.resize((256, 256), Image.LANCZOS).save(os.path.join(mod, 'picture.dds'), 'DDS', pixel_format='DXT5')
+        lines.append('picture_aspect=%d:%d' % (img.width // g, img.height // g))
+        notes.append('its own picture (%d x %d), shown with its shape kept' % (img.width, img.height))
+    if a.champion_id:  # (its first holder while it has none: an id, or m:<superstar mod folder>; a, b for a tag title)
+        if not re.fullmatch(r'(\d+|m:[^,\s]+)(,(\d+|m:[^,\s]+))?', a.champion_id):
+            raise BadInput('--champion-id %r: an id or m:<mod folder> (two, a comma between, for a tag title)' % a.champion_id)
+        lines.append('champion_id=' + a.champion_id)
     for k, v in (('champion', a.champion), ('short', a.short), ('belt', a.belt and a.belt.upper()),
                  ('like', a.like and a.like.upper()), ('brand', a.brand), ('kind', 'tag' if a.tag else None), ('author', a.author)):
         if v:
@@ -218,8 +235,21 @@ OWN_BELT_BANDS = (7, 8, 9)
 
 
 def add_own_belt(a, folder_id, mod, notes):
+    """another game's belt for a new title: its SOBJ entries copied by svrmod belt-copy (svrfmt/belt_copy.h - the one
+    copier the game and the Mod Maker use too) to a band of their own, every texture name renamed (in the bundles and,
+    without regard to case, in the model and the other parts), so the copy never shares a texture with 2011's belt"""
+    import subprocess
     import zlib
-    old = old_belts(a.belt_from, a.belt_src)
+    exe = a.svrmod_exe or os.path.join(HERE, '..', 'out', 'modmaker', 'svrmod.exe')
+    if not os.path.exists(exe):
+        raise BadInput('a belt from another game needs svrmod.exe (--svrmod-exe; the Mod Maker passes its own)')
+    if a.belt_from not in BELT_GAMES or not a.belt_src or not os.path.exists(a.belt_src):
+        raise BadInput('--belt-src: the %s disc (an .iso or a folder)' % BELT_GAMES.get(a.belt_from, a.belt_from))
+    try:
+        pac = discfs.open(a.belt_src).read(OLD_OBJ_PAC)
+    except Exception as e:  # noqa: BLE001
+        raise BadInput('%s has no %s (%s): is it %s?' % (a.belt_src, OLD_OBJ_PAC, e, BELT_GAMES[a.belt_from]))
+    old = sobj_entries(pac)
     key = a.belt_title.upper()
     belt = next((b for b in reskin_port.table('belt') if b['key'] == key), None)
     if not belt:
@@ -228,24 +258,28 @@ def add_own_belt(a, folder_id, mod, notes):
     if not ids:
         raise BadInput('%s has no %s belt' % (BELT_GAMES[a.belt_from], key))
     band = OWN_BELT_BANDS[zlib.crc32(folder_id.encode()) % len(OWN_BELT_BANDS)]
-    new = {i: (i // 1000) * 1000 + band * 100 + i % 100 for i in ids}
-    if len(set(new.values())) != len(new):
-        raise BadInput('the %s belt\'s entries can\'t be given new ids (two would share one)' % key)
-    os.makedirs(os.path.join(mod, 'belt'), exist_ok=True)
-    lines = []
-    for i in ids:
-        with open(os.path.join(mod, 'belt', '%d.bin' % new[i]), 'wb') as f:
-            f.write(old[i])
-        lines.append('pacentry evt\\evtobj.pac SOBJ %d belt/%d.bin' % (new[i], new[i]))
-    with open(os.path.join(mod, 'pack.txt'), 'w', encoding='utf-8', newline='\n') as f:
-        f.write('\n'.join(lines) + '\n')
+    src = os.path.join(mod, '.belt_src.pac')
+    with open(src, 'wb') as f:
+        f.write(pac)
+    try:
+        r = subprocess.run([exe, 'belt-copy', src, ','.join(str(i) for i in ids), str(band), mod],
+                           capture_output=True, text=True, errors='replace')
+    finally:
+        os.remove(src)
+    said = re.search(r'^belt_ids=([0-9,]+)', r.stdout, re.M)
+    if r.returncode not in (0, 2) or not said:
+        raise BadInput('the %s belt could not be copied (svrmod: %s)' % (key, (r.stdout + r.stderr).strip()[-200:]))
+    own = [int(v) for v in said.group(1).split(',')]
     missing = [i for i in belt['sobj'] if i not in old]
     if missing:
         notes.append('%s has no entry for %s: the game shows the %s belt there' % (BELT_GAMES[a.belt_from],
                      ', '.join(str(i) for i in missing), key))
+    if not any(5000 <= i < 6000 for i in ids):  # (2008-2010: no entrance belt - 2011's 5000s)
+        notes.append('%s has no entrance belt: in entrances the champion carries this game\'s %s belt, the ported '
+                     'one everywhere else' % (BELT_GAMES[a.belt_from], key))
     notes.append('own belt: %s\'s %s belt as SOBJ %s (band %d)' % (BELT_GAMES[a.belt_from], key,
-                                                                ', '.join(str(new[i]) for i in ids), band))
-    return band, sorted(new.values())
+                                                                ', '.join(str(i) for i in own), band))
+    return band, sorted(own)
 
 
 def make(a):
@@ -256,7 +290,7 @@ def make(a):
     key = a.title.upper()
     if key not in KEYS:
         raise BadInput('--title %r: one of %s' % (a.title, ', '.join(KEYS)))
-    if not (a.name or a.picture or a.art or a.set or a.belt_from):
+    if not (a.name or a.picture or a.art or a.set or a.belt_from or a.own_belt):
         raise BadInput('nothing to replace: give --name, --picture, --art, --set or --belt-from')
     if a.belt_from and a.set:
         raise BadInput('--belt-from brings its own belt textures: no --set with it')
@@ -344,9 +378,12 @@ def main(argv):
     p.add_argument('--art')
     p.add_argument('--set', action='append', default=[])
     p.add_argument('--belt-from')
+    p.add_argument('--own-belt', action='store_true')  # (the caller adds belt/ and pack.txt itself: a shape from Blender)
+    p.add_argument('--svrmod-exe')  # (svrmod.exe for --new --belt-from: the Mod Maker's own)
     p.add_argument('--belt-src')
     p.add_argument('--belt-title')
     p.add_argument('--id')
+    p.add_argument('--champion-id')
     p.add_argument('--author')
     p.add_argument('--version')
     p.add_argument('--made-with')

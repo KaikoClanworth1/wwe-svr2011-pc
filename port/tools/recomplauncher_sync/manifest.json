@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Kaiko's Ports: RecompLauncher sync",
+  "version": "1.0",
+  "description": "Copies your own RecompLauncher player reports to your Kaiko's Ports page every 15 minutes.",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "storage"],
+  "host_permissions": ["https://recomplauncher.com/*", "https://sho-ti.me/svr/*"],
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_popup": "popup.html", "default_title": "RecompLauncher sync"}
+}

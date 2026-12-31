@@ -12,6 +12,9 @@ using MenuTouchPress = void (*)(uint16_t buttons);
 // True: it was on a row of the current menu - the cursor is there and A pressed. False: not handled, nothing changed.
 bool MenuTouchTap(float x, float y, MenuTouchPress press);
 
+// The game drew that text in its menus in the last moments (any case).
+bool MenuTextShown(const char* text);
+
 }  // namespace svr2011
 
 #include <string>

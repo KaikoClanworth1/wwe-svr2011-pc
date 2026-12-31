@@ -246,7 +246,13 @@ def _cstr(b):
 
 def elf_names(elf):
     """-> (roster {model id: name}, teams {entrance number: name}); empty when not found"""
-    roster, teams = {}, {}
+    roster, teams, _ = _elf_tables(elf)
+    return roster, teams
+
+
+def _elf_tables(elf):
+    """-> (roster, teams, kinds {entrance number: 'tag' / 'trio'} - which of the two lists it is in)"""
+    roster, teams, kinds = {}, {}, {}
     p = elf.find(b'The Rock\0')
     while p >= 0 and elf[p + 84:p + 97] != b'Steve Austin\0':
         p = elf.find(b'The Rock\0', p + 1)
@@ -256,7 +262,7 @@ def elf_names(elf):
             if len(nm) < 2 or not all(32 <= ord(c) < 127 for c in nm):
                 break
             roster[i] = nm
-    for anchor in (b'Tag Original1\0', b'Trio Original1\0'):
+    for anchor, kind in ((b'Tag Original1\0', 'tag'), (b'Trio Original1\0', 'trio')):
         p = elf.find(anchor)
         if p < 4:
             continue
@@ -266,9 +272,9 @@ def elf_names(elf):
         while struct.unpack_from('<h', elf, o + 2)[0] == -1 and _cstr(elf[o + 4:o + 36])[:1].isalpha():
             num = struct.unpack_from('<H', elf, o)[0]
             if num < 1000:
-                teams[num] = _cstr(elf[o + 4:o + 36])
+                teams[num], kinds[num] = _cstr(elf[o + 4:o + 36]), kind
             o += 36
-    return roster, teams
+    return roster, teams, kinds
 
 
 def entrance_name(num, script, roster, teams):
@@ -391,6 +397,18 @@ def remap_hands(bank, hmap):
     return repack_bank(bank, fix), count[0]
 
 
+ELFS = ('SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22', 'SLPM_650.84')
+
+
+def team_kinds(src):
+    """-> {entrance number: ('tag' / 'trio', its team name)}; {} without the disc's program (a lone EN3.PAC)"""
+    elf = next((n for n in ELFS if src.exists(n)), None)
+    if not elf:
+        return {}
+    _, teams, kinds = _elf_tables(src.read(elf))
+    return {n: (kinds[n], teams[n]) for n in teams}
+
+
 def read_source(src):
     """src: a discfs disc / extract folder object, a path, or this function's result -> sym_entrance's
     source dict (banks, script, names, hands)"""
@@ -406,7 +424,7 @@ def read_source(src):
     if not src.exists(EN3):
         raise ValueError('not a Just Bring It disc: no %s' % EN3)
     roster, teams = {}, {}
-    elf = next((n for n in ('SLES_504.77', 'SLUS_203.16', 'SLUS_202.69', 'SLUS_201.22', 'SLPM_650.84') if src.exists(n)), None)
+    elf = next((n for n in ELFS if src.exists(n)), None)
     if elf:
         roster, teams = elf_names(src.read(elf))
     hands = jbi_hand_library(src.read('M.PAC')) if src.exists('M.PAC') else {}

@@ -38,6 +38,11 @@ void MatchRecordBox(const std::string& text);
 // The match ended (match_box.cpp MatchBoxMatchEnded): the whole box, match.json complete, done.txt.
 void MatchRecordEnded(const std::string& box);
 
+// A match is being recorded now.
+bool MatchRecordRuns();
+// The running recording and its folder go, nothing of it is kept: a room of the Slobber Knocker ANYWHERE that isn't the last (hctp/slobber_anywhere.cpp).
+void MatchRecordDrop();
+
 // The crash report's line (crash_report.cpp, through the box's text hook): the match's folder, its match.json marked.
 void MatchRecordCrashText(FILE* f);
 // REPORT A PROBLEM (report_page.cpp): the recording of the match being played (its files written out so far) or of

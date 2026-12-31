@@ -1,13 +1,14 @@
 /* WWE SmackDown vs. Raw 2011 PC launcher - the Supporters tab (supporters_tab.h).
  *
- * On top, the line "Supporting is optional and unlocks nothing - everything stays free. Thank you!" and the three
- * links (Patreon, Ko-fi, PayPal: each opens its page in the browser). Below, the names: GET <server>/api/supporters
+ * On top, SUP_THANKS and the three links (Patreon, Ko-fi, PayPal: each opens its page in the browser), under them the
+ * VIP line: put your online name in the Ko-fi message, or that the signed-in account is VIP (GET <server>/api/vip with
+ * the token, 2.3.0's server). Below, the names: GET <server>/api/supporters
  * on a thread when the tab opens (again after a minute, or on Refresh) - {"supporters":[{"name","platform","since"}]}
  * newest first, at most 500 (server/supporters.py: only names the supporters chose to show; never amounts). Offline,
- * or nobody yet: a friendly line instead. Read-only, no sign-in.
+ * or nobody yet: a friendly line instead. Read-only; the names need no sign-in.
  *
  * (Android: not yet. The same endpoint would plug into the app's own page the way its My suggestions list reads
- * /api/reports/status - one GET, no token.) */
+ * /api/reports/status: one GET, no token; the VIP line: one more, with it.) */
 #include "supporters_tab.h"
 
 #include <commctrl.h>
@@ -17,10 +18,14 @@
 #include <wchar.h>
 #include <winhttp.h>
 
-enum { S_THANKS, S_LINKS, S_PATREON, S_KOFI, S_PAYPAL, S_BOX, S_LIST, S_EMPTY, S_REFRESH, S_STATUS, S_COUNT };
+enum { S_THANKS, S_LINKS, S_PATREON, S_KOFI, S_PAYPAL, S_VIP, S_BOX, S_LIST, S_EMPTY, S_REFRESH, S_STATUS, S_COUNT };
 enum { SUP_MAX = 500 };
 
-#define SUP_THANKS L"Supporting is optional and unlocks nothing - everything stays free. Thank you!"
+#define SUP_THANKS L"Supporting is optional and the whole game stays free. Supporters become VIP: bigger mod uploads on " \
+                   L"Discovery. Thank you!"
+#define SUP_NAME L"Put your online name%s%s%s in the message of your Ko-fi donation and VIP turns on by itself. " \
+                 L"PayPal or Patreon: tell us on Discord."
+#define SUP_VIP L"You're a VIP: your Discovery uploads can be up to %d MB. Thank you!"
 #define SUP_OFFLINE L"The list of supporters can't be loaded right now (offline, or the server is busy).\r\n" \
                     L"Thank you to everyone who supports the project!"
 #define SUP_NOBODY L"No names to show yet. Supporters who choose to be listed show up here - thank you to everyone " \
@@ -34,6 +39,8 @@ static HWND s_wnd, s_c[S_COUNT];
 static int s_base, s_busy, s_n, s_loaded;
 static ULONGLONG s_asked_at;
 static reports_server_fn s_server;
+static reports_token_fn s_token;
+static char s_asked_token[160];   /* (the account the VIP line is for) */
 static int (*s_refuses)(const WCHAR *server, const char *what);
 static WCHAR s_url[3][200];
 static Supporter s_items[SUP_MAX];
@@ -43,6 +50,9 @@ typedef struct {
     int ok, n;
     DWORD status;
     WCHAR why[200];
+    char token[160];
+    int vip, most_mb;    /* (vip: 1 yes, 0 no with its name, -1 not known) */
+    WCHAR name[40];
     Supporter items[SUP_MAX];
 } Job;
 
@@ -50,8 +60,8 @@ static void status(const WCHAR *t) { SetWindowTextW(s_c[S_STATUS], t); }
 
 /* ── the request ─────────────────────────────────────────────────────────── */
 
-/* GET <server><path>: 1 when an answer came (*status; *answer malloc'd, 0-ended). */
-static int get(const WCHAR *server, const WCHAR *path, DWORD *status_out, char **answer)
+/* GET <server><path> (token: the account's, or NULL): 1 when an answer came (*status; *answer malloc'd, 0-ended). */
+static int get(const WCHAR *server, const WCHAR *path, const char *token, DWORD *status_out, char **answer)
 {
     WCHAR url[1000], host[256], upath[900];
     URL_COMPONENTS uc;
@@ -77,6 +87,11 @@ static int get(const WCHAR *server, const WCHAR *path, DWORD *status_out, char *
     if (con)
         req = WinHttpOpenRequest(con, L"GET", upath, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                  uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (req && token && token[0]) {
+        WCHAR head[200];
+        swprintf_s(head, 200, L"Authorization: Bearer %hs", token);
+        WinHttpAddRequestHeaders(req, head, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
+    }
     if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(req, NULL)) {
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
@@ -231,6 +246,37 @@ static int parse(const char *a, Supporter *items, int max)
     return n;
 }
 
+/* The value of "key" in a flat answer (its spaces skipped), or NULL. */
+static const char *value_of(const char *a, const char *key)
+{
+    char k[40];
+    const char *p;
+    sprintf_s(k, 40, "\"%s\"", key);
+    if (!(p = strstr(a, k))) return NULL;
+    p = skip_ws(p + strlen(k));
+    return *p == ':' ? skip_ws(p + 1) : NULL;
+}
+
+/* {"ok":true,"vip":false,"name":"...","max_mod_mb":250} */
+static void ask_vip(Job *j, const WCHAR *server)
+{
+    char *answer = NULL;
+    const char *vip, *most, *name;
+    DWORD st = 0;
+    if (!j->token[0] || !get(server, L"/api/vip", j->token, &st, &answer) || !answer || st != 200) {
+        free(answer);
+        return;
+    }
+    vip = value_of(answer, "vip"), most = value_of(answer, "max_mod_mb"), name = value_of(answer, "name");
+    if (vip && !strncmp(vip, "true", 4) && most) {
+        j->vip = 1;
+        j->most_mb = atoi(most);
+    } else if (vip && name && json_string(name, j->name, 40) && j->name[0]) {
+        j->vip = 0;
+    }
+    free(answer);
+}
+
 static DWORD WINAPI ask_thread(void *arg)
 {
     Job *j = (Job *)arg;
@@ -241,7 +287,7 @@ static DWORD WINAPI ask_thread(void *arg)
         wcscpy_s(j->why, 200, L"no online server is set");
     } else if (s_refuses && s_refuses(server, "/api/supporters")) {
         wcscpy_s(j->why, 200, L"test run: a server not on this PC was refused");
-    } else if (!get(server, L"/api/supporters", &j->status, &answer) || !answer) {
+    } else if (!get(server, L"/api/supporters", NULL, &j->status, &answer) || !answer) {
         wcscpy_s(j->why, 200, L"no answer from the server");
     } else if (j->status != 200) {
         swprintf_s(j->why, 200, L"the server said HTTP %lu", j->status);
@@ -250,6 +296,7 @@ static DWORD WINAPI ask_thread(void *arg)
         wcscpy_s(j->why, 200, L"the server's answer wasn't the list");
     } else {
         j->ok = 1;
+        ask_vip(j, server);
     }
     free(answer);
     PostMessageW(s_wnd, WM_APP_SUPPORTERS, 0, (LPARAM)j);
@@ -288,6 +335,15 @@ static void fill(int failed)
     ShowWindow(s_c[S_EMPTY], s_n ? SW_HIDE : SW_SHOW);
 }
 
+/* The line under the links: VIP with its limit, or how to become it (name: the account's, "" = signed out). */
+static void vip_line(int vip, int most_mb, const WCHAR *name)
+{
+    WCHAR t[300];
+    if (vip) swprintf_s(t, 300, SUP_VIP, most_mb);
+    else swprintf_s(t, 300, SUP_NAME, name[0] ? L" (" : L"", name, name[0] ? L")" : L"");
+    SetWindowTextW(s_c[S_VIP], t);
+}
+
 static void ask(void)
 {
     Job *j;
@@ -296,6 +352,10 @@ static void ask(void)
     if (!(j = (Job *)calloc(1, sizeof *j))) return;
     s_busy = 1;
     s_asked_at = GetTickCount64();
+    j->vip = -1;
+    s_token(j->token, sizeof j->token);
+    if (strcmp(j->token, s_asked_token)) vip_line(0, 0, L"");
+    strcpy_s(s_asked_token, sizeof s_asked_token, j->token);
     EnableWindow(s_c[S_REFRESH], FALSE);
     status(L"Loading the list\x2026");
     if ((h = CreateThread(NULL, 0, ask_thread, j, 0, NULL)) != NULL) {
@@ -309,7 +369,7 @@ static void ask(void)
 }
 
 void supporters_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_server_fn server,
-                      int (*refuses)(const WCHAR *server, const char *what), const WCHAR *patreon,
+                      reports_token_fn token, int (*refuses)(const WCHAR *server, const char *what), const WCHAR *patreon,
                       const WCHAR *kofi, const WCHAR *paypal)
 {
     static const WCHAR *const names[] = { L"Name", L"On", L"Since" };
@@ -320,6 +380,7 @@ void supporters_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_s
     s_wnd = wnd;
     s_base = id_base;
     s_server = server;
+    s_token = token;
     s_refuses = refuses;
     wcscpy_s(s_url[0], 200, patreon ? patreon : L"");
     wcscpy_s(s_url[1], 200, kofi ? kofi : L"");
@@ -328,13 +389,14 @@ void supporters_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_s
     dpi = GetDeviceCaps(dc, LOGPIXELSX);
     ReleaseDC(wnd, dc);
     C(S_THANKS, L"Static", SUP_THANKS, SS_LEFT | SS_NOPREFIX, 28, 10, 560, 36);
-    C(S_LINKS, L"Button", L"Support the project (optional)", BS_GROUPBOX, 28, 50, 560, 74);
+    C(S_LINKS, L"Button", L"Support the project (optional)", BS_GROUPBOX, 28, 50, 560, 116);
     C(S_PATREON, L"Button", L"Patreon", BS_PUSHBUTTON | WS_TABSTOP, 42, 78, 160, 32);
     C(S_KOFI, L"Button", L"Ko-fi", BS_PUSHBUTTON | WS_TABSTOP, 216, 78, 160, 32);
     C(S_PAYPAL, L"Button", L"PayPal", BS_PUSHBUTTON | WS_TABSTOP, 390, 78, 160, 32);
-    C(S_BOX, L"Button", L"Thank you to", BS_GROUPBOX, 28, 132, 560, 392);
-    C(S_LIST, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 42, 158,
-      532, 352);
+    C(S_VIP, L"Static", L"", SS_LEFT | SS_NOPREFIX, 42, 118, 532, 40);
+    C(S_BOX, L"Button", L"Thank you to", BS_GROUPBOX, 28, 174, 560, 350);
+    C(S_LIST, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 42, 200,
+      532, 310);
     ListView_SetExtendedListViewStyle(s_c[S_LIST], LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     for (i = 0; i < 3; i++) {
         LVCOLUMNW c;
@@ -345,17 +407,20 @@ void supporters_build(HWND wnd, mods_add_fn add, int tab, int id_base, reports_s
         c.pszText = (WCHAR *)names[i];
         ListView_InsertColumn(s_c[S_LIST], i, &c);
     }
-    C(S_EMPTY, L"Static", L"", SS_CENTER | SS_NOPREFIX, 60, 300, 496, 60);
+    C(S_EMPTY, L"Static", L"", SS_CENTER | SS_NOPREFIX, 60, 320, 496, 60);
     C(S_REFRESH, L"Button", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 28, 536, 90, 28);
     C(S_STATUS, L"Static", L"", SS_LEFT | SS_NOPREFIX, 128, 540, 460, 24);
 #undef C
     fill(0);
+    vip_line(0, 0, L"");
 }
 
 void supporters_show(void)
 {
-    /* (once when it opens; again after a minute - the server caches it that long too) */
-    if (!s_busy && (!s_loaded || GetTickCount64() - s_asked_at > 60000))
+    char token[160];
+    s_token(token, sizeof token);
+    /* (once when it opens; again after a minute - the server caches it that long too - or signed in or out since) */
+    if (!s_busy && (!s_loaded || GetTickCount64() - s_asked_at > 60000 || strcmp(token, s_asked_token)))
         ask();
     else
         fill(0);
@@ -379,6 +444,7 @@ int supporters_message(UINT m, WPARAM wp, LPARAM lp)
     if (m != WM_APP_SUPPORTERS) return 0;
     s_busy = 0;
     EnableWindow(s_c[S_REFRESH], TRUE);
+    if (j->vip >= 0 && !strcmp(j->token, s_asked_token)) vip_line(j->vip, j->most_mb, j->name);   /* (else: as it was) */
     if (j->ok) {
         WCHAR t[120];
         memcpy(s_items, j->items, sizeof s_items);
@@ -410,6 +476,9 @@ void supporters_test_dump(FILE *f)
     int i;
     WCHAR empty[300];
     GetWindowTextW(s_c[S_EMPTY], empty, 300);
+    WCHAR vip[300];
+    GetWindowTextW(s_c[S_VIP], vip, 300);
+    fwprintf(f, L"vip line: %s\n", vip);
     if (!s_n) fwprintf(f, L"empty line: %s\n", empty);
     for (i = 0; i < s_n; i++)
         fwprintf(f, L"%s  [%s]  %s\n", s_items[i].name, platform_text(s_items[i].platform), s_items[i].since);

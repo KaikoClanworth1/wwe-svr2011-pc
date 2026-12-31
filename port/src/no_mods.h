@@ -9,6 +9,8 @@
 
 #include <cstdlib>
 
+#include "backstage_switch.h"
+
 namespace svr2011 {
 
 inline bool NoMods() {
@@ -21,8 +23,12 @@ inline bool NoMods() {
 
 // Backstage mods (Mods\Backstage: the HCTP worlds, the SvR08 parking lot, bg78 room mods) are switched off - the
 // user's call for 2.1.6 ("off, stock kept"): a Backstage Brawl always loads the game's own backstage. Their files
-// stay installed (undone by returning false here); nothing of theirs is read, listed, mounted or offered online.
+// stay installed (undone by the switch in backstage_switch.h); nothing of theirs is read, listed, mounted or offered online.
 // Road to WrestleMania's walks, scenes and story matches are the game's own and unchanged.
-inline bool BackstageModsOff() { return true; }
+// (test aid SVR2011_TEST_BACKSTAGE_MODS=1: they load, for the private betas - HCTP's and the first SvR's rooms)
+inline bool BackstageModsOff() {
+  static const bool on = std::getenv("SVR2011_TEST_BACKSTAGE_MODS") != nullptr;
+  return !on && !SVR2011_BACKSTAGE_MODS_ON;
+}
 
 }  // namespace svr2011

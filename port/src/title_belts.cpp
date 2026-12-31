@@ -32,6 +32,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "guest_mem.h"
 #include "generated/default/svr2011_init.h"
 
 REXCVAR_DEFINE_DOUBLE(title_belt_scale, 1.2, "Gameplay",
@@ -81,8 +82,8 @@ REX_EXTERN(__imp__sub_826B6BA8);
 REX_HOOK_RAW(sub_826B6BA8) {
   const uint32_t src = ctx.r3.u32, off_ptr = ctx.r6.u32;
   const uint32_t chunk = src + (off_ptr ? Rd32(base + off_ptr) : 0);
-  const bool jboy = src && !std::memcmp(base + chunk, "JBOY", 4);
-  const uint32_t len = jboy ? Rd32(base + chunk + 4) : 0;
+  const bool jboy = src && !std::memcmp(svr2011::GuestMem(base, chunk), "JBOY", 4);
+  const uint32_t len = jboy ? Rd32(svr2011::GuestMem(base, chunk + 4)) : 0;
   __imp__sub_826B6BA8(ctx, base);
   const uint32_t res = ctx.r3.u32;
   if (!jboy || !res || len < 0x40) return;
@@ -94,11 +95,11 @@ REX_HOOK_RAW(sub_826B6BA8) {
     if (v && v < len) return res + v;
     return 0;
   };
-  uint8_t* m = base + res;
+  uint8_t* m = svr2011::GuestMem(base, res);
   const uint32_t obj = ptr(Rd32(m + 0x28));
   if (!obj) return;
   char name[17] = {};
-  std::memcpy(name, base + obj, 16);
+  std::memcpy(name, svr2011::GuestMem(base, obj), 16);
   if (!IsBeltName(name)) return;
   if (IsWaistBelt(name)) {
     static std::mutex mu;
@@ -113,19 +114,19 @@ REX_HOOK_RAW(sub_826B6BA8) {
   if (nmesh > 256 || nnode > 256 || (nmesh && !meshes) || (nnode && !nodes)) return;
   uint32_t verts = 0;
   for (uint32_t i = 0; i < nmesh; ++i) {
-    uint8_t* d = base + meshes + 0xB4 * i;
+    uint8_t* d = svr2011::GuestMem(base, meshes + 0xB4 * i);
     const uint32_t vc = Rd32(d);
     const uint32_t cell = ptr(Rd32(d + 0x68));
-    const uint32_t vd = cell ? ptr(Rd32(base + cell)) : 0;
+    const uint32_t vd = cell ? ptr(Rd32(svr2011::GuestMem(base, cell))) : 0;
     if (vd && vc < 65536 && vd + 28ull * vc <= uint64_t(res) + len) {
       for (uint32_t k = 0; k < vc; ++k)
-        for (int c = 0; c < 3; ++c) ScaleF(base + vd + 28 * k + 4 * c, s);
+        for (int c = 0; c < 3; ++c) ScaleF(svr2011::GuestMem(base, vd + 28 * k + 4 * c), s);
       verts += vc;
     }
     for (int c = 0; c < 4; ++c) ScaleF(d + 0xA4 + 4 * c, s);
   }
   for (uint32_t i = 0; i < nnode; ++i) {
-    uint8_t* n = base + nodes + 80 * i;
+    uint8_t* n = svr2011::GuestMem(base, nodes + 80 * i);
     for (int c = 0; c < 3; ++c) ScaleF(n + 16 + 4 * c, s);
     for (int c = 0; c < 4; ++c) ScaleF(n + 64 + 4 * c, s);
   }

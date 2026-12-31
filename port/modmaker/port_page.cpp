@@ -36,15 +36,13 @@ struct Kind {
 const Kind kKinds[] = {
     {"Superstars", L"superstar_port.py", "A whole superstar mod: model, pictures, theme, titantron, ratings, entrance and calls where 2011 has them."},
     {"Moves", L"moves_port.py", "Moves 2011 lacks, as a move pack (the Move pack tab saves it; a superstar mod can carry it)."},
-    {"Entrances", L"entrance_port.py", "An entrance as a move pack with its own number: a superstar mod's entrance= (and per attire), or a team's tag / trios entrance."},
+    {"Entrances", L"entrance_port.py", "An entrance as a move pack with its own number: a superstar mod's entrance= (and per attire), or a team's tag / trios entrance. "
+                                       "Faces: entrances from WWE '12 to 2K17 bring the source's own expressions; from WWE 2K24 the faces SvR 2011 has "
+                                       "move in 2K24's rhythm. Entrances ported before this version need converting again to get them."},
     {"Arenas", L"arena_port.py", "An arena mod on one of 2011's arena slots, with its banner, loading and VS pictures."},
-    {"Attires", L"attire_port.py", "Attires for a superstar - a mod's own, or new ones for 2011's roster."},
+    {"Attires", L"attire_port.py", "Attires for a superstar - a mod's own, or new ones for 2011's roster: both come from a converted superstar."},
     {"Belts", L"belt_port.py", "Title belts' looks, as a texture pack."},
     {"Weapons", L"weapon_port.py", "Weapons' looks, as a texture pack."},
-    {"Backstage", L"backstage_port.py", "A backstage room from another game, built into a copy of your own 2011 backstage files and "
-                                        "installed into the game's Mods\\Backstage (its own row in the BACKSTAGE list). Backstage "
-                                        "mods are switched off in the game for now: Backstage Brawl plays the game's own backstage, "
-                                        "so a built room is kept but not loaded."},
     {"VS screens", L"vs_port.py", "An older game's VS screens (SvR 2008 - 2010: the match set-up page behind the two superstars) as a VS style, "
                                   "installed into the game's Mods\\VsStyles: pick it in GRAPHICS > VS SCREEN STYLE."},
     // (suggestion 5f5787: the team entrances alone - the same converter, its team rows, tag / trios numbers only)
@@ -53,6 +51,9 @@ const Kind kKinds[] = {
                                                   "game's own take most). Install it, then give it to a team in TEAM MANAGER (the "
                                                   "team, ENTRANCE SETTING, MOTION: the MOD row) or pick it in CREATE AN ENTRANCE's "
                                                   "tag / trio list."},
+    {"Backstages", L"backstage_port.py", "The backstage of WWE '12, WWE '13 or 2K14 as rooms you walk through: the hall, the corridor, three locker rooms "
+                                         "and a corner of the car park. BETA: WWE '13's second backstage has been played once, the others not yet. "
+                                         "It opens in the Room Maker, to change, save and share."},
 };
 constexpr int kKindCount = int(sizeof kKinds / sizeof kKinds[0]);
 // the Tag & trio entrances tab (the entrance converter's team rows only)
@@ -309,15 +310,17 @@ std::vector<std::wstring> SvrmodArgs(int k, const std::string& game) {
   return {L"--svrmod", SvrmodExe()};
 }
 
+// The Tag & trio tab's rows: the converter's `team` says tag, trio or team.
+bool TeamRow(const Json& it) { return !it["team"].Str().empty() && it["team"].Str() != "singles"; }
+int TeamRows() { return int(std::count_if(g_list.items.begin(), g_list.items.end(), TeamRow)); }
+
 void List(int k, const std::string& game) {
   const std::wstring src = Source();
   g_list_for = std::to_string(k) + "|" + game + "|" + Utf8(src);
   g_list = Json();
   g_list_error.clear();
   g_pick = -1;
-  std::vector<std::wstring> largs = {L"list", L"--game", Wide(game), L"--src", src};
-  if (std::wstring(kKinds[k].script) != L"backstage_port.py")  // (its list takes no --pac11: the rooms don't depend on it)
-    largs.push_back(L"--pac11"), largs.push_back((fs::path(g_game) / L"pac").wstring());
+  std::vector<std::wstring> largs = {L"list", L"--game", Wide(game), L"--src", src, L"--pac11", (fs::path(g_game) / L"pac").wstring()};
   for (auto& x : SvrmodArgs(k, game)) largs.push_back(x);
   RunToolJson(kKinds[k].script, largs,
               [want = g_list_for](int code, const std::string& out) {
@@ -325,7 +328,11 @@ void List(int k, const std::string& game) {
                 Json j;
                 if (code == 0 && ParseJson(out, j) && j.type == Json::Type::kArray) {
                   g_list = std::move(j);
-                  Status("Listed " + std::to_string(g_list.items.size()) + " items.");
+                  if (TeamTab(g_kind))
+                    Status("Listed " + std::to_string(TeamRows()) + " tag and trio entrances (of " +
+                           std::to_string(g_list.items.size()) + " on the disc).");
+                  else
+                    Status("Listed " + std::to_string(g_list.items.size()) + " items.");
                 } else {
                   Json e;
                   g_list_error = ParseJson(out, e) && !e["error"].Str().empty() ? e["error"].Str()
@@ -524,16 +531,13 @@ void PicturePicker() {
 void Convert(int k, const std::string& game, const Json& item) {
   const std::string key = ItemKey(item);
   std::string safe;
-  for (char c : std::wstring(kKinds[k].script) == L"backstage_port.py" ? key : game + "_" + key) safe += std::isalnum(uint8_t(c)) ? c : '_';
-  // a backstage room is built into a copy of the player's own bg78 / gm pacs, straight into the game's Mods\Backstage
-  const bool backstage = std::wstring(kKinds[k].script) == L"backstage_port.py";
-  const fs::path out = backstage ? fs::path(g_game) / L"Mods" / L"Backstage" / Wide(safe)
-                                 : WorkDir() / Wide(std::string(kKinds[k].title) + "_" + safe);
+  for (char c : game + "_" + key) safe += std::isalnum(uint8_t(c)) ? c : '_';
+  const fs::path out = WorkDir() / Wide(std::string(kKinds[k].title) + "_" + safe);
   std::error_code ec;
   fs::create_directories(out, ec);
   const bool entrance = std::wstring(kKinds[k].script) == L"entrance_port.py";
   std::vector<std::wstring> args = {L"convert", L"--game", Wide(game), L"--src", Source(), L"--out", out.wstring(),
-                                    L"--pac11", backstage ? fs::path(g_game).wstring() : (fs::path(g_game) / L"pac").wstring()};
+                                    L"--pac11", (fs::path(g_game) / L"pac").wstring()};
   if (entrance) args.push_back(L"--entrance"), args.push_back(Wide(key));  // (its own options: --entrance, --number)
   else args.push_back(L"--item"), args.push_back(Wide(key));
   // (singles / tag / trios: the members it plays and its number's range; automatic = the entrance's own kind, the
@@ -572,8 +576,11 @@ void Convert(int k, const std::string& game, const Json& item) {
   for (auto& o : g_lone_args) args.push_back(o);
   g_result = Json();
   g_result_error.clear();
-  auto run = [k, out, entrance](std::vector<std::wstring> a) {
-    RunToolJson(kKinds[k].script, a, [out, entrance](int code, const std::string& text) {
+  // (no kind here builds a backstage room any more - Rooms from your discs has its own tab - the name stays for the
+  // made_with= line below should one come back)
+  const bool backstage = std::wstring(kKinds[k].script) == L"backstage_port.py";
+  auto run = [k, out, entrance, backstage](std::vector<std::wstring> a) {
+    RunToolJson(kKinds[k].script, a, [out, entrance, backstage](int code, const std::string& text) {
     Json j;
     if (!ParseJson(text, j) || j.type != Json::Type::kObject) {
       g_result_error = "the converter stopped (exit " + std::to_string(code) + "): see the log";
@@ -596,6 +603,34 @@ void Convert(int k, const std::string& game, const Json& item) {
       g_result_error = g_result["error"].Str().empty() ? "the conversion failed (exit " + std::to_string(code) + ")" : g_result["error"].Str();
     else
       Status("Converted: " + g_result["out"].Str()), ForgetTeamNumbers();  // (Tag & trio: counted again)
+    // (a converted backstage room: which Python, numpy and Pillow made it - versions only - in its manifest's made_with= line.
+    // The converter's pictures can differ by a few bytes between versions, and they count in the online check.)
+    if (backstage && code == 0 && g_result["ok"].Truthy())
+      if (const std::string v = ToolVersions(); !v.empty()) {
+        const std::string file = PathStr(out / L"manifest.txt");
+        Bytes b;
+        if (svrfmt::ReadFile(file, b)) {
+          std::string t(b.begin(), b.end());
+          // (into the made_with= line, never a key of its own: a room's online value counts every manifest line but a
+          // few named ones - made_with is one, src/hctp/match_value.h kNames and tools/hctp/match_file.py NAMES - so a
+          // new key would itself keep two makers with different versions apart. Main's review, 28 Dec 2026.)
+          const size_t at = t.rfind("made_with=", 0) == 0 ? 0 : t.find("\nmade_with=") == std::string::npos ? std::string::npos : t.find("\nmade_with=") + 1;
+          if (at == std::string::npos) {
+            if (!t.empty() && t.back() != '\n') t += "\n";
+            t += "made_with=" + v + "\n";
+            svrfmt::WriteFile(file, Bytes(t.begin(), t.end()));
+          } else {
+            size_t end = t.find('\n', at);
+            if (end == std::string::npos) end = t.size();
+            size_t tail = end;
+            while (tail > at && (t[tail - 1] == '\r' || t[tail - 1] == ' ')) --tail;
+            if (t.substr(at, tail - at).find("python ") == std::string::npos) {
+              t.insert(tail, "; " + v);
+              svrfmt::WriteFile(file, Bytes(t.begin(), t.end()));
+            }
+          }
+        }
+      }
     CacheJob(true, false, fs::path(Wide(g_result["out"].Str())).parent_path());  // (measure, trim above 3 GB)
     });
   };
@@ -788,7 +823,8 @@ void NativeArenas(int k, const std::string& game, const std::string& game_name) 
           ImGui::SetTooltip("%s (%s, %s)\n%s%s", title.c_str(), np.name.c_str(), mb, it["status"].Str() == "crashes" ? "Crashes the game: " : "Not portable: ",
                             why.empty() ? "known from the converter's full pass." : why.c_str());
         } else if (pass == 1) {
-          ImGui::SetTooltip("%s (%s)\nA backstage room or a studio stage, not an arena: on an arena slot it shows a white mat over a black void, or crashes.",
+          ImGui::SetTooltip("%s (%s)\nA backstage room or a studio stage, not an arena: on an arena slot it shows a white mat over a black void, or crashes.\n"
+                            "WWE '12, '13 and 2K14: bg78 and bg80 are whole backstages. The Backstages tab above brings them over.",
                             title.c_str(), np.name.c_str());
         } else {
           ImGui::SetTooltip("%s\n%s, %s", title.c_str(), np.name.c_str(), mb);
@@ -881,8 +917,8 @@ void OpenResult() {
     GoTo(PageId::kMoves);
     return;
   }
-  if (opens == "backstage" && fs::exists(p / L"manifest.txt", ec)) {  // (installed already: opened as a project, the folder only read)
-    if (ProjectOpenFolder(p.wstring())) Status("Installed into Mods\\Backstage\\" + Utf8(p.filename().wstring()) + ", opened on the Backstage tab.");
+  if (opens == "backstage" && !g_result["project"].Str().empty()) {  // (rooms.txt with its models: the Room Maker)
+    room_page::OpenRooms(Wide(g_result["project"].Str()));
     return;
   }
   if (opens == "vs_style") {  // a VS style folder: into the game's Mods\VsStyles\<game id> (vs_port.py)
@@ -1245,10 +1281,20 @@ void PortedEntrancePreview(const Json& item) {
 
 // A kind's steps: the game, the list, convert, the result.
 void KindBody(int k) {
+  ImGui::PushTextWrapPos(0);
   ImGui::TextDisabled("%s", kKinds[k].about);
-  if (std::wstring(kKinds[k].script) == L"backstage_port.py")
-    ImGui::TextColored(kWarn, "The room is read from your own Here Comes the Pain disc (PS2): pick your disc image above. Nothing of it "
-                              "comes with the Mod Maker or the port.");
+  ImGui::PopTextWrapPos();
+  if (std::wstring(kKinds[k].script) == L"attire_port.py") {  // (no converter of its own: the two ways attires are made)
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted("Attires come over with the superstar. There are two ways:");
+    ImGui::BulletText("A mod's own attires: on the Superstars tab, pick the superstar and choose up to four of its attires before Convert.");
+    ImGui::BulletText("A new attire for one of 2011's superstars: convert the superstar, then press \"Or put it on a game superstar as an attire...\" under the result - or open the Attires page with a superstar mod you already have.");
+    ImGui::PopTextWrapPos();
+    if (ImGui::Button("Go to the Superstars tab")) g_kind = g_force_kind = 0;
+    ImGui::SameLine();
+    if (ImGui::Button("Open the Attires page")) GoTo(PageId::kAttire);
+    return;
+  }
   if (!HaveScript(k)) {
     ImGui::TextDisabled("This converter (%s) isn't in this build yet.", Utf8(kKinds[k].script).c_str());
     return;
@@ -1355,6 +1401,10 @@ void KindBody(int k) {
   ImGui::InputTextWithHint("##find", "find", g_find, sizeof g_find);
   ImGui::SameLine();
   ImGui::Checkbox("hide what 2011 already has", &g_hide_have);
+  if (TeamTab(g_kind) && !TeamRows()) {  // (SvR 2004: an empty table under "Listed 96 items" said nothing - report 76f6f0)
+    ImGui::TextWrapped("This game has no tag team or trio entrances (%d others: the Entrances tab).", int(g_list.items.size()));
+    return;
+  }
   const std::string f = Lower(g_find);
   const float list_h = std::max(160 * g_scale, ImGui::GetContentRegionAvail().y - 190 * g_scale);
   if (ImGui::BeginTable("items", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV, ImVec2(0, list_h))) {
@@ -1367,7 +1417,7 @@ void KindBody(int k) {
       const Json& it = g_list.items[size_t(i)];
       const bool have = it["in_2011"].Truthy();  // (a name / id, or true; false / missing = new)
       if (have && g_hide_have) continue;
-      if (TeamTab(g_kind) && (it["team"].Str().empty() || it["team"].Str() == "singles")) continue;  // (team rows only)
+      if (TeamTab(g_kind) && !TeamRow(it)) continue;  // (team rows only)
       const std::string name = it["name"].Str().empty() ? ItemKey(it) : it["name"].Str();
       if (!f.empty() && Lower(name).find(f) == std::string::npos && Lower(ItemKey(it)).find(f) == std::string::npos) continue;
       ImGui::TableNextRow();
@@ -1414,8 +1464,7 @@ void KindBody(int k) {
   }
   if (std::wstring(kKinds[k].script) == L"superstar_port.py") simple_port::AttirePicker(game, Source(), ItemKey(item));
   ImGui::SetNextItemWidth(360 * g_scale);
-  const bool room = std::wstring(kKinds[k].script) == L"backstage_port.py";
-  ImGui::InputTextWithHint("Options (advanced)", room ? "e.g. --name \"Parking Lot\" (the row's name)" : "e.g. --height 1.05 --no-moves", g_options, sizeof g_options);
+  ImGui::InputTextWithHint("Options (advanced)", "e.g. --height 1.05 --no-moves", g_options, sizeof g_options);
   Hint("Extra options the converter takes (each converter's --help lists them), e.g. --base <id> --height <scale> "
        "--no-moves for superstars. Usually none are needed.");
   if (std::wstring(kKinds[k].script) == L"arena_port.py" && ArenaPortGame(game)) {
@@ -1514,12 +1563,14 @@ void KindBody(int k) {
       if (ImGui::Button("Full preview")) PortedEntrancePreview(item);
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("The whole ported entrance in the practice arena, worn by the superstar picked here.");
     }
+    ImGui::PushTextWrapPos(0);  // (a long line - "this is a team's song ..." - goes on below, not off the window's edge)
     for (const char* list : {"warnings", "dropped", "notes"}) {
       const Json& v = g_result[list];
       for (const auto& w : v.items)
         ImGui::TextColored(std::string(list) == "warnings" ? kWarn : ImVec4(0.65f, 0.65f, 0.7f, 1), "%s%s",
                            std::string(list) == "dropped" ? "left out: " : "", w.Str().c_str());
     }
+    ImGui::PopTextWrapPos();
     // a ported move: the inspector and "Will it work in-game?" before it goes in a moveset (move_check.h)
     if (g_result["opens"].Str() == "moves" && std::wstring(kKinds[k].script) == L"moves_port.py") {
       const int id = std::atoi(g_result["id"].Str().c_str());
@@ -1657,6 +1708,8 @@ void Open(const wchar_t* script, const std::wstring& source) {
 
 std::string KindsFor(const std::string& disc_id) {
   std::string out;
+  if (const auto* g = disc_list::GameById(disc_id); g && (g->key == std::string("ps2_hctp") || g->key == std::string("ps2_sym")))
+    out = "Backstage rooms";  // (their own tab: backstage_discs.cpp)
   for (int k = 0; k < kKindCount; ++k) {
     if (!HaveScript(k)) continue;
     if (!g_games.count(k)) {  // (asked one at a time, when nothing else runs)

@@ -16,6 +16,8 @@
 #include <sys/stat.h>
 
 #include "nx_readahead.h"
+#include "nx_save_cut.h"
+#include "nx_test_values.h"
 #include <unistd.h>
 
 // The game's folder on the SD card (rex::filesystem::GetExecutableFolder).
@@ -97,6 +99,7 @@ u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 void NxProfileStart(void);
 void NxAbStart(void);
 void NxPgoStart(void);  // (nx_pgo.cpp, a counting build only)
+void NxSaveCutStart();  // (below: a save cut short on purpose)
 
 // Settings 2 to 3: 30 fps became the Switch's default. Only that line changes (the rest are the
 // player's), once; GRAPHICS -> FRAME RATE can set 60 again afterwards.
@@ -191,8 +194,40 @@ static const char* StartRecording() {
   return why;
 }
 
+// Each waiting call on a socket (accept, recv) takes one of the socket service's sessions for as long as it waits, and there
+// are 3 by default: with online on, the relay's two listeners, the sign-in, the match's packets and each opponent all wait
+// at once, and the fourth call would hang, a send too. Online off: as before.
+static u32 g_socket_sessions = 0;
+static void StartNetwork() {
+  bool online = false;
+  FILE* f = fopen(SVR_GAME_DIR "/online_test.toml", "r");
+  if (!f) f = fopen(SVR_GAME_DIR "/svr2011.toml", "r");
+  if (f) {
+    char line[512];
+    while (fgets(line, sizeof(line), f)) online |= !strncmp(line, "online_enabled", 14) && strstr(line, "true");
+    fclose(f);
+  }
+  if (online) {
+    for (const u32 sessions : {12u, 8u, 6u}) {
+      SocketInitConfig config = *socketGetDefaultInitConfig();
+      config.num_bsd_sessions = sessions;
+      if (R_SUCCEEDED(socketInitialize(&config))) {
+        g_socket_sessions = sessions;
+        return;
+      }
+    }
+  }
+  if (R_SUCCEEDED(socketInitializeDefault())) g_socket_sessions = 3;
+}
+
+// (nx_test_values.h; a plain buffer: this is before the constructors)
+static char g_test_values[4096];
+static bool g_have_test_values = false;
+// What was read from test_values.txt, a line each; null without the file.
+const char* NxTestValues(void) { return g_have_test_values ? g_test_values : nullptr; }
+
 void userAppInit(void) {
-  socketInitializeDefault();
+  StartNetwork();
   romfsMountFromCurrentProcess("romfs");  // (fails harmlessly without one)
   // Before anything reads the game's files: are they on the card? If not, a message instead of a crash.
   if (!NxInstallCheck()) exit(0);
@@ -201,7 +236,20 @@ void userAppInit(void) {
   mkdir(SVR_GAME_DIR "/logs", 0777);
   setenv("REX_APP_FOLDER", SVR_GAME_DIR, 1);
   setenv("HOME", SVR_GAME_DIR, 1);  // (the SDK asks for a user folder)
+  NxSaveCutStart();
+  // Tests of an online match against a PC: with online_test.toml on the card all settings come from there (the test server's
+  // address too) and svr2011.toml stays as it is; the state of each match step is logged (port/docs/ONLINE_TESTS.md).
+  if (access(SVR_GAME_DIR "/online_test.toml", F_OK) == 0) {
+    setenv("SVR2011_CONFIG", SVR_GAME_DIR "/online_test.toml", 1);
+    if (access(SVR_GAME_DIR "/no_step_log.txt", F_OK) != 0)  // (a second match without the log's cost)
+      setenv("SVR2011_TEST_STEP_LOG", SVR_GAME_DIR "/logs/nx_step_log.txt", 1);
+  }
+  // (sound_log.txt on the card: the level of each of the port's own sounds in the log, as SVR2011_TEST_SOUND_LEVELS on a PC)
+  if (access(SVR_GAME_DIR "/sound_log.txt", F_OK) == 0) setenv("SVR2011_TEST_SOUND_LEVELS", "1", 1);
   setenv("SVR2011_TEST_TASK_LOG", "1", 1);  // (bring-up: which screens the loads spend their time on)
+  // (last: a value in the file goes over the ones above)
+  g_have_test_values = nx_test_values::Load(SVR_GAME_DIR "/test_values.txt", g_test_values, sizeof(g_test_values),
+                                            [](const char* name, const char* value) { setenv(name, value, 1); });
   chdir(SVR_GAME_DIR);
   // The driver's and the runtime's own messages, written as they come.
   if (freopen(SVR_GAME_DIR "/logs/nx_stderr.txt", "w", stderr)) {
@@ -223,6 +271,8 @@ void userAppInit(void) {
     fprintf(f, "started: applet %d, total %llu MB, used %llu MB\n", appletGetAppletType(),
             (unsigned long long)(total >> 20), (unsigned long long)(used >> 20));
     fprintf(f, "video recording: %s\n", recording);
+    fprintf(f, "network: %u socket sessions\n", unsigned(g_socket_sessions));
+    if (g_have_test_values) fprintf(f, "test_values.txt:\n%s", g_test_values);
     fclose(f);
   }
 }
@@ -269,6 +319,30 @@ struct NxFileStat {
 };
 NxFileStat g_nx_files[256];
 volatile Handle g_nx_reader = 0;
+// A save cut short on purpose, once, in a folder of its own (nx_save_cut.h).
+#define SVR_CUT_SAVES SVR_GAME_DIR "/Saves_cut_test"
+nx_save_cut::SaveCut g_save_cut;
+void NxSaveCutStart() {
+  struct stat st;
+  if (stat(SVR_CUT_SAVES, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+  setenv("SVR2011_SAVES_FOLDER", SVR_CUT_SAVES, 1);
+  if (stat(SVR_CUT_SAVES "/cut_done.txt", &st) != 0) g_save_cut.Arm(SVR_CUT_SAVES);
+}
+_ssize_t __real__write_r(struct _reent* r, int fd, const void* p, size_t n);
+void CutSaveHere(struct _reent* r, int fd, const void* p, size_t n) {
+  const _ssize_t put = __real__write_r(r, fd, p, n / 2);
+  fsync(fd);
+  for (const char* to : {SVR_CUT_SAVES "/cut_done.txt", SVR_GAME_DIR "/logs/nx_save_cut.txt"}) {
+    if (FILE* f = fopen(to, "a")) {
+      fprintf(f, "SaveData.dat cut on purpose: %d of %u bytes of one write, then the game ended itself\n", int(put), unsigned(n));
+      fflush(f);
+      fsync(fileno(f));
+      fclose(f);
+    }
+  }
+  svcExitProcess();
+}
+
 int __real__open_r(struct _reent* r, const char* path, int flags, int mode);
 int __wrap__open_r(struct _reent* r, const char* path, int flags, int mode) {
   const bool writes = (flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND));
@@ -289,6 +363,7 @@ int __wrap__open_r(struct _reent* r, const char* path, int flags, int mode) {
       file.ticks = file.bytes = file.calls = 0;
       snprintf(file.path, sizeof(file.path), "%s", strlen(path) < sizeof(file.path) ? path : path + strlen(path) - (sizeof(file.path) - 1));
     }
+    g_save_cut.Opened(fd, path, writes);
     if (writes) {
       g_ra.Wrote();  // (it may empty a file another handle is reading)
     } else {
@@ -301,6 +376,7 @@ int __wrap__open_r(struct _reent* r, const char* path, int flags, int mode) {
 int __real__close_r(struct _reent* r, int fd);
 int __wrap__close_r(struct _reent* r, int fd) {
   g_ra.Closed(fd);
+  g_save_cut.Closed(fd);
   return __real__close_r(r, fd);
 }
 
@@ -309,9 +385,9 @@ off_t __wrap__lseek_r(struct _reent* r, int fd, off_t off, int whence) {
   return __real__lseek_r(r, fd, off, whence);
 }
 
-_ssize_t __real__write_r(struct _reent* r, int fd, const void* p, size_t n);
 _ssize_t __wrap__write_r(struct _reent* r, int fd, const void* p, size_t n) {
   g_ra.Wrote();
+  if (g_save_cut.CutHere(fd, n)) CutSaveHere(r, fd, p, n);
   return __real__write_r(r, fd, p, n);
 }
 
@@ -354,6 +430,7 @@ int __wrap_rename(const char* from, const char* to) {
     remove(to);
     r = __real_rename(from, to);
   }
+  if (r == 0) g_save_cut.Renamed(from);
   return r;
 }
 

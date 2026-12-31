@@ -19,7 +19,7 @@ Every list and detail answer uses this shape:
 | `mine` | detail answer only, when asked with a Bearer token: `true` when it's the asker's own mod. **Use this** (not names) for the "Edit / Update / Delete my mod" buttons |
 | `author` | the uploader's online name at upload time (for display) |
 | `name`, `version` | text |
-| `types` | a list of `entrance`, `superstar`, `arena`, `moveset` |
+| `types` | a list of `entrance`, `superstar`, `arena`, `moveset`, `show`, `weapon` (2.3.0), `title` (2.3.0), `backstage` (2.3.0) |
 | `tags` | a list of lower-case tags |
 | `size` | the .svrmod's size in bytes |
 | `downloads` | download count; kept across file updates |
@@ -35,7 +35,16 @@ Every list and detail answer uses this shape:
 ## Public
 
 - `GET /api/mods?q=&type=&tag=&sort=&page=`: one page of 24 mods, as `{"total", "page", "per_page", "mods": [row]}`.
-  - `type`: a comma list of the four types (a mod must have all of them).
+  - `type`: a comma list of the types (a mod must have all of them).
+  - `kinds`: a comma list of the newer types the client can install, `kinds=weapon,title,backstage` from 2.3.0 (names it
+    doesn't know are ignored). Left out of the rows and of `total` for a client that didn't name the type, so an
+    older client's pages stay full; its page (`GET /api/mods/{id}`) and file are a 404 for such a client too, with an `error` that
+    says the mod needs 2.3.0 (a mod that isn't there: a 404 without a body):
+    - `weapon`, `backstage`: a mod whose every type is one of them;
+    - `title`: a **new title** (its file's manifest `type=title` + `new=1`, needs 2.3.0) - by its file, not its tick.
+      A stock title's edit (`new=0`) plays on 2.2.x and is listed for everyone, ticked `title` or not.
+
+    Send `kinds` on every Discovery request, the owner's edits included.
   - `sort`: one of
     - `new` (the default): newest upload first;
     - `updated`: the most recently updated first, by the time of its last file update or else its upload;
@@ -43,7 +52,9 @@ Every list and detail answer uses this shape:
     - `name`;
     - `upvotes` ("Most upvoted", 2.2.2): the most upvoted first, then the newest. 2.2.1's `rating` sorts the same.
       While upvotes are off, both sort as `new`.
-  - The answer also has `upvotes_on` and `comments_on` (the server's two switches), and `ratings_on: false` (2.2.1's
+  - The answer also has `kinds` (2.3.0 servers: every type it takes; a client shows its Title tick and filter only
+    when `title` is in it - an older server has no `kinds` and would refuse a mod typed only `title` with "A name, a
+    version and the mod's type are needed"), `upvotes_on` and `comments_on` (the server's two switches), and `ratings_on: false` (2.2.1's
     launcher then hides its stars).
 - `GET /api/mods/{id}`: the row with `description` and `file_name`; 404 when it doesn't exist or is hidden. Send the
   Bearer token when signed in and the answer has `mine` (see the row). Sign-in (`/api/login`, `/api/register`) also
@@ -52,6 +63,8 @@ Every list and detail answer uses this shape:
   - Big files stream with `Content-Length`. The launcher shows progress from it and checks that every byte came.
   - When a download breaks, the launcher tries again (6 tries in all, 2 / 5 / 10 / 30 s apart) with
     `Range: bytes=<have>-`. It appends on `206` with a matching `Content-Range`. On `200` it starts again from 0.
+    From 2.3.0 it also sends `If-Range` with the `ETag` the download started with: when the file changed since, the
+    answer is a `200` with all of the new one, never a mix. It keeps the part and goes on with it later, too.
   - The server answers `Range: bytes=N-` and `bytes=N-M` with `206`, `Content-Range` and `Accept-Ranges: bytes`
     (a range past the end: `416`).
     - Stored blobs are read from N: on the core's disk, or through the storage node's own Range.
@@ -69,15 +82,37 @@ Every list and detail answer uses this shape:
 - `POST /api/mods`, multipart form data.
 - Parts:
   - `name` (≤ 60 characters), `version` (≤ 20), `types` (e.g. `arena,entrance`), `tags` (≤ 200, comma-separated), `description` (≤ 2000);
-  - `svrmod`: the file, with a `.svrmod` file name, at most 250 MB;
+    `weapon` only alone, and only for a file whose manifest says `type=weapon` (a weapon file must be typed `weapon`);
+    `title` only for a file whose manifest says `type=title`; a new title's file (`new=1`) must be typed `title` alone,
+    a stock title's edit (`new=0`) may be typed `title` and / or the older types (as 2.2.x launchers send it);
+    `backstage` (rooms) as `weapon`: only alone, and only for a file whose manifest says `type=backstage`, which must be
+    typed so. (A room mod stored under other types before 2.3.0 becomes `backstage` with its next file.)
+  - `svrmod`: the file, with a `.svrmod` file name, at most 250 MB (the dashboard's `discovery_max_mod_mb`); a **VIP**
+    account's at most 1024 MB (`discovery_max_mod_vip_mb`). See `GET /api/vip` below;
   - `img0` to `img3`: four 1024 x 768 JPEGs, ≤ 1 MB each.
 - All are needed except `tags` and `description`.
+- A `type=title` file is checked further (400 with the reason):
+  - every title file: no entry with an absolute name, a drive, `..` or `:`; no name twice (case ignored); no program
+    or script (`.exe`, `.dll`, `.bat`, `.ps1`, `.py`, ...); stored or deflated entries only, and each unpacks to
+    exactly the size the zip declares (counted while unpacking). A stock title's edit may unpack to 1000 MB in all
+    and is at most 250 MB, a VIP's too;
+  - a new title (`new=1`): the file at most 16 MB and unpacking to at most 16 MB; `id=` (`a-z 0-9 _`, ≤ 40),
+    `name=`, `needs=` 2.3.0 or later; only `manifest.txt`, `pack.txt`, `picture.dds`, `belt/*.bin`, `preview/...`,
+    `.mm_project.txt` and loose `.txt` / `.dds` / `.png` / `.jpg` files (all in the manifest's folder);
+    `picture.dds` a 256 x 256 DXT5 (its whole top level, ≤ 128 KB); `pack.txt` lines only
+    `pacentry evt\evtobj.pac SOBJ <id> belt/<name>.bin` (blank lines, `#` / `;` / `//` comments and `key=value`
+    header lines are skipped), at most 12, each id 4 digits with the hundreds 7, 8 or 9, once, naming a file in the
+    zip that starts `PACH` and is ≤ 1 MB; `belt_ids=`, when there, the same ids.
+- `GET /api/mods/upload_check?size=<bytes>[&id=<the mod updated>]` (2.3.0, Bearer): ask it **before** sending. It answers
+  `{"ok": true, "max_mod_mb"}` or the refusal an upload of that size would get (`error`): 401, 413 (over the account's
+  limit), 400 (over its total), 403 (not its mod), 503 (another upload runs). A refusal that comes while a big body is
+  still being sent is often lost: the connection just breaks. An older server answers 404: then just send.
 - One upload is stored at a time server-wide: while another is stored you get a 503, so try again in a minute.
 - The server's storage disk is full: 507 with `code` "storage_full" and `error` "The server's storage is full, so nothing new can be saved right now. Please try again later." Nothing is kept. The same 507 answers every other write (CAWs, songs, movies, reports) while the disk is full.
 - Answer: `{"ok": true, "id", "size"}`, plus `"warning": "<text>"` when the mod is larger than the dashboard's
   `discovery_warn_mb` (default 50 MB). It is stored all the same; show the text to the uploader.
-- One account's mods may take `discovery_quota_mb` in all (default 1024 MB). An upload or a file update over it is
-  refused (400, the error says how much it would take).
+- One account's mods may take `discovery_quota_mb` in all (default 1024 MB; a VIP's `discovery_quota_vip_mb`,
+  default 10240 MB). An upload or a file update over it is refused (400, the error says how much it would take).
 
 ### Owner-only
 
@@ -97,16 +132,26 @@ A change answers `{"ok": true, "mod": <row with description>}`.
   - `types` (a list or a comma string);
   - `picture_order`: a permutation of `[0, 1, 2, 3]`. Element i is the old index of the picture that becomes picture i, so `[3, 2, 1, 0]` reverses them.
 
-  An empty name or version, an empty `types`, a bad `picture_order` or nothing to change is a 400.
+  An empty name or version, an empty `types`, a bad `picture_order` or nothing to change is a 400. A weapon mod
+  stays a weapon mod and no other becomes one. A new title stays `title` alone; `title` can be ticked only on a mod
+  whose stored file is `type=title` (a mod uploaded before 2.3.0: update its file once). An edit from a client
+  without `kinds=weapon` / `kinds=title` keeps the types it can't send (a weapon mod's or a new title's types stay as
+  they are; a stock title's edit keeps its `title` tick beside what the client sends).
 - `PUT /api/mods/{id}/file`, multipart, a **new version of the mod**:
   - Parts: `svrmod` (the new file) and `version`, which is required and must differ from the current version.
   - Optional parts: `name`, `tags`, `description`, `types`, to change them in the same request.
   - Size limit and the one-at-a-time slot: the same as upload (413 / 503).
-  - The new file is checked as an upload is (a zip with a `manifest.txt` that has `type=`). It is stored before the mod points at it, and only then is the old file dropped. A refused or failed update leaves the old file in place.
+  - The new file is checked as an upload is (a zip with a `manifest.txt` that has `type=`; a title file as above).
+    A title mod's new file is `type=title` too; a mod whose new file is a new title must be typed `title` alone. It is stored before the mod points at it, and only then is the old file dropped. A refused or failed update leaves the old file in place.
   - The id and the download count stay the same; `updated` becomes now.
   - The same quota (counted without the mod's old file) and `warning` as an upload.
 - `PUT /api/mods/{id}/pictures/{n}` (n 0-3): the request body **is** the new picture, a 1024 x 768 JPEG ≤ 1 MB (`Content-Type: image/jpeg`). It replaces picture n, and `pics` goes up.
 - `DELETE /api/mods/{id}`: deletes the mod and its file and pictures for everyone.
+
+### VIP (2.3.0)
+
+`GET /api/vip` (Bearer) answers `{"ok": true, "vip": true|false, "name", "max_mod_mb"}`. A Ko-fi donation or
+membership whose message has an account's online name makes that account VIP. The dashboard gives and takes VIP by hand (Supporters and Players tabs) and keeps a log. What a VIP uploaded stays when it is taken.
 
 The dashboard can still hide, show or delete any mod. A hidden mod stays hidden when its owner edits or updates it.
 

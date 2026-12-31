@@ -11,8 +11,11 @@
 // tool that's missing opens the Mod Maker tools panel (tool_run.h) with what to install.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
+
+#include "full_preview.h"
 
 namespace mm {
 namespace simple_port {
@@ -42,6 +45,10 @@ struct ForStarResult {
   std::string what;                // "<name>'s moves" (for the status line)
 };
 bool ForStar(Kind k, ForStarResult& out);
+// The superstar being made, for ForStar's "Watch the entrance" (the user, 30 Dec: it played the other superstar's
+// music on the game's own body): the hook fills the Full preview's request with the project's body, theme and height
+// (entrance, pack, movie and title are set before it). Set around the ForStar call; empty: shown on a roster superstar.
+void SetStarLook(std::function<void(full_preview::Request&)> fill);
 // Test aid (--simple-chain): that menu in ForStar picks `game` and `item`, then Use once ready (moves / taunts: all
 // theirs that can come over).
 void ForStarTest(Kind k, const std::string& game, const std::string& item);

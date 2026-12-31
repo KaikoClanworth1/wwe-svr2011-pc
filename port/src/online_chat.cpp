@@ -126,8 +126,10 @@ void SetCursor(PPCContext& ctx, uint8_t* base, uint32_t field, uint32_t cursor) 
 }
 
 // -- the match-start setup check (OnlineMatchSetup) --
+constexpr uint32_t kNoMatchNumber = 0xFFFFFFFF;  // (from a game that doesn't tell it)
 struct Setup {
   uint64_t session = 0;
+  uint32_t match = kNoMatchNumber;  // (which of the session's matches: P2PLobby::match)
   std::string text;
   Clock::time_point at{};
 };
@@ -136,13 +138,14 @@ Setup g_my_setup;
 std::map<uint64_t, Setup> g_their_setup;  // by online id
 std::map<uint64_t, std::string> g_setup_told;  // (each pair once: theirs at the last comparison)
 
-// Mine against theirs, when both are this session's and from one match (90 s apart at most). Under the lock.
+// Mine against theirs, when both are of the same match of this session (and 90 s apart at most) - else not compared. Under the lock.
 void CompareSetups(uint64_t from) {
   const auto it = g_their_setup.find(from);
   if (it == g_their_setup.end() || g_my_setup.text.empty() || it->second.session != g_my_setup.session) return;
+  if (it->second.match == kNoMatchNumber || it->second.match != g_my_setup.match) return;
   const auto gap = it->second.at > g_my_setup.at ? it->second.at - g_my_setup.at : g_my_setup.at - it->second.at;
   if (gap > std::chrono::seconds(90)) return;
-  const std::string key = g_my_setup.text + "|" + it->second.text;
+  const std::string key = fmt::format("{:016X} {}|{}|{}", g_my_setup.session, g_my_setup.match, g_my_setup.text, it->second.text);
   if (g_setup_told[from] == key) return;
   g_setup_told[from] = key;
   if (it->second.text == g_my_setup.text) {
@@ -166,7 +169,8 @@ void OnSetup(const uint8_t* p, size_t n) {
       std::find(lobby.members.begin(), lobby.members.end(), from) == lobby.members.end())
     return;
   std::lock_guard lock(g_setup_mutex);
-  g_their_setup[from] = {session, std::string(reinterpret_cast<const char*>(p + 22), len), Clock::now()};
+  const uint32_t match = n >= 26 + len ? Be32(p + 22 + len) : kNoMatchNumber;
+  g_their_setup[from] = {session, match, std::string(reinterpret_cast<const char*>(p + 22), len), Clock::now()};
   CompareSetups(from);
 }
 
@@ -181,9 +185,25 @@ std::map<uint32_t, Step> g_my_steps;                        // clock -> this gam
 std::map<uint64_t, std::map<uint32_t, Step>> g_their_steps;  // online id -> clock -> theirs (the last 40)
 std::map<uint64_t, uint32_t> g_step_same, g_step_differ;    // checks per player this match
 std::map<uint64_t, bool> g_step_told;                        // the first difference logged
+constexpr uint32_t kNobodyGone = ~0u, kGoneSteps = 600;
+uint32_t g_step_gone = kNobodyGone;                          // the clock at which the last one left (OnlinePlayerGone)
 
 void TrimSteps(std::map<uint32_t, Step>& m) {
   while (m.size() > 40) m.erase(m.begin());
+}
+
+// In a backstage mod's room the summary starts with the room's sums, "sums <seven numbers> |" (net_stats.cpp): which of them differ.
+constexpr const char* kStepGroups[] = {"men", "room and doors", "objects and vehicles", "weapons", "random numbers", "the game's draws", "the stick's turn"};
+std::string StepGroups(const std::string& mine, const std::string& theirs) {
+  if (mine.rfind("sums ", 0) != 0 && theirs.rfind("sums ", 0) != 0) return "";
+  if (mine.rfind("sums ", 0) != 0 || theirs.rfind("sums ", 0) != 0) return " [only one of the two plays in a backstage mod's room]";
+  std::string out;
+  for (size_t i = 0; i < std::size(kStepGroups); ++i) {
+    const size_t at = 5 + 9 * i;
+    if (mine.size() < at + 8 || theirs.size() < at + 8) break;
+    if (mine.compare(at, 8, theirs, at, 8) != 0) out += (out.empty() ? "" : ", ") + std::string(kStepGroups[i]);
+  }
+  return out.empty() ? " [the room's sums are the same: the wrestlers differ]" : " [differs: " + out + "]";
 }
 
 // Mine against theirs at a clock both have. Under the lock.
@@ -197,16 +217,23 @@ void CompareStep(uint64_t from, uint32_t clock) {
       REXLOG_INFO("online: match state the same as player {:016X}'s at clock {} (the step check works)", from, clock);
     return;
   }
+  if (g_step_gone != kNobodyGone && clock >= g_step_gone && clock - g_step_gone < kGoneSteps) {
+    REXLOG_INFO("online: player {:016X}'s check at clock {} differs, {} steps after somebody left the match: only noted for {} steps (a leaver's own "
+                "game goes on alone){} - this game: {}; theirs: {}", from, clock, clock - g_step_gone, kGoneSteps,
+                StepGroups(mine->second.summary, theirs->second.summary), mine->second.summary, theirs->second.summary);
+    return;
+  }
   const uint32_t n = ++g_step_differ[from];
   if (!g_step_told[from]) {
     g_step_told[from] = true;
-    REXLOG_WARN("online: match out of step with player {:016X} from clock {} ({} checks the same before) - this "
-                "game: {}; theirs: {}", from, clock, g_step_same[from], mine->second.summary, theirs->second.summary);
+    REXLOG_WARN("online: match out of step with player {:016X} from clock {} ({} checks the same before){} - this "
+                "game: {}; theirs: {}", from, clock, g_step_same[from], StepGroups(mine->second.summary, theirs->second.summary),
+                mine->second.summary, theirs->second.summary);
     OnlineOverlayNotice("THE TWO GAMES ARE OUT OF STEP",
                         "EACH SEES ITS OWN MATCH NOW - SEND A REPORT AFTER IT", 20);
   } else if (n % 10 == 0) {
-    REXLOG_INFO("online: still out of step with player {:016X}: {} checks differ, {} the same", from, n,
-                g_step_same[from]);
+    REXLOG_INFO("online: still out of step with player {:016X}: {} checks differ, {} the same{}", from, n, g_step_same[from],
+                StepGroups(mine->second.summary, theirs->second.summary));
   }
 }
 
@@ -308,14 +335,17 @@ void OnlineMatchSetup(const std::string& setup) {
   if (const char* v = std::getenv("SVR2011_TEST_SETUP_SKEW"); v && *v == '1') text += " (test)";
   {
     std::lock_guard lock(g_setup_mutex);
-    g_my_setup = {lobby.session, text, Clock::now()};
+    // (once a match: people placed later in it reach the two games at different moments)
+    if (!g_my_setup.text.empty() && g_my_setup.session == lobby.session && g_my_setup.match == lobby.match) return;
+    g_my_setup = {lobby.session, lobby.match, text, Clock::now()};
     for (const auto& [from, theirs] : g_their_setup) CompareSetups(from);
   }
   std::vector<uint8_t> b;
   Put32(b, kSetupTag), Put64(b, MyXuid()), Put64(b, lobby.session);
   b.push_back(uint8_t(text.size() >> 8)), b.push_back(uint8_t(text.size()));
   b.insert(b.end(), text.begin(), text.end());
-  REXLOG_INFO("online: match setup sent - {}", text);
+  Put32(b, lobby.match);
+  REXLOG_INFO("online: match setup sent - {} (match {} of the session)", text, lobby.match);
   // (now and twice more: a packet can be lost, and the other game may still be loading)
   std::thread([b] {
     for (int i = 0; i < 3; ++i) {
@@ -323,6 +353,11 @@ void OnlineMatchSetup(const std::string& setup) {
       std::this_thread::sleep_for(std::chrono::seconds(4));
     }
   }).detach();
+}
+
+void OnlinePlayerGone(uint32_t clock) {
+  std::lock_guard lock(g_step_mutex);
+  g_step_gone = clock;
 }
 
 void OnlineMatchStep(uint32_t clock, uint64_t hash, const std::string& summary) {
@@ -338,6 +373,7 @@ void OnlineMatchStep(uint32_t clock, uint64_t hash, const std::string& summary) 
       // (a new session, or a new match in it - the clock went back: the counts start again)
       g_step_session = lobby.session;
       g_my_steps.clear(), g_their_steps.clear(), g_step_same.clear(), g_step_differ.clear(), g_step_told.clear();
+      if (g_step_gone > clock) g_step_gone = kNobodyGone;  // (the last match's; not one who left this one before its first check)
     }
     g_my_steps[clock] = {hash, text};
     TrimSteps(g_my_steps);

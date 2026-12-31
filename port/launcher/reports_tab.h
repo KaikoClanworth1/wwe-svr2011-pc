@@ -32,3 +32,6 @@ void reports_test_edit(void);
 /* (tests: SVR2011_REPORTS_ANSWER) that text in the answer / change box, then Send - send_answer's checks too */
 void reports_test_answer(const char *utf8);
 void reports_test_dump(FILE *f);
+/* The reports the server said are finished (fixed, done, a duplicate) since this launcher started: their ids; how many.
+   Asks nobody. */
+int reports_done(char (*ids)[40], int max);

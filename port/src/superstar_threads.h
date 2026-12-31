@@ -31,6 +31,9 @@ void SetThreadsSaves(const std::filesystem::path& saves);
 // pac\edit\edit_dlcNN.pac has its own EDIT/SSTL (the game's list plus its superstars); before InstallSuperstarMods.
 void SetThreadsDlc(const std::filesystem::path& dlc_root);
 
+// In the Threads menus: does the picked superstar's record have parts for that attire (0-3)?
+bool ThreadsAttireParts(const uint8_t* base, uint32_t attire);
+
 // The resolver's lookup name for "/EDIT/SSTL" (a guest string "/EDIT/SSTM"), or 0.
 uint32_t ThreadsAlias(const char* name);
 

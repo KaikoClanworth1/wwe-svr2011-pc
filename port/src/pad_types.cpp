@@ -23,6 +23,7 @@
 #include "generated/default/svr2011_init.h"
 #include "fast_loads.h"
 #include "fast_start.h"
+#include "match_types.h"
 
 #include <rex/input/sdl/sdl_input_driver.h>
 #include <rex/cvar.h>
@@ -82,6 +83,18 @@ void LogRumbleSupport() {
 // rumble already running stops too.
 REX_EXTERN(__imp__sub_82905068);
 REX_HOOK_RAW(sub_82905068) {
+  // (HCTP rooms, a log line only: which acts of theirs make the game's own rumble)
+  if (svr2011::HctpInRoom() && ctx.r4.u32 && ctx.r3.u32 < 4) {
+    static uint32_t last[4] = {};
+    static int left = 200;
+    const uint8_t* m = base + ctx.r4.u32;
+    const uint32_t now = uint32_t(m[0]) << 24 | uint32_t(m[1]) << 16 | uint32_t(m[2]) << 8 | m[3];
+    if ((now != 0) != (last[ctx.r3.u32] != 0) && left > 0) {
+      --left;
+      REXLOG_INFO("hctp: rumble pad {}: {}, motors {:04X} {:04X}", ctx.r3.u32, now ? "on" : "off", now >> 16, now & 0xFFFF);
+    }
+    last[ctx.r3.u32] = now;
+  }
   if (!REXCVAR_GET(vibration) && ctx.r4.u32) {
     static bool told = false;
     if (!told && (base[ctx.r4.u32] | base[ctx.r4.u32 + 1] | base[ctx.r4.u32 + 2] | base[ctx.r4.u32 + 3]))

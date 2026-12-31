@@ -24,6 +24,7 @@
 //    these;
 //  - the merged bank is handed to the match loader instead of the file's.
 #include "crowd_signs.h"
+#include "mod_folder.h"
 #include "no_mods.h"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ void LoadPacks() {
   const fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Signs";
   std::vector<fs::path> packs;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.is_directory() && !fs::exists(e.path() / "disabled", ec)) packs.push_back(e.path());
+    if (svr2011::IsModOn(e)) packs.push_back(e.path());
   std::sort(packs.begin(), packs.end());
   uint32_t id = kFirstPackSign;
   for (const auto& p : packs) {

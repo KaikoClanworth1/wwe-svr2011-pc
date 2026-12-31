@@ -388,6 +388,11 @@ void SetDlc(const std::string& key, const std::wstring& folder) {
   }
 }
 
+void PickFor(const std::string& key, bool folder) {
+  if (const Game* g = GameByKey(key)) PickFor(*g, folder);
+}
+const std::string& Note() { return g_note; }
+
 void Set(const std::string& key, const std::wstring& path, const std::string& disc_id) {
   if (path.empty()) return Remove(key);
   Settings::MyDisc* d = Find(key);
@@ -426,8 +431,28 @@ std::vector<std::string> SetKeys() {
   return out;
 }
 
+// WWE 2K24's own folder (a PC game, no disc): bakedfile .cak archives of version 9.2 ("FDIR", 9, 2) beside the game's
+// unpacker dll. The converters know it as PC_WWE2K24 (moves_port / entrance_port; offered once they say "ready").
+bool IsWwe2k24(const std::wstring& folder) {
+  std::error_code ec;
+  bool cak = false, dll = false;
+  for (const auto& e : fs::directory_iterator(folder, ec)) {
+    const std::string n = Lower(Utf8(e.path().filename().wstring()));
+    if (n.rfind("oo2core_", 0) == 0) dll = true;
+    if (cak || n.size() < 5 || n.compare(n.size() - 4, 4, ".cak") != 0) continue;
+    unsigned char h[6] = {};
+    if (FILE* f = _wfopen(e.path().c_str(), L"rb")) {
+      const size_t got = fread(h, 1, 6, f);
+      fclose(f);
+      cak = got == 6 && !memcmp(h, "FDIR", 4) && h[4] == 9 && h[5] == 2;
+    }
+  }
+  return cak && dll;
+}
+
 std::string Identify(const std::wstring& path, bool* xbox) {
   std::error_code ec;
+  if (fs::is_directory(path, ec) && IsWwe2k24(path)) return "PC_WWE2K24";
   if (fs::is_directory(path, ec)) return FolderId(path, xbox);
   svrfmt::Disc d;
   if (!d.Open(path)) return {};

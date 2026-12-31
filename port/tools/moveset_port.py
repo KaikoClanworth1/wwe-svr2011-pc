@@ -153,7 +153,9 @@ def port_moveset(c):
         if 9000 <= v < 10000 and menu_of.get(to) != 'Taunts':
             rows.append((so, to, v, nm, 'base kept (a taunt in a %s slot)' % (menu_of.get(to) or 'move'), base[to // 2]))
             continue
-        if bank == 'BASE' and not fit:
+        # (the four taunt slots are in bank BASE too: they go on to the taunt porter below - this line kept every
+        # taunt of every superstar back, "Not available" for all of DDP's, the user's 29 Dec)
+        if bank == 'BASE' and menu_of.get(to) != 'Taunts' and not fit:
             rows.append((so, to, v, nm, 'base kept (a ring movement slot: 2011\'s own sets only)', base[to // 2]))
             continue
         if fit:

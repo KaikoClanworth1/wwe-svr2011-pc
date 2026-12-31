@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "svr2011_companion"
+version = "0.1.0"
+name = "SvR 2011 Mod Maker Companion"
+tagline = "Pass models between Blender and the SvR2011 Mod Maker on this PC"
+maintainer = "Kaiko's Ports"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Talks to the SvR2011 Mod Maker on this PC only (127.0.0.1)"
+files = "Writes the models it passes into the Mod Maker's work folder"

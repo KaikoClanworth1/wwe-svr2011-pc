@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <atomic>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <set>
 #include <string>
@@ -26,6 +29,11 @@
 #include "p2p.h"
 #include "superstar_mods.h"
 #include "text_guard.h"
+#include "title_rows_core.h"
+#include "universe_ids.h"
+#include "../modmaker/svrfmt/pac.h"
+#include "../modmaker/svrfmt/texture.h"
+#include "../modmaker/svrfmt/belt_copy.h"
 
 namespace fs = std::filesystem;
 
@@ -52,6 +60,11 @@ constexpr int kFirstNew = 32;      // (not 14 up: Universe's lists use 14 for "n
 constexpr int kMaxNew = 32;        // (title indices travel as signed bytes elsewhere: well under 127)
 constexpr uint32_t kNoHolder = 0x200;
 constexpr uint32_t kTable = 0x82EDEB50;
+// The render ids of new titles' pictures (title_new.h TitleArtAlias): new title n (0 up) is 10001 + n. The one place
+// this range is named.
+constexpr uint32_t kTitleRenderFirst = 10001;
+
+uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 
 struct NewTitle {
   std::string folder, name, champion;
@@ -65,12 +78,42 @@ struct NewTitle {
   int brand = -1;   // Universe: 0 RAW, 1 SmackDown, 7 both (brand=raw / smackdown / both); -1 not in Universe
   int like = 4;     // the game's title whose rank class it counts in (like=<key>)
   uint32_t holder[2] = {kNoHolder, kNoHolder};
+  // holder 1, 2, contender as titles.txt had them when that superstar mod is off or deleted this run (title_rows_core.h):
+  // written back while the place is still empty; a new champion clears it. in_file: titles.txt has its row.
+  std::string away[3];
+  bool in_file = false;
   uint32_t guest_name = 0, guest_short = 0, guest_champion = 0;  // (in capitals, as the game's lists write titles)
+  // its picture (picture.dds): in titlepics.pac as TTLA/<n>; picture_alias is that name as the game asks it, 0: none
+  fs::path picture;
+  uint32_t picture_alias = 0;
+  std::string first_holder;  // champion_id= (an id, or m:<superstar mod folder>; "a,b" a tag title): its holder while it has none
+  float aspect = 1.0f;  // its shape, width / height (picture_aspect=w:h; the 256 x 256 holds it stretched): 1 without
 };
 std::vector<NewTitle> g_new;
+bool HolderAway(const NewTitle& t) { return !t.away[0].empty() || !t.away[1].empty(); }
 uint8_t* g_base_for_sites = nullptr;  // (guest memory, for the mid-function sites)
+bool g_loaded_seen = false;  // (NewTitlesLoaded has run this session)
 bool g_pick_holders = false;  // (after a save load: Universe titles with no holder get one the first time Universe asks)
-std::vector<std::pair<uint32_t, std::string>> g_card_rows;  // the saved cards on a new title: card, the mod's folder
+// the #card rows of Saves\titles.txt as read (card, new title's index): put on again each time Universe is asked, as
+// the game may read its save after they were first put on (a plain start: see NewTitlesCatchUp)
+// ok: -1 not judged yet (the save not in memory), 0 left off for good (its title's holder or someone on the card is a
+// superstar mod away: title_rows_core.h CardRowApplies; or the card isn't the one the row was saved for any more),
+// 1 put on - again only while the card is still that card (sig: title_rows_core.h CardSig, taken when judged).
+// hash: the card as it went into the save (title_rows_core.h CardHash, kept in titles.txt): the row goes on only when the
+// card in memory has it, whenever it is asked; a row from before hashes takes the card's when first judged.
+struct FileCard {
+  uint32_t card = 0;
+  uint8_t title = 0;
+  int ok = -1;
+  std::string hash;
+};
+bool g_cards_in = false;  // (the save's cards are in memory: the load hook, or Universe booking from them)
+std::vector<FileCard> g_file_cards;
+struct CardRow {
+  uint32_t card = 0;
+  std::string folder, hash;
+};
+std::vector<CardRow> g_card_rows;  // the saved cards on a new title: card, the mod's folder, the card's hash
 std::vector<std::pair<uint32_t, uint8_t>> g_cards_live;     // while the game builds its save: address, title
 constexpr uint32_t kCards = 66;  // Universe's cards: save + 0x364B4 + 14942, 88 B each, +1 the title, +2 people, +4 bit 0 a title match
 uint32_t CardAddress(const uint8_t* base, uint32_t k) {
@@ -83,8 +126,81 @@ void CardTitle(uint8_t* base, uint32_t k, uint8_t title) {
   if (a && base[a + 1] == 255 && !(base[a + 4] & 1)) base[a + 1] = title, base[a + 4] |= 1;
 }
 uint32_t g_contenders = 0;  // guest: each new title's Universe row, 4 B
+struct NewTitle;
+NewTitle* Row(int64_t index);
+bool HolderAway(const NewTitle& t);
+// A card (guest address) with a superstar mod away on it, or a stand-in for one (universe_ids.cpp, by the save's own
+// ids). A card outside the save's card list: false.
+bool CardHasAway(uint8_t* base, uint32_t c, std::vector<uint8_t>* sig = nullptr) {
+  const uint32_t save = Be32(base + 0x82E407B4);
+  return save && c >= save && svr2011::UniverseCardHasAwayMod(base, c - save, sig);
+}
+// A #card row put on its card, once it is judged (title_rows_core.h).
+void FileCardOn(uint8_t* base, FileCard& f) {
+  if (f.ok == 0) return;
+  const uint32_t a = f.card < kCards ? CardAddress(base, f.card) : 0;
+  if (!a) return;  // (no save in memory yet: again on Universe's next ask)
+  std::vector<uint8_t> sig;
+  const bool someone = CardHasAway(base, a, &sig);
+  const std::string now = svr2011::title_rows::CardHash(sig);
+  using svr2011::title_rows::RowStep;
+  switch (svr2011::title_rows::CardRowStep(f.ok, !f.hash.empty(), now == f.hash, g_cards_in)) {
+    case RowStep::kWait:
+      return;  // (not that card yet: the save may still come in)
+    case RowStep::kDrop:
+      f.ok = 0;
+      REXLOG_INFO("[svr2011] new titles: card {}'s row for title {} dropped - {}", f.card, f.title,
+                  f.hash != now ? "the card isn't the one it was saved for (played, booked again or another save)" : "");
+      return;
+    case RowStep::kJudge: {
+      if (f.hash.empty()) f.hash = now;  // (a row from before hashes: this card is its card)
+      const NewTitle* t = Row(f.title);
+      const bool holder_away = t && HolderAway(*t);
+      f.ok = svr2011::title_rows::CardRowApplies(holder_away, someone) ? 1 : 0;
+      if (!f.ok) {
+        REXLOG_INFO("[svr2011] new titles: card {} plays as an ordinary match this run, not for title {} - {}", f.card,
+                    f.title, holder_away ? "the title's holder is a superstar mod not here" : "someone on it is a superstar mod not here");
+        return;
+      }
+      break;
+    }
+    case RowStep::kKeep:
+      break;
+  }
+  CardTitle(base, f.card, f.title);
+}
+// A new title's brand in Universe: a custom show's belt (Extra Universe's CREATE BELT, extra_titles.txt) goes by the
+// show's base brand, 0 RAW / 1 SmackDown; else brand= (0, 1, 7 both, -1 not in Universe).
+int UniverseBrand(size_t n) {
+  const int show = svr2011::ExtraUniverseNewTitleShowBrand(kFirstNew + int(n));
+  return show >= 0 ? show : g_new[n].brand;
+}
+// Its defences: a show's belt on its show's nights only.
+bool DefendsToday(size_t n) {
+  return svr2011::ExtraUniverseNewTitleShowBrand(kFirstNew + int(n)) < 0 || svr2011::ExtraUniverseNewTitleOnToday(kFirstNew + int(n));
+}
+size_t IndexIn(const NewTitle* t) { return size_t(t - g_new.data()); }
 rex::memory::Memory* g_memory = nullptr;
-uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+struct LendTable {
+  std::map<uint32_t, uint32_t> alias;  // lender SOBJ id -> guest name "/SOBJ/<own id>"
+  std::map<size_t, int> lender;        // new title index -> its lender (stock title); -1: none (the game's belt)
+};
+std::atomic<const LendTable*> g_lend{nullptr};  // (null: off - menus, online)
+std::mutex g_lend_mutex;                        // (writers)
+bool g_lend_pending = false;                    // (a match loads: choose at the first getter call)
+std::set<int> g_lend_seen_real;                 // (lenders whose real title a getter was asked for in this match)
+// Scenes are counted, not told apart by address (a scene's heap block is used again by the next): g_scene_serial goes
+// up each time a scene's loader sub_827713D8 starts its state 0 (a scene at state 0 again only after another state).
+// The belt getters of a scene run as it is set up - before its state 0, or from inside it (sub_827712E0) - so a getter
+// call is stamped with the serial current then. A lender's real title asked for: when its own title was asked for under
+// the same stamp (both in one scene), its aliases go once a scene after that one starts loading; else at once.
+uint32_t g_scene_serial = 0, g_last_scene = 0, g_last_scene_state = ~0u;
+std::set<uint32_t> g_lend_drop;   // (lender SOBJ ids to drop)
+uint32_t g_lend_drop_serial = 0;  // (the stamp when they were marked: dropped at the 2nd state 0 after it)
+uint32_t g_asked_serial = ~0u;    // (the stamp of g_asked_own)
+std::set<size_t> g_asked_own;
+std::map<uint32_t, uint32_t> g_own_names;       // own SOBJ id -> its guest name (made once)
+void LendPublish(const LendTable& t) { g_lend.store(new LendTable(t)); }  // (the old ones are left: a few small tables a run)
 
 std::string Value(const std::string& text, const char* key) {
   const std::string k = std::string(key) + "=";
@@ -106,21 +222,10 @@ fs::path HoldersFile() {
   return dir.empty() ? fs::path() : dir / "titles.txt";
 }
 
-// A holder as the file has it: a superstar mod by its folder (its id can change), else the id.
-std::string HolderText(uint32_t id) {
-  if (id == kNoHolder) return "-";
-  const std::string mod = svr2011::SuperstarModFolder(id);
-  return mod.empty() ? std::to_string(id) : "m:" + mod;
-}
-
-uint32_t HolderOf(const std::string& s) {
-  if (s.empty() || s == "-") return kNoHolder;
-  if (s.rfind("m:", 0) == 0) {  // (the mod gone or off: the title stands empty)
-    const uint32_t id = svr2011::SuperstarModIdOf(s.substr(2));
-    return id ? id : kNoHolder;
-  }
-  return uint32_t(std::strtoul(s.c_str(), nullptr, 10));
-}
+// A holder as the file has it: a superstar mod by its folder (its id can change), else the id (title_rows_core.h).
+static_assert(svr2011::title_rows::kNone == kNoHolder);
+const svr2011::title_rows::IdOf kIdOf = [](const std::string& f) { return svr2011::SuperstarModIdOf(f); };
+const svr2011::title_rows::FolderOf kFolderOf = [](uint32_t id) { return svr2011::SuperstarModFolder(id); };
 
 void TestCheck(PPCContext& ctx, uint8_t* base);
 
@@ -129,6 +234,320 @@ void TestCheck(PPCContext& ctx, uint8_t* base);
 namespace svr2011 {
 
 int NewTitleCount() { return int(g_new.size()); }
+
+namespace {
+std::mutex g_info_mutex;  // (NewTitles / NewTitleSetHolders: one copy whole)
+// Universe's rank class of a game title (sub_825B74D0's switch): 0 world, 1 tag, 2 mid-card, 3 women, 4 none.
+int StockClass(int title) {
+  switch (title) {
+    case 0: case 1: return 0;
+    case 12: return 1;
+    case 4: case 5: case 9: return 2;
+    case 7: case 11: return 3;
+    default: return 4;
+  }
+}
+}  // namespace
+std::vector<NewTitleInfo> NewTitles() {
+  std::lock_guard lock(g_info_mutex);
+  std::vector<NewTitleInfo> out;
+  for (size_t k = 0; k < g_new.size(); ++k) {
+    const NewTitle& t = g_new[k];
+    NewTitleInfo i;
+    i.index = kFirstNew + int(k);
+    i.folder = t.folder, i.name = t.name, i.tag = t.tag, i.cls = StockClass(t.like), i.brand = t.brand;
+    if (t.guest_name && g_base_for_sites) i.shown = reinterpret_cast<const char*>(g_base_for_sites + t.guest_name);
+    i.holder[0] = t.holder[0], i.holder[1] = t.holder[1];
+    out.push_back(std::move(i));
+  }
+  return out;
+}
+int NewTitleBeltOf(int index) {
+  const NewTitle* t = Row(index);
+  return t ? t->belt_of : -1;
+}
+uint32_t NewTitleOwnBelt(int index, uint32_t stock) {
+  const NewTitle* t = Row(index);
+  const uint32_t own = t && t->belt_band ? svrfmt::BeltIdInBand(stock, t->belt_band) : 0;
+  return own && t->own_ids.count(own) ? own : 0;
+}
+
+int NewTitleIndexOf(const std::string& folder) {
+  std::lock_guard lock(g_info_mutex);
+  for (size_t k = 0; k < g_new.size(); ++k)
+    if (g_new[k].folder == folder) return kFirstNew + int(k);
+  return -1;
+}
+void NewTitleSetHolders(int index, uint32_t a, uint32_t b) {
+  std::lock_guard lock(g_info_mutex);
+  const int k = index - kFirstNew;
+  if (k < 0 || k >= int(g_new.size())) return;
+  NewTitle& t = g_new[size_t(k)];
+  t.holder[0] = a, t.holder[1] = t.tag ? b : kNoHolder;
+  t.away[0].clear(), t.away[1].clear();
+  REXLOG_INFO("[svr2011] new titles: {} holders set to {} {} (Extra Universe)", t.folder, t.holder[0], t.holder[1]);
+}
+
+// The new titles' pictures as one overlay pac (Mods\SuperstarOverlay\titlepics.pac, group TTLA, entry <n> for new
+// title n), mounted with the superstar overlay; rebuilt when a picture changed. A picture that isn't a 256 x 256 DDS
+// is left out (the title then shows no art). Entries are BPE-packed as the game's renders are: the render loader's
+// buffer is sized for that.
+void BuildTitlePictures(rex::memory::Memory* memory) {
+  std::error_code ec;
+  const fs::path game = rex::filesystem::GetExecutableFolder(), out = game / "Mods" / "SuperstarOverlay" / "titlepics.pac";
+  std::string stamp;
+  std::vector<size_t> with;
+  for (size_t k = 0; k < g_new.size(); ++k) {
+    const NewTitle& t = g_new[k];
+    if (t.picture.empty()) continue;
+    svrfmt::Bytes d;
+    svrfmt::DdsInfo info;
+    // (DXT5, as the game's renders, and all of its top level there: a cut-off file is left out, not shown half)
+    if (!svrfmt::ReadFile(t.picture.string(), d) || !svrfmt::DdsInfoOf(d, info) || info.w != 256 || info.h != 256 ||
+        info.format != svrfmt::DxtFormat::kDxt5 || d.size() < 128 + 256 * 256) {
+      REXLOG_WARN("[svr2011] new titles: {}: {} isn't a whole 256 x 256 DXT5 DDS - no picture", t.folder, t.picture.filename().string());
+      continue;
+    }
+    with.push_back(k);
+    stamp += std::to_string(k) + "|" + t.folder + "|" + std::to_string((unsigned long long)fs::file_size(t.picture, ec)) + "|" +
+             std::to_string((long long)fs::last_write_time(t.picture, ec).time_since_epoch().count()) + "\n";
+  }
+  if (with.empty()) return;
+  std::string old;
+  if (FILE* f = std::fopen((out.string() + ".src").c_str(), "rb")) {
+    char b[4096];
+    for (size_t n; (n = std::fread(b, 1, sizeof b, f)) > 0;) old.append(b, n);
+    std::fclose(f);
+  }
+  if (old != stamp || !fs::exists(out, ec)) {
+    svrfmt::Epac e;
+    {  // (the header of the game's own render pac: its first 0x800 bytes)
+      std::ifstream h(game / "pac" / "DLC_HD.pac", std::ios::binary);
+      e.header.resize(0x800);
+      if (!h.read(reinterpret_cast<char*>(e.header.data()), 0x800)) {
+        REXLOG_WARN("[svr2011] new titles: pac\\DLC_HD.pac unreadable - no pictures");
+        return;
+      }
+    }
+    svrfmt::EpacGroup g;
+    g.type = "TTLA";
+    for (size_t k : with) {
+      svrfmt::Bytes d;
+      svrfmt::ReadFile(g_new[k].picture.string(), d);
+      svrfmt::EpacEntry en;
+      en.name = fmt::format("{:04}", k);
+      en.data = svrfmt::BpeEncode(d);
+      g.entries.push_back(std::move(en));
+    }
+    e.groups.push_back(std::move(g));
+    svrfmt::Bytes o = svrfmt::EpacWrite(e);
+    const uint32_t toc = 12 + 12 * uint32_t(with.size());  // (header +4: the directory's size)
+    o[4] = uint8_t(toc), o[5] = uint8_t(toc >> 8), o[6] = uint8_t(toc >> 16), o[7] = uint8_t(toc >> 24);
+    fs::create_directories(out.parent_path(), ec);
+    if (!svrfmt::WriteFile(out.string(), o)) {
+      REXLOG_WARN("[svr2011] new titles: can't write {} - no pictures", out.string());
+      return;
+    }
+    if (FILE* f = std::fopen((out.string() + ".src").c_str(), "wb")) {
+      std::fwrite(stamp.data(), 1, stamp.size(), f);
+      std::fclose(f);
+    }
+  }
+  for (size_t k : with) {
+    const std::string name = fmt::format("/TTLA/{:04}", k);
+    const uint32_t at = memory ? memory->SystemHeapAlloc(uint32_t(name.size() + 1)) : 0;
+    if (!at) continue;
+    std::memcpy(memory->TranslateVirtual<char*>(at), name.c_str(), name.size() + 1);
+    g_new[k].picture_alias = at;
+    REXLOG_INFO("[svr2011] new titles: {} picture as render {} ({})", g_new[k].folder, kTitleRenderFirst + k, name);
+  }
+  AddOverlayMount("titlepics.pac");
+}
+
+uint32_t BeltLendAlias(const char* name) {
+  const LendTable* lt = g_lend.load();
+  if (!lt || lt->alias.empty() || !name) return 0;
+  if (*name == '/') ++name;
+  if (std::strncmp(name, "SOBJ/", 5) != 0 || strnlen(name, 16) != 9) return 0;
+  const uint32_t id = uint32_t(std::strtoul(name + 5, nullptr, 10));
+  const auto it = lt->alias.find(id);
+  return it == lt->alias.end() ? 0 : it->second;
+}
+
+void BeltLendNewMatch() {
+  std::lock_guard lock(g_lend_mutex);
+  g_lend.store(nullptr);
+  g_lend_drop.clear();
+  g_asked_own.clear(), g_asked_serial = ~0u;
+  g_lend_pending = !P2POnlineMode();  // (own belts on: kOwnBelts - their getters only ever ask with own ids loaded)
+}
+
+void BeltLendOff() {
+  std::lock_guard lock(g_lend_mutex);
+  if (g_lend.load()) REXLOG_INFO("[svr2011] belt lend: the match is over - the lenders' belts are theirs again");
+  g_lend.store(nullptr);
+  g_lend_pending = false;
+}
+
+uint32_t TitleArtAlias(const char* name) {
+  if (g_new.empty() || !name) return 0;
+  if (*name == '/') ++name;
+  if (std::strncmp(name, "SSF", 3) != 0 || name[3] < 'A' || name[3] > 'C' || name[4] != '/' || strnlen(name, 16) != 10) return 0;
+  unsigned v = 0;
+  if (std::sscanf(name + 5, "%5u", &v) != 1 || v < kTitleRenderFirst || v - kTitleRenderFirst >= g_new.size()) return 0;
+  return g_new[v - kTitleRenderFirst].picture_alias;
+}
+
+namespace {
+// Own belts (a band copy of a belt under new SOBJ ids) are left out in 2.3.0: in entrances and other scenes a copy
+// hangs flat - the scenes treat a belt by its id (docs/OWN_BELT_STRAP.md, branch belt-strap). A new title shows the
+// game's belt it names (belt=); its belt files and belt_band= / belt_ids= lines are left as they are, so an own belt
+// made now can come alive in a later version.
+constexpr bool kOwnBelts = true;  // (own belts on a borrowed id: BeltLend below; false leaves them out, as 2.3.0 was first)
+std::map<std::string, int> g_belt_bands;  // folder -> band given (0: none)
+bool g_belt_bands_done = false;
+std::string ReadAll(const fs::path& f) {
+  std::ifstream in(f, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+}  // namespace
+
+std::set<std::string> PrepareTitleBelts(const fs::path& game) {
+  std::set<std::string> moved;
+  g_belt_bands_done = true;
+  g_belt_bands.clear();
+  if (NoMods() || std::getenv("SVR2011_TEST_NEW_TITLES_OFF")) return moved;  // (test aid: new titles off, as InstallNewTitles)
+  std::error_code ec;
+  const fs::path dir = game / "Mods" / "Titles", cache = game / "Mods" / "SuperstarOverlay" / "titlebelts";
+  struct Own {
+    std::string folder;
+    fs::path path;
+    int band = 0;
+    std::vector<uint32_t> ids;
+  };
+  std::vector<Own> owns;
+  std::vector<fs::path> folders;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.is_directory(ec) && e.path().filename().string()[0] != '.' && !fs::exists(e.path() / "disabled", ec) &&
+        fs::exists(e.path() / "manifest.txt", ec))
+      folders.push_back(e.path());
+  std::sort(folders.begin(), folders.end());
+  for (const fs::path& f : folders) {
+    const std::string man = ReadAll(f / "manifest.txt");
+    if (Value(man, "type") != "title" || Value(man, "new") != "1") continue;
+    Own o;
+    o.folder = f.filename().string(), o.path = f, o.band = std::atoi(Value(man, "belt_band").c_str());
+    std::istringstream ids(Value(man, "belt_ids"));
+    for (std::string v; std::getline(ids, v, ',');) {
+      const uint32_t id = uint32_t(std::strtoul(v.c_str(), nullptr, 10));
+      if (id >= 1000 && id < 10000 && int(id / 100 % 10) == o.band) o.ids.push_back(id);
+    }
+    if (o.band >= 7 && o.band <= 9 && !o.ids.empty()) owns.push_back(std::move(o));
+  }
+  if (!kOwnBelts) {  // (their pack.txt left out of the move packs: the copies are never added; the cache emptied)
+    for (const Own& o : owns) {
+      moved.insert(o.folder);
+      REXLOG_INFO("[svr2011] new titles: {}: its own belt isn't used in this version - it shows the game's belt (its files "
+                  "are kept)", o.folder);
+    }
+    fs::remove_all(cache, ec);
+    return moved;
+  }
+  // the bands of the last start, kept while they're free
+  std::map<std::string, int> before;
+  {
+    std::istringstream in(ReadAll(cache / "bands.txt"));
+    for (std::string l; std::getline(in, l);) {
+      const size_t t = l.find('\t');
+      if (t != std::string::npos) before[l.substr(0, t)] = std::atoi(l.c_str() + t + 1);
+    }
+  }
+  bool taken[10] = {};
+  for (const Own& o : owns)
+    if (const auto b = before.find(o.folder); b != before.end() && b->second >= 7 && b->second <= 9 && !taken[b->second])
+      taken[b->second] = true, g_belt_bands[o.folder] = b->second;
+  for (const Own& o : owns) {
+    if (g_belt_bands.count(o.folder)) continue;
+    int band = !taken[o.band] ? o.band : 0;
+    for (int k = 7; k <= 9 && !band; ++k)
+      if (!taken[k]) band = k;
+    if (band) taken[band] = true;
+    g_belt_bands[o.folder] = band;
+    if (!band)
+      REXLOG_WARN("[svr2011] new titles: {}: Three titles with their own belt fit; this one shows the game's belt.", o.folder);
+  }
+  // the moved ones: a copy in the cache, made again only when the mod's files changed
+  for (const Own& o : owns) {
+    const int band = g_belt_bands[o.folder];
+    if (!band || band == o.band) {
+      fs::remove_all(cache / o.folder, ec);
+      continue;
+    }
+    std::map<uint32_t, svrfmt::Bytes> blobs;
+    std::string stamp = "band " + std::to_string(band) + "\n";
+    {
+      std::istringstream in(ReadAll(o.path / "pack.txt"));
+      for (std::string l; std::getline(in, l);) {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        std::istringstream w(l);
+        std::string kw, pac, group, file;
+        uint32_t id = 0;
+        if (!(w >> kw >> pac >> group >> id >> file) || kw != "pacentry" || group != "SOBJ") continue;
+        if (std::find(o.ids.begin(), o.ids.end(), id) == o.ids.end() || file.find("..") != std::string::npos) continue;
+        svrfmt::Bytes d;
+        if (!svrfmt::ReadFile((o.path / file).string(), d)) continue;
+        stamp += file + "|" + std::to_string(d.size()) + "|" +
+                 std::to_string((long long)fs::last_write_time(o.path / file, ec).time_since_epoch().count()) + "\n";
+        blobs[id] = std::move(d);
+      }
+    }
+    if (blobs.empty()) {
+      g_belt_bands[o.folder] = 0;
+      continue;
+    }
+    const fs::path out = cache / o.folder;
+    if (ReadAll(out / "stamp.txt") != stamp || !fs::exists(out / "pack.txt", ec)) {
+      fs::remove_all(out, ec);
+      fs::create_directories(out / "belt", ec);
+      const auto rename = svrfmt::BeltRenames(blobs, band);
+      std::string pack;
+      bool ok = true;
+      for (const auto& [id, blob] : blobs) {
+        svrfmt::Bytes copy;
+        const auto none = [](const svrfmt::Image&, int, int, svrfmt::DxtFormat) { return svrfmt::Bytes(); };
+        const uint32_t to = svrfmt::BeltIdInBand(id, band);
+        ok = ok && svrfmt::BeltEntryCopy(blob, rename, {}, none, copy) &&
+             svrfmt::WriteFile((out / "belt" / (std::to_string(to) + ".bin")).string(), copy);
+        pack += "pacentry evt\\evtobj.pac SOBJ " + std::to_string(to) + " belt/" + std::to_string(to) + ".bin\n";
+      }
+      ok = ok && svrfmt::WriteFile((out / "pack.txt").string(), svrfmt::Bytes(pack.begin(), pack.end())) &&
+           svrfmt::WriteFile((out / "stamp.txt").string(), svrfmt::Bytes(stamp.begin(), stamp.end()));
+      if (!ok) {
+        REXLOG_WARN("[svr2011] new titles: {}: its belt couldn't be moved to band {} - it shows the game's belt", o.folder, band);
+        fs::remove_all(out, ec);
+        g_belt_bands[o.folder] = 0;
+        continue;
+      }
+      REXLOG_INFO("[svr2011] new titles: {}: its own belt moved from band {} to band {} ({} entries)", o.folder, o.band, band, blobs.size());
+    }
+    moved.insert(o.folder);
+  }
+  // (the copies of titles gone or back on their own band: away)
+  for (const auto& e : fs::directory_iterator(cache, ec))
+    if (e.is_directory(ec) && !moved.count(e.path().filename().string())) fs::remove_all(e.path(), ec);
+  std::string index;
+  for (const auto& [folder, band] : g_belt_bands)
+    if (band) index += folder + "\t" + std::to_string(band) + "\n";
+  fs::create_directories(cache, ec);
+  svrfmt::WriteFile((cache / "bands.txt").string(), svrfmt::Bytes(index.begin(), index.end()));
+  return moved;
+}
+
+int TitleBeltBand(const std::string& folder) {
+  if (!g_belt_bands_done) PrepareTitleBelts(rex::filesystem::GetExecutableFolder());
+  const auto b = g_belt_bands.find(folder);
+  return b == g_belt_bands.end() ? 0 : b->second;
+}
 
 void InstallNewTitles(rex::memory::Memory* memory) {
   g_memory = memory;
@@ -145,8 +564,8 @@ void InstallNewTitles(rex::memory::Memory* memory) {
     std::ifstream in(f / "manifest.txt", std::ios::binary);
     const std::string man((std::istreambuf_iterator<char>(in)), {});
     if (Value(man, "type") != "title" || Value(man, "new") != "1") continue;
-    if (!std::getenv("SVR2011_TEST_NEW_TITLES_ON")) {  // (until new titles ship: no belt, art or Universe yet)
-      REXLOG_WARN("[svr2011] new titles: {} left out - new titles aren't supported yet", f.filename().string());
+    if (std::getenv("SVR2011_TEST_NEW_TITLES_OFF")) {  // (test aid: a run as the game was before new titles)
+      REXLOG_WARN("[svr2011] new titles: {} left out - SVR2011_TEST_NEW_TITLES_OFF", f.filename().string());
       continue;
     }
     if (int(g_new.size()) >= kMaxNew) {
@@ -158,6 +577,7 @@ void InstallNewTitles(rex::memory::Memory* memory) {
     t.name = CleanUtf8(Value(man, "name"), 120);
     t.champion = CleanUtf8(Value(man, "champion"), 120);
     t.tag = Value(man, "kind") == "tag";
+    t.first_holder = Value(man, "champion_id");
     if (t.tag) t.belt_of = 2;
     {
       static const char* const kKeys[kStockTitles] = {"WWE", "WHC", "WWE_TAG", "WORLD_TAG", "IC", "US", "CRUISER", "WOMENS", "HARDCORE", "ECW", "WCW", "DIVAS", "UNIFIED_TAG", "MILLION"};
@@ -174,23 +594,23 @@ void InstallNewTitles(rex::memory::Memory* memory) {
       t.brand = brand == "raw" ? 0 : brand == "smackdown" ? 1 : brand == "both" ? 7 : -1;
     }
     // (bands 7-9 only: the game's placeholder ids - sub_82754A18's lists - reach into the 2300s, 2500s and 2600s)
-    if (const int band = std::atoi(Value(man, "belt_band").c_str()); band >= 7 && band <= 9) {
-      // (two new titles with own belts on one band: their entries share ids - the later one keeps belt_of's belt)
-      bool taken = false;
-      for (const NewTitle& o : g_new) taken = taken || o.belt_band == band;
-      if (taken) {
-        REXLOG_WARN("[svr2011] new titles: {}: its own belt's ids (band {}) are another new title's - it carries the {} belt",
-                    t.folder, band, t.belt_of);
+    if (const int own = std::atoi(Value(man, "belt_band").c_str()); kOwnBelts && own >= 7 && own <= 9) {
+      const int band = TitleBeltBand(t.folder);  // (the band given at start: PrepareTitleBelts - its own, or one it was moved to)
+      if (!band) {
+        REXLOG_WARN("[svr2011] new titles: {}: no band free for its own belt - it carries the {} belt", t.folder, t.belt_of);
       } else {
         std::string said;
         std::istringstream ids(Value(man, "belt_ids"));
         for (std::string v; std::getline(ids, v, ',');) {
           const uint32_t id = uint32_t(std::strtoul(v.c_str(), nullptr, 10));
-          if (id >= 1000 && id / 100 % 10 == uint32_t(band))  // (only ids of its band: never another belt's)
-            t.own_ids.insert(id), said += (said.empty() ? "" : " / ") + std::to_string(id);
+          if (id >= 1000 && id < 10000 && int(id / 100 % 10) == own) {  // (only ids of its band: never another belt's)
+            const uint32_t at = svrfmt::BeltIdInBand(id, band);
+            t.own_ids.insert(at), said += (said.empty() ? "" : " / ") + std::to_string(at);
+          }
         }
         if (!t.own_ids.empty()) t.belt_band = band;
-        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {}", t.folder, said.empty() ? "none" : said);
+        REXLOG_INFO("[svr2011] new titles: {}: its own belt, SOBJ {}{}", t.folder, said.empty() ? "none" : said,
+                    band != own ? fmt::format(" (moved from band {})", own) : std::string());
       }
     }
     if (t.name.empty()) {
@@ -223,14 +643,30 @@ void InstallNewTitles(rex::memory::Memory* memory) {
       if (short_name.empty()) short_name = t.name;
     }
     t.guest_name = guest(t.name), t.guest_short = guest(short_name), t.guest_champion = guest(t.champion);
+    {
+      std::string pic = Value(man, "picture");
+      if (pic.empty()) pic = "picture.dds";
+      if (pic.find("..") == std::string::npos && fs::exists(f / pic, ec)) t.picture = f / pic;
+      float w = 0, h = 0;
+      if (std::sscanf(Value(man, "picture_aspect").c_str(), "%f:%f", &w, &h) == 2 && w > 0 && h > 0 && w / h >= 0.1f && w / h <= 10.0f)
+        t.aspect = w / h;
+    }
     g_new.push_back(std::move(t));
   }
+  BuildTitlePictures(memory);
 }
 
-void NewTitlesLoaded(uint8_t* base) {
+void NewTitlesLoaded(uint8_t* base, bool cards_in) {
+  g_file_cards.clear();  // (another save in the session: its rows only, before any early return)
+  g_cards_in = cards_in;
+  g_loaded_seen = true;
   g_pick_holders = true;
   g_base_for_sites = base;
-  for (NewTitle& t : g_new) t.holder[0] = t.holder[1] = kNoHolder;
+  for (NewTitle& t : g_new) {
+    t.holder[0] = t.holder[1] = kNoHolder;
+    for (std::string& w : t.away) w.clear();
+    t.in_file = false;
+  }
   if (g_memory && !g_contenders && !g_new.empty()) g_contenders = g_memory->SystemHeapAlloc(uint32_t(g_new.size()) * 4);
   if (g_memory && g_contenders)
     for (size_t k = 0; k < g_new.size(); ++k) {  // (none yet: 0x200, big-endian)
@@ -240,46 +676,58 @@ void NewTitlesLoaded(uint8_t* base) {
   const fs::path file = HoldersFile();
   if (g_new.empty() || file.empty()) return;
   std::ifstream in(file, std::ios::binary);
-  int n = 0;
+  g_file_cards.clear();
+  int n = 0, away = 0;
   for (std::string l; std::getline(in, l);) {
-    while (!l.empty() && l.back() == '\r') l.pop_back();
-    std::istringstream row(l);
     std::string folder, a, b, c;
-    if (!std::getline(row, folder, '\t') || !std::getline(row, a, '\t') || !std::getline(row, b, '\t')) continue;
+    if (!svr2011::title_rows::SplitRow(l, folder, a, b, c)) continue;
     if (folder == "#card") {  // (a card on a new title: the save has it with no title)
       for (size_t k = 0; k < g_new.size(); ++k)
-        if (g_new[k].folder == b) CardTitle(base, uint32_t(std::strtoul(a.c_str(), nullptr, 10)), uint8_t(kFirstNew + k));
+        if (g_new[k].folder == b)
+          g_file_cards.push_back({uint32_t(std::strtoul(a.c_str(), nullptr, 10)), uint8_t(kFirstNew + k), -1, c});
       continue;
     }
-    std::getline(row, c, '\t');
     for (size_t k = 0; k < g_new.size(); ++k)
       if (g_new[k].folder == folder) {
         NewTitle& t = g_new[k];
-        t.holder[0] = HolderOf(a), t.holder[1] = HolderOf(b), ++n;
+        const auto h = svr2011::title_rows::ReadRow(a, b, c, t.tag, kIdOf);
+        t.in_file = true, ++n;
+        for (int i = 0; i < 3; ++i) t.away[i] = h.p[i].away, away += !h.p[i].away.empty();
+        t.holder[0] = h.p[0].id, t.holder[1] = h.p[1].id;
         if (g_memory && g_contenders && !c.empty()) {
-          const uint32_t id = HolderOf(c);
           uint8_t* p = g_memory->TranslateVirtual<uint8_t*>(g_contenders + uint32_t(k) * 4);
-          p[0] = uint8_t(id >> 8), p[1] = uint8_t(id);
+          p[0] = uint8_t(h.p[2].id >> 8), p[1] = uint8_t(h.p[2].id);
         }
       }
   }
-  REXLOG_INFO("[svr2011] new titles: {} of {} have saved holders", n, g_new.size());
+  for (FileCard& f : g_file_cards) FileCardOn(base, f);  // (after every row: the titles' kept holders known)
+  REXLOG_INFO("[svr2011] new titles: {} of {} have saved holders{}", n, g_new.size(),
+              away ? fmt::format(" ({} kept for superstar mods not here)", away) : std::string());
+  // (a title with no row yet: its maker's first champion, champion_id= - a superstar mod not installed here: vacant,
+  // its name kept for when it is. A row - even one naming a mod that is away - is never seeded again.)
+  for (NewTitle& t : g_new) {
+    if (t.in_file || t.first_holder.empty()) continue;
+    const auto h = svr2011::title_rows::Seed(t.first_holder, t.tag, kIdOf);
+    t.holder[0] = h.p[0].id, t.holder[1] = h.p[1].id, t.away[0] = h.p[0].away, t.away[1] = h.p[1].away;
+    REXLOG_INFO("[svr2011] new titles: {} - first champion {}: {}", t.folder, t.first_holder,
+                t.holder[0] != kNoHolder ? std::to_string(t.holder[0])
+                : !t.away[0].empty() || !t.away[1].empty() ? std::string("not here, vacant (kept for when it is)")
+                                                           : std::string("vacant"));
+  }
 }
 
 void NewTitlesForSave() {
   const fs::path file = HoldersFile();
   if (g_new.empty() || file.empty()) return;
   // (rows of titles not installed now stay: the mod switched off and on again keeps its holders)
-  std::vector<std::string> keep;
+  std::string old;
   {
     std::ifstream in(file, std::ios::binary);
-    for (std::string l; std::getline(in, l);) {
-      while (!l.empty() && l.back() == '\r') l.pop_back();
-      const std::string folder = l.substr(0, l.find('\t'));
-      if (!folder.empty() && folder != "#card" && std::none_of(g_new.begin(), g_new.end(), [&](const NewTitle& t) { return t.folder == folder; }))
-        keep.push_back(l);
-    }
+    old.assign(std::istreambuf_iterator<char>(in), {});
   }
+  const auto keep = svr2011::title_rows::KeptLines(old, [](const std::string& folder) {
+    return std::any_of(g_new.begin(), g_new.end(), [&](const NewTitle& t) { return t.folder == folder; });
+  });
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   fs::path tmp = file;
@@ -289,14 +737,18 @@ void NewTitlesForSave() {
     for (const std::string& l : keep) out << l << '\n';
     for (size_t k = 0; k < g_new.size(); ++k) {
       const NewTitle& t = g_new[k];
-      uint32_t contender = kNoHolder;
+      uint32_t id[3] = {t.holder[0], t.tag ? t.holder[1] : kNoHolder, kNoHolder};
       if (g_memory && g_contenders) {
         const uint8_t* p = g_memory->TranslateVirtual<const uint8_t*>(g_contenders + uint32_t(k) * 4);
-        contender = uint32_t(p[0]) << 8 | p[1];
+        id[2] = uint32_t(p[0]) << 8 | p[1];
       }
-      out << t.folder << '\t' << HolderText(t.holder[0]) << '\t' << HolderText(t.holder[1]) << '\t' << HolderText(contender) << '\n';
+      // (a place still empty keeps what was read for a mod away; the tag title's pair stays whole)
+      std::string away[3] = {t.away[0], t.away[1], t.away[2]};
+      if (t.tag && (id[0] != kNoHolder || id[1] != kNoHolder)) away[0].clear(), away[1].clear();
+      out << svr2011::title_rows::RowLine(t.folder, id, away, kFolderOf) << '\n';
     }
-    for (const auto& [card, folder] : g_card_rows) out << "#card\t" << card << '\t' << folder << '\n';
+    for (const CardRow& r : g_card_rows)
+      out << "#card\t" << r.card << '\t' << r.folder << (r.hash.empty() ? "" : "\t" + r.hash) << '\n';
   }
   fs::rename(tmp, file, ec);
   if (ec) REXLOG_WARN("[svr2011] new titles: the holders could not be saved ({})", ec.message());
@@ -313,10 +765,21 @@ void NewTitlesBeforeSave(uint8_t* base) {
     if (!a) return;
     const NewTitle* t = Row(base[a + 1]);
     if (!t) continue;
-    g_card_rows.emplace_back(k, t->folder);
+    std::vector<uint8_t> sig;
+    CardHasAway(base, a, &sig);  // (its bytes as they go into the save: universe_ids' parts as the writer gets them)
+    g_card_rows.push_back({k, t->folder, svr2011::title_rows::CardHash(sig)});
     g_cards_live.emplace_back(a, base[a + 1]);
     base[a + 1] = 255, base[a + 4] &= uint8_t(~1);  // (saved as a plain match)
   }
+  // (a row not judged yet - its card not seen, the save maybe not in - is kept as read, unless that card is a title
+  // match itself now; once the save's cards are in, an unmatched row has gone)
+  if (!g_cards_in)
+    for (const FileCard& f : g_file_cards) {
+      const NewTitle* t = Row(f.title);
+      if (f.ok >= 0 || !t || std::any_of(g_card_rows.begin(), g_card_rows.end(), [&](const CardRow& r) { return r.card == f.card; }))
+        continue;
+      g_card_rows.push_back({f.card, t->folder, f.hash});
+    }
 }
 
 void NewTitlesAfterSave(uint8_t* base) {
@@ -324,17 +787,24 @@ void NewTitlesAfterSave(uint8_t* base) {
   g_cards_live.clear();
 }
 
-void NewTitlesTestCheck(PPCContext& ctx, uint8_t* base) {
-  if (std::getenv("SVR2011_TEST_NEW_TITLE_CARD") && !g_new.empty()) {  // (every two-person match: a title match on the first new title)
-    int n = 0;
-    for (uint32_t k = 0; k < kCards; ++k) {
-      const uint32_t a = CardAddress(base, k);
-      // (=1 the first new title, =s<title> a stock one)
-      const char* v = std::getenv("SVR2011_TEST_NEW_TITLE_CARD");
-      if (a && base[a + 1] != 255 && base[a + 2] == 2) base[a + 1] = v[0] == 's' ? uint8_t(std::atoi(v + 1)) : uint8_t(kFirstNew), base[a + 4] |= 1, ++n;
-    }
-    REXLOG_INFO("[svr2011] new titles: test - {} cards on the new title", n);
+// Test aid SVR2011_TEST_NEW_TITLE_CARD (=1 the first new title, =s<title> a stock one): every two-person card on a title
+// match on it; again on each Universe ask (the save may come in after the first), logged when the count changes.
+void TestTitleCards(uint8_t* base) {
+  const char* v = std::getenv("SVR2011_TEST_NEW_TITLE_CARD");
+  if (!v || g_new.empty()) return;
+  int n = 0;
+  for (uint32_t k = 0; k < kCards; ++k) {
+    const uint32_t a = CardAddress(base, k);
+    if (a && base[a + 1] != 255 && base[a + 2] == 2) base[a + 1] = v[0] == 's' ? uint8_t(std::atoi(v + 1)) : uint8_t(kFirstNew), base[a + 4] |= 1, ++n;
   }
+  static int said = -1;
+  if (n != said) {
+    REXLOG_INFO("[svr2011] new titles: test - {} cards on the new title", n);
+    said = n;
+  }
+}
+void NewTitlesTestCheck(PPCContext& ctx, uint8_t* base) {
+  TestTitleCards(base);
   // SVR2011_TEST_NEW_TITLE_HOLDER=<id>[,<title>]: the superstar holds that title (default: the first new one).
   if (const char* h = !g_new.empty() ? std::getenv("SVR2011_TEST_NEW_TITLE_HOLDER") : nullptr) {
     uint32_t id = 0, title = kFirstNew;
@@ -347,6 +817,17 @@ void NewTitlesTestCheck(PPCContext& ctx, uint8_t* base) {
     }
   }
   if (std::getenv("SVR2011_TEST_NEW_TITLES")) TestCheck(ctx, base);
+}
+
+// The save the game loads at start doesn't come through sub_8257A218's hook (superstar_mods.cpp OnlineTempForSave),
+// so NewTitlesLoaded - the holders and cards from Saves\titles.txt - and its test aids would wait for a later load
+// that may never come. The first title holder asked for (sub_828BD548), Universe's object or Championship Scramble's
+// list runs them once if no load has, with the save in memory (its pointer set).
+void NewTitlesCatchUp(PPCContext& ctx, uint8_t* base) {
+  if (g_loaded_seen || g_new.empty() || !CardAddress(base, 0)) return;
+  REXLOG_INFO("[svr2011] new titles: no save load seen since the start - its holders and cards read now");
+  NewTitlesLoaded(base, false);  // (the save's cards may not be read in yet: rows wait for their card)
+  NewTitlesTestCheck(ctx, base);
 }
 
 }  // namespace svr2011
@@ -386,7 +867,8 @@ REX_HOOK_RAW(sub_828BD508) {
 // The table's +8.
 REX_HOOK_RAW(sub_828BD530) {
   if (const NewTitle* t = Row(ctx.r3.s32)) {
-    ctx.r3.u64 = uint64_t(t->brand < 0 ? 7 : t->brand);
+    const int brand = UniverseBrand(IndexIn(t));
+    ctx.r3.u64 = uint64_t(brand < 0 ? 7 : brand);
     return;
   }
   __imp__sub_828BD530(ctx, base);
@@ -446,6 +928,11 @@ REX_HOOK_RAW(sub_828B8038) {
 
 // A holder: (title, slot 0/1, check in play).
 REX_HOOK_RAW(sub_828BD548) {
+  if (!g_loaded_seen && !g_new.empty()) {  // (the first title asked for after the start's save: see NewTitlesCatchUp)
+    const auto saved = ctx;
+    svr2011::NewTitlesCatchUp(ctx, base);
+    ctx = saved;
+  }
   if (uint32_t(ctx.lr) == kRemoveHolderLr) g_remove_title = ctx.r3.s32;
   if (const NewTitle* t = Row(ctx.r3.s32)) {
     ctx.r3.u64 = t->holder[ctx.r4.u32 & 1];
@@ -458,7 +945,13 @@ REX_HOOK_RAW(sub_828BD548) {
 REX_HOOK_RAW(sub_828BD5B8) {
   ctx.r4.u64 = svr2011::MysteryOpponentHolder(ctx.r4.u32);  // (mystery_opponent.h: report c00163)
   if (NewTitle* t = Row(ctx.r3.s32)) {
+    if (svr2011::UniverseIdIsAwayMod(ctx.r4.u32 & 0xFFFF)) {  // (the last line: a mod away never takes a new title)
+      REXLOG_WARN("[svr2011] new titles: {} holder {} not set to {} - a superstar mod not here", t->folder, ctx.r5.u32 & 1,
+                  ctx.r4.u32 & 0xFFFF);
+      return;
+    }
     t->holder[ctx.r5.u32 & 1] = ctx.r4.u32 & 0xFFFF;
+    t->away[0].clear(), t->away[1].clear();  // (a new champion: the one kept for a mod away is replaced)
     REXLOG_INFO("[svr2011] new titles: {} holder {} is now {}", t->folder, ctx.r5.u32 & 1, ctx.r4.u32 & 0xFFFF);
     return;
   }
@@ -559,6 +1052,7 @@ REX_HOOK_RAW(sub_825AD368) {
 REX_HOOK_RAW(sub_828BD6C8) {
   if (NewTitle* t = Row(ctx.r3.s32)) {
     t->holder[0] = t->holder[1] = kNoHolder;
+    t->away[0].clear(), t->away[1].clear();
     ctx.r3.u64 = 1;
     return;
   }
@@ -569,7 +1063,9 @@ REX_HOOK_RAW(sub_828BD6C8) {
 // lists have room for the game's 14.
 thread_local bool g_stock_only = false;  // (sub_828BDEF8 below: the game's own titles only)
 REX_HOOK_RAW(sub_828BDB38) {
-  if (g_new.empty() || g_stock_only) {
+  // (online: none - a new title is this game's alone, so the other side would see a holder carry a belt and a title it
+  // doesn't know of: the lists stay the game's on both sides)
+  if (g_new.empty() || g_stock_only || svr2011::P2POnlineMode()) {
     __imp__sub_828BDB38(ctx, base);
     return;
   }
@@ -681,6 +1177,22 @@ constexpr int kListRows = 11;
 // none yet and shows no art.
 constexpr uint32_t kArtWidget[kListRows] = {1343, 1342, 1344, 1345, 1347, 1350, 1349, 1346, 1348, 1351, 1352};
 uint32_t g_art_picture[kListRows] = {};
+uint32_t g_art_object[kListRows] = {};  // (each art widget's own +220, as the layout had it)
+uint32_t g_art_box[kListRows][4] = {};  // (and its place and size: +4 x, +8 y, +20 width, +24 height, floats)
+void Wr(uint8_t* base, uint32_t a, uint32_t v);
+void PutBox(uint8_t* base, uint32_t art, const uint32_t box[4]) {
+  Wr(base, art + 4, box[0]), Wr(base, art + 8, box[1]), Wr(base, art + 20, box[2]), Wr(base, art + 24, box[3]);
+}
+// The cursor's new title's picture: asked into a render manager slot the screen leaves empty, shown on its row's art
+// widget through a picture object of our own once the slot has it (ScrambleArtFrame).
+struct OwnArt {
+  uint32_t manager = 0;
+  int slot = -1;
+  uint32_t asked = 0;          // the render id asked into the slot (0: none)
+  uint32_t object = 0;         // our picture object (320 B, made once a run)
+  uint64_t object_handle = 0;  // the handle it was given
+  int row = -1;                // the row whose widget shows it
+} g_own_art;
 bool g_art_known = false;
 
 uint32_t Rd(const uint8_t* base, uint32_t a) { return Be32(base + a); }
@@ -702,12 +1214,11 @@ void ShowFrom(uint8_t* base, int top) {
     Wr(base, g_list.self + 400 + uint32_t(i) * 4, r.title);
     const uint32_t art = g_list.widgets + kArtWidget[i] * 256;
     const int stock = top + i;
-    // (the picture is an index in this screen's own table, +0x50 its name; a new title has its belt= title's, if this
-    // screen lists that one)
-    int picture = stock < kListRows ? stock : -1;
-    if (const NewTitle* t = picture < 0 ? Row(int32_t(r.title)) : nullptr)
-      for (int k = 0; k < kListRows; ++k)
-        if (g_list.rows[size_t(k)].title == uint32_t(t->belt_of)) picture = k;
+    // (the picture is an index in this screen's own table, +0x50 its name. A new title's row: hidden here, its own
+    // picture shown by ScrambleArtFrame once loaded - never another title's art, never a picture left from before)
+    const int picture = stock < kListRows ? stock : -1;
+    Wr(base, art + 220, g_art_object[i]);
+    PutBox(base, art, g_art_box[i]);
     Wr(base, art + 0xD4, picture >= 0 ? 0x3F800000 : 0);
     if (picture >= 0) Wr(base, art + 0x4C, g_art_picture[picture]);
   }
@@ -715,7 +1226,265 @@ void ShowFrom(uint8_t* base, int top) {
 }
 }  // namespace
 
+// ---- Test aid SVR2011_TEST_TITLE_ART=<superstar id> (new belts, the picture research; TITLE_MODS.md): never on without
+// the variable. It logs the art widgets of the title screens and the render manager (*(*0x82EDE620 + 128): +20 slots,
+// +24 the slots, 56 B each, key {id, 2, 10, 0, 0, 0}, +40 the default handle), and on Championship Scramble loads that
+// superstar's render into the manager's last slot and gives the first art widget a picture object of its own (+220)
+// with it: does a set picture object win over the screen's index (+0x4C), does a render handle show there.
+// SVR2011_TEST_TITLE_ART_DUMP=<folder>: every 4 s, the screen's layout as layout_<n>.bin (per group u32 number, u32
+// count, count x 256 B; up to 24 files) - to find the title select's belt picture.
+REX_EXTERN(__imp__sub_8273A900);
+REX_EXTERN(__imp__sub_82739808);
+REX_EXTERN(__imp__sub_827023A0);
+namespace {
+uint32_t RenderManager(const uint8_t* base);
+// New titles' pictures share one slot of the render manager (one manager for the menus - seen the same on Scramble
+// and the rankings - with 6 slots): one screen shows one at a time. The slot is the last one nobody holds (key id 0x200)
+// or ours (an id from kTitleRenderFirst); one the game has taken meanwhile is left for another. -> the handle once the
+// slot holds `want`, else 0 (nothing shown meanwhile: never the picture asked before).
+uint64_t OwnArtHandle(PPCContext& ctx, uint8_t* base, uint32_t want, const char* screen) {
+  OwnArt& a = g_own_art;
+  const uint32_t mgr = RenderManager(base);
+  if (!mgr || !want) return 0;
+  if (mgr != a.manager) a.manager = mgr, a.slot = -1, a.asked = 0;
+  const uint32_t n = std::min<uint32_t>(Rd(base, mgr + 20), 64), slots = Rd(base, mgr + 24);
+  if (!slots) return 0;
+  const auto key_of = [&](int i) { return Rd(base, slots + uint32_t(i) * 56); };
+  if (a.slot >= int(n) || (a.slot > 0 && key_of(a.slot) != 0x200 && key_of(a.slot) < kTitleRenderFirst)) a.slot = -1, a.asked = 0;
+  if (a.slot < 0) {
+    for (int i = int(n) - 1; i > 0; --i)
+      if (key_of(i) == 0x200 || key_of(i) >= kTitleRenderFirst) {
+        a.slot = i, a.asked = 0;
+        break;
+      }
+    REXLOG_INFO("[svr2011] new titles: {} - pictures through render manager {:08X} slot {}", screen, mgr, a.slot);
+    if (a.slot < 0) return 0;
+  }
+  const auto saved = ctx;
+  const uint32_t r1 = ctx.r1.u32, key = r1 - 512, out = r1 - 448;
+  ctx.r1.u64 = r1 - 1024;
+  if (a.asked != want) {
+    std::memset(base + key, 0, 24);
+    Wr(base, key, want), Wr(base, key + 4, 2), Wr(base, key + 8, 10);
+    ctx.r3.u64 = mgr, ctx.r4.u64 = uint32_t(a.slot), ctx.r5.u64 = key;
+    __imp__sub_8273A900(ctx, base);
+    a.asked = want;
+    REXLOG_INFO("[svr2011] new titles: {} - picture {} asked", screen, want);
+  }
+  std::memset(base + out, 0, 8);
+  ctx.r3.u64 = out, ctx.r4.u64 = mgr, ctx.r5.u64 = uint32_t(a.slot);
+  __imp__sub_82739808(ctx, base);
+  const uint64_t h = uint64_t(Rd(base, out)) << 32 | Rd(base, out + 4);
+  const uint64_t none = uint64_t(Rd(base, mgr + 40)) << 32 | Rd(base, mgr + 44);
+  ctx = saved;
+  return h && h != none && key_of(a.slot) == want ? h : 0;
+}
+// A picture object with handle h: `object` made once (320 B, a copy of `model`, the screen's own picture object), given
+// h when it changes. -> false: no object.
+bool OwnArtObject(PPCContext& ctx, uint8_t* base, uint32_t& object, uint64_t& given, uint32_t model, uint64_t h) {
+  if (!object && g_memory && model) object = g_memory->SystemHeapAlloc(320);
+  if (!object || !model) return false;
+  if (given != h) {
+    std::memcpy(base + object, base + model, 320);
+    const auto saved = ctx;
+    ctx.r1.u64 -= 256;
+    ctx.r3.u64 = object, ctx.r4.u64 = h;
+    __imp__sub_827023A0(ctx, base);
+    ctx = saved;
+    given = h;
+  }
+  return true;
+}
+// The widget's place and size for a picture of `aspect` (width / height) in its box: the largest such rect in the box's
+// right part (all but `clear` of its width, from the left), against its right edge, centred top to bottom - the widget
+// draws its picture at its own size, so a picture filling the box would be stretched to it.
+void FitInBox(uint8_t* base, uint32_t art, const uint32_t boxw[4], float aspect, float clear) {
+  float box[4];
+  std::memcpy(box, boxw, sizeof box);
+  float w = box[2] * (1 - clear), h = box[3];
+  if (w <= 0 || h <= 0 || aspect <= 0) return PutBox(base, art, boxw);
+  if (w / h > aspect) w = h * aspect; else h = w / aspect;
+  const float f[4] = {box[0] + box[2] - w, box[1] + (box[3] - h) / 2, w, h};
+  uint32_t fit[4];
+  std::memcpy(fit, f, sizeof fit);
+  PutBox(base, art, fit);
+}
+// The list opened: its slot looked for again (the game may hold it now).
+void OwnArtOpen(const uint8_t* base) {
+  g_own_art.slot = -1, g_own_art.asked = 0, g_own_art.row = -1;
+  (void)base;
+}
+uint32_t g_scramble_object = 0;
+uint64_t g_scramble_given = 0;
+// Each frame Scramble's rows are drawn (sub_82452A48's hook): the cursor's row, if a new title with a picture, gets it
+// once the slot has it; every other new title's row stays hidden with its own +220 and box. (Scramble's box: its left
+// 15% lies under the screen's heading, which the game's own belt art leaves clear too.)
+void ScrambleArtFrame(PPCContext& ctx, uint8_t* base, uint32_t owner) {
+  const int cursor = int(Rd(base, g_list.self - 200));
+  int show = -1;
+  uint32_t want = 0;
+  const NewTitle* shown = nullptr;
+  if (cursor >= 0 && cursor < kListRows) {
+    const int32_t title = int32_t(Rd(base, g_list.self + 400 + uint32_t(cursor) * 4));
+    if (const NewTitle* t = Row(title); t && t->picture_alias) show = cursor, want = kTitleRenderFirst + uint32_t(IndexIn(t)), shown = t;
+  }
+  const uint64_t h = want ? OwnArtHandle(ctx, base, want, "Scramble") : 0;
+  const bool ready = h && OwnArtObject(ctx, base, g_scramble_object, g_scramble_given, owner + 432, h);
+  for (int i = 0; i < kListRows; ++i) {
+    if (!Row(int32_t(Rd(base, g_list.self + 400 + uint32_t(i) * 4)))) continue;
+    const uint32_t art = g_list.widgets + kArtWidget[i] * 256;
+    const bool on = i == show && ready;
+    Wr(base, art + 220, on ? g_scramble_object : g_art_object[i]);
+    Wr(base, art + 0xD4, on ? 0x3F800000 : 0);
+    if (on) FitInBox(base, art, g_art_box[i], shown->aspect, 0.15f);
+    else PutBox(base, art, g_art_box[i]);
+  }
+  if (ready && g_own_art.row != show) REXLOG_INFO("[svr2011] new titles: Scramble - picture {} shown", want);
+  g_own_art.row = ready ? show : -1;
+}
+int TitleArtTestId() {
+  static const int v = [] {
+    const char* e = std::getenv("SVR2011_TEST_TITLE_ART");
+    return e ? std::atoi(e) : -1;
+  }();
+  return v;
+}
+void ArtDump(const uint8_t* base, const char* what, uint32_t a, int words = 64) {
+  if (!a) return;
+  std::string s;
+  for (int i = 0; i < words; ++i) s += fmt::format("{:08X}{}", Rd(base, a + uint32_t(i) * 4), i % 8 == 7 ? " | " : " ");
+  REXLOG_INFO("[svr2011] title art test: {} at {:08X}: {}", what, a, s);
+}
+uint32_t RenderManager(const uint8_t* base) {
+  const uint32_t root = Rd(base, 0x82EDE620);
+  return root ? Rd(base, root + 128) : 0;
+}
+void RenderManagerDump(const uint8_t* base, const char* when) {
+  const uint32_t mgr = RenderManager(base);
+  if (!mgr) {
+    REXLOG_INFO("[svr2011] title art test: {} - no render manager", when);
+    return;
+  }
+  const uint32_t n = Rd(base, mgr + 20), slots = Rd(base, mgr + 24);
+  REXLOG_INFO("[svr2011] title art test: {} - render manager {:08X}, {} slots at {:08X}, default handle {:08X} {:08X}", when, mgr, n,
+              slots, Rd(base, mgr + 40), Rd(base, mgr + 44));
+  for (uint32_t i = 0; i < n && i < 64 && slots; ++i) ArtDump(base, fmt::format("slot {}", i).c_str(), slots + i * 56, 14);
+}
+struct ArtTest {
+  int slot = -1;
+  bool asked = false, shown = false, dumped = false;
+  uint32_t frames = 0;
+} g_art_test;
+// (from sub_82452A48's hook: each frame Scramble's rows are drawn)
+void ArtTestFrame(PPCContext& ctx, uint8_t* base, uint32_t owner) {
+  ArtTest& t = g_art_test;
+  const uint32_t mgr = RenderManager(base);
+  if (!mgr || !g_list.widgets) return;
+  const uint32_t widget = g_list.widgets + kArtWidget[0] * 256;
+  if (!t.dumped) {
+    t.dumped = true;
+    REXLOG_INFO("[svr2011] title art test: Scramble - row owner {:08X}, list {:08X}, widgets {:08X}", owner, g_list.self, g_list.widgets);
+    ArtDump(base, "Scramble owner +432 (the face's picture object)", owner + 432, 80);
+    for (int i = 0; i < kListRows; ++i) ArtDump(base, fmt::format("Scramble art widget {}", kArtWidget[i]).c_str(), g_list.widgets + kArtWidget[i] * 256);
+    RenderManagerDump(base, "Scramble open");
+  }
+  const auto saved = ctx;
+  const uint32_t r1 = ctx.r1.u32, key = r1 - 512, out = r1 - 448;
+  ctx.r1.u64 = r1 - 1024;
+  if (!t.asked) {
+    t.asked = true;
+    t.slot = int(Rd(base, mgr + 20)) > 2 ? 2 : -1;  // (slot 2: Scramble shows one face, in slot 0; own pictures take the last)
+    if (t.slot > 0) {
+      std::memset(base + key, 0, 24);
+      Wr(base, key, uint32_t(TitleArtTestId())), Wr(base, key + 4, 2), Wr(base, key + 8, 10);
+      ctx.r3.u64 = mgr, ctx.r4.u64 = uint32_t(t.slot), ctx.r5.u64 = key;
+      __imp__sub_8273A900(ctx, base);
+      REXLOG_INFO("[svr2011] title art test: render {} asked into slot {}", TitleArtTestId(), t.slot);
+      // (SVR2011_TEST_TITLE_ART_ASK2=<id>: a second id asked into the slot before - with SVR2011_TEST_VFS_LOG, the name
+      // the render manager asks the files for, and whether an id past the superstars' is taken at all)
+      if (const char* e = std::getenv("SVR2011_TEST_TITLE_ART_ASK2"); e && t.slot > 1) {
+        std::memset(base + key, 0, 24);
+        Wr(base, key, uint32_t(std::strtoul(e, nullptr, 10))), Wr(base, key + 4, 2), Wr(base, key + 8, 10);
+        ctx.r3.u64 = mgr, ctx.r4.u64 = uint32_t(t.slot - 1), ctx.r5.u64 = key;
+        __imp__sub_8273A900(ctx, base);
+        REXLOG_INFO("[svr2011] title art test: render {} asked into slot {}", e, t.slot - 1);
+      }
+    }
+  }
+  if (t.slot > 0 && !t.shown) {
+    std::memset(base + out, 0, 8);
+    ctx.r3.u64 = out, ctx.r4.u64 = mgr, ctx.r5.u64 = uint32_t(t.slot);
+    __imp__sub_82739808(ctx, base);
+    const uint32_t h0 = Rd(base, out), h1 = Rd(base, out + 4);
+    const bool ready = (h0 || h1) && !(h0 == Rd(base, mgr + 40) && h1 == Rd(base, mgr + 44));
+    if (++t.frames % 60 == 1) REXLOG_INFO("[svr2011] title art test: slot {} handle {:08X} {:08X} ({}), frame {}", t.slot, h0, h1, ready ? "ready" : "not yet", t.frames);
+    if (t.frames % 60 == 1 && t.slot > 1) ArtDump(base, "slot before", Rd(base, mgr + 24) + uint32_t(t.slot - 1) * 56, 14);
+    if (ready && g_memory) {
+      const uint32_t obj = g_memory->SystemHeapAlloc(320);
+      if (obj) {
+        std::memcpy(base + obj, base + owner + 432, 320);
+        ctx.r3.u64 = obj, ctx.r4.u64 = uint64_t(h0) << 32 | h1;
+        __imp__sub_827023A0(ctx, base);
+        ArtDump(base, "art widget before", widget);
+        Wr(base, widget + 220, obj);
+        Wr(base, widget + 0xD4, 0x3F800000);
+        ArtDump(base, "art widget after", widget);
+        ArtDump(base, "own picture object", obj, 80);
+        t.shown = true;
+        RenderManagerDump(base, "picture set");
+      }
+    }
+  }
+  ctx = saved;
+  if (t.shown && ++t.frames % 120 == 0)
+    REXLOG_INFO("[svr2011] title art test: art widget +220 {:08X} +0x4C {:08X} +0xD4 {:08X}", Rd(base, widget + 220), Rd(base, widget + 0x4C),
+                Rd(base, widget + 0xD4));
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_82452A48);
+REX_HOOK_RAW(sub_82452A48) {
+  const uint32_t owner = ctx.r3.u32;
+  __imp__sub_82452A48(ctx, base);
+  if (TitleArtTestId() >= 0 && g_list.self) ArtTestFrame(ctx, base, owner);
+  else if (g_list.self && !g_list.rows.empty()) ScrambleArtFrame(ctx, base, owner);
+}
+
+namespace svr2011 {
+// (the layout dump of SVR2011_TEST_TITLE_ART_DUMP, from NewTitlesTick)
+void TitleArtLayoutDump(uint8_t* base) {
+  static const char* dir = std::getenv("SVR2011_TEST_TITLE_ART_DUMP");
+  if (!dir) return;
+  // (each screen once: a layout not dumped before, a second after it came - up to 24)
+  static int n = 0;
+  static uint32_t frames = 0, seen = 0;
+  static std::set<uint32_t> done;
+  if (n >= 24) return;
+  const uint32_t root = Rd(base, 0x82EDE628), layout = root ? Rd(base, root + 128) : 0;
+  if (layout != seen) seen = layout, frames = 0;
+  if (!layout || done.count(layout) || ++frames != 60) return;
+  done.insert(layout);
+  const uint32_t groups = layout ? Rd(base, layout + 12) : 0;
+  if (!groups || (groups & 3) || groups < 0x10000 || groups >= 0xC0000000u) return;
+  if (FILE* f = std::fopen(fmt::format("{}/layout_{}.bin", dir, n).c_str(), "wb")) {
+    for (uint32_t g = 0; g < 160; ++g) {
+      const uint32_t count = Rd(base, groups + g * 12), recs = Rd(base, groups + g * 12 + 4);
+      if (!recs || !count || count > 512 || (recs & 3) || recs < 0x10000 || recs >= 0xC0000000u) continue;
+      uint8_t head[8];
+      head[0] = uint8_t(g >> 24), head[1] = uint8_t(g >> 16), head[2] = uint8_t(g >> 8), head[3] = uint8_t(g);
+      head[4] = uint8_t(count >> 24), head[5] = uint8_t(count >> 16), head[6] = uint8_t(count >> 8), head[7] = uint8_t(count);
+      std::fwrite(head, 1, 8, f);
+      std::fwrite(base + recs, 1, size_t(count) * 256, f);
+    }
+    std::fclose(f);
+    REXLOG_INFO("[svr2011] title art test: layout {:08X} written as layout_{}.bin", layout, n);
+    ++n;
+  }
+}
+}  // namespace svr2011
+
 REX_HOOK_RAW(sub_8244C9B0) {
+  svr2011::NewTitlesCatchUp(ctx, base);
   const uint32_t self = ctx.r3.u32;
   __imp__sub_8244C9B0(ctx, base);
   g_list = TitleList();
@@ -761,7 +1530,11 @@ REX_HOOK_RAW(sub_8244C9B0) {
   if (!g_art_known) {  // (the first time: the layout's own; later ones may be as a scrolled list left them)
     g_art_known = true;
     for (int i = 0; i < kListRows; ++i) g_art_picture[i] = Rd(base, g_list.widgets + kArtWidget[i] * 256 + 0x4C);
+    for (int i = 0; i < kListRows; ++i) g_art_object[i] = Rd(base, g_list.widgets + kArtWidget[i] * 256 + 220);
+    for (int i = 0; i < kListRows; ++i)
+      for (int k = 0; k < 4; ++k) g_art_box[i][k] = Rd(base, g_list.widgets + kArtWidget[i] * 256 + (k < 2 ? 4u + k * 4u : 20u + (k - 2) * 4u));
   }
+  OwnArtOpen(base);
   ShowFrom(base, 0);
   REXLOG_INFO("[svr2011] new titles: title list has {} rows", g_list.rows.size());
 }
@@ -769,6 +1542,7 @@ REX_HOOK_RAW(sub_8244C9B0) {
 namespace svr2011 {
 // Each frame: the save file changed: the holders beside it.
 void NewTitlesTick(uint8_t* base) {
+  TitleArtLayoutDump(base);
   if (!g_new.empty()) {
     static uint32_t frames = 0;
     static fs::file_time_type seen{};
@@ -884,27 +1658,199 @@ REX_HOOK_RAW(sub_8244D040) {
 // 82753F10, 827542A0 -> 82753C78, 827544A8 -> 82753E40 - the 5000s, an entrance's 5009). Each reads a table of the
 // game's 14 titles, which a new title's index reads past (0: no belt). A new title asks for belt_of's entry; its
 // own belt's entry in its band where the port has one (2010's IC has no 5000s entry: the entrance shows belt_of's).
+// ---- Own belts on a borrowed id (docs/OWN_BELT_STRAP.md) --------------------------------------------------------------
+// A copy under its own ids hangs flat in the game's scenes: they treat a belt by its id. So during a match an own belt
+// BORROWS a game title's ids - a lender nobody in the match holds or fights for: every getter answers the lender's id for
+// the own title, and the file "/SOBJ/<lender id>" is read as the own copy's (sub_826B87B0, BeltLendAlias). The scene,
+// its cache, its motion and SOBJ/LIST all see one real game id. The lender: the title the copy was made from (belt=),
+// else another free one; never the World Heavyweight belt (its 5009 is the entrances' placeholder id) nor WCW (no belt
+// of its own). Chosen once per match at the first getter call; the match's end (the menus) or a new match ends it; never
+// online. The table is published whole (one pointer swap) - name lookups come from other threads.
+
+void BeltLendChoose(PPCContext& ctx, uint8_t* base) {  // (g_lend_mutex held)
+  LendTable t;
+  g_lend_pending = false;
+  g_lend_seen_real.clear();
+  // who is in the match (its setup's six slots: +8 the superstar x 100 + attire, 51200 none) and the titles at stake
+  // (+36, 255 none)
+  std::set<uint32_t> people;
+  std::set<int> busy = {1, 10};  // (never WHC - 5009 is the placeholder - nor WCW)
+  const uint32_t match = Be32(base + 0x82EDEB48);
+  constexpr uint32_t kSlots = 432, kSlotSize = 2116;
+  for (uint32_t i = 0; match && i < 6; ++i) {
+    const uint8_t* slot = base + match + kSlots + i * kSlotSize;
+    if (Be32(slot + 8) != 51200) people.insert(Be32(slot + 8) / 100);  // (+8: the superstar id x 100 + the attire)
+    if (slot[36] < kStockTitles) busy.insert(slot[36]);
+  }
+  for (int k = 0; k < kStockTitles; ++k)  // (titles held by anyone in the match)
+    for (uint32_t s2 = 0; s2 < 2; ++s2) {
+      PPCContext c = ctx;
+      c.r3.u64 = uint64_t(k), c.r4.u64 = s2;
+      sub_828BD548(c, base);
+      static const bool lend_held = std::getenv("SVR2011_TEST_BELT_LEND_HELD") != nullptr;  // (test aid: lend a title held in
+      // the match - its champion's own scenes then ask for it during the loan)
+      if (people.count(c.r3.u32 & 0xFFFF) && !lend_held) busy.insert(k);
+    }
+  std::string said;
+  for (size_t n = 0; n < g_new.size(); ++n) {
+    const NewTitle& nt = g_new[n];
+    if (nt.own_ids.empty()) continue;
+    int pick = -1;
+    if (!busy.count(nt.belt_of)) pick = nt.belt_of;
+    static const int kOrder[] = {5, 4, 0, 8, 6, 9, 13, 7, 11};  // (singles titles with the whole set of belt entries)
+    static const int kTagOrder[] = {2, 3, 12};
+    if (pick < 0)
+      for (int k : nt.tag ? std::vector<int>(std::begin(kTagOrder), std::end(kTagOrder)) : std::vector<int>(std::begin(kOrder), std::end(kOrder)))
+        if (!busy.count(k)) { pick = k; break; }
+    t.lender[n] = pick;
+    if (pick >= 0) busy.insert(pick);
+    said += fmt::format(" {}->{}", nt.folder, pick);
+    if (pick < 0) REXLOG_INFO("[svr2011] belt lend: {} - no free title to borrow from in this match: the game's belt", nt.folder);
+  }
+  {
+    std::string ps, bs;
+    for (uint32_t p : people) ps += fmt::format(" {}", p);
+    for (int k : busy) bs += fmt::format(" {}", k);
+    REXLOG_INFO("[svr2011] belt lend: this match's lenders:{} (people{}; busy titles{})", said.empty() ? " none" : said, ps, bs);
+  }
+  static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+  if (belt_log) {
+    std::string hs;
+    for (int k = 0; k < kStockTitles; ++k) {
+      PPCContext c = ctx;
+      c.r3.u64 = uint64_t(k), c.r4.u64 = 0;
+      sub_828BD548(c, base);
+      hs += fmt::format(" {}:{}", k, c.r3.u32 & 0xFFFF);
+    }
+    std::string ss;
+    for (uint32_t i = 0; match && i < 6; ++i) {
+      const uint8_t* slot = base + match + kSlots + i * kSlotSize;
+      ss += fmt::format(" [{}: +0 {} +8 {} +12 {} +36 {}]", i, Be32(slot), Be32(slot + 8), Be32(slot + 12), slot[36]);
+    }
+    REXLOG_INFO("[svr2011] belt lend: test - holders{}; slots{}", hs, ss);
+  }
+  LendPublish(t);
+}
+
+// own SOBJ id -> its guest name, made once
+uint32_t OwnName(uint32_t own) {
+  const auto it = g_own_names.find(own);
+  if (it != g_own_names.end()) return it->second;
+  const std::string n = "/SOBJ/" + std::to_string(own);
+  const uint32_t at = g_memory ? g_memory->SystemHeapAlloc(uint32_t(n.size() + 1)) : 0;
+  if (at) std::memcpy(g_memory->TranslateVirtual<char*>(at), n.c_str(), n.size() + 1);
+  return g_own_names[own] = at;
+}
+
+REX_EXTERN(__imp__sub_827540D8);
+REX_EXTERN(__imp__sub_82753F10);
+REX_EXTERN(__imp__sub_82753C78);
+REX_EXTERN(__imp__sub_82753E40);
 void BeltGetter(PPCContext& ctx, uint8_t* base, void (*game)(PPCContext&, uint8_t*), char which) {
   const NewTitle* t = Row(ctx.r3.s32);
   const uint32_t title = ctx.r3.u32, pose = ctx.r4.u32;
+  const PPCContext in = ctx;
+  static const bool off = std::getenv("SVR2011_TEST_BELT_MAP_OFF") != nullptr;  // (A/B: the copy's own id, as before)
   if (t) ctx.r3.u64 = uint64_t(t->belt_of);
   game(ctx, base);
   const uint32_t stock = ctx.r3.u32;
+  int lender = -1;
   if (t && t->belt_band && stock) {
     const uint32_t own = stock / 1000 * 1000 + uint32_t(t->belt_band) * 100 + stock % 100;
-    if (t->own_ids.count(own)) ctx.r3.u64 = own;
+    if (t->own_ids.count(own)) {
+      if (off) {
+        ctx.r3.u64 = own;
+      } else {
+        std::lock_guard lock(g_lend_mutex);
+        if (g_lend_pending && !svr2011::P2POnlineMode()) BeltLendChoose(ctx, base);
+        const LendTable* lt = g_lend.load();
+        if (g_asked_serial != g_scene_serial) g_asked_own.clear(), g_asked_serial = g_scene_serial;
+        g_asked_own.insert(IndexIn(t));
+        const auto l = lt ? lt->lender.find(IndexIn(t)) : decltype(lt->lender.end()){};
+        if (lt && l != lt->lender.end() && l->second >= 0) {
+          lender = l->second;
+          PPCContext c = in;
+          c.r3.u64 = uint64_t(lender);
+          game(c, base);
+          const uint32_t lid = c.r3.u32;
+          if (lid) {
+            ctx.r3.u64 = lid;
+            if (!lt->alias.count(lid)) {  // (its file: the own copy's - the table again, whole)
+              LendTable nt2 = *lt;
+              nt2.alias[lid] = OwnName(own);
+              LendPublish(nt2);
+            }
+          }
+        }
+      }
+    }
+  } else if (!t && title < uint32_t(kStockTitles)) {  // (a lender's real title asked for during its loan: a run-in, a
+    // manager - this scene shows the own belt; from the next scene on the own title gets the game's belt)
+    std::lock_guard lock(g_lend_mutex);
+    const LendTable* lt = g_lend.load();
+    if (lt)
+      for (const auto& [n, l] : lt->lender)
+        if (l == int(title) && g_lend_seen_real.insert(l).second) {
+          REXLOG_WARN("[svr2011] belt lend: title {} (lent to {}) asked for itself during the loan - the own belt goes back "
+                      "to the game's from the next scene", title, n < g_new.size() ? g_new[n].folder : std::string("?"));
+          LendTable nt2;
+          for (const auto& [n2, l2] : lt->lender) nt2.lender[n2] = l2 == l ? -1 : l2;
+          nt2.alias = lt->alias;  // (this scene's loads asked already: its aliases go when the next scene loads)
+          for (uint32_t w = 0; w < 4; ++w)  // (the lender's ids: every pose of every getter)
+            for (uint32_t pose = 0; pose < 3; ++pose) {
+              static void (*const kGetters[4])(PPCContext&, uint8_t*) = {__imp__sub_827540D8, __imp__sub_82753F10,
+                                                                         __imp__sub_82753C78, __imp__sub_82753E40};
+              PPCContext c = in;
+              c.r3.u64 = uint64_t(l), c.r4.u64 = pose;
+              kGetters[w](c, base);
+              if (c.r3.u32) g_lend_drop.insert(c.r3.u32);
+            }
+          g_lend_drop_serial = g_scene_serial;
+          const bool both = g_asked_serial == g_scene_serial && g_asked_own.count(n);
+          if (!both) {  // (the own title isn't in this scene: the real champion's belt is his own from this load on)
+            for (uint32_t id : g_lend_drop) nt2.alias.erase(id);
+            g_lend_drop.clear();
+          }
+          REXLOG_INFO("[svr2011] belt lend: title {}'s aliases {} (scene stamp {})", title,
+                      both ? "kept for this scene (its own title is in it too)" : "dropped at once", g_scene_serial);
+          LendPublish(nt2);
+          break;
+        }
   }
   // test aid SVR2011_TEST_BELT_LOG=1: each (getter, title, pose) asked and the SOBJ id it gives, once
   static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
   static std::set<uint64_t> said;
   if (belt_log && said.insert(uint64_t(uint8_t(which)) << 48 | uint64_t(title) << 16 | pose).second)
-    REXLOG_INFO("[svr2011] belt {}: title {} pose {} -> SOBJ {} (as {}: {})", which, int32_t(title), pose, ctx.r3.u32,
-                t ? t->belt_of : int32_t(title), stock);
+    REXLOG_INFO("[svr2011] belt {}: title {} pose {} -> SOBJ {} (as {}: {}{})", which, int32_t(title), pose, ctx.r3.u32,
+                t ? t->belt_of : int32_t(title), stock, lender >= 0 ? fmt::format(", borrowed from title {}", lender) : "");
 }
-REX_EXTERN(__imp__sub_827540D8);
-REX_EXTERN(__imp__sub_82753F10);
-REX_EXTERN(__imp__sub_82753C78);
-REX_EXTERN(__imp__sub_82753E40);
+// A scene's loader state machine sub_827713D8(scene): state 0 (scene+20) loads its objects. A new scene starting to load
+// ends the aliases of lenders whose real title was asked for while an earlier scene loaded (BeltGetter).
+REX_EXTERN(__imp__sub_827713D8);
+REX_HOOK_RAW(sub_827713D8) {
+  const uint32_t scene = ctx.r3.u32, state = scene ? Be32(base + scene + 20) : ~0u;
+  {
+    std::lock_guard lock(g_lend_mutex);
+    if (state == 0 && !(scene == g_last_scene && g_last_scene_state == 0)) {
+      ++g_scene_serial;
+      static const bool belt_log = std::getenv("SVR2011_TEST_BELT_LOG") != nullptr;
+      if (belt_log && g_lend.load()) REXLOG_INFO("[svr2011] belt lend: scene {} loads (at {:08X})", g_scene_serial, scene);
+      // (the marked ids: once a scene after the one they were marked in starts - its getters ran before its state 0,
+      // so that one's state 0 is the first after the mark, the next the second)
+      if (!g_lend_drop.empty() && g_scene_serial >= g_lend_drop_serial + 2) {
+        if (const LendTable* lt = g_lend.load()) {
+          LendTable nt2 = *lt;
+          for (uint32_t id : g_lend_drop) nt2.alias.erase(id);
+          LendPublish(nt2);
+          REXLOG_INFO("[svr2011] belt lend: {} loan id(s) given back as scene {} loads", g_lend_drop.size(), g_scene_serial);
+        }
+        g_lend_drop.clear();
+      }
+    }
+    g_last_scene = scene, g_last_scene_state = state;
+  }
+  __imp__sub_827713D8(ctx, base);
+}
 REX_HOOK_RAW(sub_827540D8) { BeltGetter(ctx, base, __imp__sub_827540D8, 'a'); }
 REX_HOOK_RAW(sub_82753F10) { BeltGetter(ctx, base, __imp__sub_82753F10, 'b'); }
 REX_HOOK_RAW(sub_82753C78) { BeltGetter(ctx, base, __imp__sub_82753C78, 'c'); }
@@ -971,6 +1917,9 @@ NEW_TITLE_GUARD(825ADBE4)
 // holder's mod has gone.
 REX_EXTERN(__imp__sub_825AC1E8);
 REX_HOOK_RAW(sub_825AC1E8) {
+  svr2011::NewTitlesCatchUp(ctx, base);
+  for (FileCard& f : g_file_cards) FileCardOn(base, f);  // (again: the save may have come in since)
+  svr2011::TestTitleCards(base);
   if (g_pick_holders) {
     g_pick_holders = false;
     const auto saved = ctx;
@@ -980,7 +1929,9 @@ REX_HOOK_RAW(sub_825AC1E8) {
     __imp__sub_825AC1E8(ctx, base);
     for (size_t k = 0; k < g_new.size(); ++k) {
       NewTitle& t = g_new[k];
-      if (t.brand < 0 || t.holder[0] != kNoHolder) continue;
+      const int brand = UniverseBrand(k);
+      // (one whose holder is a superstar mod away keeps it: not given to someone else)
+      if (brand < 0 || t.holder[0] != kNoHolder || !t.away[0].empty() || !t.away[1].empty()) continue;
       const uint32_t title = uint32_t(kFirstNew + k);
       ctx.r3.u64 = title;
       sub_825B74D0(ctx, base);
@@ -998,7 +1949,7 @@ REX_HOOK_RAW(sub_825AC1E8) {
         if (ctx.r3.u32 == 0) return -1;
         ctx.r3.u64 = id, ctx.r4.u64 = 1;
         sub_828B8038(ctx, base);
-        if (t.brand != 7 && ctx.r3.s32 != t.brand) return -1;
+        if (brand != 7 && ctx.r3.s32 != brand) return -1;
         ctx.r3.u64 = id, ctx.r4.u64 = title, ctx.r5.u64 = 1;
         sub_828BD9D0(ctx, base);
         if (ctx.r3.u32 == 0) return -1;
@@ -1046,11 +1997,65 @@ REX_HOOK_RAW(sub_825AC1E8) {
 
 // Universe's match screen (sub_824990E8): a title match's picture, from a stack list of 14 by title (r9 + r8): a new
 // title has the picture of the title whose belt it carries.
+namespace {
+int g_panel_title = -1;  // the card panel's title, when a new one (its index in g_new), from the site below
+bool g_panel_ours = false;  // (our change on widget 119 to undo)
+uint32_t g_panel_box[4] = {}, g_panel_box_of = 0;
+uint64_t g_panel_given = 0;
+}
 void NewTitleArt_824998F8(PPCRegister& r5, PPCRegister& r8, PPCRegister& r9) {
+  {
+    const NewTitle* t = Row(int64_t(r8.u32) / 4);
+    g_panel_title = t ? int(IndexIn(t)) : -1;
+    g_panel_given = 0;  // (the game sets the picture object again just after: ours goes back on next)
+  }
+  if (TitleArtTestId() >= 0) {  // (test aid: the 14 values of the match screen's list - indices or handles?)
+    static int logged = 0;
+    if (logged++ < 4) ArtDump(g_base_for_sites, fmt::format("match screen list (title {}, r5 {:08X})", int64_t(r8.u32) / 4, r5.u32).c_str(), r9.u32, 14);
+  }
   if (const NewTitle* t = Row(int64_t(r8.u32) / 4)) {
     const uint8_t* p = g_base_for_sites + r9.u32 + uint32_t(t->belt_of) * 4;
     r5.u64 = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
   }
+}
+
+// The card panel (sub_824990E8, from the hub's screen table): a title match's picture is a picture object at +3424
+// shown by widget 119 of its layout (*(+272) + 8), set by name from the belt bank (above: a new title gets its belt=
+// title's name, so the object is valid). After it: a new title with a picture gets ours on that object once the shared
+// slot has it, its shape kept in the box; one without (or not loaded yet) has the widget hidden - never the stock belt
+// it is based on. A game title again: the widget as it was.
+REX_EXTERN(__imp__sub_824990E8);
+REX_HOOK_RAW(sub_824990E8) {
+  const uint32_t self = ctx.r3.u32;
+  __imp__sub_824990E8(ctx, base);
+  if (g_new.empty() || !self) return;
+  const uint32_t layout = Rd(base, self + 272), widgets = layout ? Rd(base, layout + 8) : 0;
+  if (!widgets) return;
+  const uint32_t art = widgets + 119 * 256;
+  if (g_panel_box_of != art) {
+    g_panel_box_of = art, g_panel_ours = false;
+    for (int k = 0; k < 4; ++k) g_panel_box[k] = Rd(base, art + (k < 2 ? 4u + k * 4u : 20u + (k - 2) * 4u));
+  }
+  if (g_panel_title < 0 || size_t(g_panel_title) >= g_new.size()) {
+    if (g_panel_ours) PutBox(base, art, g_panel_box), Wr(base, art + 0xD4, 0x3F800000), g_panel_ours = false;
+    return;
+  }
+  const NewTitle& t = g_new[size_t(g_panel_title)];
+  const uint32_t want = t.picture_alias ? kTitleRenderFirst + uint32_t(g_panel_title) : 0;
+  const uint64_t h = want ? OwnArtHandle(ctx, base, want, "card panel") : 0;
+  if (h && g_panel_given != h) {
+    const auto saved = ctx;
+    ctx.r1.u64 -= 256;
+    ctx.r3.u64 = self + 3424, ctx.r4.u64 = h;
+    __imp__sub_827023A0(ctx, base);
+    ctx = saved;
+    g_panel_given = h;
+    REXLOG_INFO("[svr2011] new titles: card panel - picture {} shown", want);
+  }
+  g_panel_ours = true;
+  Wr(base, art + 0xD4, h ? 0x3F800000 : 0);
+  if (h) FitInBox(base, art, g_panel_box, t.aspect, 0.0f);
+  else PutBox(base, art, g_panel_box);
 }
 
 REX_EXTERN(__imp__sub_825B2710);
@@ -1084,8 +2089,20 @@ REX_HOOK_RAW(sub_825B2710) {
 // A show's cards are built (scripts: sub_825C6BD8, with no list of titles to add to): a plain one on one with a new
 // title's holder in it can be a defence, one time in two. sub_825B3738 is asked until its job has copied the cards: its
 // job is at *(this + 4), and it returns 0 then.
+// A one on one made a title's defence: its holder first (person 0), as the game's own title cards have the champion -
+// the card panel draws the belt beside the first person. The two people's 12-byte records swap, each side byte
+// (+3) staying in its place.
+void HolderFirst(uint8_t* base, uint32_t card, uint32_t holder) {
+  uint8_t* p0 = base + card + 16;
+  uint8_t* p1 = p0 + 12;
+  if ((uint32_t(p0[0]) << 8 | p0[1]) == holder || (uint32_t(p1[0]) << 8 | p1[1]) != holder) return;
+  const uint8_t s0 = p0[3], s1 = p1[3];
+  std::swap_ranges(p0, p0 + 12, p1);
+  p0[3] = s0, p1[3] = s1;
+}
 REX_EXTERN(__imp__sub_825B3738);
 REX_HOOK_RAW(sub_825B3738) {
+  g_cards_in = true;  // (Universe books from the save's cards: they are in)
   const uint32_t job = Rd(base, ctx.r3.u32 + 4);
   const bool had_job = job && Rd(base, job) != 0;
   __imp__sub_825B3738(ctx, base);
@@ -1112,7 +2129,7 @@ REX_HOOK_RAW(sub_825B3738) {
     const uint32_t a = uint32_t(base[c + 16]) << 8 | base[c + 17], b = uint32_t(base[c + 28]) << 8 | base[c + 29];
     for (size_t n = 0; n < g_new.size(); ++n) {
       const NewTitle& t = g_new[n];
-      if (booked[n] || t.brand < 0 || t.holder[0] == kNoHolder) continue;
+      if (booked[n] || UniverseBrand(n) < 0 || t.holder[0] == kNoHolder || !DefendsToday(n)) continue;
       if (t.tag != !singles) continue;
       if (singles) {
         if (t.holder[0] != a && t.holder[0] != b) continue;
@@ -1127,12 +2144,75 @@ REX_HOOK_RAW(sub_825B3738) {
         }
         if (side[0] < 0 || side[0] != side[1] || count[0] != 2 || count[1] != 2) continue;
       }
+      if (CardHasAway(base, c)) break;  // (a superstar mod away on it, or its stand-in: never a defence - asked last)
       booked[n] = true;
-      if (!always && ((c >> 3) + a + b + n) % 2) continue;
-      base[c + 1] = uint8_t(kFirstNew + n), base[c + 4] |= 1;
+      if (!always && ((c >> 3) + a + b + n) % 2) {
+        REXLOG_INFO("[svr2011] new titles: {}: no defence on card {} - the dice said no", t.folder, k);
+        continue;
+      }
+      base[c + 1] = uint8_t(kFirstNew + n), base[c + 4] = uint8_t((base[c + 4] | 1) & ~2);  // (a title match, no longer a #1 contender's)
+      if (base[c + 5] == 10) base[c + 5] = 0;
+      if (singles) HolderFirst(base, c, t.holder[0]);
       REXLOG_INFO("[svr2011] new titles: {} defended on card {}: {} and {}", t.folder, k, a, b);
       break;
     }
+  }
+  // A custom show's own new title (Extra Universe's CREATE BELT) on its show's night with its holder on none of the
+  // show's cards: the game books that show from the brand's roster and may well leave the holder out, so the belt
+  // could go weeks undefended. The holder goes into a plain one on one instead - in place of the person of the same
+  // kind (a woman for a woman, by her women's points as IsWoman reads them) - and the card is the defence; one night
+  // in two, as above. A tag title: not here (no plain tag card is re-cast), logged.
+  for (size_t n = 0; n < g_new.size(); ++n) {
+    const NewTitle& t = g_new[n];
+    if (booked[n] || t.holder[0] == kNoHolder || svr2011::ExtraUniverseNewTitleShowBrand(kFirstNew + int(n)) < 0 ||
+        !svr2011::ExtraUniverseNewTitleOnToday(kFirstNew + int(n)))
+      continue;
+    if (t.tag) {
+      REXLOG_INFO("[svr2011] new titles: {}: no defence - its holders aren't booked tonight (a tag title isn't put in)", t.folder);
+      continue;
+    }
+    bool on_card = false;  // (the holder on any card tonight, of any kind: then the game booked him; nothing to do)
+    uint32_t pick = 0, pick_k = 0, pick_at = 0;
+    const auto woman = [&](uint32_t id) {
+      ctx.r3.u64 = list, ctx.r4.u64 = id, ctx.r5.u64 = 3;
+      sub_825ADE20(ctx, base);
+      return (ctx.r3.u32 & 0xFFFF) > 0;
+    };
+    const bool holder_woman = woman(t.holder[0]);
+    for (uint32_t k = 0; k < cards && k < kCards; ++k) {
+      ctx.r3.u64 = list, ctx.r4.u64 = k;
+      sub_825AC5D0(ctx, base);
+      const uint32_t c = ctx.r3.u32;
+      if (!c) continue;
+      for (uint32_t i = 0; i < base[c + 2] && i < 6; ++i)
+        on_card |= (uint32_t(base[c + 16 + i * 12]) << 8 | base[c + 17 + i * 12]) == t.holder[0];
+      if (pick || base[c + 3] == 2 || (base[c + 4] & 1) || base[c] != 0 || base[c + 2] != 2) continue;
+      bool away_checked = false, away = false;
+      for (uint32_t i : {1u, 0u}) {  // (the second person first: the first is often the show's own pick)
+        const uint32_t at = c + 16 + i * 12, id = uint32_t(base[at]) << 8 | base[at + 1];
+        if (id < 0x200 && woman(id) == holder_woman) {
+          if (!away_checked) away = CardHasAway(base, c), away_checked = true;  // (asked last: the snapshot's ask)
+          if (away) break;
+          pick = c, pick_k = k, pick_at = at;
+          break;
+        }
+      }
+    }
+    if (on_card) continue;
+    if (!pick) {
+      REXLOG_INFO("[svr2011] new titles: {}: no defence - holder {} not booked tonight and no plain one on one to put him in", t.folder, t.holder[0]);
+      continue;
+    }
+    const uint32_t out = uint32_t(base[pick_at]) << 8 | base[pick_at + 1];
+    if (!always && ((pick >> 3) + t.holder[0] + n) % 2) {
+      REXLOG_INFO("[svr2011] new titles: {}: no defence - holder {} not booked tonight, the dice said no", t.folder, t.holder[0]);
+      continue;
+    }
+    base[pick_at] = uint8_t(t.holder[0] >> 8), base[pick_at + 1] = uint8_t(t.holder[0]);
+    base[pick + 1] = uint8_t(kFirstNew + n), base[pick + 4] = uint8_t((base[pick + 4] | 1) & ~2);  // (a title match, no longer a #1 contender's)
+    if (base[pick + 5] == 10) base[pick + 5] = 0;
+    HolderFirst(base, pick, t.holder[0]);
+    REXLOG_INFO("[svr2011] new titles: {}: defence on card {} - holder {} put in for {}", t.folder, pick_k, t.holder[0], out);
   }
   ctx.r3.u64 = list;
   sub_825AC248(ctx, base);
@@ -1162,7 +2242,7 @@ void NewTitleSay_824AC680(PPCRegister& r30) {
 REX_EXTERN(__imp__sub_828BDA98);
 REX_HOOK_RAW(sub_828BDA98) {
   if (const NewTitle* t = Row(ctx.r3.s32)) {
-    ctx.r3.u64 = t->brand >= 0 ? 1 : 0;
+    ctx.r3.u64 = UniverseBrand(IndexIn(t)) >= 0 ? 1 : 0;
     return;
   }
   // (EDIT CHAMPIONSHIPS' own brand belts: those are Universe's titles then)
@@ -1192,7 +2272,7 @@ REX_EXTERN(__imp__sub_825B6BE0);
 REX_HOOK_RAW(sub_825B6BE0) {
   const int64_t k = int64_t(ctx.r4.s32) - kFirstNew;
   if (k >= 0 && k < int64_t(g_new.size())) {
-    ctx.r3.u64 = g_new[size_t(k)].brand >= 0 ? g_contenders + uint32_t(k) * 4 + (ctx.r5.u32 & 1) * 2 : 0;
+    ctx.r3.u64 = UniverseBrand(size_t(k)) >= 0 ? g_contenders + uint32_t(k) * 4 + (ctx.r5.u32 & 1) * 2 : 0;
     return;
   }
   // (Extra Universe Mode, a custom show's own belts: its rows beside the save, the brands' by the belt table)
@@ -1213,7 +2293,33 @@ struct RankRow {
   int pos = 0, last = 0;  // pos 0: the game's own title on the row
   uint32_t stock_label = 0, stock_holder = 0, stock_id = 0;
   std::vector<int> titles;  // this brand's new titles (indices in g_new)
+  uint32_t art = 0, art_object = 0, art_box[4] = {};  // (the art widget, its own +220 and box)
+  bool art_ours = false;
 } g_rank;
+uint32_t g_rank_object = 0;
+uint64_t g_rank_given = 0;
+// Each frame of the rankings (sub_8249B600's hook): the last row on a new title with a picture shows it in the art
+// widget, its shape kept in the box, once the shared slot has it; with none (or not loaded yet) the art is hidden, as
+// ShowRank leaves it. Back on the game's own title: the widget's own +220 and box.
+void RankArtFrame(PPCContext& ctx, uint8_t* base) {
+  if (!g_rank.art) return;
+  const NewTitle* t = g_rank.pos > 0 && size_t(g_rank.pos) <= g_rank.titles.size() ? &g_new[size_t(g_rank.titles[size_t(g_rank.pos - 1)])] : nullptr;
+  const int brand = int(Rd(base, g_rank.self + 932));
+  const uint32_t face = g_rank.widgets + (brand == 0 ? 783u : 750u) * 256 + 220;  // (the holder's face: its picture object, the model)
+  const uint32_t want = t && t->picture_alias ? kTitleRenderFirst + uint32_t(IndexIn(t)) : 0;
+  const uint64_t h = want ? OwnArtHandle(ctx, base, want, "rankings") : 0;
+  const bool on = h && OwnArtObject(ctx, base, g_rank_object, g_rank_given, Rd(base, face), h);
+  if (on) {
+    Wr(base, g_rank.art + 220, g_rank_object), Wr(base, g_rank.art + 0xD4, 0x3F800000);
+    FitInBox(base, g_rank.art, g_rank.art_box, t->aspect, 0.0f);
+    if (!g_rank.art_ours) REXLOG_INFO("[svr2011] new titles: rankings - picture {} shown", want);
+    g_rank.art_ours = true;
+  } else if (g_rank.art_ours || t) {
+    Wr(base, g_rank.art + 220, g_rank.art_object), PutBox(base, g_rank.art, g_rank.art_box);
+    if (t) Wr(base, g_rank.art + 0xD4, 0);
+    g_rank.art_ours = false;
+  }
+}
 uint32_t g_none_text = 0;
 
 // (the widgets of the last row: label, holder's name)
@@ -1258,6 +2364,7 @@ void ShowRank(PPCContext& ctx, uint8_t* base, int pos) {
     if (t.holder[0] == kNoHolder) Wr(base, g_rank.widgets + (brand == 0 ? 783u : 750u) * 256 + 196, 1);
   }
   REXLOG_INFO("[svr2011] new titles: rankings last row, place {} of {}", pos, g_rank.titles.size());
+  if (TitleArtTestId() >= 0) ArtDump(base, "rankings art widget", art), RenderManagerDump(base, "rankings");
 }
 }  // namespace
 
@@ -1270,7 +2377,9 @@ REX_HOOK_RAW(sub_8249B208) {
   if (brand != 0 && brand != 1) return;
   std::vector<int> titles;
   for (size_t k = 0; k < g_new.size(); ++k)
-    if (g_new[k].brand == brand || g_new[k].brand == 7) titles.push_back(int(k));
+    if (UniverseBrand(k) == brand || UniverseBrand(k) == 7) titles.push_back(int(k));
+  if (g_rank.self != self)  // (once an opening: test routes stop on it - "pressuntil DOWN new titles: rankings open")
+    REXLOG_INFO("[svr2011] new titles: rankings open ({}, {} new titles on its last row)", brand == 0 ? "RAW" : "SmackDown", titles.size());
   const int was = g_rank.self == self ? g_rank.pos : 0;
   g_rank = RankRow();
   g_rank.self = self;
@@ -1280,6 +2389,9 @@ REX_HOOK_RAW(sub_8249B208) {
   g_rank.stock_holder = Rd(base, g_rank.widgets + RankHolder(brand));
   g_rank.stock_id = Rd(base, self + 3004);
   g_rank.last = int(Rd(base, self + 56));
+  g_rank.art = g_rank.widgets + (brand == 0 ? 0x30Eu : 0x2EDu) * 256;
+  g_rank.art_object = Rd(base, g_rank.art + 220);
+  for (int k = 0; k < 4; ++k) g_rank.art_box[k] = Rd(base, g_rank.art + (k < 2 ? 4u + k * 4u : 20u + (k - 2) * 4u));
   if (!g_none_text) {
     const auto saved = ctx;
     ctx.r3.u64 = Rd(base, 0x82E3CD48), ctx.r4.u64 = 281;  // ("NONE")
@@ -1310,6 +2422,7 @@ REX_HOOK_RAW(sub_8249B600) {
   }
   ctx.r3.u64 = self;
   __imp__sub_8249B600(ctx, base);
+  if (self == g_rank.self && !g_new.empty()) RankArtFrame(ctx, base);
 }
 
 // The picked title's page is filled (from +2944).

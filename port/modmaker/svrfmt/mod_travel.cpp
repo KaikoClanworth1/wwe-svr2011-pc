@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <fstream>
 #include <set>
 #include <vector>
 
@@ -96,7 +98,35 @@ std::string ManifestKeyText(const std::string& manifest) {
   return out;
 }
 
+int BackstageRoomOf(const fs::path& dir) {
+  std::vector<fs::path> of = {dir};
+  std::error_code ec;
+  for (fs::directory_iterator it(dir / "rows", ec), end; !ec && it != end; it.increment(ec)) of.push_back(it->path());
+  int most = 0;
+  for (const auto& d : of) {
+    std::ifstream in(d / "manifest.txt", std::ios::binary);
+    int room = 0;
+    for (std::string l; std::getline(in, l);)
+      if (l.rfind("hctp=", 0) == 0) room = std::atoi(l.c_str() + 5);  // (the last one counts, as in the game)
+    most = std::max(most, room);
+  }
+  return most;
+}
+
+bool IsBackstageMod(const fs::path& dir) {
+  if (dir.parent_path().filename() == "Backstage") return true;
+  std::ifstream in(dir / "manifest.txt", std::ios::binary);
+  for (std::string l; std::getline(in, l);)
+    if (l.rfind("type=backstage", 0) == 0) return true;
+  return false;
+}
+
 bool ModCanTravel(const fs::path& dir, std::string* unsendable) {
+  if (IsBackstageMod(dir)) {
+    const int room = BackstageRoomOf(dir);
+    if (unsendable) *unsendable = room > 0 && room < 200 ? "Each player installs the same .svrmod of these rooms." : "Each player installs this mod on their own.";
+    return false;
+  }
   std::error_code ec;
   std::vector<fs::path> files;
   for (const auto& e : fs::recursive_directory_iterator(dir, ec))

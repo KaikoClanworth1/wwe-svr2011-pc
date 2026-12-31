@@ -16,6 +16,7 @@ a zip of the installed game, which the app extracts on the phone.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,13 @@ def main():
 
     # Java: the app's activities and SDL's (the version SDL's native code expects).
     sources = list((PORT / "android" / "java").rglob("*.java"))
+    # (whether backstage mods are on: src/backstage_switch.h, the game's own switch, as a Java constant)
+    on = re.search(r"#define SVR2011_BACKSTAGE_MODS_ON\s+(\d)", (PORT / "src" / "backstage_switch.h").read_text("utf-8")).group(1)
+    gen = OUT / "gen" / "BackstageSwitch.java"
+    gen.parent.mkdir(parents=True, exist_ok=True)
+    gen.write_text("package io.github.kaikoclanworth1.svr2011;\n\nfinal class BackstageSwitch { static final boolean ON = "
+                   + ("true" if on != "0" else "false") + "; }\n", "utf-8")
+    sources.append(gen)
     sources += list((SDK_DIR / "thirdparty" / "sdl3" / "android-project" / "app" / "src" / "main"
                      / "java").rglob("*.java"))
     (OUT / "sources.txt").write_text("\n".join(f'"{s.as_posix()}"' for s in sources))

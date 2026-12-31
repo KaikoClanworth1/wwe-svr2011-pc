@@ -14,6 +14,11 @@ namespace mm {
 // ("" = none). Checked once, again after Recheck().
 std::wstring ToolsDir();
 std::wstring PythonExe();
+// The converters' Python and its two packages as they are on this PC: "python 3.14.8 numpy 2.5.4 pillow 12.3.0" ("" when
+// Python doesn't run). Versions only - no paths, nothing of the PC. Logged once; written into a converted backstage
+// mod's manifest, inside its made_with= line (the converter's pictures can differ by a few bytes between versions, and they
+// count in the online check - Main, 28 Dec 2026).
+std::string ToolVersions();
 void RecheckTools();
 // "import numpy, PIL" works ("" = yes, else what is missing); cached.
 std::string PythonMissing();

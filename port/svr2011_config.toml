@@ -99,6 +99,40 @@ longjmp_address = 0x82BC95F0
 0x82ACFA00 = {}  # 1 ref(s), e.g. 0x82ACFB30
 0x82C7D438 = {}  # 1 ref(s), e.g. 0x82C7E64C
 
+# The number of a weapon mod decides nothing (src/weapon_mods.cpp, PlainWeapon): 2011 tests a weapon's number (+80) for values that
+# only mods and the rooms' own weapons have (160-201) - 185 to 201 its collision off, 194 / 198 / 200 other hit balls, 200 up no
+# motion switch as an act ends. Each hook is on the load before the comparisons.
+
+[[midasm_hook]]
+name = "PlainWeapon_8227978C"
+address = 0x8227978C
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "PlainWeapon_82281560"
+address = 0x82281560
+registers = ["r10"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "PlainWeapon_822818EC"
+address = 0x822818EC
+registers = ["r5"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "PlainWeapon_8228190C"
+address = 0x8228190C
+registers = ["r11"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "PlainWeapon_821D0EEC"
+address = 0x821D0EEC
+registers = ["r11"]
+after_instruction = true
+
 # Big roster (src/big_roster.cpp, cvar big_roster): the instructions that build an address in a table with one
 # entry per record index; each hook does nothing while the cvar is off.
 
@@ -471,4 +505,87 @@ after_instruction = true
 name = "BigRosterList_82438C70"
 address = 0x82438C70
 registers = ["r11", "r31"]
+after_instruction = true
+
+# Weapons from under the ring out at once in an Extreme Rules match (src/weapons_page.cpp, WeaponsOut): the three
+# comparisons with 4 - a search's start, the CPU's condition 158, the CPU's search action.
+
+[[midasm_hook]]
+name = "WeaponsOutSearch_8220DC08"
+address = 0x8220DC08
+registers = ["cr6", "xer", "r27"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "WeaponsOutAi_8285851C"
+address = 0x8285851C
+registers = ["cr6", "xer", "r9"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "WeaponsOutAi_828287F0"
+address = 0x828287F0
+registers = ["cr6", "xer", "r9"]
+after_instruction = true
+
+# A computer man's set-up against the one he is set on (src/slobber_knocker.cpp, sub_827FB798): its third read of +2224, which another thread
+# can have cleared since the second (reports 8a93e6, 6ce2b1).
+
+[[midasm_hook]]
+name = "AiPairTarget_827FB830"
+address = 0x827FB830
+registers = ["r10", "r31"]
+after_instruction = true
+
+# The replay recorders (src/hctp/replay_table.cpp): the parts of a weapon (sub_82254520) or a room's object (sub_822560B8) that is not drawn are
+# cleared only up to the end of the frame's row; and the number of its model's parts, for the log.
+
+[[midasm_hook]]
+name = "ReplayParts_822545A4"
+address = 0x822545A4
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "ReplayClear_82254930"
+address = 0x82254930
+registers = ["r5", "r27"]
+
+[[midasm_hook]]
+name = "ReplayParts_82256170"
+address = 0x82256170
+registers = ["r3"]
+
+[[midasm_hook]]
+name = "ReplayClear_82256418"
+address = 0x82256418
+registers = ["r5", "r27"]
+
+# A superstar with many bones (src/bone_limits.cpp): the replay recorder's test for 512 bones of the parts, the place of a part's bone that has
+# no room in a replay's row, and the end of a hair chain at 16 nodes.
+
+[[midasm_hook]]
+name = "PersonReplayRoom_8225ADF8"
+address = 0x8225ADF8
+registers = ["cr6", "xer", "r20"]
+after_instruction = true
+
+[[midasm_hook]]
+name = "BonePlace_82259A2C"
+address = 0x82259A2C
+registers = ["r17", "r24", "r22", "r30", "r31"]
+
+[[midasm_hook]]
+name = "ReplayFollowBody_822597BC"
+address = 0x822597BC
+registers = ["r17", "r25", "r29", "r24"]
+
+[[midasm_hook]]
+name = "ReplayFollowPart_82259CFC"
+address = 0x82259CFC
+registers = ["r19", "r22", "r25", "r31"]
+
+[[midasm_hook]]
+name = "HairChainNodes_8216D538"
+address = 0x8216D538
+registers = ["cr6", "xer", "r3", "r27"]
 after_instruction = true

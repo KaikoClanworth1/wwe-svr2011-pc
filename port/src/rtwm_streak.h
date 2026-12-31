@@ -3,6 +3,10 @@
 
 #include <cstdint>
 
+namespace rex::ui {
+class ImGuiDrawer;
+}
+
 namespace svr2011 {
 
 // The main menu's last choice was Road to WrestleMania (menu_hooks.cpp).
@@ -22,5 +26,15 @@ void RtwmBeforeFrame(uint8_t* base);
 // the story gets) reads as the mod while the panel looks - true if swapped; End puts the CAW slot back.
 bool RtwmShowModBegin(uint8_t* base);
 void RtwmShowModEnd(uint8_t* base, bool swapped);
+// The story select's A (story_designer.cpp's sub_8246ADA0 hook): its screen, for the MODS panel below CREATED
+// SUPERSTAR on VS. UNDERTAKER.
+void RtwmSelectA(uint8_t* base, uint32_t screen);
+// After that A (the same hook): the wheel's row 1 entry and row put back, if the MODS stop lent them.
+void RtwmSelectADone(uint8_t* base, uint32_t screen);
+// Pad 1's buttons each reading (frame_rate.cpp): a tap on the MODS stop becomes A here; the stop's UP / DOWN are
+// decided on the screen's own input check (sub_8246B1F0), its A in the select's A.
+uint16_t RtwmModsPanelPad(uint16_t buttons);
+// The MODS panel's drawing (svr2011_app.cpp).
+void InstallRtwmModsPanel(rex::ui::ImGuiDrawer* drawer);
 
 }  // namespace svr2011

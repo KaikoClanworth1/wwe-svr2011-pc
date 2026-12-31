@@ -131,7 +131,98 @@ bool JboyRead(const Bytes& d, Model& m, std::string* error) {
   return true;
 }
 
-Bytes JboyWrite(const Model& m) {
+size_t MeshCorners(const Mesh& s) {
+  size_t n = s.strips.empty() ? 0 : s.strips.size() - 1;
+  for (const auto& st : s.strips) n += st.indices.size();
+  return n;
+}
+
+namespace {
+
+// The triangles [from, to) of `tris` as meshes of their own, halved over their longest side until each fits.
+void CutMesh(const Mesh& s, std::vector<std::array<uint16_t, 3>>& tris, size_t from, size_t to, std::vector<Mesh>& out) {
+  std::vector<int> at(s.verts.size(), -1);
+  std::vector<uint32_t> used;
+  std::vector<std::array<uint16_t, 3>> part;
+  part.reserve(to - from);
+  for (size_t i = from; i < to; ++i) {
+    std::array<uint16_t, 3> t;
+    for (int c = 0; c < 3; ++c) {
+      int& n = at[tris[i][c]];
+      if (n < 0) n = int(used.size()), used.push_back(tris[i][c]);
+      t[c] = uint16_t(n);
+    }
+    part.push_back(t);
+  }
+  std::vector<uint16_t> strip = TrianglesToRuns(part);
+  if (strip.size() > kMaxMeshCorners && to - from > 1) {
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (const uint32_t v : used)
+      for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], s.verts[v].pos[k]), hi[k] = std::max(hi[k], s.verts[v].pos[k]);
+    int axis = 0;
+    for (int k = 1; k < 3; ++k)
+      if (hi[k] - lo[k] > hi[axis] - lo[axis]) axis = k;
+    const auto mid = [&](const std::array<uint16_t, 3>& t) {
+      return s.verts[t[0]].pos[axis] + s.verts[t[1]].pos[axis] + s.verts[t[2]].pos[axis];
+    };
+    const size_t half = from + (to - from) / 2;
+    std::stable_sort(tris.begin() + std::ptrdiff_t(from), tris.begin() + std::ptrdiff_t(to),
+                     [&](const auto& a, const auto& b) { return mid(a) < mid(b); });
+    CutMesh(s, tris, from, half, out);
+    CutMesh(s, tris, half, to, out);
+    return;
+  }
+  Mesh p = s;
+  p.verts.clear(), p.uvs.clear();
+  for (auto& w : p.weights) w.clear();
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  for (const uint32_t v : used) {
+    p.verts.push_back(s.verts[v]);
+    if (v < s.uvs.size()) p.uvs.push_back(s.uvs[v]);
+    for (size_t j = 0; j < s.weights.size(); ++j)
+      if (v < s.weights[j].size()) p.weights[j].push_back(s.weights[j][v]);
+    for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], s.verts[v].pos[k]), hi[k] = std::max(hi[k], s.verts[v].pos[k]);
+  }
+  if (s.weights.size() <= 1) {  // (a rigged mesh keeps the whole one's sphere: its parts move)
+    float r = 0;
+    for (int k = 0; k < 3; ++k) p.sphere[size_t(k)] = (lo[k] + hi[k]) / 2;
+    for (const auto& v : p.verts) {
+      const float x = v.pos[0] - p.sphere[0], y = v.pos[1] - p.sphere[1], z = v.pos[2] - p.sphere[2];
+      r = std::max(r, x * x + y * y + z * z);
+    }
+    p.sphere[3] = std::sqrt(r);
+  }
+  p.strips.assign(1, Strip{6, std::move(strip)});
+  out.push_back(std::move(p));
+}
+
+}  // namespace
+
+int CutLongMeshes(Model& m) {
+  const size_t own = m.meshes.size();
+  for (size_t i = 0; i < own; ++i) {
+    if (MeshCorners(m.meshes[i]) <= kMaxMeshCorners) continue;
+    std::vector<std::array<uint16_t, 3>> tris;
+    bool strips = true;
+    for (const auto& st : m.meshes[i].strips) {
+      strips = strips && st.prim == 6;
+      for (const auto& t : StripToTriangles(st.indices))
+        if (t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && std::max({t[0], t[1], t[2]}) < m.meshes[i].verts.size()) tris.push_back(t);
+    }
+    if (!strips || tris.empty()) continue;
+    std::vector<Mesh> parts;
+    CutMesh(m.meshes[i], tris, 0, tris.size(), parts);
+    m.meshes[i] = std::move(parts[0]);
+    for (size_t k = 1; k < parts.size(); ++k) m.meshes.push_back(std::move(parts[k]));
+  }
+  return int(m.meshes.size() - own);
+}
+
+Bytes JboyWrite(const Model& whole) {
+  Model cut;
+  const bool is_long = std::any_of(whole.meshes.begin(), whole.meshes.end(), [](const Mesh& s) { return MeshCorners(s) > kMaxMeshCorners; });
+  if (is_long) cut = whole, CutLongMeshes(cut);
+  const Model& m = is_long ? cut : whole;
   Bytes out(0x48, 0);
   std::vector<uint32_t> ptrs;  // file offsets holding pointers
   auto put_ptr = [&](size_t at, size_t target) {
@@ -274,6 +365,57 @@ std::vector<uint16_t> TrianglesToStrip(const std::vector<std::array<uint16_t, 3>
     s.push_back(t[0]);
     s.push_back(t[1]);
     s.push_back(t[2]);
+  }
+  return s;
+}
+
+std::vector<uint16_t> TrianglesToRuns(const std::vector<std::array<uint16_t, 3>>& tris) {
+  // Runs of neighbouring triangles, joined by degenerates: 2 to 3 indices a triangle (TrianglesToStrip takes 6, and a
+  // backstage of 150,000 triangles was over kMaxArenaIndicesNew for that alone). Every run starts at an even place and only
+  // goes on over an edge its neighbour has the other way round, so each triangle keeps its winding.
+  const auto same = [](const std::array<uint16_t, 3>& t) { return t[0] == t[1] || t[1] == t[2] || t[0] == t[2]; };
+  struct Side {
+    uint32_t edge, tri;  // (from << 16 | to)
+    uint16_t third;
+  };
+  std::vector<Side> sides;
+  sides.reserve(tris.size() * 3);
+  for (size_t i = 0; i < tris.size(); ++i)
+    if (!same(tris[i]))
+      for (int c = 0; c < 3; ++c)
+        sides.push_back({uint32_t(tris[i][c]) << 16 | tris[i][(c + 1) % 3], uint32_t(i), tris[i][(c + 2) % 3]});
+  std::sort(sides.begin(), sides.end(), [](const Side& a, const Side& b) { return a.edge != b.edge ? a.edge < b.edge : a.tri < b.tri; });
+  std::vector<uint32_t> taken(tris.size(), 0);  // (the try that has it; kGone: written)
+  constexpr uint32_t kGone = ~0u;
+  uint32_t tries = 0;
+  std::vector<uint16_t> s, run, best;
+  std::vector<uint32_t> of, best_of;
+  for (size_t first = 0; first < tris.size(); ++first) {
+    if (taken[first] == kGone || same(tris[first])) continue;
+    best.clear(), best_of.clear();
+    for (int c = 0; c < 3; ++c) {
+      const auto& t = tris[first];
+      run = {t[c], t[(c + 1) % 3], t[(c + 2) % 3]};
+      of = {uint32_t(first)};
+      taken[first] = ++tries;
+      for (;;) {
+        const size_t k = run.size() - 2;
+        const uint32_t edge = k % 2 == 0 ? uint32_t(run[k]) << 16 | run[k + 1] : uint32_t(run[k + 1]) << 16 | run[k];
+        auto it = std::lower_bound(sides.begin(), sides.end(), edge, [](const Side& a, uint32_t e) { return a.edge < e; });
+        while (it != sides.end() && it->edge == edge && (taken[it->tri] == kGone || taken[it->tri] == tries)) ++it;
+        if (it == sides.end() || it->edge != edge) break;
+        run.push_back(it->third), of.push_back(it->tri);
+        taken[it->tri] = tries;
+      }
+      if (of.size() > best_of.size()) best.swap(run), best_of.swap(of);
+    }
+    for (const uint32_t i : best_of) taken[i] = kGone;
+    if (!s.empty()) {
+      s.push_back(s.back());
+      s.push_back(best[0]);
+      if (s.size() % 2 == 1) s.push_back(best[0]);
+    }
+    s.insert(s.end(), best.begin(), best.end());
   }
   return s;
 }

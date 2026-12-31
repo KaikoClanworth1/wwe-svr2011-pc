@@ -13,8 +13,9 @@ made for any superstars. Left out: scenes of a backstage room of that game (the 
 (BRANCHING: their answers need 2011's answer table), show intros (their movies aren't here) and scenes with a prop 2011
 doesn't have. Story-mode scenes (Attitude Era, 30 Years of WrestleMania, 2K Showcase) aren't offered.
 
-The body, camera, ropes and props go through wwe13_entrance.py (scene=...). Not converted: the source's own facial
-animation (faces come from 2011's talking scenes) and sound; a scene has no speech, the player types its captions.
+The body, camera, ropes and props go through wwe13_entrance.py (scene=...). WWE '13's and 2K14's own faces come
+along (w13_face.py), 2K15's too; 2011's talking scenes lend one where a scene has none. Not converted: sound; a scene has no speech,
+the player types its captions.
 
 scenes.txt (src/cutscene_mods.cpp reads it), a line a scene, tabs between:
   scene <key> <wanted number> <evp> <evt> <category> <people> <flags> <name> <description>
@@ -32,6 +33,7 @@ sys.path.insert(0, HERE)
 import entrance_port as ep  # noqa: E402
 import svr08_entrance as S  # noqa: E402
 import svrfmt  # noqa: E402
+import w13_face  # noqa: E402
 import wwe13_entrance as W  # noqa: E402
 import ymks  # noqa: E402
 
@@ -249,6 +251,7 @@ def convert(src, game, svrmod, game_pac, numbers, out, name):
     evp, evz = read_banks(src, game, svrmod)
     stock = stock_scenes(game_pac)
     faces = {k: [(n, ymks.read_bank(stock[n])) for n in v if stock.get(n)] for k, v in FACES.items()}
+    lib = w13_face.library(src, svrmod) if game in w13_face.LIBRARY_GAMES else None
     wrong = [n for n in numbers if n not in offered]
     if wrong:
         raise InputError('not offered: %s (list shows the scenes that can be converted)' % ', '.join(map(str, wrong)))
@@ -261,7 +264,8 @@ def convert(src, game, svrmod, game_pac, numbers, out, name):
         mood = 'friendly' if s['category'] == 16 or not bytes.fromhex(s['flags'])[1] and \
             re.search(r'congrat|praise|friend|respect|partner|rebirth|handshake', s['name'], re.I) else 'angry'
         try:
-            a, b, r = W.convert(evp[n], evz[n], s['wanted'], game_pac, s['name'][:29], game=game, scene=faces[mood])
+            a, b, r = W.convert(evp[n], evz[n], s['wanted'], game_pac, s['name'][:29], game=game, scene=faces[mood],
+                                face_lib=lib)
             S.parse_evp(a, '2011')
             ymks.read_bank(b)
         except Exception as x:
@@ -283,7 +287,8 @@ def convert(src, game, svrmod, game_pac, numbers, out, name):
         with open(man, 'w', encoding='utf-8', newline='\r\n') as f:
             f.write('type=cutscene\nname=%s\nversion=1.0\nmade_with=SvR 2011 cutscene converter\n' %
                     tidy(name or '%s cutscenes' % GAMES[game]['name']))
-    rep['notes'].append('not converted: the source\'s facial animation (faces from SvR 2011\'s own scenes) and its sound')
+    rep['notes'].append('%s; not converted: the source\'s sound' %
+                        ('faces: the source\'s own' if lib else 'faces: from SvR 2011\'s own scenes'))
     rep['ok'] = bool(rep['scenes'])
     progress(100, 'done')
     return rep

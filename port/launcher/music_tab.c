@@ -6,6 +6,7 @@
  * Foundation plays them: .mp3, .wma, .m4a, .aac, .wav.
  *   Add songs...      copies songs into Music
  *   Add a playlist... copies a folder's songs into Music\<folder name>
+ *   Open sounds folder   <game>\Sounds: sound effects for Story Designer's scenes (src/story_music.cpp)
  *   Remove            sends the selected songs / playlists to the Recycle Bin
  */
 #include "music_tab.h"
@@ -19,7 +20,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-enum { MU_LIST, MU_ADD, MU_ADD_FOLDER, MU_REMOVE, MU_OPEN, MU_STATUS, MU_COUNT };
+enum { MU_LIST, MU_ADD, MU_ADD_FOLDER, MU_REMOVE, MU_OPEN, MU_STATUS, MU_SOUNDS, MU_COUNT };
 enum { MUSIC_MAX = 1024 };
 
 typedef struct {
@@ -303,11 +304,12 @@ static void remove_selected(void)
     status(m);
 }
 
-static void open_folder(void)
+static void open_folder(int sounds)
 {
     WCHAR dir[MAX_PATH];
     if (!s_game[0]) return;
-    music_dir(dir);
+    if (sounds) swprintf_s(dir, MAX_PATH, L"%s\\Sounds", s_game);
+    else music_dir(dir);
     CreateDirectoryW(dir, NULL);
     ShellExecuteW(s_wnd, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
 }
@@ -346,6 +348,10 @@ void music_build(HWND wnd, mods_add_fn add, int tab, int id_base)
     add(tab, L"Button", L"Remove", BS_PUSHBUTTON | WS_TABSTOP, 358, 390, 90, 34, id_base + MU_REMOVE);
     add(tab, L"Button", L"Open folder", BS_PUSHBUTTON | WS_TABSTOP, 456, 390, 118, 34, id_base + MU_OPEN);
     s_status = add(tab, L"Static", L"", SS_LEFT | SS_NOPREFIX, 28, 452, 560, 40, id_base + MU_STATUS);
+    add(tab, L"Static",
+        L"Story Designer: your own sound effects go in the Sounds folder. In the game: "
+        L"a scene's SOUND \x2192 MY SOUNDS.", SS_LEFT, 28, 504, 400, 40, 0);
+    add(tab, L"Button", L"Open sounds folder", BS_PUSHBUTTON | WS_TABSTOP, 440, 502, 148, 34, id_base + MU_SOUNDS);
 }
 
 int music_command(int id, int code)
@@ -354,6 +360,7 @@ int music_command(int id, int code)
     if (id == s_base + MU_ADD) { add_songs(); return 1; }
     if (id == s_base + MU_ADD_FOLDER) { add_folder(); return 1; }
     if (id == s_base + MU_REMOVE) { remove_selected(); return 1; }
-    if (id == s_base + MU_OPEN) { open_folder(); return 1; }
+    if (id == s_base + MU_OPEN) { open_folder(0); return 1; }
+    if (id == s_base + MU_SOUNDS) { open_folder(1); return 1; }
     return 0;
 }

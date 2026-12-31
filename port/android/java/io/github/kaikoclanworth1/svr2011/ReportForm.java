@@ -356,11 +356,17 @@ final class ReportForm {
         refresh[0].run();
         d.show();
         String token = a.settings().getString("online_token", "");
-        if (!token.isEmpty()) {  // (the blacklist's open check: Send greyed out, the admin's words shown)
+        {  // (the open check: the dashboard's notice on top; the blacklist - Send greyed out, the admin's words shown)
             String srv = server(a);
             final String[][] blk = new String[1][];
             a.background(() -> blk[0] = Receipts.blocked(srv, token), () -> {
-                if (blk[0] == null || !"1".equals(blk[0][0]) || !d.isShowing()) return;
+                if (blk[0] == null || !d.isShowing()) return;
+                if (!blk[0][4].isEmpty()) {
+                    TextView n = a.text(blk[0][4], 14, 0xFFFFC83C);
+                    n.setPadding(0, 0, 0, a.dp(10));
+                    v.addView(n, 0);
+                }
+                if (!"1".equals(blk[0][0])) return;
                 st.blocked = blk[0][2];
                 status.setTextColor(LauncherActivity.kRed);
                 status.setText(st.blocked);

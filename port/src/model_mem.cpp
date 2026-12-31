@@ -20,6 +20,7 @@
 #include <cstring>
 #include <string>
 #include <mutex>
+#include <map>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -32,6 +33,7 @@
 #include <rex/thread.h>
 
 #include "arena_mods.h"
+#include "backstage_access.h"
 #include "caw_limits.h"
 #include "frame_rate.h"
 #include "native/native_renderer.h"
@@ -39,6 +41,7 @@
 #include "thread_cpu.h"
 #include "match_box.h"
 #include "mem_trace.h"
+#include "guest_mem.h"
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
 
@@ -71,6 +74,11 @@ void LogHeaps() {
   REXLOG_WARN("[svr2011] model memory: heaps{}", s);
 }
 }  // namespace
+
+uint32_t svr2011::ConsoleMemoryFree() {
+  auto* phys = g_memory ? g_memory->GetPhysicalHeap() : nullptr;
+  return phys ? phys->GetUnreservedPageCount() / 256 : 0;
+}
 
 // The match's block heap (sub_821DB908 at each match start: up to 2 regions of 6.5 MB by XMemAlloc, allocator 0,
 // caller 821DB9B4 -> sub_8215A380 in 19EC0000-1A540000 and 1A540000-1ABC0000, each exactly its size, protect 4; the
@@ -254,7 +262,12 @@ REX_HOOK_RAW(sub_82914DD0) {
 // attributes byte 1, table at 0x82DDBC18): failures logged with the attributes, once each.
 REX_EXTERN(__imp__sub_82158C70);
 REX_HOOK_RAW(sub_82158C70) {
-  const uint32_t size = ctx.r3.u32, attr = ctx.r4.u32, caller = uint32_t(ctx.lr);
+  const uint32_t attr = ctx.r4.u32, caller = uint32_t(ctx.lr);
+  // A mesh hidden by a mod (one strip, no corner) asks for an index buffer of 0 bytes. The heap gives it a place; once
+  // that is full nothing did - the window has no 0 bytes, the fallback memory below was only for size > 0 - and the
+  // game wrote through the null (sub_82915DE8 at lr 826E6B90): a 1.1 million point arena with 34 hidden models, 30 Dec.
+  if (ctx.r3.u32 == 0 && ((attr >> 16) & 0xFF) == 128) ctx.r3.u64 = 16;
+  const uint32_t size = ctx.r3.u32;
   const bool block = caller == 0x821DB9B4 && size == kBlockSize && BlockReserveOn();
   t_block_request = block;
   __imp__sub_82158C70(ctx, base);
@@ -311,6 +324,7 @@ REX_HOOK_RAW(sub_82158940) {
       if (ptr == g_block_ptr[w]) {
         g_block_ptr[w] = 0;
         g_blocks_all = HoldBlockWindows("block heap freed");
+        if (w == 0) svr2011::OutsideBlocksGone();
         if (w == 0) svr2011::native::textures::SceneUnloaded();  // (its textures: native_cleanup_at_match_end)
         if (auto* phys = g_memory ? g_memory->GetPhysicalHeap() : nullptr; phys && w == 0)  // (a match's end)
           REXLOG_INFO("[svr2011] model memory: block heap freed - physical {} of {} 4K pages free, fallback {:.1f} MB; "
@@ -377,17 +391,32 @@ REX_HOOK_RAW(sub_8215A380) {
     g_blocks_all = HoldBlockWindows("block heap request failed");
   }
   static const bool log_all = std::getenv("SVR2011_TEST_BUFFER_LOG") != nullptr;
-  if (ctx.r3.u32 == 0 || log_all)
-    REXLOG_WARN("[svr2011] model memory: physical {} bytes in {:08X}-{:08X} (align {:X}, protect {:X}) -> {:08X} (caller {:08X})",
-                size, lo, hi, align, prot, ctx.r3.u32, caller);
-  if (ctx.r3.u32 == 0 && size && (lo != 0 || hi < 0x1FFFFFFF)) {
-    LogHeaps();
+  const uint32_t first = ctx.r3.u32;
+  const bool again = first == 0 && size && (lo != 0 || hi < 0x1FFFFFFF);
+  if (again) {
     ctx = in;
     ctx.r4.u64 = LowAbove(lo, prot), ctx.r5.u64 = 0x1FFFFFFF;  // (anywhere above the window's start: LowAbove)
     __imp__sub_8215A380(ctx, base);
-    REXLOG_WARN("[svr2011] model memory: ... its window full: {}", ctx.r3.u32 ? fmt::format("placed at {:08X} instead", ctx.r3.u32)
-                                                                          : std::string("no room anywhere either"));
     if (!ctx.r3.u32) NoteOutOfRoom(lo, hi, size);
+  }
+  // (a big match fills a window 3,000 to 4,500 times while it loads, each time with three lines here: of a kind - the window and how it went - the first
+  // five, then every 500th, one with no room at all every 25th, with the count. No room at all isn't a loss for allocator 128: its block then comes
+  // from the fallback memory, sub_82158C70 above - in m23's logs as many of the one as of the other, 3 and 57 [C])
+  uint32_t nth = 0;
+  if (again) {
+    static std::mutex mutex;
+    static std::map<std::pair<uint32_t, bool>, uint32_t> count;
+    std::lock_guard<std::mutex> lock(mutex);
+    nth = ++count[{lo, ctx.r3.u32 != 0}];
+  }
+  if (log_all || (first == 0 && (nth <= 5 || nth % (ctx.r3.u32 ? 500 : 25) == 0))) {
+    REXLOG_WARN("[svr2011] model memory: physical {} bytes in {:08X}-{:08X} (align {:X}, protect {:X}) -> {:08X} (caller {:08X})",
+                size, lo, hi, align, prot, first, caller);
+    if (again) {
+      LogHeaps();
+      REXLOG_WARN("[svr2011] model memory: ... its window full: {} ({} of this kind so far)",
+                  ctx.r3.u32 ? fmt::format("placed at {:08X} instead", ctx.r3.u32) : std::string("no room anywhere either"), nth);
+    }
   }
 }
 
@@ -430,6 +459,7 @@ struct CacheAlloc {
   uint32_t size = 0, tries = 0;
   std::chrono::steady_clock::time_point t0, refused_at;  // (refused_at: the first ask that found no block, since the last that did)
   std::string name;  // (the file it is for: noted when it is found stuck)
+  bool menu_reclaimed = false;  // (ReclaimMenuMotionFilesIn tried for this request)
 };
 thread_local CacheAlloc t_alloc;
 thread_local uint32_t t_request = 0;  // (the loader's request in sub_826A1C70: its file name at +50)
@@ -490,10 +520,12 @@ std::string BankListPointingInto(uint8_t* base, uint32_t lo, uint32_t size, uint
 namespace {
 std::mutex g_fb_names_mutex;
 std::unordered_map<uint32_t, std::string> g_fb_names;  // fallback block -> the file it was given for
+std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> g_fb_given;  // -> when
 
 void NoteFallbackName(uint32_t block, const std::string& name) {
   std::lock_guard lock(g_fb_names_mutex);
   g_fb_names[block] = name;
+  g_fb_given[block] = std::chrono::steady_clock::now();
 }
 std::string FallbackName(uint32_t block) {
   std::lock_guard lock(g_fb_names_mutex);
@@ -644,7 +676,8 @@ void TraceCache(const uint8_t* base, const std::string& when, const std::string&
     const uint32_t bytes = Rd32(base, x.e + 44) << 8;
     if (bytes < (1u << 20) || !x.buf) continue;
     uint64_t h = 1469598103934665603ull;  // (FNV-1a 64 over the whole buffer)
-    for (uint32_t i = 0; i < bytes; ++i) h = (h ^ base[x.buf + i]) * 1099511628211ull;
+    const uint8_t* const data = svr2011::GuestMem(base, x.buf);
+    for (uint32_t i = 0; i < bytes; ++i) h = (h ^ data[i]) * 1099511628211ull;
     if (shown++ < 32)
       line += fmt::format("\n    '{}' {:.1f} MB state {} entry {:08X} buffer {:08X}{} hash {:016X}", GuestName(base, x.e + 50),
                           bytes / 1048576.0, x.state, x.e, x.buf, svr2011::InFallbackBlock(x.buf) ? " F" : "", h);
@@ -679,7 +712,55 @@ void LogFallbackHoldersAtAbort(uint8_t* base) {
   REXLOG_ERROR("[svr2011] file cache: {} fallback block(s), {:.1f} MB; {} cache entries, {} bank lists checked", n,
                svr2011::FallbackBytesInUse() / 1048576.0, entries.size(), lists);
 }
+
+// CREATE A MOVE-SET's menu motions (MVMT/..) read into the fallback memory - packs grew MVMT/SPE1 past the cache's
+// heap - were never given back: each special-moves page's visit kept one (20-45 MB; report 3e2958 "three stayed
+// held", reports 8807fe / b9b3f7's logs "no cache entry holds it"), and on the third or fourth visit the 192 MB cap was
+// reached - "out of memory ... the game is ended". The menu copies a page's banks into its own motion block
+// (cam_mod_moves.cpp) and lets the file go; the cache entry is gone, the block stays. Given back here: a block given
+// for an MVMT/ file, 10 s or more ago, that no cache entry holds and no motion bank list points into. At each
+// CREATE A MOVE-SET (its motion block made), and when a menu motion file finds no room.
+// Test aid SVR2011_TEST_MENU_RECLAIM_OFF=1: kept (the reports' way).
+uint32_t ReclaimMenuMotionFilesIn(uint8_t* base, const char* why) {
+  static const bool off = std::getenv("SVR2011_TEST_MENU_RECLAIM_OFF") != nullptr;
+  if (off) return 0;
+  const uint32_t cache = Rd32(base, kLoaderCache);
+  const std::vector<CacheEntry> entries = cache ? CacheEntries(base, cache) : std::vector<CacheEntry>{};
+  const auto now = std::chrono::steady_clock::now();
+  uint32_t lists = 0, freed = 0;
+  std::string names;
+  for (const auto& [ptr, size] : svr2011::FallbackBlockList()) {
+    {
+      std::lock_guard lock(g_fb_names_mutex);
+      const auto n = g_fb_names.find(ptr);
+      const auto t = g_fb_given.find(ptr);
+      if (n == g_fb_names.end() || n->second.find("MVMT/") == std::string::npos) continue;
+      if (t == g_fb_given.end() || now - t->second < std::chrono::seconds(10)) continue;  // (a read may be filling it)
+    }
+    bool held = false;
+    for (const CacheEntry& x : entries)
+      held |= x.buf >= ptr && x.buf < ptr + size;
+    if (held || !svr2011::BankListPointingInto(base, ptr, size, &lists).empty()) continue;
+    const std::string name = FallbackName(ptr);
+    if (!svr2011::CawHeapFree(ptr)) continue;
+    {
+      std::lock_guard lock(g_fb_names_mutex);
+      g_fb_names.erase(ptr);
+      g_fb_given.erase(ptr);
+    }
+    ++freed;
+    names += fmt::format("{}{} {:.1f} MB", names.empty() ? "" : ", ", name, size / 1048576.0);
+  }
+  if (freed)
+    REXLOG_INFO("[svr2011] fallback reclaim ({}): {} menu motion file(s) no cache entry or bank list holds given back - {}; "
+                "fallback in use now {:.1f} MB", why, freed, names, svr2011::FallbackBytesInUse() / 1048576.0);
+  return freed;
+}
 }  // namespace
+
+namespace svr2011 {
+uint32_t ReclaimMenuMotionFiles(uint8_t* base, const char* why) { return ReclaimMenuMotionFilesIn(base, why); }
+}  // namespace svr2011
 
 REX_EXTERN(__imp__sub_826A1C70);
 REX_HOOK_RAW(sub_826A1C70) {
@@ -687,6 +768,7 @@ REX_HOOK_RAW(sub_826A1C70) {
   if (loader && g_reclaim_at_load.exchange(false)) {  // (a match loads: what holds the fallback memory, and the reclaim)
     LogFallbackHolders(base);
     ReclaimIdleFallbackFiles(ctx, base, "a match loads");
+    ReclaimMenuMotionFilesIn(base, "a match loads");  // (the last CREATE A MOVE-SET visit's MVMT/ files)
   }
   if (loader) t_request = SVR_CALLER_NV(ctx, r31);
   if (loader) svr2011::FallbackPrefill();  // (test aid: caw_limits.cpp)
@@ -812,7 +894,8 @@ REX_HOOK_RAW(sub_826B9FB8) {
   // MB, waited 3 s at every match)
   const uint32_t heap = Rd32(base, cache + 76), table = Rd32(base, 0x82EC5F48);
   const bool too_big = heap < 54 && table && r.size > Rd32(base, table + heap * 36 + 4) - Rd32(base, table + heap * 36);
-  const bool at_once = too_big || CacheFullByName() || (svr2011::ExtraRuleMotionsPending() && RequestName(base) == svr2011::kExtraRuleMotionsRead);
+  const bool at_once = too_big || CacheFullByName() || (svr2011::ExtraRuleMotionsPending() && RequestName(base) == svr2011::kExtraRuleMotionsRead) ||
+                       (!svr2011::AccessRoomFile().empty() && RequestName(base) == svr2011::AccessRoomFile());
   if (s < 3.0 && !at_once) return;
   r.stuck = true;
   r.name = RequestName(base);
@@ -850,6 +933,12 @@ uint32_t LoaderCacheFallback(uint8_t* base, uint32_t size) {
                       r.name.find("MVMT/") != std::string::npos;
   uint32_t p = motion ? FallbackBlock(want, true, 0x1000) : 0;
   if (!p) p = FallbackBlock(want);
+  // (no room: the menu motion files earlier visits left behind given back first - once a request)
+  if (!p && !r.menu_reclaimed && ReclaimMenuMotionFilesIn(base, "a file found no room")) {
+    p = motion ? FallbackBlock(want, true, 0x1000) : 0;
+    if (!p) p = FallbackBlock(want);
+  }
+  r.menu_reclaimed = true;
   const auto now = std::chrono::steady_clock::now();
   if (p) {
     r.refused_at = {};
@@ -912,6 +1001,18 @@ struct MotionFileBlock {
 };
 std::mutex g_motion_file_mutex;
 std::vector<MotionFileBlock> g_motion_file_blocks;
+std::atomic<uint32_t> g_motion_set{0};  // (the table's set the last motion file was asked for)
+
+// How full the buffer is: a line each time a file's banks have been copied into it (four or five a match).
+void NoteMotionsUsed(const uint8_t* base) {
+  static uint32_t last = 0;
+  const uint32_t set = g_motion_set;
+  if (!set) return;
+  const uint32_t buffer = Rd32(base, set + 344), size = Rd32(base, set + 336), used = Rd32(base, set + 340);
+  if (!buffer || !size || size > (64u << 20) || used > size || used == last) return;  // (given back, or another thing by now)
+  last = used;
+  if (used) REXLOG_INFO("[svr2011] motions: {} of {} KB of the match's buffer used", used / 1024, size / 1024);
+}
 }  // namespace
 
 namespace svr2011 {
@@ -919,6 +1020,7 @@ namespace svr2011 {
 void MotionFileRead(PPCContext& ctx, uint8_t* base) {
   const uint32_t table = t_motion_table;
   if (!table || !ctx.r5.u32) return;
+  g_motion_set = table + 352 * (Rd32(base, table + 704) ^ 1);
   static const bool off = std::getenv("SVR2011_TEST_BANK_FILE_OFF") != nullptr;
   if (off) return;
   const uint32_t set = table + 352 * (Rd32(base, table + 704) ^ 1), buffer = Rd32(base, set + 344);
@@ -967,6 +1069,7 @@ REX_HOOK_RAW(sub_826A2D78) {
   const uint32_t reader = ctx.r5.u32;
   __imp__sub_826A2D78(ctx, base);
   svr2011::LoadWatchReadAnswered();  // (thread_cpu.h: the CREATE A MOVE-SET preview's reads)
+  NoteMotionsUsed(base);
   std::lock_guard lock(g_motion_file_mutex);
   for (size_t i = 0; i < g_motion_file_blocks.size(); ++i)
     if (g_motion_file_blocks[i].reader == reader) {
@@ -1083,6 +1186,56 @@ void TellHeapDamage(const uint8_t* base, const PPCContext& ctx, uint32_t heap, u
   svr2011::MatchBoxLog("a heap's free list was damaged");
 }
 }  // namespace
+
+// A block from a heap's far end (files read for a moment: sub_821513C0). The game counts the room of the heap's last free block as "next - 1 - self - 1":
+// one that is nothing but its header comes out as 0xFFFFFFFF, so it "fits" anything. The block given then lies over blocks in use, and the free list runs
+// on past the heap's end into the next heap. It takes a heap filled to its last 16 bytes: the stage's (10) with a big arena, 26 Dec, a crash as the match
+// loaded. Such a block is taken off the free list for the call and put back after it; the game then finds real room or says there is none (the
+// callers' hooks have the fallback memory for that). Everything else is the game's own.
+REX_EXTERN(__imp__sub_8269B868);
+REX_HOOK_RAW(sub_8269B868) {
+  const PPCContext asked = ctx;
+  sub_8269A478(ctx, base);
+  const uint32_t heap = ctx.r3.u32, table = Rd32(base, kHeapTable);
+  const uint32_t start = table && heap < kHeapCount ? Rd32(base, table + heap * kHeapEntrySize) : 0;
+  const uint32_t size = start ? (Rd32(base, table + heap * kHeapEntrySize + 4) - start) >> 4 : 0;
+  if (size < 2) {
+    ctx = asked;
+    __imp__sub_8269B868(ctx, base);
+    return;
+  }
+  ctx.r3.u64 = kHeapLocks + heap * kHeapLockSize;
+  REX_CALL_INDIRECT_FUNC(0x82D4753Cu);  // (RtlEnterCriticalSection: the game's own takes it again inside)
+  // (the list: block 0's +8 the first free block, each one's +8 the next, 'size' ends it; by address)
+  const auto last_link = [&] {  // -> the address of the link that names the last free block (or holds 'size': none free); 0 a damaged list
+    uint32_t link = start + 8;
+    for (uint32_t cur = Rd32(base, link), was = 0; cur < size; cur = Rd32(base, start + (cur << 4) + 8)) {
+      if (cur <= was) return 0u;
+      was = cur;
+      if (Rd32(base, start + (cur << 4) + 8) == size) return link;
+      link = start + (cur << 4) + 8;
+    }
+    return Rd32(base, link) == size ? link : 0u;
+  };
+  const uint32_t link = last_link(), bare = size - 1, bare_at = start + (bare << 4);
+  const bool aside = link && Rd32(base, link) == bare;
+  if (aside) Wr32(base, link, size), Wr32(base, bare_at + 8, 0);
+  ctx = asked;
+  __imp__sub_8269B868(ctx, base);
+  const PPCContext done = ctx;
+  if (aside) {
+    uint32_t to = start + 8;
+    for (uint32_t cur = Rd32(base, to); cur < size; cur = Rd32(base, to)) to = start + (cur << 4) + 8;
+    Wr32(base, to, bare), Wr32(base, bare_at + 8, size);
+    static std::atomic<int> told{0};
+    if (const int n = ++told; n <= 5 || n % 1000 == 0)
+      REXLOG_INFO("[svr2011] model memory: heap {} is full to its last block - {} bytes from its far end: {} ({} times)", heap, asked.r3.u32 * 16,
+                  done.r3.u32 ? "found further down" : "no room", n);
+  }
+  ctx.r3.u64 = kHeapLocks + heap * kHeapLockSize;
+  REX_CALL_INDIRECT_FUNC(0x82D4754Cu);  // (RtlLeaveCriticalSection)
+  ctx = done;
+}
 
 REX_EXTERN(__imp__sub_8269AAD8);
 REX_HOOK_RAW(sub_8269AAD8) {

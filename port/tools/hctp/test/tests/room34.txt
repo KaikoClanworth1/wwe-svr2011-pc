@@ -1,0 +1,13 @@
+# Room 34 (Outside the Arena): re_hctp_rules.md 2.4 - only weapons (and the fire extinguisher 610 / weapon 13 in HCTP,
+# not in the mod yet). Format: see room30.txt.
+room hctp34
+
+[pickup_34_extinguisher: walking to the extinguisher (65) at (235,0,-374) and pressing A picks it up; its spray when used]
+start 231,-374,90;150,-400,0
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 250
+press A 2 800
+wait 1500
+press X 2 800
+wait 2000
+expect weapon: fighter 0 picks up

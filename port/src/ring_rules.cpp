@@ -9,11 +9,17 @@
 // k * 4.2. Units: 1 = 10 cm, y points down.
 #include "util.h"
 #include "ring_rules.h"
+#include "backstage_access.h"
 #include "cae_steps.h"
 #include "caw_limits.h"
 #include "fps_overlay.h"
+#include "frame_rate.h"
+#include "match_types.h"
+#include "superstar_mods.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <string_view>
 #include <thread>
 #include <cstdint>
 #include <set>
@@ -31,6 +37,13 @@
 
 #include <rex/hook.h>
 #include <rex/logging.h>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+#include <spdlog/sinks/base_sink.h>
 #include <rex/ppc.h>
 #include <rex/system/xmemory.h>
 
@@ -153,6 +166,14 @@ thread_local uint32_t t_watch_outer = 0;
 void WatchNew(uint32_t ptr, uint32_t size, uint32_t caller) {
   std::lock_guard lock(g_watch_mutex);
   g_watch_live[ptr] = {size, t_watch_outer ? t_watch_outer : caller};
+  // (the most it ever held, blocks' headers not counted: a line for each 32 KB more, at once - a match's effects load in 2 s)
+  static uint64_t most = 0;
+  uint64_t held = 0;
+  for (const auto& [p, v] : g_watch_live) held += v.first;
+  if (held >= most + 32 * 1024) {
+    most = held;
+    REXLOG_INFO("[svr2011] heap {} most in use so far: {} KB in {} blocks", g_heap_watch, held / 1024, g_watch_live.size());
+  }
   static auto last = std::chrono::steady_clock::now();
   if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) return;
   last = std::chrono::steady_clock::now();
@@ -174,8 +195,10 @@ namespace {
 // it's full, a block comes from the fallback memory as the stage's and weapons' heaps do (ring_rules hooks below).
 constexpr uint32_t kMatchLoadHeap = 12;
 // Only its big blocks (the sign bank's copies, 1.4 MB+) take fallback memory: the small ones are the match's own
-// objects, and with all of them in the fallback (SVR2011_TEST_HEAP_FAIL=12@0) the match crashed in its update pass
-// (2.1.8 release test N1) - a heap that's full for small blocks ends with the out-of-game-memory notice as before.
+// objects, and with all of them in the physical fallback (SVR2011_TEST_HEAP_FAIL=12@0) the match crashed in its update pass
+// (2.1.8 release test N1: that pass read them a page early, frame_rate.cpp G32, as any hook of ours does that reads base + address
+// without the offset of guest addresses from 0xE0000000 up). The small ones take the CPU's fallback memory, which has no such offset,
+// as the stage's and the weapons' objects do.
 constexpr uint32_t kMatchLoadFallbackMin = 64 * 1024;
 // Heap 12 is made bigger instead (2.1.8 report ca9157: 39 packs, 117 superstar mods, 52 custom arenas - 2176 bytes
 // failed at lr 82392444, a match's motion object, with 150 MB of guest memory free). The game reserves one physical
@@ -221,7 +244,51 @@ uint32_t LoaderFallback(uint32_t size, uint32_t align, uint32_t caller) {
                 "{} so)", size, p, caller, n);
   return p;
 }
-constexpr uint32_t kExhaustedHeaps[] = {kMatchLoadHeap, kLoaderHeap};
+// Heap 40 (4 MB): the particle effects' packs, each effect unpacked into it. An HCTP room's set with 167 effects (149 before) filled it
+// as the match loaded, and sub_823DEF00 wrote to the 0 it got (24 Dec, HCTP set mods_b47: 3168 bytes, lr 8269BC0C). In such a room a
+// failed allocation there takes physical fallback memory (as the heap's own; given back by the delete hook). Elsewhere: as it was.
+// Heap 11 (4 MB) too: a backstage room's motion bank (GMGB entry 0 part 5: sub_824B6D28, sub_825743C0) and four of the game's own
+// (sub_822B23D8 and its like). An HCTP room's bank grows with each weapon type's set of motions, 2963 KB with all seven (25 Dec).
+constexpr uint32_t kEffectHeap = 40, kRoomBankHeap = 11;
+uint32_t EffectFallback(uint32_t heap, uint32_t size, uint32_t caller) {
+  if ((heap != kEffectHeap && heap != kRoomBankHeap) || !svr2011::HctpInRoomLoaded()) return 0;
+  const uint32_t p = heap == kRoomBankHeap ? svr2011::FallbackBlock(size, true) : svr2011::FallbackBlock(size);
+  static std::atomic<int> told{0};
+  static std::atomic<uint32_t> sum{0};
+  if (!p) return 0;
+  const uint32_t all = sum += size;
+  if (const int n = ++told; n <= 5 || n % 50 == 0)
+    REXLOG_INFO("[svr2011] heap {} ({}) full - {} bytes from the fallback memory at {:08X} (lr {:08X}, {} so, {} bytes in all)", heap,
+                heap == kRoomBankHeap ? "the room's motions" : "the effects", size, p, caller, n, all);
+  return p;
+}
+// Heaps 29-34 (600 KB each): 29 + the person, six of them - what a person of a match needs besides the model's vertices: the
+// person is made in it (sub_821AEA10), and each part of the model (sub_82224AA0 -> sub_826E84D0) keeps four 64-byte matrices and
+// a word for every bone there (sub_826E75A8: +176, +180, +184, +196, +188). The game's own models have up to 102 bones, 95 KB of
+// matrices in all their parts; a WWE 2K24 model with 225 (face, hair) 210 KB: heap 29 full, 14400 bytes FAILED at lr 821513EC,
+// the copy into the 0 at lr 826E785C a crash (28 Dec). A failed allocation there takes the CPU's fallback memory - objects too,
+// which the port's hooks read by base + address (heap 12's note above; physical ones crashed the forced test on 28 Dec); the matrices reach
+// the GPU as constants, copied by the CPU. Many hooks take a person below 0x40000000 for none, so a person's own things should stay in the
+// heap: the matrix tables of a model with more bones than the game's own go to the fallback memory from the start (PersonBoneTable). Its blocks are freed one by one by the heaps' delete (sub_826E7DE8, sub_826E5328), whose hook gives them back -
+// the game empties only heaps from 43 up as a whole (sub_8258EFA0). No fallback memory either: the notice below, not a crash.
+bool PersonHeap(uint32_t heap) { return heap >= 29 && heap <= 34; }
+constexpr uint32_t kStockBones = 102;
+thread_local bool t_bone_tables = false;  // (sub_826E75A8 runs)
+uint32_t PersonBoneTable(PPCContext& ctx, uint8_t* base, uint32_t size) {
+  if (!t_bone_tables || size <= kStockBones * 64 || !svr2011::BigModelMemory()) return 0;
+  const auto saved = ctx;
+  sub_8269A478(ctx, base);
+  const uint32_t heap = ctx.r3.u32;
+  ctx = saved;
+  if (!PersonHeap(heap)) return 0;
+  const uint32_t p = svr2011::FallbackBlock(size, true);
+  static std::atomic<int> told{0};
+  if (const int n = ++told; p && (n <= 5 || n % 200 == 0))
+    REXLOG_INFO("[svr2011] model memory: a model of {} bones in a person's heap ({}) - {} bytes of matrices from the fallback memory ({} so)",
+                size / 64, heap, size, n);
+  return p;
+}
+constexpr uint32_t kExhaustedHeaps[] = {kMatchLoadHeap, kLoaderHeap, 29, 30, 31, 32, 33, 34};
 void HeapExhausted(const uint8_t* base, uint32_t heap, uint32_t size, uint32_t lr) {
   static std::atomic<bool> ending{false};
   if (ending.exchange(true))
@@ -230,10 +297,95 @@ void HeapExhausted(const uint8_t* base, uint32_t heap, uint32_t size, uint32_t l
   REXLOG_ERROR("[svr2011] out of game memory: heap {} has no room for {} bytes (lr {:08X}) - the game can't "
                "go on; ending it (crash report)", heap, size, lr);
   rex::FlushLogging();
-  svr2011::ShowNotice("Out of game memory: the game ran out of room for its menus and match data. "
-                      "The game will close - use fewer mods / custom arenas in one session.", 10.0f);
+  svr2011::ShowNotice(PersonHeap(heap) ? "Out of game memory: a superstar's model is too detailed for this match. "
+                                         "The game will close - use simpler superstar mods, or fewer of them in one match."
+                                       : "Out of game memory: the game ran out of room for its menus and match data. "
+                                         "The game will close - use fewer mods / custom arenas in one session.", 10.0f);
   std::this_thread::sleep_for(std::chrono::seconds(10));
   std::abort();  // (the crash reporter writes the report, the log carries the line above)
+}
+
+// What failed around CREATE AN ENTRANCE's stage (reports a81bee, e72063, 362944: a back-out or a crash at its load, no
+// trace in the players' logs; a phone short of memory or slow storage would look so): the allocations NoteFailed sees
+// and the files the runtime couldn't open, counted from one "entrance state" line to the next (CaeFailsTake). The
+// opens every start fails (the season's crowd chants, the DLC catalogue) aren't counted.
+std::mutex g_cae_fails_mutex;
+int g_cae_fail_allocs = 0, g_cae_fail_opens = 0;
+std::string g_cae_fail_alloc, g_cae_fail_open;
+void CaeFailNote(bool open, std::string what) {
+  std::lock_guard lock(g_cae_fails_mutex);
+  (open ? g_cae_fail_opens : g_cae_fail_allocs)++;
+  (open ? g_cae_fail_open : g_cae_fail_alloc) = std::move(what);
+}
+std::string CaeFailsTake() {
+  std::lock_guard lock(g_cae_fails_mutex);
+  std::string out = !g_cae_fail_allocs && !g_cae_fail_opens
+                        ? std::string("nothing failed")
+                        : fmt::format("{} allocation(s) failed{}, {} file(s) not opened{}", g_cae_fail_allocs,
+                                      g_cae_fail_allocs ? " (last " + g_cae_fail_alloc + ")" : std::string(),
+                                      g_cae_fail_opens, g_cae_fail_opens ? " (last " + g_cae_fail_open + ")" : std::string());
+  g_cae_fail_allocs = g_cae_fail_opens = 0;
+  g_cae_fail_alloc.clear(), g_cae_fail_open.clear();
+  return out;
+}
+class CaeOpenSink final : public spdlog::sinks::base_sink<std::mutex> {
+ protected:
+  void sink_it_(const spdlog::details::log_msg& msg) override {
+    const std::string_view text(msg.payload.data(), msg.payload.size());
+    const size_t at = text.find("FAILED: path='");
+    if (at == std::string_view::npos) return;
+    const std::string_view path = text.substr(at + 14, text.find('\'', at + 14) - (at + 14));
+    if (path.find("SeasonVO") != std::string_view::npos || path.find("catalog") != std::string_view::npos) return;
+    CaeFailNote(true, std::string(path));
+  }
+  void flush_() override {}
+};
+// The memory now, cheaply (the game's thread: not the 30 s line's smaps_rollup) - the process's resident and swapped
+// memory and what the system has left (Linux / Android), the system's free memory (Windows).
+#if defined(__SWITCH__)
+}  // namespace
+namespace svr2011::nx {
+std::string MemoryText();  // (switch/nx_stubs.cpp)
+}
+namespace {
+#endif
+std::string QuickMemory() {
+#if defined(__SWITCH__)
+  return "memory: " + svr2011::nx::MemoryText();
+#elif defined(_WIN32)
+  MEMORYSTATUSEX m = {sizeof m};
+  return GlobalMemoryStatusEx(&m) ? fmt::format("memory: system {:.0f} MB available of {:.0f}", m.ullAvailPhys / 1048576.0,
+                                                m.ullTotalPhys / 1048576.0)
+                                  : std::string("memory: ?");
+#else
+  auto kb = [](const char* file, const char* key) {
+    long v = -1;
+    if (FILE* f = std::fopen(file, "r")) {
+      char line[256];
+      const size_t n = std::strlen(key);
+      while (std::fgets(line, sizeof line, f))
+        if (!std::strncmp(line, key, n)) {
+          v = std::atol(line + n);
+          break;
+        }
+      std::fclose(f);
+    }
+    return v;
+  };
+  return fmt::format("memory: RSS {} MB, swap {} MB; system {} MB available of {}", kb("/proc/self/status", "VmRSS:") / 1024,
+                     kb("/proc/self/status", "VmSwap:") / 1024, kb("/proc/meminfo", "MemAvailable:") / 1024,
+                     kb("/proc/meminfo", "MemTotal:") / 1024);
+#endif
+}
+// The person whose entrance CREATE AN ENTRANCE edits: the entrance slots' first key (superstar_mods.cpp's kSlotTable -
+// id * 100 + attire * 10), and the mod's folder.
+std::string CaePersonText(const uint8_t* base) {
+  constexpr uint32_t kSlotTable = 0x82E3DDFC, kSlotsAt = 132, kSlotKey = 16;
+  const uint32_t table = Rd32(base + kSlotTable);
+  const uint32_t key = table ? Rd32(base + table + kSlotsAt + kSlotKey) : 0;
+  if (!key) return "person 0 not set yet";
+  const std::string folder = svr2011::SuperstarModFolder(key / 100);
+  return fmt::format("person 0 id {} attire {}{}", key / 100, key / 10 % 10 + 1, folder.empty() ? "" : " (mod " + folder + ")");
 }
 
 // The wrestlers' model heaps: 17 + the person, six of them. 17-20 only (the four people of most matches) left the
@@ -252,12 +404,15 @@ void NoteFailed(const uint8_t* base, uint32_t heap, uint32_t size, uint32_t lr) 
     if ((!g_heap_log || heap == 16) && !seen.insert(uint64_t(heap) << 32 | lr).second) told = false;  // (the file cache's retries: thousands a second)
   }
   if (told) REXLOG_WARN("[svr2011] heap {}: allocation of {} bytes FAILED (lr {:08X})", heap, size, lr);
+  CaeFailNote(false, fmt::format("heap {}, {} bytes, lr {:08X}", heap, size, lr));
   if (std::find(std::begin(kExhaustedHeaps), std::end(kExhaustedHeaps), heap) != std::end(kExhaustedHeaps))
     HeapExhausted(base, heap, size, lr);
 }
 
-// Test aid SVR2011_TEST_HEAP_FAIL=<heap>@<seconds>: that heap's allocations fail from that many seconds after start.
-bool ForcedFail(uint32_t heap) {
+// Test aid SVR2011_TEST_HEAP_FAIL=<heap>@<seconds>: that heap's allocations fail from that many seconds after start. Not a person himself
+// (142,556 bytes: the first block of his heap, empty then).
+bool ForcedFail(uint32_t heap, uint32_t size) {
+  if (PersonHeap(heap) && size >= 128 * 1024) return false;
   static const auto cfg = [] {
     std::pair<int, int> c{-1, 0};
     if (const char* v = std::getenv("SVR2011_TEST_HEAP_FAIL"); v && *v) {
@@ -290,17 +445,70 @@ static void NoteHeap42Ask(const PPCContext& ctx, const uint8_t* base, uint32_t s
   REXLOG_WARN("[svr2011] heap 42: {} bytes asked for with no room (caller {:08X} < {:08X})", size, caller, outer);
 }
 
+// (for NoteStageHeap: the fallback blocks the stage's heap was given)
+namespace {
+std::mutex g_stage_fallback_mutex;
+std::set<uint32_t> g_stage_fallback;
+std::atomic<const uint8_t*> g_heaps_base{nullptr};  // (the guest memory, from the first block asked for)
+void NoteStageFallback(uint32_t heap, uint32_t p) {
+  if (heap != svr2011::kStageHeap) return;
+  std::lock_guard lock(g_stage_fallback_mutex);
+  g_stage_fallback.insert(p);
+}
+}  // namespace
+
+void svr2011::NoteStageBlockFreed(uint32_t ptr) {
+  std::lock_guard lock(g_stage_fallback_mutex);
+  g_stage_fallback.erase(ptr);
+}
+
+void svr2011::NoteStageHeap(const char* moment) {
+  const auto blocks = FallbackBlockList();
+  std::lock_guard lock(g_stage_fallback_mutex);
+  const uint8_t* base = g_heaps_base.load(std::memory_order_relaxed);
+  if (!base) return;
+  std::set<uint32_t> still;
+  uint32_t bytes = 0;
+  for (const auto& [p, size] : blocks)
+    if (g_stage_fallback.count(p)) still.insert(p), bytes += size;
+  g_stage_fallback = still;
+  const uint32_t table = Rd32(base + 0x82EC5F48), at = table + kStageHeap * 36;
+  const uint32_t start = table ? Rd32(base + at) : 0, units = start ? (Rd32(base + at + 4) - start) >> 4 : 0;
+  uint32_t free = 0, biggest = 0, steps = 0;
+  for (uint32_t cur = units ? Rd32(base + start + 8) : 0; cur && cur < units && ++steps < 100000;) {  // (its free list, by address)
+    const uint32_t next = Rd32(base + start + (cur << 4)) & 0x0FFFFFFF, link = Rd32(base + start + (cur << 4) + 8);
+    if (next > cur && next <= units) free += next - cur, biggest = std::max(biggest, next - cur);
+    if (link <= cur) break;
+    cur = link;
+  }
+  REXLOG_INFO("[svr2011] model memory: {} - the stage's heap has {} of {} KB in use (free: {} KB, the biggest piece {} KB), {} KB more "
+              "of the stage in the fallback memory ({} blocks)", moment, (units - free) / 64, units / 64, free / 64, biggest / 64, bytes / 1024, still.size());
+}
+
+// (a model's bones: five tables, four of them 64-byte matrices)
+REX_EXTERN(__imp__sub_826E75A8);
+REX_HOOK_RAW(sub_826E75A8) {
+  t_bone_tables = true;
+  __imp__sub_826E75A8(ctx, base);
+  t_bone_tables = false;
+}
+
 REX_EXTERN(__imp__sub_8269A8D8);
 REX_HOOK_RAW(sub_8269A8D8) {
   const uint32_t size = ctx.r3.u32, caller = uint32_t(ctx.lr);  // (the caller: ctx.lr after the call can be the allocator's own)
   const uint32_t align = ctx.r4.u32;
+  g_heaps_base.store(base, std::memory_order_relaxed);
+  if (const uint32_t p = PersonBoneTable(ctx, base, size)) {
+    ctx.r3.u64 = p;
+    return;
+  }
   __imp__sub_8269A8D8(ctx, base);
   if (static const bool aid = std::getenv("SVR2011_TEST_HEAP_FAIL") != nullptr; aid && ctx.r3.u32) {
     const auto saved = ctx;
     sub_8269A478(ctx, base);
     const uint32_t heap = ctx.r3.u32;
     ctx = saved;
-    if (ForcedFail(heap)) ctx.r3.u64 = 0;
+    if (ForcedFail(heap, size)) ctx.r3.u64 = 0;
   }
   if (ctx.r3.u32 == 0 && size) {  // (the CAW editor's part heap full: caw_limits.h)
     const auto saved = ctx;
@@ -324,15 +532,21 @@ REX_HOOK_RAW(sub_8269A8D8) {
         ctx.r3.u64 = p;
         return;
       }
-    const bool model_heap = ModelHeap(heap);
-    if ((heap == svr2011::kStageHeap || heap == svr2011::kWeaponHeap || model_heap || (heap == kMatchLoadHeap && size >= kMatchLoadFallbackMin)) &&
+    if (const uint32_t p = EffectFallback(heap, size, caller)) {
+      ctx.r3.u64 = p;
+      return;
+    }
+    const bool model_heap = ModelHeap(heap), person = PersonHeap(heap);
+    const bool physical = model_heap || (heap == kMatchLoadHeap && size >= kMatchLoadFallbackMin);
+    if ((heap == svr2011::kStageHeap || heap == svr2011::kWeaponHeap || model_heap || person || heap == kMatchLoadHeap) &&
         svr2011::BigModelMemory())
-      if (const uint32_t p = svr2011::FallbackBlock(size, !model_heap && heap != kMatchLoadHeap)) {
+      if (const uint32_t p = svr2011::FallbackBlock(size, !physical)) {
         ctx.r3.u64 = p;
+        NoteStageFallback(heap, p);
         static int told = 0;
         if (told++ < 5 || told % 200 == 0)
           REXLOG_INFO("[svr2011] model memory: the {} heap ({}) full - {} bytes from the fallback memory ({} so)",
-                      heap == svr2011::kStageHeap ? "stage's" : model_heap ? "model" : heap == kMatchLoadHeap ? "match load" : "weapons'", heap,
+                      heap == svr2011::kStageHeap ? "stage's" : person ? "person's" : model_heap ? "model" : heap == kMatchLoadHeap ? "match load" : "weapons'", heap,
                       size, told);
         return;
       }
@@ -368,6 +582,11 @@ REX_HOOK_RAW(sub_8269BA30) {
   const uint32_t units = ctx.r3.u32, caller = uint32_t(ctx.lr);  // 16-byte units; the caller (as sub_8269A8D8's)
   const uint32_t outer = t_watch_outer;
   if (g_heap_watch >= 0 && !outer) t_watch_outer = caller;
+  g_heaps_base.store(base, std::memory_order_relaxed);  // (NoteStageHeap: a plain match asks this way only)
+  if (const uint32_t p = PersonBoneTable(ctx, base, units * 16)) {
+    ctx.r3.u64 = p;
+    return;
+  }
   __imp__sub_8269BA30(ctx, base);
   t_watch_outer = outer;
   if (static const bool aid = std::getenv("SVR2011_TEST_HEAP_FAIL") != nullptr; aid && ctx.r3.u32) {
@@ -375,7 +594,7 @@ REX_HOOK_RAW(sub_8269BA30) {
     sub_8269A478(ctx, base);
     const uint32_t heap = ctx.r3.u32;
     ctx = saved;
-    if (ForcedFail(heap)) ctx.r3.u64 = 0;
+    if (ForcedFail(heap, units * 16)) ctx.r3.u64 = 0;
   }
   if (ctx.r3.u32 == 0 && units) {  // (the CAW editor's part heap full: caw_limits.h)
     const auto saved = ctx;
@@ -400,16 +619,21 @@ REX_HOOK_RAW(sub_8269BA30) {
         ctx.r3.u64 = p;
         return;
       }
-    const bool model_heap = ModelHeap(heap);
-    if ((heap == svr2011::kWeaponHeap || heap == svr2011::kStageHeap || heap == 53 || model_heap ||
-         (heap == kMatchLoadHeap && units * 16 >= kMatchLoadFallbackMin)) &&
+    if (const uint32_t p = EffectFallback(heap, units * 16, caller)) {
+      ctx.r3.u64 = p;
+      return;
+    }
+    const bool model_heap = ModelHeap(heap), person = PersonHeap(heap);
+    const bool physical = model_heap || (heap == kMatchLoadHeap && units * 16 >= kMatchLoadFallbackMin);
+    if ((heap == svr2011::kWeaponHeap || heap == svr2011::kStageHeap || heap == 53 || model_heap || person || heap == kMatchLoadHeap) &&
         svr2011::BigModelMemory())
-      if (const uint32_t p = svr2011::FallbackBlock(units * 16, !model_heap && heap != kMatchLoadHeap)) {
+      if (const uint32_t p = svr2011::FallbackBlock(units * 16, !physical)) {
         ctx.r3.u64 = p;
+        NoteStageFallback(heap, p);
         static int told = 0;
         if (told++ < 5 || told % 200 == 0)
           REXLOG_INFO("[svr2011] model memory: the {} heap ({}) full - {} bytes from the fallback memory ({} so)",
-                      heap == svr2011::kStageHeap ? "stage's" : heap == 53 ? "file" : model_heap ? "model"
+                      heap == svr2011::kStageHeap ? "stage's" : heap == 53 ? "file" : person ? "person's" : model_heap ? "model"
                       : heap == kMatchLoadHeap ? "match load" : "weapons'", heap,
                       units * 16, told);
         return;
@@ -422,6 +646,7 @@ REX_HOOK_RAW(sub_8269BA30) {
     ctx = saved;
     if (units * 16 >= 256 * 1024 || int(heap) == g_heap_watch)
       REXLOG_INFO("[svr2011] heap {}: {} bytes at {:08X} (lr {:08X})", heap, units * 16, ctx.r3.u32, caller);
+    if (int(heap) == g_heap_watch) WatchNew(ctx.r3.u32, units * 16, caller);  // (files come this way: half of heap 40)
   }
   if (ctx.r3.u32 == 0 && units) {
     const auto saved = ctx;
@@ -453,12 +678,17 @@ uint32_t g_last_update_arg = 0;
 // 0.14 s later, before the editor's lists. Each removal logs how long after it was made and who removed it: the
 // guest call chain - lr, then the saved LRs up the stack's back chain (each frame's LR at its caller's frame - 8).)
 std::atomic<int64_t> g_state_made_at{0};
+std::atomic<uint32_t> g_state_made_frame{0};  // (the world frame it was made in: frame_rate.h WorldFrame)
 std::string GuestCallChain(PPCContext& ctx, uint8_t* base, int depth) {
   std::string s = fmt::format("{:08X}", uint32_t(ctx.lr));
   uint32_t sp = ctx.r1.u32;
+  // (only inside the thread's own stack: its block r13, +0x70 the high end, +0x74 the low one. Nothing is mapped above it - m40,
+  // 30 Dec: the main thread's last frame lies right under it, and an entrance's end asked for more callers than there were)
+  const uint32_t pcr = ctx.r13.u32, high = pcr >= 0x10000 ? Rd32(base + pcr + 0x70) : 0, low = high ? Rd32(base + pcr + 0x74) : 0;
   for (int k = 0; k < depth; ++k) {
-    const uint32_t back = sp >= 0x10000 ? Rd32(base + sp) : 0;
-    if (back < 0x10000 || back <= sp || back - sp > 0x100000) break;
+    if (sp < low || sp < 0x10000 || sp > high || high - sp < 4) break;
+    const uint32_t back = Rd32(base + sp);
+    if (back <= sp || back - sp < 8 || back >= high) break;
     s += fmt::format(" < {:08X}", Rd32(base + back - 8));
     sp = back;
   }
@@ -489,7 +719,8 @@ bool EntryNone(uint8_t* base, uint32_t entry) {
   static std::atomic<int> told{0};
   if (const int n = told.fetch_add(1); n < 4 || n % 1000 == 0)
     REXLOG_WARN("[svr2011] entrance state: the current entry names no one (person {}{}) - an empty slot instead of page 0 "
-                "({} times)", person, person < 16 ? ", its slot 0" : "", n + 1);
+                "({} times) - frame {}, {} update(s)", person, person < 16 ? ", its slot 0" : "", n + 1,
+                svr2011::WorldFrame(), svr2011::WorldPassesThisFrame());
   return true;
 }
 }  // namespace
@@ -549,6 +780,23 @@ REX_HOOK_RAW(sub_827535C0) {
   __imp__sub_827535C0(ctx, base);
   if (slot_at) Wr32(base + slot_at, slot_was);
 }
+// sub_82769A18 (an entrance part's per-person update: sub_8276A170 < 8276A678 < 8276B500 < 8276AEC8 < 8276B3C8, the
+// task manager's draw) asks the current entry for its record (sub_8275B268) and reads its item count at +24 with no
+// check. With no one in the current entry that record is "none" (0, above), so it read guest 0x18: reports 362944
+// (Android 2.2.9, Mali-G52, CREATE AN ENTRANCE with a Created Superstar, every time) and e72063's 11 Dec crash file
+// (Adreno 650) - in both the four "names no one" lines come just before. Then it has nothing to mark: it returns.
+REX_EXTERN(__imp__sub_82769A18);
+REX_HOOK_RAW(sub_82769A18) {
+  if (Rd32(base + kEntranceState)) {
+    const auto saved = ctx;
+    ctx.r1.u64 = saved.r1.u32 - 0x100;
+    sub_8274FD38(ctx, base);  // (the current entry, as sub_82769A18 gets it)
+    const uint32_t entry = ctx.r3.u32;
+    ctx = saved;
+    if (EntryNone(base, entry)) return;
+  }
+  __imp__sub_82769A18(ctx, base);
+}
 REX_EXTERN(__imp__sub_8275B230);
 REX_HOOK_RAW(sub_8275B230) {  // (the records: an empty list)
   if (EntryNone(base, ctx.r3.u32)) {
@@ -562,7 +810,12 @@ REX_EXTERN(__imp__sub_82323748);
 REX_HOOK_RAW(sub_82323748) {
   __imp__sub_82323748(ctx, base);
   g_state_made_at = std::chrono::steady_clock::now().time_since_epoch().count();
-  REXLOG_INFO("[svr2011] entrance state: object made ({:08X})", Rd32(base + kEntranceState));
+  g_state_made_frame = svr2011::WorldFrame();
+  // (the frame and its world updates: a back-out under 60 fps may come from two updates in one frame - reports e72063,
+  // 362944, as CREATE A MOVE-SET's empty ring, bdac454f)
+  REXLOG_INFO("[svr2011] entrance state: object made ({:08X}) - frame {}, {} update(s) in it; {}; {}; since the last "
+              "entrance state line: {}", Rd32(base + kEntranceState), svr2011::WorldFrame(),
+              svr2011::WorldPassesThisFrame(), CaePersonText(base), QuickMemory(), CaeFailsTake());
 }
 REX_EXTERN(__imp__sub_82769338);
 REX_HOOK_RAW(sub_82769338) {
@@ -583,7 +836,10 @@ REX_HOOK_RAW(sub_823236D0) {
   if (!was) return;
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
                                                     std::chrono::steady_clock::duration(g_state_made_at.load())).count();
-  REXLOG_INFO("[svr2011] entrance state: object removed ({:08X}) {:.2f} s after it was made - by {}", was, secs, chain);
+  REXLOG_INFO("[svr2011] entrance state: object removed ({:08X}) {:.2f} s ({} frames) after it was made - frame {}, {} "
+              "update(s) in it - by {}; {}; since it was made: {}", was, secs,
+              svr2011::WorldFrame() - g_state_made_frame.load(), svr2011::WorldFrame(), svr2011::WorldPassesThisFrame(),
+              chain, QuickMemory(), CaeFailsTake());
   svr2011::CaeStepsLeave("its entrance scene ended");  // (CREATE AN ENTRANCE's editor: cae_steps.h)
   if (MatchStateLateAid() && g_last_update_arg) {
     const auto saved = ctx;
@@ -591,6 +847,97 @@ REX_HOOK_RAW(sub_823236D0) {
     sub_82769338(ctx, base);
     ctx = saved;
   }
+}
+
+// What ended each entrance ("only one entrance played": the second was over after 3 s on 30 Dec with no pad touched).
+// The entrance playing is an object of its own at state + 12832 (sub_82752070 makes it, sub_82751F88 removes it): +16
+// its script (+32: the script says it is done), +80 its length and +84 its place, +124 it has begun, +128 it is
+// ending, +132 a pad skipped it (sub_8276AF28), +136 the whole scene is being left (online), +140 it ran to its end.
+// The queue (state + 16): +4 the entry now, +8 the count, the entries from +12, 416 bytes each: +4 phase, +8 kind,
+// +12 person. One line as each is removed; offline and online alike, nothing is changed.
+namespace {
+std::atomic<int64_t> g_entrance_at{0};
+std::atomic<uint32_t> g_entrance_frame{0};
+struct EntrancePad {
+  std::atomic<uint16_t> now{0}, last{0};  // (its buttons at the last read; the last ones that were not 0)
+  std::atomic<uint32_t> last_frame{0};    // (when that was: WorldFrame)
+};
+EntrancePad g_entrance_pads[8];
+
+std::string EntrancePadsText() {
+  std::string s;
+  for (int i = 0; i < 4; ++i) {
+    const EntrancePad& p = g_entrance_pads[i];
+    s += fmt::format("{}{}:{:04X}", i ? " " : "", i, p.now.load());
+    if (p.last) s += fmt::format(" (last {:04X}, {} frames ago)", p.last.load(), svr2011::WorldFrame() - p.last_frame.load());
+  }
+  return s;
+}
+}  // namespace
+namespace svr2011 {
+void NoteEntrancePad(uint32_t user, uint16_t buttons) {
+  if (user >= 8) return;
+  EntrancePad& p = g_entrance_pads[user];
+  p.now = buttons;
+  if (buttons) p.last = buttons, p.last_frame = WorldFrame();
+}
+
+std::string EntranceNowText(uint8_t* base) {
+  const uint32_t state = Rd32(base + kEntranceState);
+  if (!state) return {};
+  const uint32_t now = Rd32(base + state + 20), entry = state + 28 + 416 * (now & 15);
+  std::string s = fmt::format("entry {} of {} (phase {}, kind {}, person {})", now, Rd32(base + state + 24),
+                              Rd32(base + entry + 4), Rd32(base + entry + 8), int(Rd32(base + entry + 12)));
+  if (const uint32_t part = Rd32(base + state + 12832)) {
+    const uint32_t script = Rd32(base + part + 16);
+    s += fmt::format(", place {} of {}, begun {}, ending {}, skipped by a pad {}, scene left {}, ran to its end {}, "
+                     "script done {}", Rd32(base + part + 84), Rd32(base + part + 80), Rd32(base + part + 124),
+                     Rd32(base + part + 128), Rd32(base + part + 132), Rd32(base + part + 136), Rd32(base + part + 140),
+                     script ? int(Rd32(base + script + 32)) : -1);
+  }
+  return s + "; pads " + EntrancePadsText();
+}
+}  // namespace svr2011
+
+// The scenes before the bell: both men in one motion of 32100-32119 between the last entrance and the bell (30 Dec: 32110
+// for 16 s after a second entrance of 3.4 s, 32108 for a second in another start, none in most). sub_827F8390 asks for each
+// of them by number. They look to be WWE Universe match scenes, drawn at a match's set-up while Universe is on (sub_825AAE08,
+// extra_universe.cpp; EXTRA_UNIVERSE.md 43): in both runs with 32113 the second entrance was out of the queue before the first
+// began. SVR2011_TEST_UNIVERSE_SCENES names the scene drawn; SVR2011_SCENE_RATE with universe_scene_rate=0 draws none.
+namespace svr2011 {
+static std::atomic<uint32_t> g_scene_person{0};  // (the last one put into such a motion, 0 none)
+void NoteMotionSet(uint32_t object, uint32_t motion) {
+  if (motion >= 32100 && motion < 32120) g_scene_person.store(object, std::memory_order_relaxed);
+  else if (g_scene_person.load(std::memory_order_relaxed) == object) g_scene_person.store(0, std::memory_order_relaxed);
+}
+bool SceneBeforeBellRuns() { return g_scene_person.load(std::memory_order_relaxed) != 0; }
+void NoteSceneBeforeBell(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t motion) {
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) >= 60) return;
+  REXLOG_INFO("[svr2011] scene before the bell: motion {} set on {:08X} - frame {}, by {}", motion, object, WorldFrame(),
+              GuestCallChain(ctx, base, 8));
+}
+}  // namespace svr2011
+
+REX_EXTERN(__imp__sub_82752070);
+REX_HOOK_RAW(sub_82752070) {
+  __imp__sub_82752070(ctx, base);
+  g_entrance_at = std::chrono::steady_clock::now().time_since_epoch().count();
+  g_entrance_frame = svr2011::WorldFrame();
+}
+REX_EXTERN(__imp__sub_82751F88);
+REX_HOOK_RAW(sub_82751F88) {
+  const uint32_t state = ctx.r3.u32;
+  // (the match's entrances and an editor's previews; at most 200 lines a run)
+  static std::atomic<int> told{0};
+  if (state && state == Rd32(base + kEntranceState) && Rd32(base + state + 12832) && told.fetch_add(1) < 200) {
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch() -
+                                                      std::chrono::steady_clock::duration(g_entrance_at.load())).count();
+    REXLOG_INFO("[svr2011] entrance over after {:.2f} s ({} frames): {} - by {}", secs,
+                svr2011::WorldFrame() - g_entrance_frame.load(), svr2011::EntranceNowText(base),
+                GuestCallChain(ctx, base, 5));
+  }
+  __imp__sub_82751F88(ctx, base);
 }
 
 // The heaps' block (heap 12 bigger, above): sub_821581A8(request, out) - request +20 0x10C00000 (the block ends
@@ -619,6 +966,7 @@ REX_HOOK_RAW(sub_821581A8) {
 REX_EXTERN(__imp__sub_8219A508);
 REX_HOOK_RAW(sub_8219A508) {
   Apply(g_rules);  // (start-up code sets the rope height after install)
+  if (svr2011::BackstageAccessAway()) return;  // (everybody is in a room beside the arena: backstage_access.cpp)
   __imp__sub_8219A508(ctx, base);
 }
 
@@ -726,6 +1074,7 @@ namespace svr2011 {
 
 void InstallRingRules(rex::memory::Memory* memory) {
   g_memory = memory;
+  rex::AddSink(std::make_shared<CaeOpenSink>());  // (files not opened, for the entrance state lines: CaeFailsTake)
   g_test_run = std::getenv("SVR2011_TEST_RUN") != nullptr;
   g_heap_log = std::getenv("SVR2011_TEST_HEAP_LOG") != nullptr;
   if (const char* v = std::getenv("SVR2011_TEST_HEAP_LOG"); v && std::atoi(v) > 1) g_heap_watch = std::atoi(v);  // (1: on)
@@ -785,6 +1134,23 @@ void InstallRingRules(rex::memory::Memory* memory) {
     b[heap41_kb + 3] = uint8_t(kb41);
     g_heap12_extra += (kb41 - kGameHeap41Kb) * 1024;  // (the block grows by both)
     REXLOG_INFO("[svr2011] heap 41: {} KB (game's {})", kb41, kGameHeap41Kb);
+  }
+  // Heap 40, every effect of a match (the match's own pack 1.3 MB, the area's pack on top): 4 to 8 MB the same way. HCTP's five
+  // rooms in one world take 3.7 of the 4, and 168 effects filled it (24 Dec: a crash as the match loaded). EffectFallback stays
+  // as the last net. Always, not only with a room mod: every player's heaps then lie alike. SVR2011_TEST_HEAP40_KB=<KB> (4096: the game's).
+  constexpr uint32_t kGameHeap40Kb = 4096;
+  uint32_t kb40 = 8192;  // (a multiple of 64 more, as heap 41's)
+  if (const char* v = std::getenv("SVR2011_TEST_HEAP40_KB"); v && *v) kb40 = std::max(uint32_t(std::atoi(v)) & ~63u, kGameHeap40Kb);
+  uint32_t heap40_kb = 0;
+  for (uint32_t i = 0; i < 54 && !heap40_kb; ++i)
+    if (Rd32(b + kHeapSizes + i * 8) == kEffectHeap) heap40_kb = kHeapSizes + i * 8 + 4;
+  if (!g_heap12_extra || !heap40_kb || Rd32(b + heap40_kb) != kGameHeap40Kb) {
+    REXLOG_WARN("[svr2011] heap 40: left at its size ({} KB in the table)", heap40_kb ? Rd32(b + heap40_kb) : 0);
+  } else if (kb40 > kGameHeap40Kb) {
+    b[heap40_kb] = uint8_t(kb40 >> 24), b[heap40_kb + 1] = uint8_t(kb40 >> 16), b[heap40_kb + 2] = uint8_t(kb40 >> 8),
+    b[heap40_kb + 3] = uint8_t(kb40);
+    g_heap12_extra += (kb40 - kGameHeap40Kb) * 1024;  // (the block grows by all three)
+    REXLOG_INFO("[svr2011] heap 40: {} KB (game's {})", kb40, kGameHeap40Kb);
   }
 }
 

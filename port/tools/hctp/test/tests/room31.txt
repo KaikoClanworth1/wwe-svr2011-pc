@@ -1,0 +1,101 @@
+# Room 31 (Parking Lot): one test per HCTP object - re_hctp_rules.md 2.1. Format: see room30.txt.
+# Whip tests (mask 4) use SVR2011_TEST_HCTP_WHIP=<prop> (asked of the core 17 Dec; "not run" until it exists).
+room hctp31
+
+[310_car_strike_A: strikes at car 310's side (the opponent parked beyond it) knock a part off (hit A / B)]
+start 150,-453,180;150,-490,0
+park 150,-490
+press X 5 400
+wait 3000
+expect knocks 310_0's (door|bonnet) off
+
+[310_car_runstrike_end: a running strike into the car's west end knocks the other part off]
+start 108,-470,90;250,-430,0
+park 190,-470
+run 90 700 X
+wait 3000
+expect knocks 310_0's (door|bonnet) off
+
+[318_car_strike: strikes at car 318 knock a part off]
+start 138.8,-322,180;250,-430,0
+park 138.8,-356
+press X 4 400
+wait 3000
+expect knocks 318_7's (door|bonnet) off
+
+[311_power_runstrike: the fence goes first (strike), then running into the generator: sparks, lights down, 12079 on him]
+start 95.7,-474,180;95.7,-494,0
+park 95.7,-494
+press X 3 400
+wait 2500
+walk 0 500
+run 180 700
+wait 4000
+expect 319_8 (knocked over|falls)
+expect fighter 0 is electrocuted by 311_1
+
+[319_fence_strike: strikes knock the fence over (act 93), it fades]
+start 95,-472,180;250,-430,0
+park auto
+run 180 500 X
+wait 3000
+expect 319_8 (knocked over|falls)
+
+[340_drums_strike: strikes at the drum (opponent parked beyond it) knock it over (act 94)]
+start 129,-418,0;129,-385,0
+park 129,-385
+press X 4 400
+wait 3000
+expect 340_11 (knocked over|falls)
+
+[341_box_repeat: the box reacts every hit (act 96), re-arms after 60 frames]
+start 58.6,-473,180;250,-430,0
+park 200,-440
+run 180 350 X
+wait 2500
+walk 0 500
+run 180 600 X
+wait 2500
+expect 341_12
+
+[317_trailer_whip: whipped at the trailer side: both 12078]
+start 70,-431,270;250,-430,0
+env SVR2011_TEST_HCTP_WHIP=317_6;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect is thrown into the trailer
+
+[320_forklift_on_drive_crate: X beside the lift gets on (12080/12081, 12085), B tips the crate onto the man in front of the forks, A drives forks first]
+start 195.2,-368,180;177,-381.25,90
+park 172,-381.25
+walk 180 300
+press X 3 300
+wait 2500
+press B
+wait 3000
+raw hold A 2500
+wait 1500
+expect fighter 0 gets on 320_9
+expect the crate tips off 320_9
+expect the forklift.s crate falls on him
+secs 30
+
+[pickup_kendo: walking to the kendo stick at (150,0,-422.7) and pressing A picks it up]
+start 146,-422.7,90;250,-430,0
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 250
+press A 3 900
+wait 2000
+expect weapon: fighter 0 picks up
+
+[320_forklift_get_off: X beside the lift gets on, A drives ~4 s, X gets off; for the engine loop's start and stop (sound log)]
+env SVR2011_TEST_HCTP_IDLE1=1
+start 195.2,-368,180;60,-470,90
+walk 180 300
+press X 3 300
+wait 2500
+raw hold A 4000
+wait 1000
+press X 3 300
+wait 4000
+expect fighter 0 gets on 320_9
+expect gets off

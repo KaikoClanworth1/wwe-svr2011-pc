@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://recomplauncher.com/game/wwe-svr2011-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+
+<p align="center">
   <img src="docs/images/entrance.jpg" alt="An entrance with a custom movie on the big screen" width="100%">
 </p>
 
@@ -141,7 +145,7 @@ You can also check [Troubleshooting](docs/GUIDE.md#troubleshooting) or ask on [D
 - **[Mod Maker guide](https://kaikoclanworth1.github.io/wwe-svr2011-pc/)**: step by step, with pictures.
 - **[Build it yourself](docs/BUILDING.md)**: the game code is generated on your PC from your own disc.
 
-**Support the project.** Everything is free and stays free, and supporting unlocks nothing extra. If you'd like to help anyway: [Patreon](https://www.patreon.com/c/KaikoClanworth) · [Ko-fi](https://ko-fi.com/kaikoclanworth) · [PayPal](https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2)
+**Support the project.** Everything is free and stays free. Supporting is optional and adds one thing: VIP, for Discovery uploads above 250 MB. Everyone can download them. [Patreon](https://www.patreon.com/c/KaikoClanworth) · [Ko-fi](https://ko-fi.com/kaikoclanworth) · [PayPal](https://www.paypal.com/donate/?hosted_button_id=MS4C2WC38N3W2)
 
 ---
 

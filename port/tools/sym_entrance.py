@@ -227,7 +227,9 @@ def strip_pad(kind, rec):
 
 
 def frame_hctp(recs, nframes):
-    """[(frame, record)] -> HCTP frame stream (b < 0x60 skip, 0x60 + u8 size, 0x61.. short)"""
+    """[(frame, record)] -> HCTP frame stream (b < 0x60 skip, 0x60 + u8 size, 0x61.. short), nframes long: skips after the
+    last record. 2011 finds a frame by the directory's count alone (sub_82394360), so of a shorter stream it reads on into the
+    next track (a bike's rider played the bike's own key: SYM's 1904, last key 49 of 55)"""
     out = bytearray()
     cur = 0
     for f, r in recs:
@@ -244,6 +246,10 @@ def frame_hctp(recs, nframes):
             out += bytes([0x60, len(r)])
         out += r
         cur = f + 1
+    while cur < nframes:
+        k = min(nframes - cur, 0x5f)
+        out.append(k)
+        cur += k
     return bytes(out)
 
 
@@ -305,10 +311,13 @@ def _s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
 
-def turn_euler(codes, yaw, prev=None):
-    """s16 Euler codes (x, y, z; R = Rz Ry Rx) turned by Ry(yaw) in world -> s16 codes, the
-    solution nearest `prev` (keeps the game's linear blend between keys short)"""
-    R = _mm(_rot('y', yaw), _zyx(*[c * Y.ANG for c in codes]))
+def turn_euler(codes, yaw, prev=None, up='y'):
+    """s16 Euler codes (x, y, z; R = Rz Ry Rx) turned by yaw round the up axis -> s16 codes, the
+    solution nearest `prev` (keeps the game's linear blend between keys short).  up: 'y' for a camera,
+    'x' for a body - its root bone's x is the way he faces, not a tilt (checked on SYM: in slots with and
+    without a yaw people walk where local -x points, 0.14 / 0.23 rad median; turned round y the ones
+    in a turned slot lay in the air - the nWo's partners in the ring, 22 Dec)"""
+    R = _mm(_rot(up, yaw), _zyx(*[c * Y.ANG for c in codes]))
     best = None
     for sol in _euler_zyx(R):
         cs = tuple(_s16(_wrap(a) / Y.ANG) for a in sol)
@@ -369,7 +378,7 @@ def bake_char_pose(pose, slot, dy, rep, state):
                 rep['masked character root clamped to s16'] += 1
         if yaw and 0 in s.get('bones', {}):
             b = s['bones'][0]
-            codes = turn_euler((b.get('x', 0), b.get('y', 0), b.get('z', 0)), yaw, state.get('r0'))
+            codes = turn_euler((b.get('x', 0), b.get('y', 0), b.get('z', 0)), yaw, state.get('r0'), up='x')
             s['bones'][0] = dict(zip('xyz', codes))
             state['r0'] = codes
     return H.encode_body(d, H.H_TYPES_WIDE)

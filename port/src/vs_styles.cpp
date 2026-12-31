@@ -18,6 +18,7 @@
 // game resolves every theme's names once, at start (the VS screen only checks
 // they exist), so the setting applies from the next start.
 #include "vs_styles.h"
+#include "mod_folder.h"
 #include "no_mods.h"
 
 #include <algorithm>
@@ -93,7 +94,7 @@ void InstallVsStyles(rex::memory::Memory* memory) {
   std::error_code ec;
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(Game() / "Mods" / "VsStyles", ec))
-    if (e.is_directory() && !fs::exists(e.path() / "disabled", ec) && fs::exists(e.path() / "vs.pac", ec) &&
+    if (svr2011::IsModOn(e) && fs::exists(e.path() / "vs.pac", ec) &&
         ManifestValue(e.path() / "manifest.txt", "type") == "VsStyle")
       folders.push_back(e.path());
   const auto arenas = ArenaThemePacs();  // (arena mods' own themes: groups VA00 ...)

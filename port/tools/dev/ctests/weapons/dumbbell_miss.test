@@ -1,0 +1,27 @@
+# The must-fail side of dumbbell_light: the same, but person 2 stands out of reach.
+# The swing must NOT hurt him and he must NOT react - if this test fails, "hurt" and "reacts" prove nothing.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+args   --extreme_weapons=27:3
+limit  1500
+
+place  p1 centre yaw 3.1416        # (yaw 0 faces -z: 3.1416 faces +z)
+place  p2 0,26 yaw 0
+weapon 27 0,4
+frames 20
+
+p1 press A                         # (A picks up: probe of 23 Dec - Y and LB do nothing; B with a weapon throws it)
+need   p1 holds within 240
+wait   p1 standing within 240
+p1 press X
+wait   not p1 standing within 60    # (the swing itself; its motion id goes here after the first run: "p1 motion <id>")
+wait   p1 standing within 240
+expect not p2 hurt
+expect not p2 reacts
+expect p1 holds
+
+# and the drop: A again lets go of a hand weapon (drop probe, 23 Dec: no motion of its own, the hand is empty the
+# next frame; B, which throws a chair, does nothing with a dumbbell)
+wait   p1 standing within 300
+p1 press A
+wait   not p1 holds within 120

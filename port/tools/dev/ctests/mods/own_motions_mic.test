@@ -1,0 +1,34 @@
+# A weapon mod with motions of its own (motions.txt): the 2K24 microphone, kit nb2 - its own hold, swing 15120 and
+# two-person hit 15121, no base. Picked up, held, one light X that connects, A to let go. The hit must take what the
+# stock dumbbell's takes (21: its like). Proven on build b8, 23 Dec; run it a second time with --keep-mods for the
+# "overlay up to date" start. Skipped on a PC without the kit folder (it is the 2K24 chat's).
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+mods   F:\SvR2011 2K24\out\nb2\k24_microphone
+args   --extreme_weapons=mod:k24_microphone:3 --match_camera=2
+limit  1800
+
+place  p1 centre yaw 0
+place  p2 0,-11 yaw 3.1416
+weapon mod:k24_microphone 0,-4
+frames 20
+p1 press A
+need   p1 holds within 240
+wait   p1 standing within 240
+expect p1 near p2 9                # (the pick-up leaves him at the weapon: a wrong pick-up track left him 13 away)
+frames 30
+shot
+frames 20
+p1 press X
+frames 12
+shot
+wait   p1 motion 15121 within 60   # (the two-person hit: his own, under the mod's private x)
+expect p2 motion 15121
+frames 20
+shot
+wait   p2 hurt =21 within 150
+wait   p1 standing within 600
+frames 30
+expect p1 holds
+p1 press A
+wait   not p1 holds within 120

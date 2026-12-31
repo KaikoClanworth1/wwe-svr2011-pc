@@ -54,6 +54,8 @@ final class ModsPage {
     static File movesFolder() { return new File(new File(InstallActivity.gameFolder(), "Mods"), "Moves"); }
     // (Story Designer scenes - type=cutscene: scenes.txt + scenes/, src/cutscene_mods.h)
     static File cutscenesFolder() { return new File(new File(InstallActivity.gameFolder(), "Mods"), "Cutscenes"); }
+    // (new weapons - type=weapon: weapon.pac + like=, src/weapon_mods.h)
+    static File weaponsFolder() { return new File(new File(InstallActivity.gameFolder(), "Mods"), "Weapons"); }
     static File backgroundsFolder() { return Backgrounds.folder(); }
 
     // This app's version: the game's (the app installs the game of its own release).
@@ -137,7 +139,7 @@ final class ModsPage {
     static java.util.List<File> modFolders() {
         java.util.List<File> out = new java.util.ArrayList<>();
         File[] kinds = {titlesFolder(), cawPartsFolder(), arenasFolder(), superstarsFolder(), signsFolder(), mediaFolder(),
-            backstageFolder(), matchTypesFolder(), backgroundsFolder(), attiresFolder(), movesFolder(), cutscenesFolder()};
+            backstageFolder(), matchTypesFolder(), backgroundsFolder(), attiresFolder(), movesFolder(), cutscenesFolder(), weaponsFolder()};
         for (File k : kinds) {
             File[] ds = k == null ? null : k.listFiles(f -> f.isDirectory() && !f.getName().startsWith(".")
                 && (new File(f, "manifest.txt").isFile() || new File(f, "info.txt").isFile()));
@@ -148,22 +150,23 @@ final class ModsPage {
 
     void refresh() {
         installed_.removeAllViews();
-        File[] arenas = arenasFolder().listFiles(f -> f.isDirectory() && new File(f, "arena.pac").isFile());
-        File[] stars = superstarsFolder().listFiles(f -> f.isDirectory() && new File(f, "ch.pac").isFile());
-        File[] signs = signsFolder().listFiles(f -> f.isDirectory() && new File(f, "manifest.txt").isFile());
-        File[] media = mediaFolder().listFiles(f -> f.isDirectory() && new File(f, "manifest.txt").isFile());
-        File[] back = backstageFolder().listFiles(f -> f.isDirectory() && new File(f, "arena.pac").isFile());
-        File[] types = matchTypesFolder().listFiles(f -> f.isDirectory() && new File(f, "manifest.txt").isFile());
-        File[] pics = backgroundsFolder().listFiles(f -> f.isDirectory() && hasPicture(f));
-        File[] attires = attiresFolder().listFiles(f -> f.isDirectory() && new File(f, "attire.pac").isFile());
-        File[] titles = titlesFolder().listFiles(f -> f.isDirectory() && new File(f, "manifest.txt").isFile());
-        File[] cawParts = cawPartsFolder().listFiles(f -> f.isDirectory() && new File(f, "manifest.txt").isFile());
-        File[] packs = movesFolder().listFiles(f -> f.isDirectory() && !f.getName().startsWith(".") && new File(f, "pack.txt").isFile());
-        File[] scenes = cutscenesFolder().listFiles(f -> f.isDirectory() && !f.getName().startsWith(".") && new File(f, "scenes.txt").isFile());
+        File[] arenas = arenasFolder().listFiles(f -> isMod(f) && new File(f, "arena.pac").isFile());
+        File[] stars = superstarsFolder().listFiles(f -> isMod(f) && new File(f, "ch.pac").isFile());
+        File[] signs = signsFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile());
+        File[] media = mediaFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile());
+        File[] back = backstageFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile() && (backstageNewer(f) || backstageMissing(f).isEmpty()));
+        File[] types = matchTypesFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile());
+        File[] pics = backgroundsFolder().listFiles(f -> isMod(f) && hasPicture(f));
+        File[] attires = attiresFolder().listFiles(f -> isMod(f) && new File(f, "attire.pac").isFile());
+        File[] titles = titlesFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile());
+        File[] cawParts = cawPartsFolder().listFiles(f -> isMod(f) && new File(f, "manifest.txt").isFile());
+        File[] packs = movesFolder().listFiles(f -> isMod(f) && new File(f, "pack.txt").isFile());
+        File[] scenes = cutscenesFolder().listFiles(f -> isMod(f) && new File(f, "scenes.txt").isFile());
+        File[] weapons = weaponsFolder().listFiles(f -> isMod(f) && new File(f, "weapon.pac").isFile());
         File[] dirs = new File[(titles == null ? 0 : titles.length) + (cawParts == null ? 0 : cawParts.length) + (arenas == null ? 0 : arenas.length) + (stars == null ? 0 : stars.length)
             + (signs == null ? 0 : signs.length) + (media == null ? 0 : media.length) + (back == null ? 0 : back.length)
             + (types == null ? 0 : types.length) + (pics == null ? 0 : pics.length) + (attires == null ? 0 : attires.length)
-            + (packs == null ? 0 : packs.length) + (scenes == null ? 0 : scenes.length)];
+            + (packs == null ? 0 : packs.length) + (scenes == null ? 0 : scenes.length) + (weapons == null ? 0 : weapons.length)];
         int k = 0;
         if (titles != null) for (File f : titles) dirs[k++] = f;
         if (cawParts != null) for (File f : cawParts) dirs[k++] = f;
@@ -177,6 +180,7 @@ final class ModsPage {
         if (attires != null) for (File f : attires) dirs[k++] = f;
         if (packs != null) for (File f : packs) dirs[k++] = f;
         if (scenes != null) for (File f : scenes) dirs[k++] = f;
+        if (weapons != null) for (File f : weapons) dirs[k++] = f;
         if (dirs.length == 0) {
             TextView none = a_.text("None yet.", 15, LauncherActivity.kDim);
             none.setPadding(0, a_.dp(14), 0, a_.dp(14));
@@ -208,12 +212,13 @@ final class ModsPage {
             boolean cawPart = d.getParentFile().getName().equals("CawParts");
             boolean movePack = d.getParentFile().getName().equals("Moves");
             boolean scenePack = d.getParentFile().getName().equals("Cutscenes");
+            boolean weapon = d.getParentFile().getName().equals("Weapons");
             String hint = (star && leftOut.contains(d.getName()) ? "NOT IN GAME - over the " + superstarLimit() + " limit. " : "")
-                + (scenePack ? "Story Designer cutscenes" : movePack ? "Move pack (moves / entrances)" : titlePack ? "Title" : cawPart ? "Create A Superstar glasses" : attire ? "Attire " + m.get("attire") + " for " + starName(m.get("superstar")) : pic ? "Menu background" : matchType ? (d.getName().equals("free_roaming_backstage") ? "Match type - REMOVED: FREE-ROAMING BACKSTAGE isn't in the game for now" : "Match type") : backPack ? "Backstage area - OFF: backstage mods are switched off, Backstage Brawl plays the stock backstage" : mediaPack ? "Media" : signPack ? "Crowd signs" : star ? "Superstar" : "Arena")
+                + (weapon ? "Weapon (Extreme Rules: OPTIONS - WEAPONS)" : scenePack ? "Story Designer cutscenes" : movePack ? "Move pack (moves / entrances)" : titlePack ? "Title" : cawPart ? "Create A Superstar glasses" : attire ? "Attire " + m.get("attire") + " for " + starName(m.get("superstar")) : pic ? "Menu background" : matchType ? (d.getName().equals("free_roaming_backstage") ? "Match type - REMOVED: FREE-ROAMING BACKSTAGE isn't in the game for now" : "Match type") : backPack ? (!BackstageSwitch.ON ? "Backstage area - OFF: backstage mods are switched off, Backstage Brawl plays the stock backstage" : backstagePlays(d) ? "Backstage" : backstageNewer(d) ? "Backstage area - OFF. Made for a newer version: update the game first." : "Backstage area - OFF. Made for an older version: convert it again with the Mod Maker.") : mediaPack ? "Media" : signPack ? "Crowd signs" : star ? "Superstar" : "Arena")
                 + (m.containsKey("author") && !m.get("author").isEmpty() ? " by " + m.get("author") : "")
                 + (m.containsKey("version") ? ", v" + m.get("version") : "")
                 + (needsNewer(a_, m.get("needs")) ? " - NEEDS GAME " + m.get("needs") : "")
-                + (scenePack || movePack || titlePack || cawPart || signPack || mediaPack || matchType || pic ? "" : ", " + FileOps.human(new File(d, star ? "ch.pac" : attire ? "attire.pac" : "arena.pac").length()));
+                + (scenePack || movePack || titlePack || cawPart || signPack || mediaPack || matchType || pic ? "" : ", " + FileOps.human(backPack ? FileOps.size(d) : new File(d, star ? "ch.pac" : attire ? "attire.pac" : weapon ? "weapon.pac" : "arena.pac").length()));
             LinearLayout controls = new LinearLayout(a_);
             Switch on = new Switch(a_);
             // (red when on, as the Settings switches: the default is hard to see)
@@ -268,6 +273,97 @@ final class ModsPage {
     }
 
     // A background mod's folder has its picture(s): picture.dds or a pack's *.dds.
+    // What a backstage mod's folder lacks ("" nothing). One area: arena.pac; several in one mod: the manifest names them
+    // in rows=<a>,<b>,... and each is rows/<name>/ (the game's src/backstage_rows.h, the PC launcher's mod_rows.h).
+    static String backstageMissing(File dir) {
+        if (backstageNewer(dir)) return "it needs a newer version of the game: update it first";
+        String rows = null;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(new File(dir, "manifest.txt")), StandardCharsets.UTF_8))) {
+            for (String l; rows == null && (l = r.readLine()) != null;) if (l.startsWith("rows=")) rows = l.substring(5);
+        } catch (IOException ignored) {
+        }
+        if (rows == null) return backstageHasPac(dir) ? "" : "it has no arena.pac";
+        int n = 0;
+        for (String name : rows.split(",")) {
+            name = name.trim();
+            if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\") || name.contains(":")) continue;
+            n++;
+            if (!backstageHasPac(new File(dir, "rows/" + name))) {
+                final String world = backstageWorld(new File(dir, "rows/" + name));
+                return "its area \"" + (world == null || world.isEmpty() ? name : world) + "\" is missing";
+            }
+        }
+        return n > 0 ? "" : "it names no areas";
+    }
+
+    // Whether the game loads any of its rows (src/backstage_rows.h BackstageRowsOf): in the row's manifest type=backstage, row=, hctp= above 0, needs= 2.3.0 or later.
+    static boolean backstagePlays(File dir) {
+        if (backstageNewer(dir)) return false;
+        String rows = null;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(new File(dir, "manifest.txt")), StandardCharsets.UTF_8))) {
+            for (String l; rows == null && (l = r.readLine()) != null;) if (l.startsWith("rows=")) rows = l.substring(5);
+        } catch (IOException ignored) {
+        }
+        if (rows == null) return backstageRowPlays(dir);
+        for (String name : rows.split(",")) {
+            name = name.trim();
+            if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\") || name.contains(":")) continue;
+            if (backstageRowPlays(new File(dir, "rows/" + name))) return true;
+        }
+        return false;
+    }
+    // layout= in the mod's own manifest above what this version knows (backstage_rows.h BackstageLayout, kBackstageLayout; the last line counts).
+    static boolean backstageNewer(File dir) {
+        boolean newer = false;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(new File(dir, "manifest.txt")), StandardCharsets.UTF_8))) {
+            for (String l; (l = r.readLine()) != null;)
+                if (l.startsWith("layout=")) newer = l.substring(7).trim().matches("\\+?0*([2-9]|[1-9][0-9]+)([^0-9].*)?");
+        } catch (IOException ignored) {
+        }
+        return newer;
+    }
+    // The folder beside a row that has its rooms (world=), "" its own, null when it is more than a name (backstage_rows.h BackstageDataDir).
+    private static String backstageWorld(File row) {
+        String world = "";
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(new File(row, "manifest.txt")), StandardCharsets.UTF_8))) {
+            for (String l; (l = r.readLine()) != null;) if (l.startsWith("world=")) world = l.substring(6).replaceAll("[ \r]+$|^ +", "");
+        } catch (IOException ignored) {
+        }
+        return world.startsWith(".") || world.contains("/") || world.contains("\\") || world.contains(":") ? null : world;
+    }
+    private static boolean backstageHasPac(File row) {
+        final String world = backstageWorld(row);
+        return world != null && new File(world.isEmpty() ? row : new File(row.getAbsoluteFile().getParentFile(), world), "arena.pac").isFile();
+    }
+    private static boolean backstageRowPlays(File row) {
+        boolean type = false, name = false, room = false, needs = false;
+        if (!backstageHasPac(row)) return false;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(new File(row, "manifest.txt")), StandardCharsets.UTF_8))) {
+            for (String l; (l = r.readLine()) != null;) {
+                if (l.startsWith("row=")) name = !l.substring(4).trim().isEmpty();
+                else if (l.startsWith("hctp=")) room = l.substring(5).trim().matches("\\+?0*[1-9][0-9]*.*");
+                else if (l.startsWith("needs=")) needs = versionNumber(l.substring(6)) >= versionNumber("2.3.0");
+                else if (l.startsWith("type=")) type = l.substring(5).replaceAll("[ \r\n]+$", "").equals("backstage");
+            }
+        } catch (IOException ignored) {
+        }
+        return type && name && room && needs;
+    }
+    // launcher/mod_rows.h mod_version_number
+    private static long versionNumber(String v) {
+        long n = 0;
+        int at = 0;
+        while (at < v.length() && v.charAt(at) == ' ') at++;
+        for (int k = 0; k < 3; k++) {
+            long part = 0;
+            for (; at < v.length() && v.charAt(at) >= '0' && v.charAt(at) <= '9'; at++) if (part < 999) part = part * 10 + (v.charAt(at) - '0');
+            n = n * 1000 + Math.min(part, 999);
+            if (at < v.length() && v.charAt(at) == '.') at++;
+            else at = v.length();
+        }
+        return n;
+    }
+
     static boolean hasPicture(File dir) {
         File[] d = dir.listFiles(f -> f.isFile() && f.getName().toLowerCase().endsWith(".dds"));
         return d != null && d.length > 0;
@@ -509,6 +605,21 @@ final class ModsPage {
     static final String kMoveWarning = "This mod has custom moves (ported or made by hand). Custom moves are "
         + "experimental and most likely broken: they can land wrong, look odd or freeze a match. Install anyway?";
 
+    // A pack.txt with lines other than SOBJ objects (launcher/move_warning.c on PC): a title's own belt ("pacentry
+    // evt\\evtobj.pac SOBJ <id> belt/<id>.bin") brings objects, not moves.
+    static boolean packHasMoves(File pack) {
+        if (!pack.isFile()) return false;
+        try {
+            for (String l : new String(java.nio.file.Files.readAllBytes(pack.toPath()), java.nio.charset.StandardCharsets.ISO_8859_1).split("\n")) {
+                String t = l.trim();
+                if (!t.isEmpty() && !t.startsWith("#") && !t.contains(" SOBJ ")) return true;
+            }
+        } catch (IOException e) {
+            return true;  // (unreadable: asked, as before)
+        }
+        return false;
+    }
+
     boolean askMoves(String name) {
         android.content.SharedPreferences prefs = a_.getPreferences(android.content.Context.MODE_PRIVATE);
         if (prefs.getBoolean("move_warning_off", false)) return true;
@@ -569,8 +680,40 @@ final class ModsPage {
         return install(ctx, raw, bundle, null);
     }
 
+    // The folder a mod goes to: its id - but another author's mod with that id stays, and this one gets <id>_2, _3 ...
+    // (the PC launcher's mods_tab.c keep_both; report 7eb1d8). The same mod - its author, or its name where one of the
+    // two has no author - is an update of its own copy, whichever number it has. `had`: where Discovery put this mod
+    // before (null: unknown) - there the name alone will do.
+    static String keepBoth(File kind, String id, Map<String, String> m, File had) {
+        String first = "";
+        for (int k = 1; k < 100; k++) {
+            String n = k == 1 ? id : (id.length() > 59 ? id.substring(0, 59) : id) + "_" + k;
+            File dir = new File(kind, n);
+            if (!dir.exists()) {
+                if (first.isEmpty()) first = n;
+            } else if (sameMod(dir, m, had)) {
+                return n;
+            }
+        }
+        return first.isEmpty() ? id : first;
+    }
+
+    static boolean sameMod(File dir, Map<String, String> m, File had) {
+        Map<String, String> o = manifest(dir);
+        if (!o.containsKey("type") || !o.containsKey("id")) return true;  // (no readable mod there: replaced, as ever)
+        String a = o.getOrDefault("author", ""), b = m.getOrDefault("author", "");
+        boolean name = o.getOrDefault("name", "").equalsIgnoreCase(m.getOrDefault("name", ""));
+        if (a.isEmpty() || b.isEmpty()) return name;
+        return a.equalsIgnoreCase(b) || name && had != null && had.getAbsolutePath().equals(dir.getAbsolutePath());
+    }
+
     // ... `ask`: asked before a mod with custom moves is installed (null: only logged).
     static Installed install(android.content.Context ctx, InputStream raw, boolean bundle, MoveQuestion ask) throws IOException {
+        return install(ctx, raw, bundle, ask, null);
+    }
+
+    // ... `had`: this mod's copy from Discovery's record (keepBoth), or null.
+    static Installed install(android.content.Context ctx, InputStream raw, boolean bundle, MoveQuestion ask, File had) throws IOException {
         Map<String, File> parts = new HashMap<>();
         File stage = new File(ctx.getCacheDir(), "mod_stage");
         deleteTree(stage);
@@ -607,6 +750,11 @@ final class ModsPage {
         boolean cawPart = type.equals("cawpart");
         boolean movePack = type.equals("moves");  // (a move pack: Discovery's entrance mods - the PC launcher's mods_tab.c)
         boolean scenePack = type.equals("cutscene");  // (Story Designer scenes: src/cutscene_mods.h)
+        boolean weapon = type.equals("weapon");  // (a new weapon: src/weapon_mods.h)
+        if (weapon && !parts.containsKey("weapon.pac")) {
+            deleteTree(stage);
+            throw new IOException("that weapon mod has no weapon.pac");
+        }
         if (scenePack && !parts.containsKey("scenes.txt")) {
             deleteTree(stage);
             throw new IOException("that cutscene mod has no scenes.txt");
@@ -623,13 +771,19 @@ final class ModsPage {
             deleteTree(stage);
             throw new IOException("it has no pictures (.dds)");
         }
-        if (!scenePack && !movePack && !titlePack && !cawPart && !pic && !attire && !signPack && !mediaPack && !matchType && (star ? !parts.containsKey("ch.pac") : !parts.containsKey("arena.pac"))) {
+        if (backPack && !backstageMissing(stage).isEmpty()) {
+            String lacks = backstageMissing(stage);
+            boolean newer = backstageNewer(stage);
+            deleteTree(stage);
+            throw new IOException(newer ? lacks : "that backstage mod is incomplete: " + lacks);
+        }
+        if (!backPack && !weapon && !scenePack && !movePack && !titlePack && !cawPart && !pic && !attire && !signPack && !mediaPack && !matchType && (star ? !parts.containsKey("ch.pac") : !parts.containsKey("arena.pac"))) {
             deleteTree(stage);
             throw new IOException(star ? "it has no ch.pac" : "it has no arena (not a SvR2011 mod?)");
         }
         // (custom moves - a superstar mod's moves/ pack, ported or made by hand: asked first, as on PC; not the port's
         // bundled mods)
-        if (!bundle && (new File(stage, "moves/pack.txt").isFile() || new File(stage, "pack.txt").isFile())) {
+        if (!bundle && (new File(stage, "moves/pack.txt").isFile() || packHasMoves(new File(stage, "pack.txt")))) {
             String nm = m.containsKey("name") ? m.get("name") : m.containsKey("id") ? m.get("id") : "the mod";
             android.util.Log.w("SvR2011", "mods: \"" + nm + "\" has custom moves (ported or made by hand) - experimental "
                 + "and most likely broken" + (ask == null ? " (not asked)" : ""));
@@ -640,8 +794,15 @@ final class ModsPage {
             }
         }
         String id = m.containsKey("id") ? m.get("id").replaceAll("[^A-Za-z0-9_\\-]", "_") : "";
-        if (id.isEmpty()) id = scenePack ? "cutscenes" : movePack ? "moves" : titlePack ? "title" : cawPart ? "cawpart" : attire ? "attire" : pic ? "background" : matchType ? "matchtype" : backPack ? "backstage" : mediaPack ? "media" : signPack ? "signs" : star ? "superstar" : "arena";
-        File dest = new File(scenePack ? cutscenesFolder() : movePack ? movesFolder() : titlePack ? titlesFolder() : cawPart ? cawPartsFolder() : attire ? attiresFolder() : pic ? backgroundsFolder() : matchType ? matchTypesFolder() : backPack ? backstageFolder() : mediaPack ? mediaFolder() : signPack ? signsFolder() : star ? superstarsFolder() : arenasFolder(), id);
+        if (id.isEmpty()) id = weapon ? "weapon" : scenePack ? "cutscenes" : movePack ? "moves" : titlePack ? "title" : cawPart ? "cawpart" : attire ? "attire" : pic ? "background" : matchType ? "matchtype" : backPack ? "backstage" : mediaPack ? "media" : signPack ? "signs" : star ? "superstar" : "arena";
+        File dest = new File(weapon ? weaponsFolder() : scenePack ? cutscenesFolder() : movePack ? movesFolder() : titlePack ? titlesFolder() : cawPart ? cawPartsFolder() : attire ? attiresFolder() : pic ? backgroundsFolder() : matchType ? matchTypesFolder() : backPack ? backstageFolder() : mediaPack ? mediaFolder() : signPack ? signsFolder() : star ? superstarsFolder() : arenasFolder(), id);
+        boolean both = false;
+        if (!bundle && (weapon || attire || star || dest.getParentFile().equals(arenasFolder()))) {
+            String own = id;
+            id = keepBoth(dest.getParentFile(), id, m, had);
+            dest = new File(dest.getParentFile(), id);
+            both = !id.equals(own) && !dest.exists();
+        }
         Installed r = new Installed();
         r.name = m.containsKey("name") ? m.get("name") : id;
         r.type = type;
@@ -662,7 +823,7 @@ final class ModsPage {
         // if that fails) and only then the old one deleted: a failure leaves the installed copy as it was. (It used
         // to be deleted first: a stopped copy left a folder the mods list showed and the game left out - the PC
         // launcher's 2.1.2 bundled-mod reports, mods_tab.c swap_in.)
-        String need = scenePack ? "scenes.txt" : movePack ? "pack.txt" : attire ? "attire.pac" : pic || titlePack || cawPart ? "manifest.txt" : signPack || mediaPack || matchType ? "manifest.txt" : star ? "ch.pac" : "arena.pac";
+        String need = weapon ? "weapon.pac" : scenePack ? "scenes.txt" : movePack ? "pack.txt" : attire ? "attire.pac" : pic || titlePack || cawPart ? "manifest.txt" : signPack || mediaPack || matchType ? "manifest.txt" : star ? "ch.pac" : "arena.pac";
         File kind = dest.getParentFile(), mods = kind.getParentFile();
         File fresh = new File(mods, ".new-" + kind.getName() + "-" + id), old = new File(mods, ".old-" + kind.getName() + "-" + id);
         // (its entrance / victory numbers another installed mod uses for different files: moved to free ones, kept on
@@ -675,6 +836,10 @@ final class ModsPage {
         }
         if (!clash.isEmpty()) installLog(mods, clash);
         deleteTree(fresh);
+        if (old.exists() && !dest.exists()) {   // (a stopped install's only copy: back first, then updated as any other)
+            JunkFiles.oldsBack(mods, line -> installLog(mods, line));
+            if (old.exists() && !dest.exists()) throw new IOException("the copy of this mod from a stopped install couldn't be put back: nothing changed");
+        }
         deleteTree(old);
         kind.mkdirs();
         try {
@@ -685,7 +850,7 @@ final class ModsPage {
         } finally {
             deleteTree(stage);
         }
-        if (!new File(fresh, need).isFile()) {
+        if (backPack ? !backstageMissing(fresh).isEmpty() : !new File(fresh, need).isFile()) {
             deleteTree(fresh);
             throw new IOException("can't write to the game folder; the installed copy is unchanged");
         }
@@ -728,6 +893,11 @@ final class ModsPage {
             r.note = attireGuard(dest);
         }
         if (!clash.isEmpty()) r.note = (clash.replace("\n", " ") + " " + r.note).trim();
+        if (both) {
+            String said = "Another mod has the same internal name: both are kept (this one is in the folder " + id + ").";
+            installLog(mods, "\"" + r.name + "\": " + said);
+            r.note = (said + " " + r.note).trim();
+        }
         if (needsNewer(ctx, m.get("needs")))
             r.note = ("It needs game version " + m.get("needs").trim() + " or newer - this one is " + gameVersion(ctx)
                 + ": update the game first. " + r.note).trim();
@@ -844,8 +1014,11 @@ final class ModsPage {
         return tmp.renameTo(man) || (man.delete() && tmp.renameTo(man));
     }
 
+    // A mod's folder: never a name starting with a dot (copies left by a stopped install - src/mod_folder.h)
+    static boolean isMod(File f) { return f.isDirectory() && !f.getName().startsWith("."); }
+
     static String attireGuard(File fresh) {
-        File[] dirs = attiresFolder().listFiles(f -> f.isDirectory() && !new File(f, "disabled").exists()
+        File[] dirs = attiresFolder().listFiles(f -> isMod(f) && !new File(f, "disabled").exists()
             && new File(f, "manifest.txt").isFile());
         if (dirs == null) return "";
         java.util.List<AttireMod> mods = new java.util.ArrayList<>();

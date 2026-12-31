@@ -1,0 +1,19 @@
+# A dumbbell (weapon 27, Extreme Rules pick) lies in front of person 1; person 2 stands in reach and does nothing.
+# Person 1 picks it up and swings: he must hold it, and person 2 must lose health.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+args   --extreme_weapons=27:3
+limit  1500
+
+place  p1 centre yaw 3.1416        # (yaw 0 faces -z: 3.1416 faces +z)
+place  p2 0,11 yaw 0
+weapon 27 0,4
+frames 20
+
+p1 press A                         # (A picks up: probe of 23 Dec - Y and LB do nothing; B with a weapon throws it)
+wait   p1 holds within 240
+wait   p1 standing within 240
+p1 press X
+wait   p2 hurt within 120
+expect p2 reacts
+expect p1 holds

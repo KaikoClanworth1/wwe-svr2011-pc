@@ -10,6 +10,7 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # (its own folder: the embeddable Python doesn't add it)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import discfs  # noqa: E402
 import svrfmt  # noqa: E402
@@ -94,11 +95,33 @@ def entry(disc, path, group, name):
 
 
 def unpack(disc, out, rooms):
-    """The files the room tools need for these rooms (30 always: its bank is every room's base)."""
-    for r in sorted(set(rooms) | {30}):
-        write_pac(entry(disc, 'PAC/BG.PAC', 'STG', '%04d' % r), os.path.join(out, 'bg', 'stg_%04d' % r))
+    """The files the room tools need for these rooms (30 always: its bank is every room's base; of the
+    others 30-36 at least 00200.bin, the texture bank, and 50100/10000.bin, the effect places: every room's effect pack is made of all of them, hctp_fx.py)
+    and the rooms' sound banks (snd/B3NN_0.bin HD, _1.bin BD: hctp_sound.py)."""
+    for r in sorted(set(rooms) | set(range(30, 37))):
+        stg, folder = entry(disc, 'PAC/BG.PAC', 'STG', '%04d' % r), os.path.join(out, 'bg', 'stg_%04d' % r)
+        if r in rooms or r == 30:
+            write_pac(stg, folder)
+        else:
+            os.makedirs(os.path.join(folder, '50100'), exist_ok=True)
+            parts = dict(pac(stg))
+            open(os.path.join(folder, '00200.bin'), 'wb').write(unbpe(parts[200]))
+            open(os.path.join(folder, '50100', '10000.bin'), 'wb').write(unbpe(dict(pac(unbpe(parts[50100])))[10000]))
+    if disc.exists('PAC/SOUND.PAC'):
+        import hctp_sound
+        os.makedirs(os.path.join(out, 'snd'), exist_ok=True)
+        for r, (hd, bd) in hctp_sound.banks(disc, rooms).items():
+            open(os.path.join(out, 'snd', 'B%d_0.bin' % (300 + r)), 'wb').write(hd)
+            open(os.path.join(out, 'snd', 'B%d_1.bin' % (300 + r)), 'wb').write(bd)
     write_pac(entry(disc, 'PAC/GM.PAC', 'GMMC', 'GOBJ'), os.path.join(out, 'gm', 'GMMC_GOBJ'))
     write_pac(entry(disc, 'PAC/M.PAC', 'MOT', 'GAME'), os.path.join(out, 'm', 'MOT_GAME'))
+    import hctp_whip   # (which way a computer man whips: PAC/HALO.PAC)
+    hctp_whip.unpack(disc, out, rooms)
+    import hctp_comareas   # (his map of the room: the same archive)
+    hctp_comareas.unpack(disc, out, rooms)
+    if disc.exists('PAC/GAME2D.PAC'):
+        import hctp_mark
+        hctp_mark.unpack(disc, out)
 
 
 if __name__ == '__main__':

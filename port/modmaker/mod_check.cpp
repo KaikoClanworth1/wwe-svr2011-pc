@@ -1,26 +1,38 @@
 // The mod doctor (mod_check.h). Every rule here is the game's or the launcher's (file:line in the comments refer to
 // port/src and port/launcher); messages say what goes wrong in the game and what to do.
 #include "mod_check.h"
+#include "move_check.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <set>
 #include <share.h>
+#include <fstream>
 #include <functional>
 #include <sstream>
 
+#include "editor.h"
 #include "svrfmt/arena.h"
+#include "svrfmt/arena_build.h"
 #include "svrfmt/arena_stage.h"
 #include "svrfmt/cache_limits.h"
 #include "tool_run.h"
 #include "svrfmt/pac.h"
 #include "svrfmt/staff_limits.h"
 #include "svrfmt/texture.h"
+#include "svrfmt/weapon.h"
+#include "../src/weapon_sound_file.h"
 #include "svrfmt/wwe13.h"
 #include "svrfmt/zip_write.h"
+#include "../src/mod_folder.h"
+#include "../src/backstage_rows.h"
+extern "C" {
+#include "../launcher/unzip.h"
+}
 
 namespace mm {
 
@@ -401,7 +413,7 @@ void ManifestBasics(const fs::path& dir, const Manifest& m, const std::string& w
 
 void UnknownKeys(const fs::path& dir, const Manifest& m, std::initializer_list<const char*> known, std::initializer_list<const char*> prefixes,
                  std::vector<Problem>& p) {
-  static const char* const kCommon[] = {"type", "id", "name", "author", "version", "made_with", "description", "source", "source_entrance",
+  static const char* const kCommon[] = {"type", "id", "name", "author", "version", "made_with", "needs", "description", "source", "source_entrance",
                                         "source_movie", "entrance_note"};
   std::string unknown;
   for (const auto& [k, v] : m.keys) {
@@ -429,6 +441,37 @@ std::set<std::string> LeftOut(const fs::path& superstars) {
 
 // ---- per type
 
+// The other game's ring floor brought along as a prop: WWE 2K14 and later keep their ring's mat as prop 2755, and the
+// entrance converter of 2.2.5 to 2.2.9 took it from the disc into the pack - in the game a grey plate of the ring's
+// size stands tilted through the ring (hctp-baseline, 30 Dec, 2K15's entrance 282). 2.3.0's converter leaves it out
+// (tools/entrance_port.py RING_FLOOR_PROPS); in a finished pack its two lines are taken out of pack.txt - the entry
+// that adds the prop and its stand-in - and the entrance plays with that place empty.
+constexpr int kRingFloorProp = 2755;
+bool PackLineOfProp(const std::vector<std::string>& t, int prop) {
+  const std::string id = std::to_string(prop);
+  return (t.size() >= 5 && t[0] == "pacentry" && t[2] == "SOBJ" && t[3] == id) || (t.size() >= 2 && t[0] == "propfallback" && t[1] == id);
+}
+std::function<void()> DropPackProp(const fs::path& dir, int prop) {
+  return [dir, prop] {
+    Bytes b;
+    if (!ReadFile(PathStr(dir / "pack.txt"), b)) return;
+    const std::string text(b.begin(), b.end());
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+      size_t end = text.find('\n', at);
+      const bool last = end == std::string::npos;
+      if (last) end = text.size();
+      const std::string line = text.substr(at, end - at);
+      at = end + 1;
+      std::istringstream ls(line);
+      std::vector<std::string> t;
+      for (std::string w; ls >> w;) t.push_back(w);
+      if (!PackLineOfProp(t, prop)) out += line + (last ? "" : "\n");
+    }
+    WriteFile(PathStr(dir / "pack.txt"), Bytes(out.begin(), out.end()));
+  };
+}
+
 void CheckPackTxt(const fs::path& dir, const fs::path& mod, const std::string& who, std::vector<Problem>& p,
                   const std::string& star = "", const std::string& base_name = "") {
   Bytes b;
@@ -451,6 +494,9 @@ void CheckPackTxt(const fs::path& dir, const fs::path& mod, const std::string& w
     for (std::string w; ls >> w;) t.push_back(w);
     if (t.empty() || t[0][0] == '#') continue;
     const std::string& kind = t[0];
+    if (PackLineOfProp(t, kRingFloorProp) && kind == "pacentry")
+      p.push_back(Warning(who + " bring the other game's ring floor along as a prop: in the game a grey plate of the ring's size stands through "
+                          "the ring during the entrance.").With("Take the ring floor out", DropPackProp(dir, kRingFloorProp), "the ring floor is taken out"));
     if (kind == "motion") {
       if (t.size() < 8) { ++bad; continue; }
       if (!Exists(dir / fs::u8path(t[7]))) { if (!missing++) first_missing = t[7]; }
@@ -522,6 +568,25 @@ void CheckSuperstar(const fs::path& dir, std::vector<Problem>& p) {
               {"attire"}, p);
   const std::string name = Trim(m.Get("name"));
   const std::string who = name.empty() ? std::string("The superstar") : name;
+  {  // A converted superstar installed or saved from the Superstar page before 2.3.0: the page wrote the default style's
+     // base (Powerhouse, Big Show: base=125) over the base they were converted with. The mark: the mod's project notes
+     // name the game it came from, and the manifest has that pair. Said, never changed: somebody may have picked it.
+    Bytes raw;
+    std::string source = Trim(m.Get("source"));  // "<game> <their id there>"
+    if (source.empty() && ReadFile(PathStr(dir / L".mm_project.txt"), raw)) {
+      const std::string t = "\n" + std::string(raw.begin(), raw.end());
+      if (const size_t at = t.find("\nsource="); at != std::string::npos) source = Trim(t.substr(at + 8, t.find_first_of("\r\n", at + 8) - at - 8));
+    }
+    // (Big Show himself is right on 125: by his name, or by his id in the games that share 2011's ids - WWE '12 to 2K17)
+    std::string low = name;
+    for (auto& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const size_t sp = source.find(' ');
+    const bool big_show = low.find("big show") != std::string::npos || low.find("paul wight") != std::string::npos ||
+                          (source.rfind("wwe", 0) == 0 && sp != std::string::npos && std::atoi(source.c_str() + sp + 1) == 125);
+    if (!source.empty() && !big_show && Trim(m.Get("base")) == "125" && Trim(m.Get("style")) == "Powerhouse")
+      p.push_back(Warning(who + " was converted from another game and then saved by an older Mod Maker, which gave every such "
+                          "superstar Big Show underneath: his size, moves and commentary. If that isn't what you chose, convert them again."));
+  }
   if (const std::string mu = Trim(m.Get("music")); !mu.empty()) {  // (a theme of the game's own, by its music id)
     const int v = std::atoi(mu.c_str());
     if (v < 1 || v > 253)
@@ -735,7 +800,7 @@ void CheckAttire(const fs::path& dir, std::vector<Problem>& p) {
     std::error_code ec;
     std::vector<fs::path> dirs;  // (another entrance for the same attire: the first A-Z keeps it)
     for (const auto& e : fs::directory_iterator(dir.parent_path(), ec))
-      if (e.is_directory(ec) && e.path() != dir && !Exists(e.path() / "disabled")) dirs.push_back(e.path());
+      if (svr2011::IsModOn(e) && e.path() != dir) dirs.push_back(e.path());
     std::sort(dirs.begin(), dirs.end());
     for (const auto& d : dirs) {
       const Manifest o = ReadManifest(d);
@@ -764,7 +829,7 @@ void CheckAttire(const fs::path& dir, std::vector<Problem>& p) {
     std::error_code ec;
     std::vector<fs::path> dirs;
     for (const auto& e : fs::directory_iterator(dir.parent_path(), ec))
-      if (e.is_directory(ec) && e.path() != dir && !Exists(e.path() / "disabled")) dirs.push_back(e.path());
+      if (svr2011::IsModOn(e) && e.path() != dir) dirs.push_back(e.path());
     std::sort(dirs.begin(), dirs.end());
     for (const auto& d : dirs) {
       const Manifest o = ReadManifest(d);
@@ -865,18 +930,45 @@ void CheckArenaPac(const fs::path& dir, const fs::path& f, std::vector<Problem>&
   }
   Arena a;
   if (!b.empty() && !std::memcmp(b.data(), "EPAC", 4) && a.LoadData(b)) {
-    // (svrfmt/arena.h: over the game's own arenas' 3D detail needs 2.1.6; over kMaxArenaVertsNew it crashes)
-    if (const ArenaGeometry g = GeometryOf(a); g.Over())
+    // (svrfmt/arena.h: over the game's own arenas' 3D detail needs 2.1.6; over kMaxArenaVertsNew 2.3.0, and not every device plays it.
+    // A backstage room has no arena to fall back to: it keeps its limit)
+    const bool room = dir.parent_path().filename() == "Backstage";
+    const std::string big = room ? "" : ArenaBigWarning(GeometryOf(a), b.size(), ArenaMemoryOf(b));
+    if (!big.empty())
+      p.push_back(Warning(big).With(kOpen, OpenIt(dir)));
+    else if (const ArenaGeometry g = GeometryOf(a); g.Over())
       p.push_back(Error("The arena has more 3D detail than the game can load (" + std::to_string(g.verts) + " points, " +
                         std::to_string(g.meshes) + " meshes; it takes up to " + std::to_string(kMaxArenaVertsNew) +
                         " points and " + std::to_string(kMaxArenaMeshesNew) + " meshes): the game crashes in the match.")
                       .With("Turn it off", TurnOff(dir)).With(kOpen, OpenIt(dir)));
-    else if (g.OverStock())
+    else if (big.empty() && g.OverStock() && !ReadManifest(dir).Has("hctp"))  // (hctp= rooms need 2.3.0 anyway)
       p.push_back(Warning("The arena has more 3D detail than the game's own arenas (" + std::to_string(g.verts) +
                           " points, " + std::to_string(g.meshes) + " meshes; theirs: up to " +
                           std::to_string(kMaxArenaVerts) + " points, " + std::to_string(kMaxArenaMeshes) + " meshes).",
                           std::string("Version ") + kNeedsVersion + " or newer plays it; older ones crash loading it.")
                       .With(kOpen, OpenIt(dir)));
+    if (const int areas = FarCrowdAreas(a); areas > kMaxFarAreas)  // (svrfmt/arena_build.h)
+      p.push_back(Warning("The arena's far crowd has " + std::to_string(areas) + " seating areas; the game takes " +
+                          std::to_string(kMaxFarAreas) + ". The areas over that get no people, and versions before 2.3.0 can "
+                          "crash loading the arena.",
+                          "Make it again with fewer, larger seating areas (rows one behind the other joined into one).")
+                      .With(kOpen, OpenIt(dir)));
+    int bare = 0, lost = 0;  // (3D objects added by Mod Maker 2.1.6-2.2.9: every part after the first could lose its material)
+    std::string in;
+    for (const auto& am : a.models)
+      for (const auto& s : am.model.meshes) {
+        const bool no_material = s.shader.empty() || s.params.empty();
+        const bool no_picture = !no_material && DiffuseSlot(s) >= int(am.model.textures.size());
+        bare += no_material, lost += no_picture;
+        if ((no_material || no_picture) && in.empty()) in = am.model.name;
+      }
+    if (bare)
+      p.push_back(Warning(std::to_string(bare) + " part(s) of the 3D objects added to the arena (in " + in + ") lost their material: they "
+                          "show wrong and may crash the game.",
+                          "Open the arena, remove that object and add its file again.").With(kOpen, OpenIt(dir)));
+    if (lost)
+      p.push_back(Warning(std::to_string(lost) + " part(s) of the arena's 3D objects (in " + in + ") point at a picture that isn't there.",
+                          "Open the arena, remove that object and add its file again.").With(kOpen, OpenIt(dir)));
     int odd = 0;  // (pictures the game can't show: 2011's arenas use DXT1 / DXT3 / DXT5 and ARGB)
     for (const auto& set : a.bundles)
       for (const auto& t : set.textures) {
@@ -902,19 +994,42 @@ void CheckArena(const fs::path& dir, std::vector<Problem>& p) {
     if (ReadFile(PathStr(dir / "arena.pac"), b) && b.size() >= 0x800 && !std::memcmp(b.data(), "EPAC", 4) && EpacRead(b, e) &&
         a.LoadData(b)) {
       std::string warn;
-      const std::string model = ArenaStageKey(a, warn);  // ("" nothing along the aisle: nothing to say)
+      std::string model = ArenaStageKey(a, warn);  // ("" nothing along the aisle: nothing to say)
       const std::string key = Trim(m.Get("stage"));
+      // (its own height is set and the game reads it: "the floor or 18.1 up only" no longer holds - the number is checked below)
+      const bool own_height = editor::StageSwitch() && !key.empty() && key[0] >= '1' && key[0] <= '9';
+      if (own_height) warn.clear(), model.clear();
       // what the game walks: stage=, else the collision, else the base arena's (flat only for the Royal Rumble's)
       const int from = StageRaisedFromCollision(e);
-      const bool walked_raised = key == "flat" ? false : key == "raised" ? true : from >= 0 ? from == 1
+      const bool walked_raised = key == "flat" ? false : key == "raised" || (!key.empty() && key[0] >= '1' && key[0] <= '9') ? true : from >= 0 ? from == 1
                                                                                             : Trim(m.Get("base")) != "arena_RR";
-      if (!warn.empty())
+      // (the game reads a height: a stage that is neither gets its collision's numbers with one press)
+      const std::string fill = editor::StageSwitch() && !own_height && !warn.empty() ? ArenaStageOwnLine(a) : std::string();
+      if (!fill.empty() && fill != "raised" && fill != "flat")
+        p.push_back(Warning("The entrance stage is neither at the floor nor 18.1 up, and the arena has no stage height of its own: superstars float or sink on the stage. Its floor gives " + fill + ".")
+                        .With("Fix it", Set(dir, "stage", fill), "fixed (stage=" + fill + ")"));
+      else if (!warn.empty())
         p.push_back(Warning(warn).With(kOpen, OpenIt(dir)));
       else if (!model.empty() && (model == "raised") != walked_raised)
         p.push_back(Warning(std::string("The arena's entrance stage is ") + (model == "raised" ? "raised" : "at the floor") +
                             ", but the game walks it as " + (walked_raised ? "raised" : "flat") + ": superstars " +
                             (walked_raised ? "float about 18 up" : "sink into it") + " on their way to the ring.")
                         .With("Fix it", Set(dir, "stage", model), "fixed (stage=" + model + ")"));
+      // stage=<height> ...: against the arena's own floor (Extras, 30 Dec: 9.6 set on a stage 18.1 up - both walked in
+      // waist-deep). Nothing said where no floor is found along the aisle.
+      if (float set = 0; own_height && std::sscanf(key.c_str(), "%f", &set) == 1 && set >= 1) {
+        const std::string line = ArenaStageOwnLine(a);  // (the drawn floor's, else the collision's)
+        float is = -1;
+        if (line == "raised") is = 18.1f;
+        else if (line == "flat") is = 0;
+        else if (std::sscanf(line.c_str(), "%f", &is) != 1) is = -1;
+        if (is >= 0 && std::fabs(is - set) >= 1.0f) {
+          char b[320];
+          std::snprintf(b, sizeof b, "The arena's own stage height is set to %.0f cm, but its entrance stage is %.0f cm up: superstars %s about %.0f cm on the stage.",
+                        set * 10, is * 10, set < is ? "sink in" : "float", std::fabs(is - set) * 10);
+          p.push_back(Warning(b).With("Fix it", Set(dir, "stage", line), "fixed (stage=" + line + ")"));
+        }
+      }
     }
   }
   {  // (the match lighting: svrfmt/wwe13.h DarkLightSets)
@@ -960,15 +1075,51 @@ void CheckArena(const fs::path& dir, std::vector<Problem>& p) {
     p.push_back(Warning("The gap between the ropes is set to a size the game doesn't allow: the usual gap is used.").With("Use the usual gap", Set(dir, "ring.rope_gap", "")));
 }
 
-void CheckBackstage(const fs::path& dir, std::vector<Problem>& p) {
-  const Manifest m = ReadManifest(dir);
-  ManifestBasics(dir, m, "backstage", p);
-  CheckArenaPac(dir, dir / "arena.pac", p);
+// data: the folder with its rooms, its own or its world's (backstage_rows.h BackstageDataDir); looked: that arena.pac was checked with another area.
+void CheckBackstageArea(const fs::path& dir, const fs::path& data, bool looked, const Manifest& m, std::vector<Problem>& p) {
+  if (!looked) CheckArenaPac(dir, data / "arena.pac", p);
   if (m.Has("row") && !IsInt(Trim(m.Get("area")), 0, 6))
     p.push_back(Error("The area isn't set to one of the game's backstage rooms: the game leaves it out.").With(kOpen, OpenIt(dir)));
-  if (const std::string g = Trim(m.Get("gimmick")); !g.empty()) {
-    if (g.size() != 4) p.push_back(Warning("The props' name isn't 4 letters: the area has no props.").With("Leave the props out", Set(dir, "gimmick", "")));
-    if (!Exists(dir / "gimmick.pac")) p.push_back(Warning("The props' file is missing: the area has no props.").With("Leave the props out", Set(dir, "gimmick", "")));
+  if (const std::string g = m.Get("gimmick"); m.Has("row") && !g.empty()) {  // (arena_mods.cpp: the game leaves such an area out)
+    if (g.size() != 4) {
+      Problem x = Error("The props' code (gimmick=) isn't exactly 4 characters, so the game leaves it out. A space counts as one.");
+      p.push_back(Trim(g).size() == 4 ? std::move(x).With("Take the space out", Set(dir, "gimmick", Trim(g))) : std::move(x).With(kOpen, OpenIt(dir)));
+    } else if (!Exists(data / "gimmick.pac")) {
+      p.push_back(Error("The props' file (gimmick.pac) is missing, so the game leaves it out.").With(kOpen, OpenIt(dir)));
+    }
+  } else if (!Trim(g).empty()) {
+    if (Trim(g).size() != 4) p.push_back(Warning("The props' name isn't 4 letters: the area has no props.").With("Leave the props out", Set(dir, "gimmick", "")));
+    if (!Exists(data / "gimmick.pac")) p.push_back(Warning("The props' file is missing: the area has no props.").With("Leave the props out", Set(dir, "gimmick", "")));
+  }
+}
+
+void CheckBackstage(const fs::path& dir, std::vector<Problem>& p) {
+  if (!Exists(dir / "manifest.txt")) return;  // (not a mod: the rooms' shared weapons lie beside them)
+  const Manifest m = ReadManifest(dir);
+  ManifestBasics(dir, m, "backstage", p);
+  if (svr2011::BackstageLayout(dir) > svr2011::kBackstageLayout)
+    return p.push_back(Error("Made for a newer version: update the game first.").With("Turn it off", TurnOff(dir)));
+  std::vector<std::string> rows;
+  if (!svr2011::BackstageRowNames(dir, &rows)) return CheckBackstageArea(dir, svr2011::BackstageDataDir(dir), false, m, p);
+  // several areas in one mod, each a folder of its own (rows=): on or off together, and not opened on a page
+  if (rows.empty()) p.push_back(Error("The mod names no areas: the game shows none.").With("Turn it off", TurnOff(dir)));
+  std::set<fs::path> looked;
+  for (const std::string& name : rows) {
+    const fs::path row = dir / "rows" / name, data = svr2011::BackstageDataDir(row);
+    std::vector<Problem> of;
+    if (data.empty() || !Exists(data / "arena.pac")) {
+      of.push_back(Error(data.empty() ? "world= in its manifest isn't a folder's name, so the game leaves it out."
+                         : data == row ? "its files are missing, so the game leaves it out."
+                                     : "the files it shares (rows\\" + PathStr(data.filename()) + ") are missing, so the game leaves it out."));
+    } else {
+      CheckBackstageArea(row, data, !looked.insert(data).second, ReadManifest(row), of);
+      if (!svr2011::BackstageRowAwake(row)) of.push_back(Warning("Made for an older version: convert it again with the Mod Maker."));
+    }
+    for (Problem& x : of) {
+      x.text = "Area \"" + name + "\": " + x.text;
+      x.fixes.clear();
+      p.push_back(x.error ? std::move(x).With("Turn the mod off", TurnOff(dir)) : std::move(x));
+    }
   }
 }
 
@@ -1131,8 +1282,8 @@ void CheckStaff(const fs::path& dir, std::vector<Problem>& p) {
 void CheckMatchType(const fs::path& dir, std::vector<Problem>& p) {
   static const char* const kIds[] = {"falls_count_anywhere", "championship_scramble", "royal_rumble_15_25", "lumberjack", "free_roaming_backstage",
                                      "backstage_more_people", "weapons_everywhere", "slobber_knocker", "three_stages_of_hell", "elimination",
-                                     "mystery_opponent", "hiac_tables_ladders", "hiac_roof_start", "gauntlet_eliminator", "cage_weapons",
-                                     "inferno_weapons", "online_first_blood"};
+                                     "mystery_opponent", "hiac_tables_ladders", "hiac_roof_start", "gauntlet_eliminator", "gauntlet_turmoil", "cage_weapons",
+                                     "inferno_weapons", "online_first_blood", "special_referee", "three_stages_tables_ladders", "three_stages_pick", "defeat_clock", "i_quit", "king_of_the_ring", "team_matches"};
   const std::string f = PathStr(dir.filename());
   if (std::find_if(std::begin(kIds), std::end(kIds), [&](const char* x) { return f == x; }) == std::end(kIds))
     p.push_back(Warning("The game doesn't know this match type (brand-new match types don't work in the game yet): it does nothing.")
@@ -1142,10 +1293,90 @@ void CheckMatchType(const fs::path& dir, std::vector<Problem>& p) {
 // A title mod (docs/TITLE_MODS.md): a known title key, something to replace, pictures named by a texture hash.
 constexpr const char* kTitleKeys[] = {"IC", "US", "WWE", "WHC", "WWE_TAG", "WORLD_TAG", "ECW", "DIVAS", "WOMENS",
                                       "HARDCORE", "CRUISER", "MILLION", "WCW"};
+// A weapon mod (src/weapon_mods.cpp): the stock weapon it acts like, its pack's model and size.
+void CheckWeapon(const fs::path& dir, std::vector<Problem>& p) {
+  Manifest m = ReadManifest(dir);
+  if (m.found && Trim(m.Get("type")).empty()) {  // (made by hand before 2.3.0: the game takes it, the launcher and Discovery don't)
+    p.push_back(Warning("Its settings don't say what kind of mod it is: it works here, but it can't be shared or installed from a file.")
+                    .With("Make it a weapon mod", Set(dir, "type", "weapon")));
+    ManifestBasics(dir, m, "", p);
+  } else {
+    ManifestBasics(dir, m, "weapon", p);
+  }
+  if (!m.found) return;
+  // (pose, damage, weight and hit1..5 are the page's own lines - they were called unknown settings before 30 Dec;
+  // sound_...: the weapon's own sounds)
+  UnknownKeys(dir, m, {"like", "pool", "break_hits", "sounds", "needs", "pose", "damage", "weight"}, {"hit", "sound_"}, p);
+  {  // the weapon's own sounds, by the game's own rules (src/weapon_sound_file.h)
+    namespace ws = svr2011::weapon_sound;
+    double all = 0;
+    for (const char* key : {"sound_hit", "sound_drop", "sound_break"}) {
+      const std::vector<std::string> names = ws::Names(m.Get(key));
+      if (names.size() > ws::kMostFiles)
+        p.push_back(Warning("It names " + std::to_string(names.size()) + " sounds for one event (" + key + "=): the game takes the first four.").With(kOpen, OpenIt(dir)));
+      for (size_t i = 0; i < names.size() && i < ws::kMostFiles; ++i) {
+        const std::string& f = names[i];
+        const std::string what = "Its own sound " + f + " (" + key + "=) ";
+        if (const char* why = ws::BadName(f)) { p.push_back(Warning(what + "can't be used: " + why + ". The game uses the usual sound.").With(kOpen, OpenIt(dir))); continue; }
+        bool there = false;  // (by its exact name, capitals too: Android and the Switch tell them apart)
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) there = there || PathStr(e.path().filename()) == f;
+        if (!there) { p.push_back(Warning(what + "isn't in the mod under exactly that name (capitals count on phones and the Switch): the game uses the usual sound.").With(kOpen, OpenIt(dir))); continue; }
+        const auto size = fs::file_size(dir / fs::u8path(f), ec);
+        if (size > ws::kMostBytes) { p.push_back(Warning(what + "is bigger than 2 MB: the game refuses it and uses the usual sound.").With(kOpen, OpenIt(dir))); continue; }
+        if (ws::Lower(f).compare(f.size() - 4, 4, ".wav") == 0) {
+          std::ifstream in(dir / fs::u8path(f), std::ios::binary);
+          std::vector<float> mono;
+          int rate = 0;
+          if (const char* why = ws::ReadWav(in, &mono, &rate)) p.push_back(Warning(what + "can't be read: " + why + ". The game uses the usual sound.").With(kOpen, OpenIt(dir)));
+          else if (double(mono.size()) / rate > ws::kMostSeconds + 0.1) p.push_back(Warning(what + "is longer than 6 s: the game refuses it (it does not cut it) and uses the usual sound.").With(kOpen, OpenIt(dir)));
+          else all += double(mono.size()) / rate;
+        }
+      }
+    }
+    if (all > ws::kMostSecondsMod)
+      p.push_back(Warning("The mod's sounds are over 24 s together (" + std::to_string(int(all)) + " s): the game leaves out what goes past that.").With(kOpen, OpenIt(dir)));
+  }
+  const auto number = [](const std::string& s) { return !s.empty() && s.size() < 6 && s.find_first_not_of("0123456789") == std::string::npos; };
+  const std::string like = Trim(m.Get("like")), hits = Trim(m.Get("break_hits")), sounds = Trim(m.Get("sounds")), pool = Trim(m.Get("pool"));
+  if (!number(like) || !std::atoi(like.c_str()))
+    p.push_back(Error("It doesn't say which of the game's weapons it acts like: the game leaves it out.").With("Act like the steel chair", Set(dir, "like", "4")));
+  else if (!ActsLikeName(std::atoi(like.c_str())))
+    p.push_back(Warning("It acts like a weapon that wasn't tested (number " + like + "): some of them freeze the game when a wrestler picks them up.")
+                    .With("Act like the steel chair", Set(dir, "like", "4")));
+  if (!hits.empty() && (!number(hits) || std::atoi(hits.c_str()) > 99))
+    p.push_back(Warning("Its hits before it breaks (" + hits + ") should be 0 (never) to 99.").With("Never break", Set(dir, "break_hits", "0")));
+  if (!sounds.empty() && !number(sounds)) p.push_back(Warning("Its sounds (" + sounds + ") should be the number of one of the game's weapons.").With(kOpen, OpenIt(dir)));
+  if (!pool.empty() && pool.find("extreme") == std::string::npos && pool.find("backstage") == std::string::npos)
+    p.push_back(Error("Its settings put it in no match (pool=" + pool + "): it can never be picked.").With("Extreme Rules matches", Set(dir, "pool", "extreme")));
+  Bytes b;
+  if (!ReadFile(PathStr(dir / "weapon.pac"), b)) {
+    p.push_back(Error("It has no weapon.pac: the game leaves it out.", "Make it again in the Mod Maker."));
+    return;
+  }
+  const Bytes pack = Unpack(b);
+  if (const char* why = BadWeaponModel(pack)) {
+    p.push_back(Error(std::string("Its model ") + why + ": the game leaves it out.", "Make it again in the Mod Maker."));
+    return;
+  }
+  const int kb = WeaponKb(pack);
+  if (kb > kWeaponMaxKb)
+    p.push_back(Error("It takes " + std::to_string(kb) + " KB, and " + std::to_string(kWeaponMaxKb) + " KB is the most for one weapon.", "Use smaller pictures or a simpler model."));
+  else if (kb > kWeaponWarnKb)
+    p.push_back(Warning("It takes " + std::to_string(kb) + " KB of the " + std::to_string(kWeaponMatchKb) + " KB a match has for its weapons: few others fit beside it."));
+}
+
 void CheckTitle(const fs::path& dir, std::vector<Problem>& p) {
   const Manifest m = ReadManifest(dir);
-  if (Trim(m.Get("new")) == "1") {  // (a new title: title_new.cpp)
-    p.push_back(Warning("New titles aren't supported yet: the game leaves this mod out."));
+  if (Trim(m.Get("new")) == "1") {  // (a new title: title_new.cpp - 2.3.0 on, needs= says so)
+    if (Trim(m.Get("name")).empty()) p.push_back(Error("This new title has no name: the game leaves it out."));
+    if (Exists(dir / "picture.dds")) {
+      Bytes d;
+      DdsInfo info;
+      if (!ReadFile(PathStr(dir / "picture.dds"), d) || !DdsInfoOf(d, info) || info.w != 256 || info.h != 256 ||
+          info.format != DxtFormat::kDxt5 || d.size() < 128 + 256 * 256)
+        p.push_back(Warning("Its picture.dds isn't a whole 256 x 256 DXT5 picture: the title shows no picture."));
+    }
     return;
   }
   std::string key = Trim(m.Get("title"));
@@ -1213,10 +1444,10 @@ void CheckMotionBanks(const fs::path& game, std::vector<Problem>& p) {
   std::vector<std::pair<fs::path, std::string>> packs;  // (pack folder, who: the mod's folder name)
   std::error_code ec;
   for (const auto& e : fs::directory_iterator(mods / L"Moves", ec))
-    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "pack.txt"))
+    if (svr2011::IsModOn(e) && Exists(e.path() / "pack.txt"))
       packs.emplace_back(e.path(), "move pack " + PathStr(e.path().filename()));
   for (const auto& e : fs::directory_iterator(mods / L"Superstars", ec))
-    if (e.is_directory(ec) && !Exists(e.path() / "disabled") && Exists(e.path() / "moves" / "pack.txt"))
+    if (svr2011::IsModOn(e) && Exists(e.path() / "moves" / "pack.txt"))
       packs.emplace_back(e.path() / "moves", PathStr(e.path().filename()));
   if (packs.empty()) return;
   std::sort(packs.begin(), packs.end());
@@ -1294,6 +1525,7 @@ std::string KindOfType(const std::string& type) {
   if (t == "staff") return "Staff";
   if (t == "show") return "Shows";
   if (t == "cutscene") return "Cutscenes";
+  if (t == "weapon") return "Weapons";
   return "";
 }
 
@@ -1314,6 +1546,7 @@ std::vector<Problem> CheckModFolder(const std::string& kind, const fs::path& dir
   else if (kind == "Staff") CheckStaff(dir, p);
   else if (kind == "Shows") CheckShow(dir, p);
   else if (kind == "Cutscenes") CheckCutscenes(dir, p);
+  else if (kind == "Weapons") CheckWeapon(dir, p);
   if (Exists(dir / "disabled"))
     p.push_back(Problem{false, "It's switched off: the game doesn't load it.", ""}.With("Switch it on", [dir] {
       std::error_code ec;
@@ -1349,7 +1582,7 @@ std::vector<Problem> CheckInstalledSet() {
   auto on_dirs = [&](const char* kind) {
     std::vector<fs::path> v;
     for (const auto& e : fs::directory_iterator(mods / kind, ec))
-      if (e.is_directory(ec) && !Exists(e.path() / "disabled")) v.push_back(e.path());
+      if (svr2011::IsModOn(e)) v.push_back(e.path());
     return v;
   };
   const auto stars = on_dirs("Superstars");
@@ -1381,9 +1614,43 @@ std::vector<Problem> CheckInstalledSet() {
   // (400: the sign packs' ids, 6001-9991 - crowd_signs.cpp; not memory: the match load's heap (16 MB since 2.1.9)
   // takes the whole bank's two copies even at 400 pack signs plus 4 for each of 137 superstars)
   if (signs > 400) p.push_back(Warning(std::to_string(signs) + " crowd signs are on in sign packs: the game has room for 400 of them, so the rest never show."));
+  if (const size_t n = on_dirs("Weapons").size(); n > size_t(kWeaponModsMost))
+    p.push_back(Warning(std::to_string(n) + " weapon mods are on, and the game holds " + std::to_string(kWeaponModsMost) + ": the rest are left out."));
+  {  // (new titles with a belt look of their own: the game gives them the three free bands 7-9 at start, title_new.cpp)
+    std::vector<std::string> own;
+    for (const auto& d : on_dirs("Titles")) {
+      const Manifest m = ReadManifest(d);
+      const int band = std::atoi(m.Get("belt_band").c_str());
+      if (m.Get("new") == "1" && band >= 7 && band <= 9 && !Trim(m.Get("belt_ids")).empty()) own.push_back(Utf8(d.filename().wstring()));
+    }
+    if (own.size() > 3)
+      p.push_back(Warning(std::to_string(own.size()) + " new titles with their own belt are on. Three titles with their own belt fit; " +
+                          "the others (by folder name, from " + own[3] + ") show the game's belt."));
+  }
   int rows = 0, plain = 0;
-  for (const auto& d : on_dirs("Backstage")) (ReadManifest(d).Has("row") ? rows : plain) += 1;
-  if (rows > 8) p.push_back(Warning(std::to_string(rows) + " new backstage areas are on: the menu holds 8, so the rest don't show."));
+  for (const auto& d : on_dirs("Backstage")) {
+    std::vector<std::string> several;
+    if (!Exists(d / "manifest.txt")) continue;
+    if (svr2011::BackstageRowNames(d, &several) || ReadManifest(d).Has("row")) rows += int(svr2011::BackstageRowsOf(d).size());
+    else ++plain;
+  }
+  constexpr int kMaxRows = int(svr2011::kMaxBackstageRows);
+  if (rows > kMaxRows)
+    p.push_back(Warning(std::to_string(rows) + " new backstage areas are on: the menu holds " + std::to_string(kMaxRows) + ", so the rest don't show."));
+  {  // (two worlds with one props' code: the first by folder name plays, the game leaves the other out - arena_mods.cpp)
+    std::map<std::string, fs::path> code_of;
+    for (const auto& d : svr2011::BackstageRowDirs(fs::path(g_game) / L"Mods")) {
+      const Manifest m = ReadManifest(d);
+      const fs::path data = svr2011::BackstageDataDir(d);
+      const std::string g = m.Get("gimmick");
+      if (g.size() != 4 || !Exists(data / "gimmick.pac")) continue;
+      const auto at = code_of.try_emplace(g, data).first;
+      if (at->second == data) continue;
+      p.push_back(Warning("Two backstage areas have the same props' code (gimmick=" + g + "): " + PathStr(at->second.filename()) +
+                          " plays, the game leaves out " + PathStr(d.filename()) + ". Build one of them again with the Room Maker for a new code.")
+                      .With("See them", [] { GoTo(PageId::kInstalled); }));
+    }
+  }
   if (plain > 1) p.push_back(Warning(std::to_string(plain) + " backstage mods change the same area: only one of them plays."));
   {  // (two title mods on one title: the first by folder name plays - title_mods.cpp)
     std::map<std::string, std::vector<std::string>> by_title;
@@ -1403,6 +1670,8 @@ std::vector<Problem> CheckInstalledSet() {
       }
   }
   CheckMotionBanks(fs::path(g_game), p);  // (report 74b75f: svrfmt/cache_limits.h)
+  // (move ids two packs shared, as the game settled them: move_check.h)
+  for (const std::string& note : move_check::SharedIdNotes()) p.push_back(Warning(note).Note());
   return p;
 }
 
@@ -1425,24 +1694,15 @@ std::string InstallReport(const std::string& kind, const fs::path& dir) {
 
 std::vector<Problem> CheckSvrmod(const std::wstring& file) {
   std::vector<Problem> p;
-  Bytes zip;
-  std::vector<ZipEntry> files;
-  if (!ReadFile(Utf8(file), zip) || !ZipRead(zip, files)) {
-    p.push_back(Error("This mod file is damaged: the launcher can't open it.", "Make it again in the Mod Maker."));
-    return p;
-  }
-  // unpacked into the cache (the checks read files)
+  // unpacked into the cache (the checks read files) as the launcher does it, one file at a time: the backstage mod has 400 MB in it
   std::error_code ec;
   const fs::path dir = fs::temp_directory_path(ec) / L"svr2011_modcheck" / fs::path(file).stem();
   fs::remove_all(dir, ec);
-  for (const auto& f : files) {
-    if (f.name.find("..") != std::string::npos || f.name.find(':') != std::string::npos) {
-      p.push_back(Error("This mod file has a file inside it the launcher refuses (" + f.name + ").", "Make it again in the Mod Maker."));
-      continue;
-    }
-    const fs::path out = dir / fs::u8path(f.name);
-    fs::create_directories(out.parent_path(), ec);
-    WriteFile(PathStr(out), f.data);
+  fs::create_directories(dir, ec);
+  if (!unzip_file(file.c_str(), dir.wstring().c_str())) {
+    p.push_back(Error("This mod file is damaged, or has a file inside it the launcher refuses: it can't be installed.", "Make it again in the Mod Maker."));
+    fs::remove_all(dir, ec);
+    return p;
   }
   const Manifest m = ReadManifest(dir);
   const std::string kind = KindOfType(m.Get("type"));

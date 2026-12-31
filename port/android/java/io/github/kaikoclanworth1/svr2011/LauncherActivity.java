@@ -118,12 +118,15 @@ public class LauncherActivity extends Activity {
         DiscoverPage discover = new DiscoverPage(this, mods);
         addPage(tabRow, content, "Discovery", discover.view(), discover::onShow);
         MoviesPage movies = new MoviesPage(this);
-        MusicPage music = new MusicPage(this);  // (entrance music, under the movies: suggestion 637eaf)
+        MusicPage music = new MusicPage(this, false);  // (entrance music, under the movies: suggestion 637eaf)
+        MusicPage sounds = new MusicPage(this, true);   // (Story Designer sounds, under it)
         LinearLayout moviesView = (LinearLayout) movies.view();
         music.build(moviesView);
+        sounds.build(moviesView);
         addPage(tabRow, content, "Movies & music", moviesView, () -> {
             movies.refresh();
             music.refresh();
+            sounds.refresh();
         });
         InstallPage install = new InstallPage(this);
         addPage(tabRow, content, "Install", install.view(), install::refresh);
@@ -141,12 +144,19 @@ public class LauncherActivity extends Activity {
         String musicImport = getIntent().getStringExtra("svr2011_test_music_import");
         if (ReportSend.testRun && musicImport != null && !musicImport.isEmpty())
             music.importAll(java.util.Arrays.asList(musicImport.split("\\|")));
+        if (getIntent().getBooleanExtra("mm_report", false)) content.post(() -> ModMakerReport.show(this));
         String reportSend = getIntent().getStringExtra("report_send");
         if (reportSend != null) ReportForm.testSend(this, new java.io.File(reportSend));
         // The shaders from this APK into the game folder (when it's newer).
         if (InstallActivity.installed()) background(() -> Shaders.install(this), null);
         if (getPreferences(MODE_PRIVATE).getBoolean("check_updates", true)) checkUpdates(false);
-        // The mods that come with the port, once for each app version (BundledMods).
+        // A mod's only copy left in Mods/.old-<Kind>-<id> by an install that stopped half-way: put back first
+        // (JunkFiles.oldsBack; the PC launcher's olds_clear), then the mods that come with the port, once for each
+        // app version (BundledMods).
+        if (InstallActivity.installed()) {
+            java.io.File modsDir = new java.io.File(InstallActivity.gameFolder(), "Mods");
+            JunkFiles.oldsBack(modsDir, said -> ModsPage.installLog(modsDir, said));
+        }
         BundledMods.atStart(this);
         ModsPage.entranceCheckAtStart(this);   // (once: mods installed before the entrance check - report 85741e)
         // Edge to edge (Android 15+): keep clear of the status and navigation bars
@@ -241,10 +251,18 @@ public class LauncherActivity extends Activity {
         else super.onActivityResult(requestCode, resultCode, data);
     }
 
-    // Work off the UI thread, then `done` on it.
+    // Work off the UI thread, then `done` on it. (jobs(): how many run - Remove junk files waits for none: what an
+    // install or a download has half done looks like junk)
+    private final java.util.concurrent.atomic.AtomicInteger jobs_ = new java.util.concurrent.atomic.AtomicInteger();
+    int jobs() { return jobs_.get(); }
     void background(Runnable work, Runnable done) {
+        jobs_.incrementAndGet();
         new Thread(() -> {
-            work.run();
+            try {
+                work.run();
+            } finally {
+                jobs_.decrementAndGet();
+            }
             if (done != null) runOnUiThread(done);
         }, "launcher").start();
     }
@@ -467,6 +485,16 @@ public class LauncherActivity extends Activity {
         auto.setThumbTintList(new android.content.res.ColorStateList(states, new int[] {kRed, 0xFFB0B0B8}));
         auto.setTrackTintList(new android.content.res.ColorStateList(states, new int[] {0x88C8102E, 0xFF4A4A54}));
         row(up, "Check when the launcher opens", null, auto);
+
+        // Remove junk files (JunkPage): old mods and what older versions left, deleted after one question.
+        LinearLayout storage = card(c, "Storage");
+        TextView junkText = text("Old copies of mods, half-finished downloads, old logs and what older versions left behind. "
+            + "It shows the list first; saves, Created Superstars, your music and movies and settings are never touched.", 13, kDim);
+        junkText.setPadding(0, dp(10), 0, dp(4));
+        storage.addView(junkText);
+        Button junk = button("Remove junk files…", kBackground);
+        junk.setOnClickListener(v -> JunkPage.show(this));
+        storage.addView(junk, fullWidth(6));
         return c;
     }
 
@@ -478,6 +506,7 @@ public class LauncherActivity extends Activity {
     private Updater.Release release_;
     private final java.util.concurrent.atomic.AtomicBoolean updateCancel_ = new java.util.concurrent.atomic.AtomicBoolean();
     private boolean updating_;
+    boolean updating() { return updating_; }
 
     void checkUpdates(boolean asked) {
         updateText_.setText("Checking for updates\u2026");
@@ -541,6 +570,10 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.getBooleanExtra("mm_report", false)) {   // (the Mod Maker's report, the launcher already open)
+            ModMakerReport.show(this);
+            return;
+        }
         if (!Updater.kInstallAction.equals(intent.getAction())) return;
         int st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
         if (st == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
@@ -636,7 +669,7 @@ public class LauncherActivity extends Activity {
     }
 
     // warn_on: a warning to confirm each time it's switched on (Turn on / Cancel; Cancel leaves it off); also_on:
-    // what else Turn on does.
+    // what else Turn on does (without warn_on: what else switching it on does).
     Switch toggle(LinearLayout card, String label, String hint, String key, boolean fallback, String warn_on,
                   Runnable also_on) {
         Switch s = new Switch(this);
@@ -665,6 +698,7 @@ public class LauncherActivity extends Activity {
             }
             settings_.setBool(key, on);
             saved(label);
+            if (on && also_on != null) also_on.run();
             if (warn_on != null) refresh();  // (what Turn on locked - big_roster's per-mod switch - unlocks again)
         });
         refreshers_.add(() -> s.setChecked(settings_.getBool(key, fallback)));
@@ -1013,8 +1047,14 @@ public class LauncherActivity extends Activity {
         choice(display, "Performance corner", "Where the performance numbers sit", "perf_overlay_corner",
                new String[] {"Top left", "Top right", "Bottom left", "Bottom right"}, new String[] {"0", "1", "2", "3"}, false, "0");
         toggle(display, "VSync", "No tearing; waits for the screen's refresh", "vsync", true);
+        // (GameActivity.createSDLSurface: android_surface_lines - Mali mode picks 720p unless the player chose)
+        choice(display, "Screen resolution", "Full: the screen's own. 720p / 540p: the phone stretches a smaller "
+            + "picture - much less work for a slow phone's graphics chip, a little softer. From the next start",
+               "android_surface_lines", new String[] {"Full", "720p", "540p"}, new String[] {"0", "720", "540"}, false, "0");
         // (frame_rate.cpp: 30 = two world updates a frame, full speed; Mali mode picks 30 unless the player chose)
-        choice(display, "Frame rate", "60: smooth when the phone keeps up; 30: steadier on slow phones (Mali)",
+        // (Galaxy A51, 30 Dec 2026: 60 held 57-59 for a first match, about 45 from the second on - heat; 30 held 30)
+        choice(display, "Frame rate", "60: smooth when the phone keeps up. On slow phones (Mali) 60 runs well at "
+            + "first; when the phone gets hot, it can drop to about 45. 30 stays steady",
                "frame_rate", new String[] {"60", "30"}, new String[] {"60", "30"}, false, "60");
         // (frame_rate.cpp: full_speed - the game's DISPLAY -> FULL SPEED; 30 needs it on)
         toggle(display, "Full speed", "The game keeps its normal speed when the frame rate drops (and at 30). Off: "
@@ -1118,6 +1158,9 @@ public class LauncherActivity extends Activity {
             false);
         // (src/fast_loads.cpp: the Start Screen's loading screens at four updates a frame)
         toggle(game, "Faster loading screens", "Their animations play faster", "fast_loads", false);
+        // (src/backstage_normal.cpp)
+        toggle(game, "Backstage: normal moves and pins", "Backstage matches: superstars use their own move-sets, and a "
+            + "pin wins, not a K.O. (offline, not in story matches)", "backstage_normal", false);
         // (free_cam.cpp: match_camera - the game's DISPLAY -> MATCH CAMERA; BACK + R3 cycles it in a match)
         choice(game, "Match camera", "Ring matches, offline (online matches: Normal)", "match_camera",
             new String[] {"Normal", "Far", "Close", "High", "Low", "Ramp"},
@@ -1176,6 +1219,7 @@ public class LauncherActivity extends Activity {
             settings_.setInt("native_scene_height", 0);
             settings_.setDouble("native_render_scale", 1.0);  // (360p / 480p - a preset's - stayed after the defaults)
             settings_.setInt("frame_rate", 60);
+            settings_.setInt("android_surface_lines", 0);
             setAa(2);
             setUpscale(0);
             setShadows(3);
@@ -1191,6 +1235,7 @@ public class LauncherActivity extends Activity {
             settings_.setInt("match_camera", 0);
             settings_.setBool("caw_no_limits", true);
             settings_.setBool("title_belt_weapon", true);
+            settings_.setBool("backstage_normal", false);
             setCpuPreset(0);
             setAiPreset(0);
             settings_.setInt("cpu_pin_bar", 0);

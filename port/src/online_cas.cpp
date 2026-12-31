@@ -3,9 +3,11 @@
 #include "online_cas.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -18,8 +20,13 @@
 #include <vector>
 
 #include <rex/cvar.h>
+#include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/ppc.h>
 
+#include "generated/default/svr2011_init.h"
+
+#include "fps_overlay.h"
 #include "online_net.h"
 #include "p2p.h"
 
@@ -77,7 +84,9 @@ uint32_t NewId() {
   uint32_t next = 1;
   std::error_code ec;
   for (const auto& e : std::filesystem::directory_iterator(Dir(), ec)) {
-    const uint32_t id = uint32_t(std::strtoul(e.path().stem().string().c_str(), nullptr, 10));
+    std::string stem = e.path().stem().string();  // (<id>.cas, r<id>.txt)
+    if (!stem.empty() && stem[0] == 'r') stem.erase(0, 1);
+    const uint32_t id = uint32_t(std::strtoul(stem.c_str(), nullptr, 10));
     if ((id & 0xFFFF0000) == prefix) next = std::max(next, (id & 0xFFFF) + 1);
   }
   return prefix | (next & 0xFFFF);
@@ -308,6 +317,20 @@ void FetchPicture(std::string key) {
   if (!render.empty()) p.render = std::move(render), p.ready = true;
 }
 
+// Records the server refused with NoPermission (its name filter - or a file that isn't the player's, which the
+// answer alone doesn't tell apart): kept here for this game; peers get a blank record in its place, never its
+// file or texts
+// (Saves\.online\withheld.txt: "<record id> <file id>" lines). Report c5e5d1.
+bool Withheld(uint32_t id, uint8_t kind) {
+  const auto text = ReadFile(Dir() / "withheld.txt");
+  if (!text) return false;
+  std::istringstream in(*text);
+  for (unsigned long a = 0, b = 0; in >> a >> b;) {
+    if (id == (kind == kKindRecord ? a : b)) return true;
+  }
+  return false;
+}
+
 // What this game gives its peers.
 std::optional<std::string> Source(uint8_t kind, const std::string& key) {
   if (kind == kKindPicture) return PictureSource(key);
@@ -317,6 +340,17 @@ std::optional<std::string> Source(uint8_t kind, const std::string& key) {
   }
   const uint32_t id = uint32_t(std::strtoul(key.c_str(), nullptr, 10));
   if (!id || (kind != kKindData && kind != kKindRecord)) return std::nullopt;
+  if (Withheld(id, kind)) {
+    // (a record: a blank one in its place - no files, no sizes, no texts: the game's own shape of an attire
+    // without Paint Tool data, so the peer draws the Superstar without logos and stays in the match; a missing
+    // row made it leave the session - c5e5d1 LAN 22 Dec. Its file: nothing)
+    REXLOG_INFO("online cas: a peer asked for {} {}: the server refused it (NoPermission) - {}",
+                kind == kKindData ? "file" : "record", id, kind == kKindData ? "not given" : "a blank one given");
+    if (kind == kKindData) return std::nullopt;
+    std::string blank;
+    for (int k = 0; k < 10; ++k) blank += "F0" + std::to_string(k) + "\tintValue\t0\n";
+    return blank + "FileSize\tintValue\t0\nThumbSize\tintValue\t0\n";
+  }
   return Stored(id, kind);
 }
 
@@ -349,6 +383,54 @@ std::string RecordText(const Fields& values) {
   std::string text;
   for (const auto& [name, v] : values) text += name + "\t" + v.first + "\t" + v.second + "\n";
   return text;
+}
+
+// -- an edited attire: its own old record again -------------------------------------------
+//
+// Every Paint Tool edit uploaded a new CASData record and the old one stayed on the server (report c5e5d1: 200 a
+// player, then refused). The game clears an edited attire's flag (SaveData.dat CAW record +0x69C + attire) but
+// keeps its old record id (+0x6A4 + 4 * attire). The online manager uploads one attire at a time: sub_824F29D0
+// builds its record (item +1216 = slot * 4 + attire) and asks Sake for it. When that attire's old id is a server
+// record this game made (its copy r<id>.txt is here) and no other attire of the save uses it, the record is
+// updated instead (UpdateRecord: the server checks the owner and the files) and the game gets the same id back;
+// anything else - refused, gone, another's (a Community Creations download keeps its uploader's id) - makes a
+// new one as before. Peers ask the server first, so they get the record's new file.
+std::atomic<int> g_upload_item{-1};
+constexpr uint32_t kSaveCaws = 0x1C + 0x13F9C, kSaveCaw = 0x6BC, kSaveFlags = 0x69C, kSaveIds = 0x6A4;
+
+uint32_t Be32(const std::string& d, size_t at) {
+  return uint32_t(uint8_t(d[at])) << 24 | uint32_t(uint8_t(d[at + 1])) << 16 | uint32_t(uint8_t(d[at + 2])) << 8 |
+         uint8_t(d[at + 3]);
+}
+
+// The old record of the attire being uploaded, when it may be updated (else 0).
+uint32_t OldRecord(int item) {
+  if (item < 0 || item >= 200) return 0;
+  const auto save = ReadFile(g_saves / "SaveData.dat");
+  if (!save || save->size() < kSaveCaws + 50 * kSaveCaw) return 0;
+  const uint32_t rid = Be32(*save, kSaveCaws + uint32_t(item / 4) * kSaveCaw + kSaveIds + 4 * uint32_t(item % 4));
+  if (!rid || rid >= kLocalIds) return 0;
+  for (int other = 0; other < 200; ++other) {
+    if (other != item && Be32(*save, kSaveCaws + uint32_t(other / 4) * kSaveCaw + kSaveIds + 4 * uint32_t(other % 4)) == rid) {
+      REXLOG_INFO("online cas: record {} is also Created Superstar {} attire {}'s - a new one", rid, other / 4,
+                  other % 4 + 1);
+      return 0;
+    }
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(Dir() / Name(rid, kKindRecord), ec)) return 0;  // (not one this game made)
+  return rid;
+}
+
+// CreateRecord's SOAP as UpdateRecord of `rid`.
+std::string AsUpdate(const std::string& body, uint32_t rid) {
+  static const std::regex create(R"(<(/?)(\w+:)?CreateRecord>)"), table(R"(<(\w+:)?tableid>[^<]*</(?:\w+:)?tableid>)");
+  std::string out = std::regex_replace(body, create, "<$1$2UpdateRecord>");
+  std::smatch m;
+  if (!std::regex_search(out, m, table)) return {};
+  const std::string prefix = m[1];
+  return out.substr(0, size_t(m.position(0) + m.length(0))) + "<" + prefix + "recordid>" + std::to_string(rid) + "</" +
+         prefix + "recordid>" + out.substr(size_t(m.position(0) + m.length(0)));
 }
 
 // -- the relay's answers --------------------------------------------------------------
@@ -394,6 +476,12 @@ std::optional<std::string> Answer(const std::string& method, const std::string& 
     const size_t at = path.find("fileid=");
     const uint32_t id = at == std::string::npos ? 0 : uint32_t(std::strtoul(path.c_str() + at + 7, nullptr, 10));
     if (!id) return std::nullopt;
+    // (test aid SVR2011_TEST_CAS_FILE_MISSING=1: every Paint Tool file "not found" - neither the server nor its
+    // owner has it - as for a peer that read a record just before its owner's edit freed the old file: c5e5d1)
+    if (static const bool missing = std::getenv("SVR2011_TEST_CAS_FILE_MISSING") != nullptr; missing) {
+      REXLOG_INFO("online cas: file {} - not found (test aid SVR2011_TEST_CAS_FILE_MISSING)", id);
+      return Http({}, "Sake-File-Result: 4\r\n", "text/html");
+    }
     if (id < kLocalIds) {
       if (auto r = Forward(method, target, headers, body)) {
         auto res = r->headers.find("sake-file-result");
@@ -434,15 +522,71 @@ std::optional<std::string> Answer(const std::string& method, const std::string& 
     values["ownerid"] = {"intValue", std::to_string(net::SignedInProfile())};
     const uint32_t file = uint32_t(std::strtoul(values["F00"].second.c_str(), nullptr, 10));
     if (file && file < kLocalIds) {  // (its data is on the server: so is the record, with a copy here)
-      auto r = Forward(method, target, headers, body);
-      if (!r) return std::nullopt;
-      const uint32_t rid = uint32_t(std::strtoul(SoapText(r->body, "recordid").c_str(), nullptr, 10));
-      if (rid && r->body.find("Success") != std::string::npos) {
-        std::lock_guard lock(g_mutex);
-        WriteFile(Dir() / Name(rid, kKindRecord), RecordText(values));
-        REXLOG_INFO("online cas: record {} on the server (a copy kept here)", rid);
+      const int item = g_upload_item.exchange(-1);
+      if (const uint32_t old = OldRecord(item)) {
+        const std::string update = AsUpdate(body, old);
+        auto h = headers;
+        if (auto sa = h.find("soapaction"); sa != h.end()) {
+          if (const size_t at = sa->second.find("CreateRecord"); at != std::string::npos)
+            sa->second.replace(at, 12, "UpdateRecord");
+        }
+        auto u = update.empty() ? std::nullopt : Forward(method, target, h, update);
+        const std::string result = u ? SoapText(u->body, "UpdateRecordResult") : std::string("no answer");
+        if (result == "Success") {
+          std::lock_guard lock(g_mutex);
+          WriteFile(Dir() / Name(old, kKindRecord), RecordText(values));
+          REXLOG_INFO("online cas: Created Superstar {} attire {} edited: its record {} updated (file {}), no new one",
+                      item / 4, item % 4 + 1, old, file);
+          return SakeReply(func, "Success", "<recordid>" + std::to_string(old) + "</recordid>");
+        }
+        REXLOG_INFO("online cas: record {} not updated ({}) - a new one", old, result.empty() ? "no result" : result);
       }
-      return HttpFrom(*r);
+      auto r = Forward(method, target, headers, body);
+      std::string why = "no answer", notice;
+      bool withheld = false;
+      if (r) {
+        const std::string result = SoapText(r->body, "CreateRecordResult");
+        const uint32_t rid = uint32_t(std::strtoul(SoapText(r->body, "recordid").c_str(), nullptr, 10));
+        if (rid && result == "Success") {
+          std::lock_guard lock(g_mutex);
+          WriteFile(Dir() / Name(rid, kKindRecord), RecordText(values));
+          REXLOG_INFO("online cas: record {} on the server (a copy kept here)", rid);
+          return HttpFrom(*r);
+        }
+        why = result.empty() ? "no result" : result;
+        withheld = result == "NoPermission";
+        if (auto it = r->headers.find("x-svr-notice"); it != r->headers.end() && !it->second.empty()) {
+          why += ": " + it->second;
+          notice = it->second;
+        }
+      }
+      // (report c5e5d1: the game takes any other answer as "server unavailable" and leaves ONLINE - and asks
+      // again at every entry: a player the server refuses - RecordLimitReached at 200 records - never got
+      // online. Kept here instead, as for an upload the server didn't take: the art isn't on the server, the
+      // record and its data go to the players of a match from this game - except a NoPermission (the name
+      // filter, or a file that isn't the player's): kept for this game only, never given to peers)
+      std::lock_guard lock(g_mutex);
+      const uint32_t id = NewId();
+      if (!WriteFile(Dir() / Name(id, kKindRecord), RecordText(values))) {
+        if (r) return HttpFrom(*r);
+        return std::nullopt;
+      }
+      if (withheld) {
+        std::string list = ReadFile(Dir() / "withheld.txt").value_or(std::string());
+        list += std::to_string(id) + " " + std::to_string(file) + "\n";
+        WriteFile(Dir() / "withheld.txt", list);
+        // (the server's notice is on screen already - online_net's ServerRequest; one of ours only without it)
+        if (notice.empty()) {
+          ShowNotice("Online: the server refused a Created Superstar's Paint Tool data - the others won't see its "
+                     "logos", 10.0f);
+        }
+        REXLOG_WARN("online cas: the server refused the Paint Tool record (file {}: {}) - kept here as {:08X} for "
+                    "this game only (peers get a blank one: no logos); online goes on", file, why, id);
+      } else {
+        REXLOG_WARN("online cas: the server refused the Paint Tool record (file {}: {}) - kept here as {:08X}; "
+                    "online goes on", file, why, id);
+      }
+      return SakeReply(func, "Success", "<recordid>" + std::to_string(id) + "</recordid>");
     }
     if (file < kLocalIds) return std::nullopt;
     std::lock_guard lock(g_mutex);
@@ -503,6 +647,17 @@ std::optional<std::string> Answer(const std::string& method, const std::string& 
 }
 
 }  // namespace
+}  // namespace svr2011
+
+// The attire the online manager uploads now (its record follows: sub_824F29D0, item = +1216).
+REX_EXTERN(__imp__sub_824F29D0);
+REX_HOOK_RAW(sub_824F29D0) {
+  const uint8_t* item = base + ctx.r3.u32 + 1216;
+  svr2011::g_upload_item = int(uint32_t(item[0]) << 24 | uint32_t(item[1]) << 16 | uint32_t(item[2]) << 8 | item[3]);
+  __imp__sub_824F29D0(ctx, base);
+}
+
+namespace svr2011 {
 
 const std::string* OnlinePicture(uint64_t owner, uint32_t id, uint32_t attire) {
   if (g_saves.empty() || !owner || id >= 50 || attire >= 4) return nullptr;

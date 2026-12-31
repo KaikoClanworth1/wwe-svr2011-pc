@@ -42,7 +42,7 @@ index 79a2e21..6fbbd41 100644
  #   elif defined(__ANDROID__)
          dstWidth = ANativeWindow_getWidth(desc.renderWindow);
          dstHeight = ANativeWindow_getHeight(desc.renderWindow);
-@@ -2842,6 +2848,138 @@ namespace plume {
+@@ -2842,6 +2848,143 @@ namespace plume {
          }
      }
  
@@ -104,6 +104,8 @@ index 79a2e21..6fbbd41 100644
 +    SvrGpuFrame g_svr_gpu_frame;
 +    // (frames between two timed ones: 300 for the log; the scene scale's control asks for more)
 +    std::atomic<uint32_t> g_svr_gpu_interval{300};
++    // (fewer draws than this: not a frame worth timing, the next list is timed instead - every other frame can be left undrawn)
++    std::atomic<uint32_t> g_svr_gpu_min_draws{0};
 +    namespace {
 +        enum SvrGpuState { kSvrGpuIdle, kSvrGpuRecording, kSvrGpuSubmitted, kSvrGpuPublished };
 +        std::mutex g_svr_gpu_lock;
@@ -172,8 +174,11 @@ index 79a2e21..6fbbd41 100644
 +            if (g_svr_gpu_list.load(std::memory_order_relaxed) != list) return;
 +            std::lock_guard<std::mutex> lock(g_svr_gpu_lock);
 +            g_svr_gpu_list.store(nullptr, std::memory_order_relaxed);
-+            g_svr_gpu_wait = 0;
-+            g_svr_gpu_state = g_svr_gpu_count >= 2 ? kSvrGpuSubmitted : kSvrGpuIdle;  // (a list that isn't a frame)
++            uint32_t draws = 0;
++            for (uint32_t i = 0; i < g_svr_gpu_count; i++) draws += g_svr_gpu_passes[i].draws;
++            const bool frame = g_svr_gpu_count >= 2 && draws >= g_svr_gpu_min_draws.load(std::memory_order_relaxed);
++            g_svr_gpu_wait = frame ? 0 : g_svr_gpu_interval.load(std::memory_order_relaxed);
++            g_svr_gpu_state = frame ? kSvrGpuSubmitted : kSvrGpuIdle;
 +        }
 +    }
 +#endif
@@ -181,7 +186,7 @@ index 79a2e21..6fbbd41 100644
      void VulkanCommandList::begin() {
          vkResetCommandBuffer(vk, 0);
  
-@@ -2854,10 +2992,16 @@ namespace plume {
+@@ -2854,10 +2997,16 @@ namespace plume {
              fprintf(stderr, "vkBeginCommandBuffer failed with error code 0x%X.\n", res);
              return;
          }
@@ -198,7 +203,7 @@ index 79a2e21..6fbbd41 100644
  
          VkResult res = vkEndCommandBuffer(vk);
          if (res != VK_SUCCESS) {
-@@ -2919,6 +3063,9 @@ namespace plume {
+@@ -2919,6 +3068,9 @@ namespace plume {
              imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
              imageMemoryBarrier.oldLayout = toImageLayout(interfaceTexture->textureLayout);
              imageMemoryBarrier.newLayout = toImageLayout(textureBarrier.layout);
@@ -208,7 +213,7 @@ index 79a2e21..6fbbd41 100644
              imageMemoryBarrier.subresourceRange.levelCount = interfaceTexture->desc.mipLevels;
              imageMemoryBarrier.subresourceRange.layerCount = interfaceTexture->desc.arraySize;
              imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->desc.format, interfaceTexture->desc.flags);
-@@ -2978,6 +3125,9 @@ namespace plume {
+@@ -2978,6 +3130,9 @@ namespace plume {
      void VulkanCommandList::drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) {
          assert(activeGraphicsPipelineLayout != nullptr);
          checkActiveRenderPass();
@@ -218,7 +223,7 @@ index 79a2e21..6fbbd41 100644
  
          vkCmdDraw(vk, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
      }
-@@ -2985,6 +3135,9 @@ namespace plume {
+@@ -2985,6 +3140,9 @@ namespace plume {
      void VulkanCommandList::drawIndexedInstanced(uint32_t indexCountPerInstance, uint32_t instanceCount, uint32_t startIndexLocation, int32_t baseVertexLocation, uint32_t startInstanceLocation) {
          assert(activeGraphicsPipelineLayout != nullptr);
          checkActiveRenderPass();
@@ -228,7 +233,7 @@ index 79a2e21..6fbbd41 100644
  
          vkCmdDrawIndexed(vk, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
      }
-@@ -3566,6 +3719,15 @@ namespace plume {
+@@ -3566,6 +3724,15 @@ namespace plume {
              g_svr_render_passes.fetch_add(1, std::memory_order_relaxed);
              g_svr_render_pass_pixels.fetch_add(uint64_t(targetFramebuffer->width) * targetFramebuffer->height,
                                                 std::memory_order_relaxed);
@@ -244,7 +249,7 @@ index 79a2e21..6fbbd41 100644
              VkRenderPassBeginInfo beginInfo = {};
              beginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
              beginInfo.renderPass = targetFramebuffer->renderPass;
-@@ -3581,6 +3743,13 @@ namespace plume {
+@@ -3581,6 +3748,13 @@ namespace plume {
          if (activeRenderPass != VK_NULL_HANDLE) {
              vkCmdEndRenderPass(vk);
              activeRenderPass = VK_NULL_HANDLE;
@@ -270,7 +275,7 @@ index 6c1cf32..360a657 100644
  #include <mutex>
  #include <set>
  #include <unordered_map>
-@@ -282,6 +283,24 @@ namespace plume {
+@@ -282,6 +283,25 @@ namespace plume {
          bool contains(const VulkanTexture *attachment) const;
      };
  
@@ -290,6 +295,7 @@ index 6c1cf32..360a657 100644
 +    };
 +    extern SvrGpuFrame g_svr_gpu_frame;
 +    extern std::atomic<uint32_t> g_svr_gpu_interval;
++    extern std::atomic<uint32_t> g_svr_gpu_min_draws;
 +#endif
 +
      struct VulkanQueryPool : RenderQueryPool {

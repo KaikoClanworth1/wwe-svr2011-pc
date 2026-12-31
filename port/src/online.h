@@ -27,6 +27,12 @@ namespace svr2011 {
 // the profile gets its own random online id (online_xuid) once.
 void PrepareOnlineSettings(const std::filesystem::path& config, const std::filesystem::path& exe_dir);
 
+// Is online play offered here? Not on the Switch yet: ONLINE says so instead of failing (sub_828C19D8 in online.cpp), and
+// online_enabled in a settings file brought from the PC is ignored. Turn kOnlineOnSwitch in online.cpp round to offer it.
+// A test run with a settings file of its own (switch/nx_main.cpp: online_test.toml) has it either way.
+// SVR2011_TEST_ONLINE_NOT_OFFERED=1: the Switch's answer on a PC.
+bool OnlineOffered();
+
 // saves: the saves folder (the Superstars' extra logos in Saves\.logos go
 // to and come from the server).
 void InstallOnline(rex::memory::Memory* memory, const std::filesystem::path& saves);

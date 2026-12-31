@@ -1,0 +1,695 @@
+# The first two played tests of SYM's own exe (re/sym_test_list.md). Format: port/tools/hctp/test/tests/room30.txt;
+# "note" = wanted, but a miss is no FAIL (the script may simply not have reached it).
+# No "park": the aid lifts the pinned man (sym133_s1: 78 over the floor after 50 s). The stick follows the camera: by
+# room 133's lockers a man goes 10 degrees less than the script says, so 190 runs straight at them.
+# Directions: 0 = +z, 90 = +x. Use button on this exe: Y.
+
+[133: Locker Room: into locker 281 and out, the TV 282, along the walls]
+room sym133
+start 87.1,-405,180;135,-365,270
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 190 300
+run 190 1300
+wait 6000
+walk 90 2600
+run 145 500 X
+wait 1500
+walk 325 500
+run 145 700 X
+wait 1500
+walk 325 600
+walk 145 600
+press X 4 500
+wait 1000
+walk 0 1500
+walk 270 5000
+walk 0 3000
+walk 90 5000
+walk 180 3000
+walk 270 3000
+secs 60
+expect room 133: 13 objects of SYM's table
+never no code for a 'game sym' room
+note fighter 0 runs into g281_\d+.*: act 1661
+note fighter 0 comes out of g281_\d+ .*: act 1663
+note hits g282_\d+ \(type 45, blow 1\): act 340
+
+# Builds with e45b4f5b: in a room with a turning camera (pivot=) a direction is one of the PICTURE: 180 up (to the pivot),
+# 90 stick left, 270 stick right. So 180 here is 303 in the room; the last walks go round the ring.
+[symworld: Corridor, through gate 138 to the Locker Room and back]
+room symworld
+start 262,-485.4,303;284,-502,303
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 1000
+walk 180 900
+press Y 3 700
+wait 9000
+walk 90 1300
+press Y 3 700
+wait 9000
+walk 180 900
+press Y 3 700
+wait 9000
+walk 270 1500
+walk 90 6000
+secs 60
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note door 138 \(room 120\) -> door 133 \(room 133\)
+note room 133: 13 objects of SYM's table
+note door 133 \(room 133\) -> door 138 \(room 120\)
+note the match's view held
+note fighter 1 waits behind the view
+note arrival: held
+
+# The turning camera (exe_s2). Both laps run, the stick held to the side the whole time. No IDLE1: it also switches off the
+# CPU's steering round walls, and the second man stayed behind a corner of the block (symring_s2).
+[ring: Corridor, once round to the left and once to the right]
+room symworld
+start 125,-232,90;150,-225,90
+wait 500
+run 90 24000
+wait 1000
+walk 180 1200
+walk 0 1200
+run 270 24000
+secs 62
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+
+[127: Stock Room: alarm box 257, box 229, electric box 392]
+room sym127
+start 137.8,-441,180;80,-385,90
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 180 300
+press X 3 700
+wait 500
+walk 90 700
+walk 180 300
+press X 3 700
+walk 0 1400
+walk 90 1300
+press X 4 700
+walk 270 2500
+wait 9000
+walk 90 1500
+secs 55
+expect room 127: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note hits g257_\d+
+note the alarm goes
+note the fire shutter is shut
+note is open again
+note hits g229_\d+
+note g236_\d+ leaves weapon 13
+note hits g392_\d+
+
+[128: Outside Corridor: carts 295 and 296, door 244, cart 299, windows]
+room sym128
+start 166,-417,90;90,-395,90
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 200
+press X 3 700
+walk 180 550
+walk 90 200
+press X 3 700
+walk 180 400
+press X 3 700
+walk 0 500
+walk 270 500
+walk 180 300
+press X 4 700
+walk 0 1800
+press X 3 700
+walk 270 700
+walk 0 300
+press X 3 700
+secs 50
+expect room 128: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note hits g295_\d+
+note leaves weapon 13
+note hits g296_\d+
+note hits g244_\d+
+note hits g299_\d+
+note hits g24[789]_\d+
+
+[129: Boiler Room: boiler door 220, along the upper floor, box 229]
+room sym129
+start 211,-489,180,-32;150,-475,90,-32
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 180 300
+press X 3 900
+wait 3000
+walk 0 600
+run 270 4500
+walk 180 1000
+press X 3 700
+wait 500
+walk 0 3000
+walk 270 1500
+press X 3 700
+secs 50
+expect room 129: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note hits g220_\d+
+note before the open g220_\d+
+note hits g229_\d+
+note over the edge at
+
+# Rooms with a turning camera: the directions are the picture's = the room's - atan2(x - pivot x, z - pivot z).
+# "never" stays the same for all; what a script may miss is a note.
+
+[122: Plaza: to the road's edge, stand by the lanes, steam]
+room sym122
+start 150,-322,0,-1.7;175,-335,270,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 20 1300
+wait 14000
+walk 20 1500
+wait 9000
+walk 200 3000
+secs 45
+expect room 122: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note sets off: car
+note brakes at
+
+[123: Station: wait for the train, stand near the doors]
+room sym123
+start 171,-421,0,-9.8;141,-421,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 50 900
+wait 48000
+secs 60
+expect room 123: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note the train comes
+note doors are open
+note shuts its doors
+note leaves$
+
+[124: Times Square: to the road's edge, stand by the lanes]
+room sym124
+start 150,-470,0;180,-477,270
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 2 900
+wait 14000
+walk 2 900
+wait 9000
+walk 182 3000
+secs 45
+expect room 124: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note sets off: car
+note brakes at
+
+[125: The World: 292, 293 and 275 along the stage]
+room sym125
+start 178,-438,180,-12;110,-400,180,-12
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 180 300
+press X 3 800
+walk 0 300
+walk 270 1650
+walk 180 600
+press X 3 800
+walk 0 300
+walk 270 1500
+walk 180 600
+press X 3 800
+secs 40
+expect room 125: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note hits g292_\d+
+note hits g293_\d+
+note hits g275_\d+
+
+[126: Parking: into bin 267 and out, boxes 289 and 288]
+room sym126
+start 130,-495,180;60,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1
+run 224 1500
+wait 6000
+run 73 1300
+press X 3 800
+walk 224 500
+press X 3 800
+secs 45
+expect room 126: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note runs into g267_\d+
+note comes out of g267_\d+
+note hits g28[89]_\d+
+
+[132: VIP Room: a walk round, both ways of the stick]
+room sym132
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 1500
+walk 180 2000
+walk 270 3000
+walk 0 2000
+run 90 2500
+press Y 3 700
+press X 3 700
+secs 35
+expect room 132: \d+ objects of SYM's table
+never no code for a 'game sym' room
+
+[134: Winter Plaza: foot prints, a snowball]
+room sym134
+start 180.5,-380,180;120,-340,90
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 198 300
+press Y 4 900
+wait 500
+walk 288 1500
+press X 2 900
+walk 108 3000
+secs 40
+expect room 134: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note takes weapon 95
+note a snowball hits
+
+[136: Winter Times Square: foot prints, a snowball, the lanes]
+room sym136
+start 188,-318,180;130,-318,90
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 178 300
+press Y 4 900
+wait 500
+walk 268 1000
+press X 2 900
+walk 358 1800
+wait 9000
+secs 45
+expect room 136: \d+ objects of SYM's table
+never no code for a 'game sym' room
+note takes weapon 95
+note a snowball hits
+note sets off: car
+
+[138: Plaza B: a walk]
+room sym138
+env SVR2011_TEST_HCTP_IDLE1=1
+walk 90 2500
+walk 0 2500
+run 270 3000
+walk 180 2000
+secs 35
+expect room 138: \d+ objects of SYM's table
+never no code for a 'game sym' room
+
+# Worlds: the game itself takes a gate every 6 s (HCTP's tour aid); person 1 has no pad steps.
+[symcity: the tour through its gates]
+room symcity
+mode door
+secs 90
+expect door \d+ \(room \d+\) -> door \d+ \(room \d+\)
+never no code for a 'game sym' room
+note room 12[0-6]: \d+ objects of SYM's table
+
+[symwinter: the tour through its gates]
+room symwinter
+mode door
+secs 90
+expect door \d+ \(room \d+\) -> door \d+ \(room \d+\)
+never no code for a 'game sym' room
+note room 13[46]: \d+ objects of SYM's table
+
+[worldtour: symworld, the tour through its gates]
+room symworld
+mode door
+secs 90
+expect door \d+ \(room \d+\) -> door \d+ \(room \d+\)
+never no code for a 'game sym' room
+
+# The ring after a SYM room, same session: the Corridor (its camera turned), quit from the pause menu, the game's idle ring
+# (both men live), then START and a normal ring match. (EXTREME RULES: the test rule takes ONE ON ONE's NORMAL for the room.)
+[afterwards: Corridor, quit, the idle ring, then a ring match]
+room sym120
+arena -1
+start 262,-485,303;240,-500,303
+wait 500
+walk 90 4000
+wait 500
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw shot idle0
+raw stick L 0 32767 700 - 0
+raw shot idle_up
+raw stick L 32767 0 700 - 0
+raw shot idle_right
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu ONE ON ONE
+raw menu EXTREME RULES
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot ring0
+raw stick L 0 32767 800 - 0
+raw shot ring_up
+raw stick L 32767 0 800 - 0
+raw shot ring_right
+raw stick L 0 -32767 800 - 0
+raw shot ring_down
+raw stick L -32767 0 800 - 0
+raw shot ring_left
+raw stick L 32767 0 1200 LB 0
+raw shot ring_run
+raw stick R 0 32767 250 - 0
+raw wait 4000
+raw shot ring_grab1
+raw stick R 32767 0 250 - 0
+raw wait 4000
+raw stick R 0 -32767 250 - 0
+raw wait 4000
+raw shot ring_grab2
+secs 110
+never which no bank has
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+
+# IDLE1 on purpose: the second man stays behind, so the two get as far apart as the ring allows (the picture behind them).
+[far: Corridor, the men far apart]
+room symworld
+start 125,-232,90;150,-225,90
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 500
+run 90 16000
+wait 2000
+walk 180 1000
+run 90 8000
+secs 40
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+
+# A stock backstage room after a SYM room, same session (GM OFFICE has a rule of its own, so the test's row does not take it).
+[stock: Corridor, quit, then a stock backstage room]
+room sym120
+start 262,-485,303;240,-500,303
+wait 500
+walk 90 4000
+wait 500
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu ONE ON ONE
+raw menu BACKSTAGE
+raw menu GM OFFICE
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot stock0
+raw stick L 0 32767 800 - 0
+raw shot stock_up
+raw stick L 32767 0 800 - 0
+raw shot stock_right
+raw stick R 0 32767 250 - 0
+raw wait 4000
+raw shot stock_grab1
+raw stick R 32767 0 250 - 0
+raw wait 4000
+raw stick R 0 -32767 250 - 0
+raw wait 4000
+raw shot stock_grab2
+secs 100
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+never which no bank has
+
+# Main, 26 Dec: five matches in one session, nothing restarted. The lines 'model memory: the match is placed - the stage's heap has ..' tell: the fallback number must not grow
+# from SYM match to SYM match (151 KB, 1338 blocks in m15f_gates9), and after the ring match it is the same again. The first match is ended by an aid after 40 s of its clock (AID ONLY).
+[session9: the nine-room SYM Backstage: a match, its REMATCH, quit; FATAL 4-WAY with four men in the same world; a ring match; SYM Backstage again]
+room symworld
+arena -1
+env SVR2011_TEST_LOSE=1,40
+raw wait 3000
+raw shot m1_0
+raw stick L 0 32767 900 - 0
+raw wait 2500
+raw shot m1_1
+raw stick L 32767 0 900 - 0
+raw wait 2500
+raw shot m1_2
+raw stick L 0 -32767 900 - 0
+raw wait 2500
+raw shot m1_3
+raw wait 4000
+raw until match end: step
+raw wait 9000
+raw shot m1_menu
+raw press UP 150
+raw wait 1200
+raw press A 150
+raw until replay recorder recording
+raw wait 3000
+raw shot m2_rematch_0
+raw stick L 0 32767 900 - 0
+raw wait 2500
+raw shot m2_rematch_1
+raw stick L 32767 0 900 - 0
+raw wait 2500
+raw shot m2_rematch_2
+raw stick L 0 -32767 900 - 0
+raw wait 2500
+raw shot m2_rematch_3
+raw wait 4000
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu FATAL-4-WAY
+raw menu BACKSTAGE
+raw menu SYM
+raw menu SYM BACKSTAGE
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot m3_four_0
+raw stick L 0 32767 900 - 0
+raw wait 2500
+raw shot m3_four_1
+raw stick L 32767 0 900 - 0
+raw wait 2500
+raw shot m3_four_2
+raw stick L 0 -32767 900 - 0
+raw wait 2500
+raw shot m3_four_3
+raw wait 4000
+raw wait 6000
+raw shot m3_four_late
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu ONE ON ONE
+raw menu EXTREME RULES
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot m4_ring_0
+raw stick L 0 32767 900 - 0
+raw wait 2500
+raw shot m4_ring_1
+raw stick L 32767 0 900 - 0
+raw wait 2500
+raw shot m4_ring_2
+raw stick L 0 -32767 900 - 0
+raw wait 2500
+raw shot m4_ring_3
+raw wait 4000
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu ONE ON ONE
+raw menu BACKSTAGE
+raw menu SYM
+raw menu SYM BACKSTAGE
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot m5_again_0
+raw stick L 0 32767 900 - 0
+raw wait 2500
+raw shot m5_again_1
+raw stick L 32767 0 900 - 0
+raw wait 2500
+raw shot m5_again_2
+raw stick L 0 -32767 900 - 0
+raw wait 2500
+raw shot m5_again_3
+raw wait 4000
+secs 580
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+never which no bank has
+never no such act
+never hctp: no room
+
+# Main's "once with four people" (m16f_session9 had two men: the harness empties the slots it has no name for). The first match is the menus' own pick, only a way in:
+# min=4 lets the names speak in a match of four only. To read: "test match: people EDGE, KANE, UNDERTAKER, JOHN CENA", four persons in the match box, both STAGE HEAP lines alike.
+[four9: the nine-room SYM Backstage: FATAL 4-WAY with four men, twice in one session]
+room symworld
+arena -1
+p2 KANE,UNDERTAKER,JOHN CENA min=4
+raw wait 8000
+raw shot first
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu FATAL-4-WAY
+raw menu BACKSTAGE
+raw menu SYM
+raw menu SYM BACKSTAGE
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot four_0
+raw stick L 0 32767 900 - 0
+raw wait 9000
+raw shot four_1
+raw stick L 32767 0 900 - 0
+raw wait 9000
+raw shot four_2
+raw stick L 0 -32767 900 - 0
+raw wait 9000
+raw shot four_3
+raw stick L -32767 0 900 - 0
+raw wait 9000
+raw shot four_4
+raw stick L 0 32767 900 - 0
+raw wait 9000
+raw shot four_5
+raw stick L 32767 0 900 - 0
+raw wait 9000
+raw shot four_6
+raw press START 150
+raw wait 1500
+raw press UP 150
+raw wait 800
+raw press A 150
+raw wait 1500
+raw press LEFT 150
+raw wait 700
+raw press A 150
+raw wait 9000
+raw press START 150
+raw wait 6000
+raw menu PLAY
+raw menu FATAL-4-WAY
+raw menu BACKSTAGE
+raw menu SYM
+raw menu SYM BACKSTAGE
+raw pressuntil A match: rule
+raw until replay recorder recording
+raw wait 3000
+raw shot again_0
+raw stick L 0 32767 900 - 0
+raw wait 9000
+raw shot again_1
+raw stick L 32767 0 900 - 0
+raw wait 9000
+raw shot again_2
+raw stick L 0 -32767 900 - 0
+raw wait 9000
+raw shot again_3
+raw stick L -32767 0 900 - 0
+raw wait 9000
+raw shot again_4
+raw stick L 0 32767 900 - 0
+raw wait 9000
+raw shot again_5
+raw stick L 32767 0 900 - 0
+raw wait 9000
+raw shot again_6
+raw wait 1000
+secs 330
+expect room 120: \d+ objects of SYM's table
+never no code for a 'game sym' room
+never which no bank has
+never no such act
+never hctp: no room
+
+[way120: NB42, computer against computer, five minutes, no aid, a build with eff97e89 and 0f803b70: the Corridor in the nine-room world, each at one end of the ring round its middle; judged by test/stands.py]
+room symworld
+mode ai
+start 120,-540,180;120,-220,0
+secs 300
+
+[way123: NB58 (a), computer against computer, three minutes, no aid: the Station on its own, one by the lid, one by the extinguisher; judged by test/stands.py]
+room sym123
+mode ai
+start 125,-462,0,-9.8;178,-388,180,-9.8
+secs 180
+
+[way122: NB42, computer against computer, five minutes, no aid, a build with eff97e89 and 0f803b70: the Plaza in SYM New York, from the low side to the far end; judged by test/stands.py]
+room symcity
+mode ai
+start 30,-300,90;290,-360,270
+secs 300
+
+[way138: NB42, computer against computer, five minutes, no aid, a build with eff97e89 and 0f803b70: Plaza B on its own, from end to end, three parked vehicles between; judged by test/stands.py]
+room sym138
+mode ai
+start 30,-560,180;215,30,0
+secs 300

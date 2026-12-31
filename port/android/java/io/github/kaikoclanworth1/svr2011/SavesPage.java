@@ -180,7 +180,7 @@ final class SavesPage {
                 FileOps.backup(" (before restore)");
                 File saves = FileOps.saves();
                 File[] old = saves.listFiles();
-                if (old != null) for (File f : old) if (!f.getName().equals(".mount")) FileOps.deleteTree(f);
+                if (old != null) for (File f : old) if (!FileOps.gameOwn(f.getName())) FileOps.deleteTree(f);
                 FileOps.copyTree(from, saves);
                 result[0] = "Restored " + from.getName() + " (your previous saves are in SaveBackups).";
             } catch (IOException e) {

@@ -39,6 +39,8 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "generated/default/svr2011_init.h"
+#include "backstage_access.h"
+#include "hctp/slobber_anywhere.h"
 #include "match_record.h"
 #include "match_hud.h"
 #include "match_types.h"
@@ -137,6 +139,7 @@ uint32_t Call(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*),
 void RecycleStep(PPCContext& ctx, uint8_t* base) {
   const uint32_t player = Rd32(base + kChars);
   if (!player || Rd32(base + kLive + 288)) return;  // (+288: the match is decided)
+  if (svr2011::BackstageAccessAway()) return;  // (a beaten one is hidden then on his way out: not shown doesn't mean he has left)
   for (uint32_t i = 1; i < 6; ++i) {
     const uint32_t c = Rd32(base + kChars + i * 4);
     const bool out = c && base[c + kState] == 4 && !base[c + kLost] && !Rd32(base + c + kBusy) &&
@@ -220,6 +223,7 @@ REX_HOOK_RAW(sub_82245618) {
   svr2011::ThreeStagesBeforeJudge(ctx, base);  // (three_stages.cpp: a fall that doesn't end the match)
   svr2011::LumberjackBeforeJudge(base);   // (match_types.cpp)
   svr2011::GauntletEliminatorBeforeJudge(ctx, base);  // (gauntlet_eliminator.cpp: a fall that eliminates)
+  svr2011::hctp::AnywhereBeforeJudge(base);  // (hctp/slobber_anywhere.cpp: a fall that isn't the last)
   // Test aid: SVR2011_TEST_FALL_LOG=1 - every match: the characters each time
   // one's state / lost byte changes, and the judge's result.
   static const bool fall_log = std::getenv("SVR2011_TEST_FALL_LOG") != nullptr;
@@ -264,7 +268,9 @@ REX_HOOK_RAW(sub_82245618) {
       break;
     }
   }
+  const bool chamber = svr2011::TeamChamberBeforeJudge(base);  // (match_types.cpp)
   __imp__sub_82245618(ctx, base);
+  if (chamber) svr2011::TeamChamberAfterJudge(base);
   if (fall_log && ctx.r3.u32 == 1) {
     static uint32_t ended = 0;
     if (Rd32(base + kLive + 288) != ended)
@@ -688,8 +694,37 @@ REX_HOOK_RAW(sub_8280CFD0) {
     if (pair && Rd32(base + pair + 20)) pairs.insert(pair);
     had = pair && pairs.count(pair) && !old_way;
   }
+  // Test aids (report d67769, a CPU pair held in motion 7140 after a Leg Snap): SVR2011_TEST_DROP_TARGET=<motion>[,..]
+  // - a CPU whose motion is one of those gets its +20 emptied once per such motion (the stand-in below then fires
+  // in the middle of the move); SVR2011_TEST_STANDIN_OFF=1 - the replacement below is not made (the game's own
+  // way with an empty +20 - what the hook was made for: it may crash)
+  static const std::vector<uint32_t> drop_on = [] {
+    std::vector<uint32_t> v;
+    if (const char* e = std::getenv("SVR2011_TEST_DROP_TARGET"))
+      for (const char* p = e; *p;) {
+        char* end = nullptr;
+        const unsigned long n = std::strtoul(p, &end, 10);
+        if (end == p) break;
+        v.push_back(uint32_t(n));
+        for (p = end; *p == ',' || *p == ' ';) ++p;
+      }
+    return v;
+  }();
+  static const bool standin_off = std::getenv("SVR2011_TEST_STANDIN_OFF") != nullptr;
+  if (!drop_on.empty() && self && pair) {
+    static std::mutex dm;
+    static std::map<uint32_t, uint32_t> dropped;  // (character -> the motion its +20 was emptied in)
+    std::lock_guard lock(dm);
+    const uint32_t m = Rd32(base + self + 212);
+    if (std::find(drop_on.begin(), drop_on.end(), m) == drop_on.end()) dropped.erase(self);
+    else if (dropped[self] != m && Rd32(base + pair + 20)) {
+      dropped[self] = m;
+      REXLOG_INFO("match types: test - {:08X} in motion {}: its target {:08X} emptied", self, m, Rd32(base + pair + 20));
+      Wr32(base + pair + 20, 0);
+    }
+  }
   // (+20 the character himself: the stand-in above - someone else as soon as there's one)
-  if (const uint32_t on = Rd32(base + pair + 20); self && (!on || on == self) && Rd32(base + self + kTeam) < 30 &&
+  if (const uint32_t on = Rd32(base + pair + 20); !standin_off && self && (!on || on == self) && Rd32(base + self + kTeam) < 30 &&
       (had || int32_t(Rd32(base + 0x82E3CD0C)) > 300)) {
     uint32_t other = valid_other();
     // (nobody in the ring and up - a ROYAL RUMBLE: skipping every update left a CPU standing for the last 12 minutes,
@@ -749,8 +784,23 @@ REX_HOOK_RAW(sub_8280CFD0) {
 // character's opponent was gone" 2000 times): the third read found 0 - guest 0x8AC, lr 827FB7A0 - so +2224 was
 // cleared in between, most likely on another thread. Potential guard: with +2224 0 (or no character) as it starts,
 // the game's own way out here - the pair cleared, nothing run. It shortens the window; it can't close a race.
+// 2.2.9 report 6ce2b1 had the same crash twice on one phone (a 6-man cell, a 4-man match), the guard having run for that pair just before: so the
+// third read itself is caught too (AiPairTarget_827FB830, svr2011_config.toml): where it finds 0, the one the first read put at the pair's +20.
+namespace {
+std::atomic<uint8_t*> g_pair_base{nullptr};
+}
+void AiPairTarget_827FB830(PPCRegister& target, PPCRegister& pair) {  // (r10 = the character's +2224; r31 the pair)
+  if (target.u32) return;
+  uint8_t* base = g_pair_base.load(std::memory_order_acquire);
+  if (!base) return;
+  target.u64 = Rd32(base + pair.u32 + 20);
+  static std::atomic<int> n{0};
+  if (const int k = ++n; k <= 5 || k % 1000 == 0)
+    REXLOG_INFO("match types: an AI pair's set-up lost the one it is set on half-way ({:08X}) - goes on with {:08X} ({} times)", pair.u32, target.u32, k);
+}
 REX_EXTERN(__imp__sub_827FB798);
 REX_HOOK_RAW(sub_827FB798) {
+  g_pair_base.store(base, std::memory_order_release);
   const uint32_t pair = ctx.r3.u32;
   const uint32_t c = pair ? Rd32(base + pair) : 0;
   if (pair && (!c || !Rd32(base + c + 2224))) {

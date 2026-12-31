@@ -26,8 +26,14 @@
 // free block, and the biggest blocks in use with the code that asked for them
 // (recorded here).
 //
-// Test aid: SVR2011_TEST_REEL_NO_ROOM=<n> - the n-th video clip save of the
-// run finds no room for its buffer (1 = the first).
+// Six people in a big arena leave 5,468 KB in one piece (28 Dec, exe_m23): there
+// no clip could be saved. The buffer is plain memory to the save, so without
+// room in the block heap it comes from the fallback memory (OutsideBlock,
+// caw_limits.h); the message is left for when that has none either.
+//
+// Test aids: SVR2011_TEST_REEL_NO_ROOM=<n> - the n-th video clip save of the
+// run finds no room for its buffer (1 = the first), the message comes;
+// SVR2011_TEST_REEL_OUTSIDE=1 - the block heap has no room for a clip's buffer.
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +50,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "caw_limits.h"
 #include "fps_overlay.h"
 #include "generated/default/svr2011_init.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -330,6 +337,58 @@ REX_HOOK_RAW(sub_821DC410) {
                 "data {:08X}", size, align, caller, handle, handle ? Rd32(At(base, handle)) : 0);
 }
 
+namespace {
+std::mutex g_outside_mutex;
+std::set<uint32_t> g_outside;  // the handles of the blocks from the fallback memory
+std::atomic<uint32_t> g_outside_n{0}, g_outside_gone{0};
+}  // namespace
+
+namespace svr2011 {
+bool OutsideFree(uint32_t handle) {
+  if (!handle || !g_outside_n.load(std::memory_order_relaxed)) return false;
+  {
+    std::lock_guard lock(g_outside_mutex);
+    if (!g_outside.erase(handle)) return false;
+    g_outside_n = uint32_t(g_outside.size());
+  }
+  CawHeapFree(handle);
+  return true;
+}
+
+uint32_t OutsideBlocksTimesGone() { return g_outside_gone.load(std::memory_order_relaxed); }
+
+uint32_t OutsideBlock(uint8_t* base, uint32_t size, const char* what) {
+  constexpr uint32_t kHead = 64;  // the handle, then the data
+  if (!size || size > (64u << 20)) return 0;
+  uint32_t handle = FallbackBlock(size + kHead, true);  // (only the CPU reads and writes these: not of the GPU's memory first)
+  if (!handle) handle = FallbackBlock(size + kHead);
+  if (!handle) return 0;
+  std::memset(At(base, handle), 0, kHead);
+  Wr32(At(base, handle), handle + kHead);
+  Wr32(At(base, handle + 4), size);
+  {
+    std::lock_guard lock(g_outside_mutex);
+    g_outside.insert(handle);
+    g_outside_n = uint32_t(g_outside.size());
+  }
+  if (what) REXLOG_INFO("[svr2011] block heap: {} - {} KB from the fallback memory instead (handle {:08X})", what, size / 1024, handle);
+  return handle;
+}
+
+void OutsideBlocksGone() {
+  ++g_outside_gone;
+  if (!g_outside_n.load(std::memory_order_relaxed)) return;
+  std::set<uint32_t> left;
+  {
+    std::lock_guard lock(g_outside_mutex);
+    left.swap(g_outside);
+    g_outside_n = 0;
+  }
+  for (const uint32_t handle : left) CawHeapFree(handle);
+  REXLOG_INFO("[svr2011] block heap: gone - {} of its blocks in the fallback memory given back", left.size());
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_821DC338);
 REX_HOOK_RAW(sub_821DC338) {
   const uint32_t caller = ctx.lr;
@@ -346,7 +405,19 @@ REX_HOOK_RAW(sub_821DC338) {
       return;
     }
   }
-  __imp__sub_821DC338(ctx, base);
+  if (const uint32_t table = svr2011::WeaponTableBlock(base, size)) {
+    ctx.r3.u64 = table;
+    return;
+  }
+  static const bool no_clip_room = std::getenv("SVR2011_TEST_REEL_OUTSIDE") != nullptr;
+  if (size == kStreamSize && no_clip_room)
+    ctx.r3.u64 = 0;
+  else
+    __imp__sub_821DC338(ctx, base);
+  if (!ctx.r3.u32 && size == kStreamSize) {  // (a clip's buffer: both saves)
+    ctx.r3.u64 = svr2011::OutsideBlock(base, size, "no room for a clip's buffer");
+    if (ctx.r3.u32) return;
+  }
   const uint32_t handle = ctx.r3.u32;
   if (handle) {
     std::lock_guard lock(g_mutex);
@@ -366,6 +437,7 @@ REX_HOOK_RAW(sub_821DC338) {
 // The save, each frame.
 REX_EXTERN(__imp__sub_8242D708);
 REX_EXTERN(__imp__sub_821DB638);
+REX_EXTERN(sub_821DB638);
 REX_HOOK_RAW(sub_8242D708) {
   const uint32_t save = ctx.r3.u32;
   if (Rd32(At(base, save + kSaveState)) != 37 || Rd32(At(base, save + kSaveKind)) == 1) {
@@ -407,7 +479,7 @@ REX_HOOK_RAW(sub_8242D708) {
   if (left) {  // (the state didn't get to the allocation)
     const auto after = ctx;
     ctx.r3.u64 = left;
-    __imp__sub_821DB638(ctx, base);
+    sub_821DB638(ctx, base);
     ctx = after;
   }
 }
@@ -478,6 +550,7 @@ bool Repair(uint8_t* base, uint32_t d, uint32_t x, uint32_t lo, uint32_t size, u
 
 REX_HOOK_RAW(sub_821DB638) {
   const uint32_t handle = ctx.r3.u32;
+  if (svr2011::OutsideFree(handle)) return;
   const uint32_t data = handle ? Rd32(At(base, handle)) : 0;
   const uint32_t desc0 = Rd32(At(base, kRegions));
   if (!GuardOn() || !data || !desc0) {

@@ -12,4 +12,12 @@ namespace svrfmt {
 // 0 flat when none does, -1 when the file has no 996 (the base arena's then). `floors`: the raised pieces found.
 int StageRaisedFromCollision(const Epac& e, int* floors = nullptr);
 
+// The numbers for the manifest's stage=<height> <ramp start> <ramp end>, from the same collision (30 Dec): `height` how far
+// the flat floor along the aisle (|x| < 40, z 200-320) lies up, the highest piece; `start` and `end` where the slope along
+// the aisle begins and ends, 0 0 without one. False: no 996, or no floor there that is 1 or more up.
+struct StageFloor {
+  float height = 0, start = 0, end = 0;
+};
+bool StageFloorFromCollision(const Epac& e, StageFloor& out);
+
 }  // namespace svrfmt

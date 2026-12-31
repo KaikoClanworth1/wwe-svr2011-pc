@@ -176,7 +176,23 @@ void Install(rex::memory::Memory* memory) {
               g_out.string());
   if (!REXCVAR_GET(dbg_shot).empty() || !REXCVAR_GET(dbg_state).empty() || REXCVAR_GET(dbg_quit) > 0)
     std::thread(CueThread).detach();
+  InstallTests();
   InstallBoot();
+}
+
+const fs::path& OutFolder() { return g_out; }
+
+void RequestShot(int number) {
+  g_shot_ms = number;
+  g_shot_due = true;
+}
+
+void QuitNow(int code) {
+  // (a picture asked for first - a frame or two; at most 3 s)
+  for (int i = 0; i < 150 && g_shot_due.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // (its file: written on a thread of its own)
+  rex::FlushLogging();
+  std::_Exit(code);
 }
 
 bool ShotWanted() { return g_shot_due.load(std::memory_order_relaxed) || g_burst_left.load(std::memory_order_relaxed) > 0; }

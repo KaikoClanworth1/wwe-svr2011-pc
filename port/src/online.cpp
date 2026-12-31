@@ -34,6 +34,7 @@
 #include "caw_logos.h"
 #include "entrance_media.h"
 #include "cutscene_mods.h"
+#include "story_music.h"
 #include "move_packs.h"
 #include "online_files.h"
 #include "online_net.h"
@@ -358,6 +359,28 @@ bool OnPaintDownload(uint8_t* base, uint32_t screen, int page) {
 }
 }  // namespace
 
+// Is online play offered on the Switch? The user decides after a match against a PC. (Here and not in online.h: turning it
+// round compiles this one file and links.)
+[[maybe_unused]] static constexpr bool kOnlineOnSwitch = false;
+
+bool OnlineOffered() {
+  static const bool offered = [] {
+    if (const char* t = std::getenv("SVR2011_TEST_ONLINE_NOT_OFFERED"); t && *t == '1') return false;
+#if defined(__SWITCH__)
+    const char* config = std::getenv("SVR2011_CONFIG");
+    return kOnlineOnSwitch || (config && *config);
+#else
+    return true;
+#endif
+  }();
+  return offered;
+}
+
+// Why ONLINE is closed ("" : it isn't).
+static std::string OnlineClosed() {
+  return OnlineOffered() ? GameFilesOnlineMessage() : std::string("Online play isn't available on the Switch yet.");
+}
+
 uint32_t OnlineString(uint32_t id) {
   OnlineNoteString(id);  // (online_overlay.h: where the menus' cursors are)
   switch (id) {
@@ -372,7 +395,7 @@ uint32_t OnlineString(uint32_t id) {
     // for the game files (the Online Axxess gate below) - why, instead.
     case 50866:
     case 50867: {
-      const std::string why = GameFilesOnlineMessage();
+      const std::string why = OnlineClosed();
       return why.empty() ? 0 : GuestText(g_online_off_text, why);
     }
     default:
@@ -820,7 +843,7 @@ REX_HOOK_RAW(sub_828C19D8) {
   if (ctx.r3.u32 == 5) {
     // (online off in the settings: as before - the files aren't checked then)
     const std::string why =
-        rex::cvar::Query<bool>("online_enabled") ? svr2011::GameFilesOnlineMessage() : std::string();
+        rex::cvar::Query<bool>("online_enabled") || !svr2011::OnlineOffered() ? svr2011::OnlineClosed() : std::string();
     ctx.r3.u64 = why.empty() ? 1 : 0;
     static std::string told;
     if (!why.empty() && why != told) REXLOG_WARN("online: off - {}", why);
@@ -1155,7 +1178,8 @@ bool CcUploadModsRefused(PPCContext& ctx, uint8_t* base, uint32_t screen) {
     // (a story's scenes from Cutscenes mods: it would show a stand-in to a player without them - cutscene_mods.h)
     // (the file itself: *(manager+4) - sub_824C5768's +84 is its info block)
     if (const uint32_t file = kind == 2 ? Rd32(base, manager + 4) : 0)
-      for (const std::string& s : StoryModScenes(base + file, 7130260)) AddUse(uses, s);
+      for (const auto& list : {StoryModScenes(base + file, 7130260), StoryOwnMusic(base + file, 7130260)})
+        for (const std::string& s : list) AddUse(uses, s);
     // (test aid SVR2011_TEST_CC_DUMP=<folder>: 16 KB of it to <folder>/cc_kind<kind>.bin - its layout)
     if (const char* dir = std::getenv("SVR2011_TEST_CC_DUMP"); dir && *dir && data) {
       std::ofstream out(std::filesystem::path(dir) / fmt::format("cc_kind{}.bin", kind), std::ios::binary);

@@ -1,0 +1,27 @@
+# A weapon mod with sounds of its own (weapon_sounds.h; its folder: make_own_sounds_mod.py): two hits, the second breaks it (break_hits=2).
+# In the log: "own_sounds_test hit: hit1.wav", "... hit: hit2.wav" (in turn), then "... break: break.wav", once each.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+mods   F:\SvR2011 Work\hctp\own_sounds_test
+args   --extreme_weapons=mod:own_sounds_test:3
+limit  2000
+
+place  p1 centre yaw 3.1416
+place  p2 0,11 yaw 0
+weapon mod:own_sounds_test 0,4
+frames 60
+
+p1 press A
+need   p1 holds within 240
+wait   p1 standing within 240
+p1 press X
+wait   p2 hurt within 150
+
+wait   p1 standing within 300
+place  p1 centre yaw 3.1416
+place  p2 0,11 yaw 0
+frames 60
+p1 press X
+wait   p2 hurt within 150
+wait   not p1 holds within 180
+frames 120

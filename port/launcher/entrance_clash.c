@@ -41,7 +41,7 @@ enum { K_ENTRANCE, K_VICTORY, MAX_LINES = 512, MAX_USES = 16384, MAX_MOVES = 32,
 typedef struct {
     char text[600];        /* the line as read (no line end) */
     int kind, base, num;   /* kind -1: not an entrance / victory line; num: its name number */
-    int pyro;              /* (prtcls.pac PCE6 / LPE6 <0nnn>) */
+    int pyro;              /* (prtcls.pac PCE6 / LPE6 <0nnn>, and what starts it: gm.pac GMEV <0nnn>) */
     char pac[96], group[16], file[400];
 } Line;
 
@@ -132,8 +132,8 @@ static void classify(Line *l)
     } else if (pac_is(l->pac, "evt\\winning") && (!_stricmp(l->group, "EVPA") || !_stricmp(l->group, "EVTA"))) {
         l->kind = K_VICTORY;
         l->base = l->num;
-    } else if (pac_is(l->pac, "prtcls.pac") && (!_stricmp(l->group, "PCE6") || !_stricmp(l->group, "LPE6")) &&
-               strlen(name) == 4) {
+    } else if (((pac_is(l->pac, "prtcls.pac") && (!_stricmp(l->group, "PCE6") || !_stricmp(l->group, "LPE6"))) ||
+                (pac_is(l->pac, "gm.pac") && !_stricmp(l->group, "GMEV"))) && strlen(name) == 4) {
         l->kind = K_ENTRANCE;
         l->base = l->num;
         l->pyro = 1;

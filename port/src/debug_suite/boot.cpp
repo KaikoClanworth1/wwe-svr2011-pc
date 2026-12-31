@@ -24,8 +24,10 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -65,6 +67,7 @@ struct Match {
   std::vector<int> attires;  // 1-4
   int arena = 1, rule = 0;
   bool all_cpu = false;
+  std::vector<int> pads;  // pads=0,1: per person the pad (0-3) that plays him, -1 a CPU (controlled tests)
 };
 
 using svr2011::Upper;
@@ -102,6 +105,8 @@ Match Parse(const std::string& s) {
       m.rule = int(std::strtol(value.c_str(), nullptr, 16));
     } else if (key == "cpu") {
       m.all_cpu = value == "all";
+    } else if (key == "pads") {
+      while (std::getline(list, item, ',')) m.pads.push_back(std::clamp(std::atoi(item.c_str()), -1, 3));
     } else {
       REXLOG_WARN("SVRDBG: boot: unknown dbg_match setting '{}'", key);
     }
@@ -225,7 +230,7 @@ void StartMatch(PPCContext& ctx, uint8_t* base) {
   Call(ctx, base, sub_828BD1F0, {setup, arena < 0 ? 300 : arena, 0});
   for (uint32_t i = 0; i < ids.size(); ++i) {
     const int attire = (i < m.attires.size() ? m.attires[i] : 1) - 1;
-    const int pad = i == 0 && !m.all_cpu ? 0 : -1;
+    const int pad = i < m.pads.size() ? m.pads[i] : i == 0 && !m.all_cpu ? 0 : -1;
     Call(ctx, base, sub_828BB290, {setup, i, ids[i], pad, attire, 2, 1, 1});
     Call(ctx, base, sub_828B9D70, {setup, i, 0});  // a wrestler
     Call(ctx, base, sub_828B9D80, {setup, i, i});  // a team of its own
@@ -236,6 +241,30 @@ void StartMatch(PPCContext& ctx, uint8_t* base) {
   Call(ctx, base, sub_828BB418, {setup});
   if (const uint32_t game = Rd32(base + kGame)) Wr32(base + game + 16, 1);
   Call(ctx, base, sub_828BC5E8, {setup});  // the commit
+  // The live rules as the menus build them. The commit above leaves the profile's general match options in the live
+  // block (rope break on, count-out 10, disqualification on - whatever the rule), where the select screens' flow
+  // builds them from the rule's option record and the player's MATCH CREATOR record for it: packed record
+  // sub_8257A4A8() + 0x40000 + 3350 + rule * 28, unpacked by sub_828C4748(out, packed), then
+  // sub_828C48E8(rule, live out - 64 bytes, unpacked) [sub_825C75A0]. Seen 23 Dec: a booted Extreme Rules match
+  // (4D) had DQ 1 and ended at the first chair hit; through the menus the same match has DQ 0, count-out 0.
+  if (m.rule >= 0 && m.rule < 119) {
+    const uint32_t sp = ctx.r1.u32, packed_off = 0x40000u + 3350u + uint32_t(m.rule) * 28u;
+    const uint32_t unpacked = (sp - 0x300) & ~15u, live = unpacked + 0x80;  // (scratch under the stack pointer)
+    ctx.r1.u64 = sp - 0x800;                                                // (the calls' own frames below it)
+    std::memset(base + unpacked, 0, 0x100);
+    Call(ctx, base, sub_8257A4A8, {});
+    if (const uint32_t profile = ctx.r3.u32) {
+      Call(ctx, base, sub_828C4748, {unpacked, profile + packed_off});
+      Call(ctx, base, sub_828C48E8, {m.rule, live, unpacked});
+      std::string was, now;
+      for (uint32_t i = 0; i < 64; ++i) was += fmt::format("{:02X}", base[kLive + i]), now += fmt::format("{:02X}", base[live + i]);
+      REXLOG_INFO("SVRDBG: boot: the live rules as the menus build them - were {} now {}", was, now);
+      std::memcpy(base + kLive, base + live, 64);
+    } else {
+      REXLOG_WARN("SVRDBG: boot: no profile - the live rules stay the commit's");
+    }
+    ctx.r1.u64 = sp;
+  }
   Call(ctx, base, sub_828C3EA8, {});
   Call(ctx, base, sub_82574050, {kLive + 288});
   Call(ctx, base, sub_82440328, {menu, 1});  // the next scene: the exhibition match
@@ -339,6 +368,7 @@ void MenuFrame(PPCContext& ctx, uint8_t* base) {
 }  // namespace
 
 bool BootWanted() { return !g_done && !REXCVAR_GET(dbg_boot).empty(); }
+bool BootedMatch() { return g_booted.load(); }  // (dbg_boot=match set its match: ctest.cpp's pads)
 
 void InstallBoot() {
   const std::string want = REXCVAR_GET(dbg_boot);
@@ -356,6 +386,15 @@ void InstallBoot() {
   REXCVAR_SET(skip_intros, true);
   REXCVAR_SET(skip_training, true);
   REXLOG_INFO("SVRDBG: boot: {} ({})", want, want == "match" ? REXCVAR_GET(dbg_match) : want);
+  // (a boot that hasn't happened 90 s on - the game sits on a screen the start skips don't get past, a stalled
+  // disk: said at once, with a picture of that screen, instead of a silent wait. The Logs chat's runs, 23 Dec.)
+  std::thread([want] {
+    std::this_thread::sleep_for(std::chrono::seconds(90));
+    if (g_booted.load() || g_done) return;
+    REXLOG_ERROR("SVRDBG: boot: FAILED - dbg_boot={} not reached 90 s after the start (the last \"fast start:\" line says "
+                 "how far it came; picture shot_998000.png)", want);
+    RequestShot(998000);
+  }).detach();
 }
 
 void BootFrame(PPCContext& ctx, uint8_t* base) {

@@ -343,7 +343,7 @@ void Pick(Kind k, State& s, const std::string& key, const std::string& name) {
   s = std::move(fresh);
   s.item = key, s.item_name = name, s.item_star11 = RosterByName(name);
   s.shown_on = s.play_star = s.item_star11;
-  (void)k;
+  if (k != kEntrance) char_preview::ClearMotion();  // (the last superstar's move doesn't go on playing on this one)
 }
 
 // ---- one entrance file instead of a disc (entrance_port detect: the game it's from, what one file can't bring)
@@ -583,6 +583,14 @@ void StepItem(Kind k, State& s) {
   }
   ImGui::SetNextItemWidth(260 * g_scale);
   ImGui::InputTextWithHint("##find", "Find a superstar...", s.find, sizeof s.find);
+  // (a DLC superstar isn't on the disc: the entrance list can show a walk-out the disc kept while this list has no
+  // body for it - Jake Roberts on WWE '13's disc, the user's 29 Dec)
+  if (k != kEntrance && s.file.empty() && disc_list::DlcFor(s.game).empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("Someone missing? DLC superstars aren't on the disc:");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("add the game's DLC folder")) GoTo(PageId::kDiscs);
+  }
   ImGui::BeginChild("items", ImVec2(0, 0), false);
   const float tw = 96 * g_scale, th = 128 * g_scale;
   const int per_row = std::max(1, int((ImGui::GetContentRegionAvail().x + 6 * g_scale) / (tw + 6 * g_scale)));
@@ -609,15 +617,24 @@ void StepItem(Kind k, State& s) {
     } else {
       ImGui::Dummy(ImVec2(tw, tw));
     }
+    // (the converter's status "special" / "crashes": it would not work in 2011 - greyed, not pickable, the reason shown)
+    const std::string st = r["status"].Str();
+    const bool blocked = st == "special" || st == "crashes";
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + tw);
-    ImGui::TextUnformatted(name.c_str());
+    if (blocked) ImGui::TextDisabled("%s", name.c_str());
+    else ImGui::TextUnformatted(name.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
-    const bool on = s.item == key;
+    if (blocked) ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + tw, p.y + tw), IM_COL32(20, 20, 24, 170));
+    const bool on = s.item == key && !blocked;
     if (on) ImGui::GetWindowDrawList()->AddRect(p, ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_Text), 4 * g_scale, 0, 2 * g_scale);
-    if (ImGui::IsItemClicked() && !on) Pick(k, s, key, name);
+    if (ImGui::IsItemClicked() && !on && !blocked) Pick(k, s, key, name);
     if (ImGui::IsItemHovered()) {
       std::string tip = name;
+      if (blocked) {
+        const std::string why = r["reason"].Str();
+        tip += "\nCan't be brought over" + (why.empty() ? std::string(".") : ": " + why);
+      }
       if (k != kEntrance && GearFlag(ConverterGame(kMoves, s.game) + "|" + key) > 0)
         tip += "\nHas entrance gear (a coat or hat worn on the way to the ring)";
       if (k == kEntrance) {
@@ -726,11 +743,20 @@ bool RosterGrid(const char* id, int& star, float height) {
   return changed;
 }
 
+std::function<void(full_preview::Request&)> g_star_look;  // (SetStarLook: the superstar being made)
 void OpenFullPreview(const State& s) {
   const StarInfo* on = StarById(s.shown_on);
-  if (!on) return;
+  if (!on && !g_star_look) return;
   full_preview::Request r;
   r.entrance = s.number;
+  if (g_star_look) {  // (on the superstar being made, with their theme)
+    r.pack = ResultPack(s).wstring();
+    r.movie = ResultMovie(s).wstring();
+    r.title = s.item_name;
+    g_star_look(r);
+    full_preview::Open(r);
+    return;
+  }
   r.star = s.shown_on;
   r.model = GameChPac(s.shown_on);
   r.pack = ResultPack(s).wstring();
@@ -764,9 +790,13 @@ void StepWatch(State& s) {
   if (ImGui::Button("Watch the entrance", ImVec2(220 * g_scale, 40 * g_scale))) OpenFullPreview(s);
   PopAccent();
   ImGui::SameLine();
-  ImGui::TextDisabled(s.item_star11 ? "Shown on %s." : "Shown on %s - pick someone else below.", on ? on->name.c_str() : "?");
-  if (!s.item_star11 || s.other) RosterGrid("shown_on", s.shown_on, 170 * g_scale);
-  else if (ImGui::SmallButton("Show it on someone else")) s.other = true;
+  if (g_star_look) {
+    ImGui::TextDisabled("Shown on your superstar, with your theme.");
+  } else {
+    ImGui::TextDisabled(s.item_star11 ? "Shown on %s." : "Shown on %s - pick someone else below.", on ? on->name.c_str() : "?");
+    if (!s.item_star11 || s.other) RosterGrid("shown_on", s.shown_on, 170 * g_scale);
+    else if (ImGui::SmallButton("Show it on someone else")) s.other = true;
+  }
   ImGui::Spacing();
   ReportNotes(s.result);
 }
@@ -823,7 +853,8 @@ void PlayRow(Kind k, State& s, const Json& r) {
   g_play = {game + "|" + src_id, true};
   std::vector<std::wstring> args = {L"convert", L"--game", Wide(game), L"--src", disc_list::PathFor(s.game),
                                     L"--item", Wide(src_id), L"--out", out.wstring(),
-                                    L"--cache", (WorkDir() / Wide("cache_" + game)).wstring()};
+                                    L"--cache", (WorkDir() / Wide("cache_" + game)).wstring(),
+                                    L"--pac11", Pac11()};  // (without it the converter looked beside its own scripts: "not an SvR 2011 pac folder", the user's 29 Dec)
   AddSvrmod(args, game);
   Status(k == kTaunts ? "Getting the taunt ready to play (this can take a few minutes)..." : "Getting the move ready to play...");
   RunToolJson(L"moves_port.py", args, [want = g_play.for_, out](int code, const std::string& o) {
@@ -913,6 +944,15 @@ void StepRows(Kind k, State& s) {
       ImGui::EndDisabled();
       if (!shown && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Only the game can show this one.");
       ImGui::EndDisabled();
+      if (st == "none") {  // (why it can't come, under the row: it was a tooltip only)
+        const std::string why = r["reason"].Str();
+        const std::string kept = r["name11"].Str().empty() ? std::string() : " Your superstar keeps 2011's " + r["name11"].Str() + " there.";
+        ImGui::Indent(28 * g_scale);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.62f, 0.62f, 1));
+        ImGui::TextWrapped("Why: %s.%s", why.empty() ? "the converter gave no reason" : simple::Plain(why).c_str(), kept.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Unindent(28 * g_scale);
+      }
       ImGui::PopID();
     }
   }
@@ -1459,11 +1499,22 @@ struct Test {
   bool import = false;  // (Simple superstar's import, SuperstarImport)
   bool cancel = false;  // (the import's moves cancelled 30 s in)
   std::string mod;      // (moves / taunts add: the superstar mod folder they go to, Mods\Superstars\<mod>)
+  std::string play;     // (moves / taunts: this row's Play pressed once the rows are read - its slot or its name)
 };
 Test g_test;
 
 void TestTick(Kind k, State& s) {
   if (g_test.import) return;
+  if (!g_test.play.empty() && g_test.kind == k && !g_test.on && k != kEntrance && !s.item.empty()) {
+    AskRows(k, s);
+    if (s.rows["rows"].type == Json::Type::kArray && !Busy() && anims_page::MovesIndexed()) {
+      bool found = false;
+      for (const auto& r : s.rows["rows"].items)
+        if (!found && (r["slot"].Str() == g_test.play || r["name"].Str() == g_test.play)) found = true, PlayRow(k, s, r);
+      if (!found) Log("simple porting test: no row " + g_test.play);
+      g_test.play.clear();
+    }
+  }
   if (g_test.add && g_test.kind == k && !g_test.on && k != kEntrance && !s.item.empty()) {  // (moves / taunts: to a mod)
     AskRows(k, s);
     if (s.rows["rows"].type == Json::Type::kArray && !s.installing && !Busy()) {
@@ -1866,6 +1917,7 @@ ForStarTestSpec g_for_test[kKindCount];
 
 void ForStarTest(Kind k, const std::string& game, const std::string& item) { g_for_test[k] = {true, game, item}; }
 
+void SetStarLook(std::function<void(full_preview::Request&)> fill) { g_star_look = std::move(fill); }
 bool ForStar(Kind k, ForStarResult& out) {
   bool test_use = false;  // (test aid: Use pressed once ready)
   if (ForStarTestSpec& t = g_for_test[k]; t.on && !g_for_has[k] && !g_for_busy[k]) {
@@ -2108,7 +2160,7 @@ void Draw(Kind k) {
   simple::StepList(StepsOf(k), count, s.step, has_error);
   ImGui::SameLine();
   const bool view = k != kEntrance && step == kStepPick;  // (moves / taunts: the 3D view beside the list)
-  ImGui::BeginChild("card", ImVec2(view ? -330 * g_scale : 0, -52 * g_scale), true);
+  BeginPane("card", ImVec2(view ? -330 * g_scale : 0, -52 * g_scale), true);
   simple::StepTitle(StepsOf(k)[s.step]);
   switch (step) {
     case kStepGame: StepGame(k, s); break;
@@ -2117,16 +2169,43 @@ void Draw(Kind k) {
     case kStepTarget: StepTarget(k, s); break;
     default: k == kEntrance ? FinishEntrance(s) : FinishMoves(k, s); break;
   }
-  ImGui::EndChild();
+  EndPane();
   if (view) {
     ImGui::SameLine();
     ImGui::BeginChild("view", ImVec2(0, -52 * g_scale), true);
     if (!s.play_star) s.play_star = StarById(139) ? 139 : (Stars().empty() ? 0 : Stars().front().id);  // (none of the same name: John Cena)
     char_preview::SetModel(GameChPac(s.play_star), g_game);
     // (the one the move is done to - only while a move plays: idle, the two stood in one spot)
-    char_preview::SetDummy(char_preview::Play().id >= 0 ? GameChPac(s.play_star == 139 ? 125 : 139) : std::wstring());
+    // (a taunt, or any move one person plays alone, gets none: it stood in the same spot, over the one playing - the
+    // user's "it spawns Cena and does not play", 29 Dec)
+    const bool two = char_preview::Play().id >= 0 && char_preview::MoveSteps().find("(both)") != std::string::npos;
+    char_preview::SetDummy(two ? GameChPac(s.play_star == 139 ? 125 : 139) : std::wstring());
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    char_preview::Draw(avail.x, avail.y - 34 * g_scale);
+    auto& pb = char_preview::Play();
+    const bool moving = pb.id >= 0 && pb.keys > 1;
+    // (below the view: two rows of buttons and the frame slider while a move plays, then the "Shown on" line)
+    const float below = ImGui::GetTextLineHeightWithSpacing() + (moving ? 3 * ImGui::GetFrameHeightWithSpacing() : 0) + 6 * g_scale;
+    char_preview::Draw(avail.x, std::max(80 * g_scale, avail.y - below));
+    if (moving) {  // (the user's 29 Dec: "no play controls? we need them")
+      if (ImGui::Button(pb.playing ? "Pause" : "Play ")) {
+        if (!pb.playing && pb.key >= float(pb.keys - 1)) pb.key = 0;
+        pb.playing = !pb.playing;
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("From the start")) pb.key = 0, pb.playing = true;
+      ImGui::Checkbox("Loop", &pb.loop);
+      ImGui::SameLine();
+      static const float kSpeeds[] = {0.25f, 0.5f, 1.0f, 2.0f};
+      int sp = 2;
+      for (int i = 0; i < 4; ++i)
+        if (std::fabs(pb.speed - kSpeeds[i]) < 0.01f) sp = i;
+      ImGui::SetNextItemWidth(-1);
+      if (ImGui::Combo("##speed", &sp, "1/4 speed\0" "1/2 speed\0" "Normal\0" "2x\0")) pb.speed = kSpeeds[sp];
+      float key = pb.key;
+      ImGui::SetNextItemWidth(-1);
+      if (ImGui::SliderFloat("##key", &key, 0, float(pb.keys - 1), "frame %.0f")) pb.key = key, pb.playing = false;
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drag to any moment of the move.");
+    }
     const StarInfo* on = StarById(s.play_star);
     ImGui::TextDisabled("Shown on %s%s.", on ? on->name.c_str() : "a 2011 superstar", s.item_star11 ? " (2011's own)" : "");
     ImGui::EndChild();
@@ -2148,6 +2227,7 @@ void TestStart(const std::string& spec) {
   g_test.item = f.size() > 2 ? f[2] : "";
   g_test.step = f.size() > 3 && !f[3].empty() ? std::atoi(f[3].c_str()) : -1;
   g_test.add = f.size() > 4 && (f[4] == "add" || f[4].rfind("save=", 0) == 0);
+  g_test.play = f.size() > 4 && f[4].rfind("play=", 0) == 0 ? f[4].substr(5) : "";
   g_test_save = f.size() > 4 && f[4].rfind("save=", 0) == 0 ? Wide(f[4].substr(5)) : L"";
   g_test.cancel = f.size() > 5 && f[5] == "cancel";
   g_test.mod = f.size() > 5 && f[5] != "cancel" ? f[5] : "";

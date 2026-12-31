@@ -60,6 +60,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The phone's Mod Maker hands its report to the game (ModMakerReport): no data in the intent. -->
+            <intent-filter>
+                <action android:name="io.github.kaikoclanworth1.svr2011.action.REPORT_FROM_MODMAKER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- The launcher: Play, Settings, Online (the PC launcher's tabs for a touch screen). -->

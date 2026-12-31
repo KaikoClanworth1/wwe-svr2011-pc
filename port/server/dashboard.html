@@ -541,6 +541,21 @@ td.acts { text-align: right; white-space: nowrap; }
     <p><input class="filter" id="sup-name" maxlength="60" placeholder="Name as it should show" aria-label="Supporter's name">
       <select class="filter" id="sup-platform" aria-label="Platform"><option value="paypal">PayPal</option><option value="other">Other</option></select>
       <button class="btn" id="sup-add">Add</button></p>
+    <h2>VIP accounts <span class="count" id="n-vip"></span></h2>
+    <p class="intro">A VIP may send Discovery mods bigger than everybody's limit and more of them in all
+      (Settings, Discovery: <code>discovery max mod vip mb</code>, <code>discovery quota vip mb</code>). A Ko-fi donation gives it by itself when its message has the player's
+      online name; the log says when none was found. For those, PayPal, Patreon or anyone else, give it here. The Players tab has the same buttons. A mod a VIP sent stays when it is taken.</p>
+    <p><input class="filter" id="vip-name" maxlength="40" placeholder="Online account name" aria-label="Online account name">
+      <select class="filter" id="vip-why" aria-label="Why"><option>by hand</option><option>Ko-fi</option><option>Patreon</option><option>PayPal</option></select>
+      <button class="btn" id="vip-give">Give VIP</button></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Account</th><th>Since</th><th>Why</th><th></th></tr></thead>
+      <tbody id="vips"><tr><td colspan="4" class="empty">Loading&hellip;</td></tr></tbody>
+    </table></div>
+    <details><summary>VIP log</summary><div class="scroll"><table>
+      <thead><tr><th>When</th><th>Account</th><th>What</th><th>Why</th></tr></thead>
+      <tbody id="vip-log"></tbody>
+    </table></div></details>
     <h2>Supporters <span class="spacer"></span><button class="btn" id="sup-poll">Check Patreon now</button>
       <input class="filter" id="f-sup" placeholder="Filter" aria-label="Filter supporters"></h2>
     <p class="intro">Listed: public, active and not hidden. Ko-fi supporters who kept their payment private, and patrons
@@ -611,8 +626,10 @@ td.acts { text-align: right; white-space: nowrap; }
     }
     return fetch(path, opts).then(function (r) {
       if (r.status === 401 && csrf) { location.href = 'login?e=expired'; throw new Error('signed out'); }
-      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
-      return r.json();
+      if (r.ok) return r.json();
+      return r.json().catch(function () { return {}; }).then(function (d) {  // (the server's own words when it has some)
+        throw new Error(d && d.error ? d.error : r.status + ' ' + r.statusText);
+      });
     });
   }
 
@@ -686,7 +703,7 @@ td.acts { text-align: right; white-space: nowrap; }
     else if (name === 'names') { loadNames(); loadFlagged(); loadCommentWords(); }
     else if (name === 'reports' || name === 'suggestions') loadReports();
     else if (name === 'blacklist') loadBlacklist();
-    else if (name === 'supporters') loadSupporters();
+    else if (name === 'supporters') { loadSupporters(); loadVips(); }
     else if (name === 'settings') { if (!settingsList.length) settings(); folders(); }
     else if (name === 'logs') log();
   }
@@ -713,11 +730,40 @@ td.acts { text-align: right; white-space: nowrap; }
     return api('api/admin/supporters').then(function (d) {
       supporters = d.rows || [];
       var p = d.patreon || {};
-      el('sup-sources').innerHTML = 'Ko-fi webhook: <b>' + (d.kofi ? 'ON' : 'OFF (no token file)') + '</b> &middot; Patreon: <b>' +
+      el('sup-sources').innerHTML = 'Ko-fi webhook: <b>' + (d.kofi ? 'ON' : 'OFF (no token)') + '</b> - ' +
+        (d.kofi_last ? 'last call ' + ago(d.kofi_last.at) + ': ' + esc(d.kofi_last.result) : 'Ko-fi has not called yet (check the Webhook URL on Ko-fi)') +
+        ' &middot; Patreon: <b>' +
         (p.on ? 'ON' : 'OFF (no token file)') + '</b>' + (p.last ? ' - last check ' + ago(p.last) + ': ' + esc(p.result) : '');
       renderSupporters();
     }).catch(function () {});
   }
+  // VIP accounts (supporters.py Vips): given and taken here, or given by a Ko-fi donation with the account's name
+  function vipDo(name, action, why) {
+    return api('api/admin/vip', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify({name: name, action: action, why: why})}).then(loadVips);
+  }
+  function loadVips() {
+    return api('api/admin/vips').then(function (d) {
+      var rows = d.rows || [], notes = d.log || [];
+      el('n-vip').textContent = rows.length || '';
+      el('vips').innerHTML = rows.length ? rows.map(function (v) {
+        return '<tr><td>' + esc(v.name) + '</td><td>' + ago(v.since) + '</td><td>' + esc(v.how) +
+          '</td><td class="acts"><button class="btn danger" data-vip="' + esc(v.name) + '">Take VIP</button></td></tr>';
+      }).join('') : '<tr><td colspan="4" class="empty">No VIP accounts yet.</td></tr>';
+      el('vip-log').innerHTML = notes.length ? notes.map(function (n) {
+        return '<tr><td>' + ago(n.at) + '</td><td>' + esc(n.name) + '</td><td>' + esc(n.action) + '</td><td>' + esc(n.how) + '</td></tr>';
+      }).join('') : '<tr><td colspan="4" class="empty">Nothing yet.</td></tr>';
+    }).catch(function () {});
+  }
+  el('vip-give').addEventListener('click', function () {
+    vipDo(el('vip-name').value, 'give', el('vip-why').value).then(function () { el('vip-name').value = ''; })
+      .catch(function (err) { alert('Not given: ' + err.message); });
+  });
+  el('vips').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-vip]');
+    if (!b || !confirm('Take VIP from ' + b.getAttribute('data-vip') + '?')) return;
+    vipDo(b.getAttribute('data-vip'), 'take').catch(function (err) { alert('Not taken: ' + err.message); });
+  });
   el('f-sup').addEventListener('input', renderSupporters);
   el('supporters').addEventListener('click', function (e) {
     var b = e.target.closest('[data-sup]');
@@ -877,16 +923,24 @@ td.acts { text-align: right; white-space: nowrap; }
     el('users').innerHTML = rows.length ? rows.map(function (u) {
       return '<tr><td><button class="linkish" data-player="' + esc(u.name) + '">' + esc(u.name) + '</button>' +
         (u.online ? ' <span class="tag on">online</span>' : '') + (u.banned ? ' <span class="tag bad">banned</span>' : '') +
-        '</td><td>' + access(u) + '</td><td>' + ago(u.created) + '</td><td>' + ago(u.last_seen) + '</td><td class="num">' + u.uploads +
+        (u.vip ? ' <span class="tag on">VIP</span>' : '') + '</td><td>' + access(u) + '</td><td>' + ago(u.created) + '</td><td>' + ago(u.last_seen) + '</td><td class="num">' + u.uploads +
         '</td><td class="num">' + bytes(u.storage) + '</td><td class="acts">' +
         (u.activated ? '' : '<button class="btn" data-user="' + u.id + '" data-a="reactivation-code">Re-activation code</button>' +
                             '<button class="btn" data-user="' + u.id + '" data-a="activate">Activate</button>') +
         '<button class="btn" data-user="' + u.id + '" data-a="reset-code">Reset code</button>' +
         '<button class="btn" data-user="' + u.id + '" data-a="' + (u.banned ? 'unban' : 'ban') + '">' + (u.banned ? 'Unban' : 'Ban') + '</button>' +
+        '<button class="btn" data-uvip="' + esc(u.name) + '" data-give="' + (u.vip ? '' : '1') + '">' + (u.vip ? 'Take VIP' : 'Give VIP') + '</button>' +
         '<button class="btn" data-user="' + u.id + '" data-a="reset">Reset password</button>' +
         '<button class="btn danger" data-user="' + u.id + '" data-a="delete">Delete</button></td></tr>';
     }).join('') : '<tr><td colspan="7" class="empty">No accounts.</td></tr>';
   }
+  el('users').addEventListener('click', function (e) {  // (VIP: given by hand; another reason on the Supporters tab)
+    var b = e.target.closest('[data-uvip]');
+    if (!b) return;
+    var name = b.getAttribute('data-uvip'), give = !!b.getAttribute('data-give');
+    if (!give && !confirm('Take VIP from ' + name + '?')) return;
+    vipDo(name, give ? 'give' : 'take', 'by hand').then(loadUsers).catch(function (err) { alert('Not done: ' + err.message); });
+  });
   // (online, once account_checks is on: an active account - its sign-up code, or its re-activation code, used)
   function access(u) {
     return u.activated ? '<span class="tag on">ok</span>' : '<span class="tag bad">needs its re-activation code</span>';

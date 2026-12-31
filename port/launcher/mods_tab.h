@@ -19,6 +19,10 @@ int mods_notify(const NMHDR *nm);
 /* A background's name (manifest.txt name=). 1 on success. */
 int mods_rename(const WCHAR *folder, const WCHAR *name);
 int mods_remove(const WCHAR *game, const WCHAR *folder);
+/* A removed superstar mod's number given back (slots.txt), for a remover of its own (junk_files.c). */
+void mods_free_slot(const WCHAR *game, const WCHAR *folder);
+/* 1 while the movies are being shrunk or the music levelled. */
+int mods_working(void);
 int mods_print_superstars(const WCHAR *game);
 /* Two switched-on attire mods on one superstar's attire: the newer moves to a free attire (its manifest
    rewritten), or the player is told to switch one off. fresh: a mod just installed (the newer), or NULL.
@@ -28,8 +32,17 @@ int mods_print_attires(const WCHAR *game);
 /* Installs a .svrmod into <game_dir>/Mods (the + button without its dialog;
    tests: --mods-add <file>). 1 on success; the tab's status says why not. */
 int mods_install(const WCHAR *game_dir, const WCHAR *zip);
+/* ... `folder`: where this mod's earlier copy went (Discovery's record), or NULL. Another author's mod with the same id
+   is never replaced: the new one goes to <id>_2 (superstars, arenas, attires, weapons). */
+int mods_install_update(const WCHAR *game_dir, const WCHAR *zip, const WCHAR *folder);
+/* Tests: the list printed as the Mods tab shows it; folder (NULL: none): that mod's switch clicked first, to on. */
+void mods_print(const WCHAR *game_dir, const WCHAR *folder, int on);
 /* The folder the last mods_install put its mod in (full path). */
 const WCHAR *mods_last_installed(void);
+/* A .svrmod's type= and new= (1: a new championship) from its manifest; 1 if read (Discovery's upload form). */
+int mods_svrmod_type(const WCHAR *zip, WCHAR *type, size_t type_n, int *is_new);
+/* An installed mod's folder is a new championship (type=title, new=1). */
+int mods_folder_new_title(const WCHAR *folder);
 /* Installed mods (manifest.txt) whose name - and author, unless NULL - is the one given, whatever the case: how many;
    the first's folder and version. (Discovery: copies installed before it kept a record.) */
 int mods_find_installed(const WCHAR *game_dir, const WCHAR *name, const WCHAR *author, WCHAR *folder, size_t folder_n,

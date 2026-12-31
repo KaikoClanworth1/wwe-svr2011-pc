@@ -1,0 +1,83 @@
+# Room 32 (Training Room): re_hctp_rules.md 2.2. Format: see room30.txt. Whip tests use SVR2011_TEST_HCTP_WHIP=<prop>.
+room hctp32
+
+[425_treadmill: X by a treadmill gets him on (12073), mashing X raises the level, X / a pair act takes him off]
+start 131.8,-378,0;200,-440,0
+park 60,-440
+walk 0 300
+press X 2 400
+wait 1500
+press X 12 150
+wait 4000
+expect fighter 0 gets on 425_6
+
+
+[415_sandbag_strike: strikes push the bag; the swinging bag knocks the man under it down (340 / 342)]
+start 143.5,-376,180;143.5,-396,0
+park 143.5,-398
+press X 6 350
+wait 4000
+expect the sandbag knocks fighter \d down
+
+[430_wall_runstrikes: running strikes into the wall (mask 8) crack it, the third breaks it (TV 435 falls)]
+start 131,-400,180;200,-440,0
+park 60,-440
+run 180 600 X
+wait 1500
+walk 0 800
+run 180 900 X
+wait 1500
+walk 0 800
+run 180 900 X
+wait 1500
+walk 0 800
+run 180 900 X
+wait 4000
+expect fighter 0 cracks 430_9
+expect fighter 0 breaks 430_9 open
+never free place: fighter 0 .* in a wall
+secs 35
+
+[430_wall_whip: whipped into the wall (mask 4) cracks it]
+start 131,-395,180;131,-400,180
+env SVR2011_TEST_HCTP_WHIP=430_9;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect cracks 430_9
+
+[400_locker_whip: whipped into a locker: shut in (12071), out after 120 frames (12072), the door becomes a weapon]
+start 100.3,-425,180;100.3,-432,0
+env SVR2011_TEST_HCTP_WHIP=400_0;SVR2011_TEST_HCTP_IDLE1=1
+wait 12000
+expect is shut in 400_0
+expect opens - he comes out
+
+[405_toilet_whip: whipped into the toilet: 12076, then 12077]
+start 175,-417.6,90;178,-417.6,90
+env SVR2011_TEST_HCTP_WHIP=405_2;SVR2011_TEST_HCTP_IDLE1=1
+wait 12000
+expect act 1267\d .*toilet|toilet
+
+[420_shower_whip: whipped into a shower: 12086, water stops, steam]
+start 134.75,-440,180;134.75,-445,0
+env SVR2011_TEST_HCTP_WHIP=420_4;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect shower
+
+[440_rack_whip: whipped into a rack: it shakes (78) every time; items fall (460) / weapons (466 -> 4)]
+start 150,-431,90;158,-431,90
+env SVR2011_TEST_HCTP_WHIP=440_12;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect 440_12
+expect weapon 4 at .*made
+
+[467_pipes_whip: whipped into a pipe stand: pipes fall, weapon 148 each]
+start 149.3,-375,0;149.3,-368,0
+env SVR2011_TEST_HCTP_WHIP=467_19;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect 467_19
+
+[435_tv_whip: whipped into the TV: it falls, sparks, the lights flicker, the TV becomes a weapon]
+start 103.4,-400,180;103.4,-406,0
+env SVR2011_TEST_HCTP_WHIP=435_10;SVR2011_TEST_HCTP_IDLE1=1
+wait 8000
+expect 435_10

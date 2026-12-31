@@ -58,10 +58,16 @@ std::optional<std::string> OnlineChatTakeOwn();
 void OnlineMatchSetup(const std::string& setup);
 
 // The match's step check (net_stats.cpp, from the lockstep send, each time the match clock reaches a multiple of
-// 300): a hash of every wrestler's current motion and exact positions, and a short summary of them. Sent to the
+// 300, in a backstage mod's room of 60): a hash of every wrestler's current motion and exact positions (and of what the
+// room stands at), and a short summary of them. Sent to the
 // lobby's players over the chat's channel; when another game's hash for the same clock differs, the first
 // difference is logged with both summaries and a notice shows - the games no longer play the same match
 // (report 6dde2f). The match goes on: a diagnostic only.
 void OnlineMatchStep(uint32_t clock, uint64_t hash, const std::string& summary);
+
+// A player has left the running match or is lost (drop_log.cpp, as the game's network layer marks him), at this clock. By QUIT his own game
+// goes on alone for a few seconds and still tells its checks: for 10 seconds of the match a difference is only logged. Two games that
+// are apart stay apart, so the notice for those comes right after.
+void OnlinePlayerGone(uint32_t clock);
 
 }  // namespace svr2011

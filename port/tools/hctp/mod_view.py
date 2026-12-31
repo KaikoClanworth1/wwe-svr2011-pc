@@ -1,5 +1,5 @@
 """Render a built backstage mod (arena.pac parking models + gimmick.pac T23 objects at their locators,
-placed the way 2011 shows them: local (x, z) -> (x cos a - z sin a, x sin a + z cos a) + pos)."""
+placed the way 2011 shows them: local (x, z) -> (x cos a + z sin a, z cos a - x sin a) + pos)."""
 import base64, io, math, os, struct, sys
 import numpy as np
 from PIL import Image
@@ -70,8 +70,8 @@ def main(moddir, out):
                 c, s_ = math.cos(ry), math.sin(ry)
                 def xf(P, normal=False, c=c, s_=s_, x=x, y=y, z=z):
                     Q = np.empty_like(P)
-                    Q[:, 0] = P[:, 0] * c - P[:, 2] * s_
-                    Q[:, 2] = P[:, 0] * s_ + P[:, 2] * c
+                    Q[:, 0] = P[:, 0] * c + P[:, 2] * s_
+                    Q[:, 2] = P[:, 2] * c - P[:, 0] * s_
                     Q[:, 1] = P[:, 1]
                     if not normal:
                         Q += (x, y, z)

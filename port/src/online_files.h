@@ -112,12 +112,15 @@ void OnlineServerUnanswered();
 // the launcher's Online tab does the steps): the server's reason, "" when it answers again. ModsOnlineMessage
 // says it first.
 void SetOnlineAccountBlock(const std::string& why);
+// The server refused this game's sign-in (its token: expired, or the account signed out elsewhere - 401) - true, or
+// took it (false). Entering ONLINE then says so instead of the game's "server is not available".
+void SetOnlineSignInRefused(bool refused);
 
 // The mods on in this run that change match data (Mods/<kind>/<folder>, not
 // "disabled"; the kinds: Superstars - their pack moves are merged into the
 // move tables -, Moves, Arenas, Backstage, Weapons, Attires, Media - an
 // entrance's length) and the restored match types switched on (Mods/MatchTypes:
-// on unless "disabled" - the user's call, 24 Oct). Cosmetic kinds (Backgrounds,
+// on unless "disabled", and only with a folder there - the user's call, 24 Oct). Not the backstage rooms that come with the game. Cosmetic kinds (Backgrounds,
 // VsStyles, Signs, texture packs, music) don't count. None with Start Without
 // Mods (it turns the match types off too). Read once.
 const std::vector<std::string>& ActiveMatchMods();

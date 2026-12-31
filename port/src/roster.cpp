@@ -42,6 +42,7 @@
 
 #include "generated/default/svr2011_init.h"
 #include "p2p.h"
+#include "roster.h"
 
 namespace svr2011 {
 uint32_t MainMenuRow();  // (menu_hooks.cpp: the main menu's last choice - 0 PLAY, 1 UNIVERSE, 2 ROAD TO WRESTLEMANIA, 3 CREATE MODES, 4 ONLINE)
@@ -229,6 +230,39 @@ bool SameTwiceAllowed() {
 bool SameTwiceAllowed(uint32_t) { return SameTwiceAllowed(); }  // (Universe Rumbles too since 397c76)
 
 bool RumbleRule(uint32_t rule) { return (rule >= 20 && rule <= 24) || rule == 86; }  // (sub_828B3E88)
+
+// A man grappling a groggy diva plays a scene of the game's own, up to three times a match each (his +2021 counts):
+// motions 7140-7143 (sub_822E1750) or 7145 (sub_822E35E8). They're in MOT/BM03 and MOTP/GAME only, and a Royal Rumble
+// has neither: sub_82182168 and sub_82162348 load the smaller MOT/RRBS in their place for these rules. Stock Rumbles
+// have no divas among the men; with mixed_gender_matches (always on online) the two started a motion no bank has and
+// stood in it for the rest of the match (reports 6b6f83, d67769). So in those rules his count reads 3 while the game
+// picks: he does his own move, as from the fourth time on in any match. Only the match's rule decides - alike in
+// every game of an online match. Test aid: SVR2011_TEST_RUMBLE_SCENES=1 - the scenes are left in.
+NoMixedGrappleScene::NoMixedGrappleScene(uint8_t* base, uint32_t attacker, uint32_t target) {
+  constexpr uint32_t kSceneCount = 2021;
+  constexpr uint8_t kMax = 3;
+  static const bool off = std::getenv("SVR2011_TEST_RUMBLE_SCENES") != nullptr;
+  if (off || !attacker || !RumbleRule(base[kLive]) || base[attacker + kSceneCount] >= kMax) return;
+  // (whoever the target is: nothing else reads the count, and the game may go on to another one, his +2276)
+  count_ = base + attacker + kSceneCount;
+  was_ = *count_;
+  *count_ = kMax;
+  const auto gender = [&](uint32_t who) {  // (0 a man, 1 a diva, -1 nobody)
+    const uint32_t data = who ? Rd32(base + who + kData) : 0;
+    return data ? int(base[data + kGender]) : -1;
+  };
+  const uint32_t other = target < 9 ? Rd32(base + kChars + target * 4) : 0;
+  if (gender(attacker) != 0 || gender(other) != 1) return;
+  static std::atomic<int> lines{0};
+  if (++lines <= 20)
+    REXLOG_INFO("mixed gender: Royal Rumble - a man grapples a diva (person {}, in motion {}): his own move, the "
+                "man-and-diva scenes aren't loaded here (match frame {})", target, Rd32(base + other + 212),
+                Rd32(base + kMatchFrames));
+}
+
+NoMixedGrappleScene::~NoMixedGrappleScene() {
+  if (count_) *count_ = was_;
+}
 }  // namespace svr2011
 
 // "Same person" (sub_828B6DF0(a, b): records' +228) as the entrant editor builds its list (sub_82492328, the call at

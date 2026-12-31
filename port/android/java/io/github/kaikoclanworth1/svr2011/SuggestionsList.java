@@ -8,8 +8,8 @@
 //
 // (Not yet on Android: the PC launcher's SUPPORTERS tab - launcher/supporters_tab.c. A page like this one would
 // plug into the same endpoint: GET <server>/api/supporters, no token, answering {"supporters":[{"name",
-// "platform","since"}]} newest first - server/supporters.py - with the line "Supporting is optional and unlocks
-// nothing - everything stays free. Thank you!" and the Patreon / Ko-fi / PayPal links.)
+// "platform","since"}]} newest first - server/supporters.py - with that tab's thank-you line, the Patreon / Ko-fi /
+// PayPal links and the VIP line, GET <server>/api/vip with the token.)
 package io.github.kaikoclanworth1.svr2011;
 
 import android.app.AlertDialog;
@@ -66,7 +66,14 @@ final class SuggestionsList {
         File game = InstallActivity.gameFolder();
         String server = ReportForm.server(a), token = a.settings().getString("online_token", "");
         final String[][] blk = new String[1][];
-        a.background(() -> blk[0] = token.isEmpty() ? null : Receipts.blocked(server, token), () -> {
+        a.background(() -> blk[0] = Receipts.blocked(server, token), () -> {
+            if (blk[0] != null && !blk[0][3].isEmpty()) {  // (closed on the dashboard: its words in the button's place)
+                send.setVisibility(View.GONE);
+                TextView n = a.text(blk[0][3], 15, 0xFFFFC83C);
+                n.setPadding(0, a.dp(12), 0, a.dp(12));
+                v.addView(n, v.indexOfChild(send));
+                return;
+            }
             if (blk[0] != null && "1".equals(blk[0][1])) {
                 send.setEnabled(false);
                 status.setTextColor(LauncherActivity.kRed);

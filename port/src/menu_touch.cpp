@@ -28,11 +28,13 @@
 #include "generated/default/svr2011_init.h"
 #include "graphics_page.h"
 #include "keyboard_typing.h"
+#include "menu_panel.h"
 #include "menu_touch.h"
 #include "pad_icons.h"
 #include "native/native_renderer.h"
 #include "p2p.h"
 #include "script_input.h"
+#include "util.h"
 
 namespace {
 
@@ -644,10 +646,20 @@ std::string MenuTouchPageTitle() {
   return std::string(page->text) + (page->id == 1001 && list ? " list" : "");
 }
 
+bool MenuTextShown(const char* text) {
+  const std::string want = Upper(std::string(text).substr(0, sizeof(Drawn::text) - 1));
+  const auto now = Clock::now();
+  std::lock_guard lock(g_drawn_mutex);
+  for (const Drawn& d : g_drawn)
+    if (d.element && now - d.seen < kRecent && Upper(d.text) == want) return true;
+  return false;
+}
+
 bool MenuTouchTap(float fx, float fy, MenuTouchPress press) {
   if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return false;
   g_shot_again = true;
   if (GuestPagesHoldInput() || GameKeyboardOpen() || g_row_moving || g_slot_moving) return false;
+  if (MenuPanelTap(fx, fy)) return true;  // (a match row's panel: menu_panel.h)
   if (P2POnlineMode()) return false;  // (first version: online screens may be synced by input; steer with the pad)
   const float x = fx * 640, y = fy * 360;
   // (a YES / NO box over the menu: before the menu under it - and with no menu at all: a new player's first start asks

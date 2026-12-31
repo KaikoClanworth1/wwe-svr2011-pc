@@ -23,6 +23,7 @@
 // 256 A8R8G8B8) turns transparent.
 
 #include "backgrounds_page.h"
+#include "mod_folder.h"
 #include "no_mods.h"
 
 #include <algorithm>
@@ -156,7 +157,7 @@ void ScanCustoms() {
   std::error_code ec;
   std::vector<fs::path> dirs;
   for (const auto& e : fs::directory_iterator(Folder(), ec))
-    if (e.is_directory(ec)) dirs.push_back(e.path());
+    if (svr2011::IsModFolder(e)) dirs.push_back(e.path());
   std::sort(dirs.begin(), dirs.end());
   for (const auto& dir : dirs) {
     const auto files = PicturesIn(dir);

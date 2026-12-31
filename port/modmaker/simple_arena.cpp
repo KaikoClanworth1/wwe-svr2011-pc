@@ -12,6 +12,7 @@
 #include "app.h"
 #include "arena_page_internal.h"
 #include "disc_list.h"
+#include "blender_link.h"
 #include "editor.h"
 #include "mod_check.h"
 #include "simple_steps.h"
@@ -219,7 +220,7 @@ void StartGrid(bool empty) {
 void StartFromDisc() {
   ImGui::PushTextWrapPos(0);
   ImGui::TextDisabled("Your games from My game discs. Pick one, list its arenas and convert one. Greyed arenas crash the game "
-                      "or aren't arenas (backstage rooms, studios).");
+                      "or aren't arenas (studios, and backstages: those come over on the page Arena from another game, tab Backstages).");
   ImGui::PopTextWrapPos();
 
   const bool lone = !g_lone_file.empty();
@@ -331,6 +332,33 @@ void StepStart() {
                                                    : std::string("from ") + g_arenas[g_proj.arena].name;
     ImGui::Text("Now: %s%s.", now.c_str(), g_proj.edited ? "" : " (loading ...)");
     ImGui::TextDisabled("Picking another start replaces the arena; its name stays.");
+    // (the user, 30 Dec: from the empty hall on, build the arena in Blender as the superstar is; and see - and set -
+    // where the stage will be, so on a flat arena nobody floats)
+    if (g_proj.edited) {
+      if (ImGui::CollapsingHeader("Build it in Blender", mode == 2 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("Blender opens with this arena, sorted into collections (ring, ringside, entrance and stage, hall). Build or change "
+                            "it there - your own stage, walls, seats, lights - then press Send back to Mod Maker in Blender's panel: it "
+                            "comes back here with its pictures.");
+        ImGui::PopTextWrapPos();
+        ImGui::BeginDisabled(Busy());
+        PushAccent();
+        if (ImGui::Button("Edit in Blender", ImVec2(220 * g_scale, 34 * g_scale))) EditInBlender(g_proj.arena);
+        PopAccent();
+        ImGui::EndDisabled();
+        if (!blender_link::Listening()) {
+          ImGui::SameLine();
+          ImGui::TextColored(kWarn, "Switch Blender integration on first: Settings, at the top right.");
+        }
+      }
+      if (ImGui::CollapsingHeader("Where the superstars walk in", mode == 2 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("The green line in the 3D view is where they walk from the stage to the ring. Build your stage and ramp under "
+                            "it, or set the line to your stage here: flat at the floor, the game's own 1.8 m stage, or your own height and ramp.");
+        ImGui::PopTextWrapPos();
+        editor::StageWalkRows();
+      }
+    }
   } else {
     ImGui::TextDisabled("Nothing picked yet.");
   }
@@ -521,9 +549,9 @@ void StepLook() {
   editor::DrawViewport(avail.x, std::max(120.0f, avail.y - 34 * g_scale));
   editor::BudgetInfo b;
   if (editor::Budget(b))
-    ImGui::TextDisabled("Size: %s of the %s the game has room for%s.", Human(std::max(b.file, b.unpacked)).c_str(),
+    ImGui::TextDisabled("Size: %s of the %s every device plays%s.", Human(std::max(b.file, b.unpacked)).c_str(),
                         Human(std::max(b.file_max, b.unpacked_max)).c_str(),
-                        b.file > b.file_max || b.unpacked > b.unpacked_max ? " - saving makes the biggest pictures smaller to fit" : "");
+                        b.file > b.file_max || b.unpacked > b.unpacked_max ? (b.smaller ? " - saving makes the biggest pictures smaller to fit" : " - it may run slowly or not load on phones, the Switch and older PCs") : "");
   else
     ImGui::TextDisabled("Measuring the size ...");
 }
@@ -723,8 +751,10 @@ void SimpleDraw() {
   simple::ErrorSteps(problems, kSaCount, has_error);
   simple::StepList(kSteps, kSaCount, step, has_error);
   ImGui::SameLine();
-  const bool side_view = step != kSaLook && step != kSaStart;  // (one 3D view a frame: the Look step has the big one)
-  ImGui::BeginChild("card", ImVec2(side_view ? -330 * g_scale : 0, -52 * g_scale), true);
+  // (one 3D view a frame: the Look step has the big one. The Start step gets it once an arena is there - the user,
+  // 30 Dec: the empty hall's ring and tables seen at once)
+  const bool side_view = step != kSaLook && (step != kSaStart || (g_proj.arena >= 0 && g_proj.edited));
+  BeginPane("card", ImVec2(side_view ? -330 * g_scale : 0, -52 * g_scale), true);
   simple::StepTitle(kSteps[step]);
   switch (step) {
     case kSaStart: StepStart(); break;
@@ -736,7 +766,7 @@ void SimpleDraw() {
     case kSaLook: StepLook(); break;
     default: StepFinish(); break;
   }
-  ImGui::EndChild();
+  EndPane();
   if (side_view) {
     ImGui::SameLine();
     ImGui::BeginChild("view", ImVec2(0, -52 * g_scale), true);

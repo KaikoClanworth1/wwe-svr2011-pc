@@ -104,6 +104,18 @@ void TouchIconsInit(rex::ui::ImmediateDrawer* drawer, const std::filesystem::pat
   fs::create_directories(g_folder, ec);
 }
 
+bool DecodePng(const std::vector<uint8_t>& bytes, int max_side, int* width, int* height, std::vector<uint8_t>* rgba) {
+  int w = 0, h = 0, n = 0;  // (the size first: a small file can claim a huge picture)
+  if (!stbi_info_from_memory(bytes.data(), int(bytes.size()), &w, &h, &n) || w < 1 || h < 1 || w > max_side || h > max_side)
+    return false;
+  stbi_uc* pixels = stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &n, 4);
+  if (!pixels) return false;
+  rgba->assign(pixels, pixels + size_t(w) * h * 4);
+  stbi_image_free(pixels);
+  *width = w, *height = h;
+  return true;
+}
+
 const std::filesystem::path& TouchIconsFolder() { return g_folder; }
 
 bool TouchIconNameValid(const std::string& name) {

@@ -116,6 +116,9 @@ REXCVAR_DEFINE_BOOL(native_light_beams, true, "GPU",
                     "Native renderer: the arena's light beams in matches - spotlight cones, lamp flares, banner glow "
                     "(false: left out - about a quarter fewer draws, for phones whose render thread is per-draw "
                     "bound). Applies at once.");
+REXCVAR_DEFINE_BOOL(native_lazy_clear, true, "GPU",
+                    "Native renderer: a render target cleared again with nothing drawn into it since its last clear "
+                    "is left as it is (each such clear was a render pass of its own; false: every clear runs)");
 REXCVAR_DEFINE_BOOL(native_shadows, true, "GPU",
                     "Native renderer: the characters' and the arena's real-time shadows (false: nothing "
                     "is drawn into the shadow map - no shadows, fewer draws). Applies at once.");
@@ -616,6 +619,9 @@ struct ColorTarget {
   uint32_t host_w = 0;  // its host width (wider than width * scale on wide screens: HostWidth)
   uint32_t host_h = 0;  // and height (taller on screens narrower than 16:9: HostHeight)
   uint64_t used_frame = 0;
+  // native_lazy_clear (OnClear): bound for drawing since its last clear, and that clear's colour.
+  bool dirty = true;
+  float clear_colour[4] = {};
 };
 
 struct DepthTarget {
@@ -624,6 +630,11 @@ struct DepthTarget {
   uint32_t width = 0, height = 0;
   uint32_t scale = 1;
   uint32_t host_w = 0, host_h = 0;
+  // native_lazy_clear (OnClear): bound for drawing since its last clear, and what that clear left in it.
+  bool dirty = true;
+  bool cleared_z = false, cleared_stencil = false;
+  float clear_z = 0;
+  uint8_t clear_stencil = 0;
 };
 
 // The copy a resolve made of a target (what the game samples as a texture).
@@ -890,6 +901,23 @@ struct ScopeTimer {
 // Test aid SVR2011_TEST_DRAW_TIMES=1: Draw's own time split into its stages (laps) on the native perf line - which
 // part of a draw's recording costs what (phones are per-draw bound on the render thread).
 const bool g_draw_times = std::getenv("SVR2011_TEST_DRAW_TIMES") != nullptr;
+// The same for a scope that runs hundreds of times a frame (a draw): one run in 64 is timed and counted 64 times.
+// Two clock reads a draw were 30% of the render thread on a Galaxy A51, where each read is a kernel call
+// (coarse_clock.h). SVR2011_TEST_DRAW_TIMES: every run, as before.
+struct SampledTimer {
+  static constexpr uint32_t kEvery = 64;
+  double& ms;
+  const bool on;
+  std::chrono::steady_clock::time_point t0;
+  SampledTimer(double& m, uint32_t& runs) : ms(m), on(g_draw_times || (++runs % kEvery) == 0) {
+    if (on) t0 = std::chrono::steady_clock::now();
+  }
+  ~SampledTimer() {
+    if (on)
+      ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() *
+            (g_draw_times ? 1 : kEvery);
+  }
+};
 constexpr int kDrawLaps = 8;
 const char* const kDrawLapNames[kDrawLaps] = {"start", "pipeline", "vertices", "indices", "state", "constants", "bind", "call"};
 double g_draw_lap_ms[kDrawLaps] = {};
@@ -1007,6 +1035,8 @@ float DynamicSceneScale(bool on, float least, uint64_t frame) {
   static int step = 0, over = 0, room = 0;
   static uint64_t settle_until = 0;
   plume::g_svr_gpu_interval.store(on ? 6 : 300, std::memory_order_relaxed);
+  // (every other frame hidden - SetHalfFrames: one not shown has a pass or two of its own at most; the timer takes the next)
+  plume::g_svr_gpu_min_draws.store(HalfFrames() ? 40 : 0, std::memory_order_relaxed);
   if (!plume::g_svr_gpu_frame.ready.load(std::memory_order_acquire)) return on ? kSteps[step] : 1.0f;
   const double gpu_ms = plume::g_svr_gpu_frame.total_ms;
   if (!on || g_gpu_log_wanted.exchange(false)) LogGpuFrame();
@@ -1047,6 +1077,12 @@ float DynamicSceneScale(bool on, float least, uint64_t frame) {
 // scene at 87%).
 bool SceneTarget(uint32_t width, uint32_t height) {
   return width >= 1152 && height >= 640 && !(width == 2080 && height == 1024);
+}
+
+// Whether a target of this guest size is one the game's CPU reads once (CpuReadsResolve: Superstar Threads' attire, a
+// Created Superstar's portrait, a highlight reel's cover): drawn in a frame not shown too (SetHalfFrames).
+bool BakeTarget(uint32_t width, uint32_t height) {
+  return (width == 2080 && height == 1024) || height == 1280 || (width == 160 && height == 128);
 }
 
 // Host pixels per guest pixel for a target of this guest size.
@@ -1313,6 +1349,9 @@ std::shared_ptr<plume::RenderBuffer> CreateBuffer(Renderer* r, uint64_t size) {
   return b;
 }
 
+#if defined(_WIN32)
+void WarmUploadRings(Renderer* r);  // (with Allocate, below)
+#endif
 // An upload buffer for start-up: GPU / memory pressure (another game
 // starting, a big build linking) can fail one allocation - a 1-in-40 crash at
 // map() before. Tried again a few times, then nullptr (the caller fails
@@ -1910,6 +1949,9 @@ bool Initialize() {
 
   // (the texture cache's places: after the three placeholders and FSR 1's intermediate - kFsrSrv)
   textures::Initialize(g_memory, kFsrSrv + 1, kSrvHeapSize - (kFsrSrv + 1), 1, kSamplerHeapSize - 1);
+#if defined(_WIN32)
+  if (backend::ActiveApi() == backend::Api::kD3D12 || backend::ActiveApi() == backend::Api::kVulkan) WarmUploadRings(r);
+#endif
   g_r = r;
 #if SVR2011_DLSS
   // (DLSS where it can run: NGX started on this device once - the GRAPHICS page asks UpscalerAvailable)
@@ -2006,13 +2048,41 @@ void ReportDeviceRemoved(Renderer* r) {
 // queue, which waits on it for the frame, runs on.
 bool WaitForFrame(Renderer* r, uint32_t slot, const char* what) {
   if (!r->submitted[slot]) return true;
-  if (r->queue->waitForCommandFenceTimeout(r->fences[slot].get(), kGpuTimeoutMs)) {
-    r->submitted[slot] = false;
-    return true;
+  // The wait can come back early without the fence: on a Galaxy A51 (Mali-G72) a signal to the waiting thread
+  // ends the driver's wait (seen with the sampling profiler, which interrupts every thread 200 times a second:
+  // "did not finish in 3000 ms" 50 ms after a frame that ran normally - twice in three profiled runs, never in
+  // about eighty runs without it). An early return was taken for the 3 s timeout and the renderer gave up for
+  // the rest of the run. The time is measured here, and the wait goes on for what is left of it unless the
+  // device is really lost.
+  const auto wait_start = std::chrono::steady_clock::now();
+  uint32_t left = kGpuTimeoutMs, early = 0;
+  bool lost = false;
+  for (;;) {
+    const auto call_start = std::chrono::steady_clock::now();
+    if (r->queue->waitForCommandFenceTimeout(r->fences[slot].get(), left)) {
+      r->submitted[slot] = false;
+      if (early) {
+        static uint32_t logged = 0;
+        if (logged++ < 8)
+          REXLOG_WARN("native renderer: the wait for the GPU ({}) came back early {} time(s) and was taken up again - "
+                      "done after {} ms", what, early,
+                      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_start)
+                          .count());
+      }
+      return true;
+    }
+    lost = backend::DeviceLost(r->device.get());
+    const auto now = std::chrono::steady_clock::now();
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(now - wait_start).count();
+    if (lost || waited >= int64_t(kGpuTimeoutMs)) break;
+    ++early;
+    left = uint32_t(int64_t(kGpuTimeoutMs) - waited);
+    // (a wait that fails at once each time - an error the backend doesn't report as a lost device - must not spin)
+    if (now - call_start < std::chrono::milliseconds(1)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  const bool lost = backend::DeviceLost(r->device.get());
-  REXLOG_ERROR("native renderer: GPU did not finish ({}) in {} ms{}", what, kGpuTimeoutMs,
-               lost ? " - device lost" : "");
+  REXLOG_ERROR("native renderer: GPU did not finish ({}) in {} ms{}{}", what, kGpuTimeoutMs,
+               lost ? " - device lost" : "",
+               early ? fmt::format(" (the wait came back early {} time(s))", early) : std::string());
   if (lost) backend::ReportDeviceLost(r->device.get());
   Fail(lost ? DeviceLostReason(r).c_str() : "the GPU stopped answering");
   // Releases the emulator's waits for the frames in flight (each slot's).
@@ -2046,6 +2116,72 @@ void Barrier(Renderer* r, plume::RenderTexture* texture, RenderTextureLayout lay
           : RenderBarrierStage::GRAPHICS;
   r->list->barriers(stages, plume::RenderTextureBarrier(texture, layout));
 }
+
+#if defined(_WIN32)
+// The upload rings' pages, touched ahead of their first use on a PC where that is slow (report 7d661d, RTX 5070 Ti,
+// Direct3D 12 and Vulkan alike: 262 ms for the first 512 KB of a ring, 131 for 256 - 2.05 ms per 4 KB page, nothing the
+// second time; so every new peak of a frame's uploads stood for 0.1 to 0.6 s). 64 pages of each ring are timed at the
+// start, before anything is written there; elsewhere (a microsecond or so a page) it ends with that. Each ring to 16 MB
+// (that player's came to 4 to 5). No write where the renderer may be writing: the rings can lie in the card's own memory,
+// where even a locked exchange of a word with itself may lose one. So a thread only reads, if a read is enough for the
+// write after it to be quick; else the renderer itself writes a few pages of its ring at the frame's start (WarmRing).
+// (SVR2011_TEST_WARM_RINGS=1: the thread on any PC, =2: the writes.) The rings live as long as the program.
+constexpr uint64_t kPage = 4096, kWarmTimed = 64 * kPage;
+const uint64_t kWarmEnd = std::min<uint64_t>(kRingSize, 16ull << 20);
+uint64_t g_warm_from[kFrames] = {};  // (the renderer's writes: the next page of each ring; 0: none)
+
+void WarmUploadRings(Renderer* r) {
+  const auto touch = [r](uint64_t first, uint64_t step, bool write) {  // (ms a page)
+    const auto t0 = std::chrono::steady_clock::now();
+    uint32_t pages = 0;
+    for (UploadRing& ring : r->rings)
+      for (uint64_t p = first; p < kWarmTimed; p += step, ++pages) {
+        volatile uint32_t* word = reinterpret_cast<uint32_t*>(ring.cpu + p);
+        if (write) *word = 0;
+        else (void)*word;
+      }
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / pages;
+  };
+  // (every other page read and then written, the ones between only written)
+  const double read = touch(0, 2 * kPage, false), after = touch(0, 2 * kPage, true), write = touch(kPage, 2 * kPage, true);
+  constexpr double kSlow = 0.1;
+  static const int test = [] { const char* v = std::getenv("SVR2011_TEST_WARM_RINGS"); return v ? std::atoi(v) : 0; }();
+  const bool slow = std::max(write, after) >= kSlow;
+  const bool by_read = test ? test != 2 : after < kSlow;
+  REXLOG_INFO("native renderer: upload memory, the first touch of a page - read {:.4f} ms, written after it {:.4f}, written "
+              "at once {:.4f}: {}", read, after, write,
+              !slow && !test ? "quick, nothing to do" : by_read ? "the rest is read ahead by a thread"
+                                                                : "the rest is written ahead at the frames' starts");
+  if (!slow && !test) return;
+  if (!by_read) {
+    for (uint64_t& from : g_warm_from) from = kWarmTimed;
+    return;
+  }
+  std::thread([r] {
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr uint64_t kStep = 64 << 10;
+    for (uint64_t at = kWarmTimed; at < kWarmEnd; at += kStep)
+      for (UploadRing& ring : r->rings)
+        for (uint64_t p = at; p < at + kStep; p += kPage) (void)*reinterpret_cast<volatile uint32_t*>(ring.cpu + p);
+    REXLOG_INFO("native renderer: upload memory - {} pages read ahead in {:.0f} ms", (kWarmEnd - kWarmTimed) / kPage * kFrames,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  }).detach();
+}
+
+// At a frame's start, on the renderer's own thread: the ring is empty and the GPU through with it. For 3 ms and a page at most.
+void WarmRing(Renderer* r) {
+  uint64_t& from = g_warm_from[r->back_index];
+  if (!from) return;
+  const auto t0 = std::chrono::steady_clock::now();
+  do {
+    *reinterpret_cast<volatile uint32_t*>(r->rings[r->back_index].cpu + from) = 0;
+    from += kPage;
+  } while (from < kWarmEnd && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(3));
+  if (from < kWarmEnd) return;
+  from = 0;
+  REXLOG_INFO("native renderer: upload memory - ring {} written ahead", r->back_index);
+}
+#endif
 
 // Allocates `size` bytes of this frame's upload ring.
 std::pair<uint8_t*, RenderBufferReference> Allocate(Renderer* r, uint64_t size, uint64_t align = 256) {
@@ -3521,6 +3657,15 @@ void InterpPublished(int between) {  // (the in-between frames published with th
   }
 }
 
+// Test aid: SVR2011_TEST_GPU_MS=<ms> - a slow GPU, for this game alone (two test games share the real one): in a match
+// each frame drawn takes it that long, one after the other, and the game waits for the frame kFrames back as it does for
+// the real one. A frame not shown (SetHalfFrames) takes it nothing.
+std::chrono::steady_clock::time_point g_test_gpu_done[kFrames], g_test_gpu_free;
+int TestGpuMs() {
+  static const int ms = std::max(0, EnvInt("SVR2011_TEST_GPU_MS", 0));
+  return ms;
+}
+
 bool BeginFrame(Renderer* r) {
   if (r->frame_open) return true;
   if (g_main) ApplyTextureQuality(r);
@@ -3529,6 +3674,7 @@ bool BeginFrame(Renderer* r) {
   r->back_index = uint32_t(r->frames % kFrames);
   r->output_index = uint32_t(r->frames % kOutputs);
   r->frame_begin = std::chrono::steady_clock::now();
+  if (TestGpuMs()) std::this_thread::sleep_until(g_test_gpu_done[r->back_index]);
   if (r->submitted[r->back_index]) {
     ScopeTimer wait(r->perf_wait_ms);
     if (!WaitForFrame(r, r->back_index, "previous frame")) return false;
@@ -3573,6 +3719,9 @@ bool BeginFrame(Renderer* r) {
   r->list_state = {};
   r->constant_uploads[0] = r->constant_uploads[1] = {};
   r->rings[r->back_index].offset = 0;
+#if defined(_WIN32)
+  WarmRing(r);
+#endif
   r->frame_open = true;
   r->hidden_frame = g_half_frames.load() && !g_half_suspended.load() && (r->frames & 1);
   r->frame_stats = {};
@@ -3960,6 +4109,13 @@ Targets CurrentTargets(Renderer* r) {
   return t;
 }
 
+// A frame not shown (SetHalfFrames): what the frame before drew is left out, and only that. A target it didn't draw is
+// drawn now - the entrances' effects the game draws in every other frame could meet the frames not shown alone - and so
+// is one the CPU reads (BakeTarget: several frames in a row, each its own picture).
+bool LeftOut(const Renderer* r, const ColorTarget* t) {
+  return r->hidden_frame && !(t && (BakeTarget(t->width, t->height) || t->used_frame + 1 != r->frames));
+}
+
 // Binds the current targets for drawing / clearing.
 bool BindTargets(Renderer* r, const Targets& t) {
   if (!t.color) return false;
@@ -3980,6 +4136,8 @@ bool BindTargets(Renderer* r, const Targets& t) {
     r->list_state.framebuffer = fb.get();
   }
   t.color->used_frame = r->frames;
+  t.color->dirty = true;  // (native_lazy_clear: OnClear takes it back for its own bind)
+  if (t.depth) t.depth->dirty = true;
   return true;
 }
 
@@ -5772,7 +5930,8 @@ const float* InterpBlendRows(uint64_t frame, const uint64_t key_parts[8]) {
 
 void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, uint32_t count,
           bool indexed, const PendingUP* up = nullptr) {
-  ScopeTimer timer(r->perf_draw_ms);
+  static uint32_t timed_draws = 0;  // (the render thread's)
+  SampledTimer timer(r->perf_draw_ms, timed_draws);
   DrawLaps laps;
   ApplyPendingConstants();
   ++r->frame_stats.draws;
@@ -5781,9 +5940,9 @@ void Draw(Renderer* r, uint32_t primitive, int32_t base_vertex, uint32_t start, 
   if (!g_light_beams)
     svr2011::BeamDrawSeen(!g_frame_2d && Reg(RB_BLENDCONTROL0) == 0x01060106 && ((Reg(RB_DEPTHCONTROL) >> 1) & 1),
                           g_match_scene.load());
-  if (r->hidden_frame) return;  // (a frame not shown: SetHalfFrames)
   if (g_stop_at_resolve && g_resolved_this_frame) return;
   const Targets targets = CurrentTargets(r);
+  if (LeftOut(r, targets.color)) return;  // (a frame not shown: SetHalfFrames)
   if (!targets.color) {
     ++r->frame_stats.skipped_target;
     return;
@@ -7121,14 +7280,15 @@ bool PresentFrontBuffer(Renderer* r, uint32_t front_buffer) {
 
 void OnPresent(uint32_t front_buffer) {
   svr2011::LatencyOnSwap();  // (frame_rate.h: test aid)
-  svr2011::PerfHintFrame(svr2011::FrameRateNow());  // (android_perf.h: the phone's clocks)
+  // (android_perf.h: the phone's clocks - the frames the game makes, shown or not: 60 online, FRAME RATE 30 too)
+  svr2011::PerfHintFrame(svr2011::Lockstep() || HalfFrames() ? 60 : svr2011::FrameRateNow());
   std::lock_guard lock(g_mutex);
   Renderer* r = Get();
   if (!r) return;
   if (!BeginFrame(r)) return;
   auto* list = r->list;
   plume::RenderTexture* back = FrameImage(r);
-  const bool shown = PresentFrontBuffer(r, front_buffer);
+  const bool shown = r->hidden_frame || PresentFrontBuffer(r, front_buffer);  // (a frame not shown: no picture made)
   plume::RenderTexture* src = nullptr;
   RenderTextureLayout* src_layout = nullptr;
   uint32_t w = 0, h = 0, src_host_w = 0, src_host_h = 0;
@@ -7360,6 +7520,11 @@ void OnPresent(uint32_t front_buffer) {
     r->queue->executeCommandLists(submit, r->fences[r->back_index].get());
   }
   r->submitted[r->back_index] = true;
+  if (TestGpuMs()) {
+    if (g_match_scene.load() && !r->hidden_frame)
+      g_test_gpu_free = std::max(g_test_gpu_free, std::chrono::steady_clock::now()) + std::chrono::milliseconds(TestGpuMs());
+    g_test_gpu_done[r->back_index] = g_test_gpu_free;
+  }
   ProbeCollect(r);  // (SVR2011_TEST_SCENE)
   // (test: SVR2011_TEST_DEVICE_LOST_AT=<frame> - the device taken as lost there)
   static const uint64_t test_lost = uint64_t(EnvInt("SVR2011_TEST_DEVICE_LOST_AT", 0));
@@ -7509,7 +7674,7 @@ void OnPresent(uint32_t front_buffer) {
     g_jitter[0] = jitter || fsr2_jitter ? halton(i, 2) - 0.5f : 0.0f;
     g_jitter[1] = jitter || fsr2_jitter ? halton(i, 3) - 0.5f : 0.0f;
   }
-  {
+  if (!g_last_hidden.load()) {  // (a frame not shown drew nothing: it says nothing about the screen)
     // A 2D screen (no depth-tested draws into the wide / tall targets): the next frame's 2D in the 16:9 middle,
     // black bars around it. In a match only once it lasts (kFrames2d): a big move's camera cut has a lone frame
     // or two without the scene (2 draws), which got the bars and the next frame's scene squeezed into the
@@ -7651,24 +7816,53 @@ void OnClear(const PPCContext& ctx) {
   Renderer* r = Get();
   if (!r) return;
   if (!BeginFrame(r)) return;
-  if (r->hidden_frame) return;  // (a frame not shown: SetHalfFrames)
   if (g_stop_at_resolve && g_resolved_this_frame) return;
   const Targets t = CurrentTargets(r);
-  if (!BindTargets(r, t)) return;
+  if (LeftOut(r, t.color)) return;  // (a frame not shown: SetHalfFrames)
+  if (!t.color) return;
   const uint32_t flags = ctx.r4.u32;
-  if (flags & 0xF) {
-    float colour[4] = {0, 0, 0, 0};
-    if (ctx.r10.u32) {
-      const uint8_t* c = Virtual(ctx.r10.u32);
-      for (int i = 0; i < 4; ++i) colour[i] = BeFloat(c + 4 * i);
-    }
-    r->list->clearColor(0, plume::RenderColor(colour[0], colour[1], colour[2], colour[3]));
+  float colour[4] = {0, 0, 0, 0};
+  if ((flags & 0xF) && ctx.r10.u32) {
+    const uint8_t* c = Virtual(ctx.r10.u32);
+    for (int i = 0; i < 4; ++i) colour[i] = BeFloat(c + 4 * i);
   }
-  const bool clear_depth = flags & 0x10, clear_stencil = flags & 0x20;
-  if ((clear_depth || clear_stencil) && t.depth) {
-    const float z = std::clamp(static_cast<float>(ctx.f1.f64), 0.0f, 1.0f);
-    const uint8_t stencil = uint8_t(Be32(Virtual(ctx.r1.u32 + 0x5C)));
+  bool clear_colour = flags & 0xF;
+  bool clear_depth = (flags & 0x10) && t.depth, clear_stencil = (flags & 0x20) && t.depth;
+  const float z = std::clamp(static_cast<float>(ctx.f1.f64), 0.0f, 1.0f);
+  const uint8_t stencil = uint8_t(Be32(Virtual(ctx.r1.u32 + 0x5C)));
+  // native_lazy_clear: a target nothing was drawn into since its last clear, cleared again to the same values, is
+  // left alone. The game clears some targets every frame whether it draws into them or not - the shadow map with
+  // SHADOWS off (1120 x 1120), and in the big arenas an 80 x 64 target twenty times a frame - and every such clear
+  // is a render pass of its own: on a tile-based GPU (phones) a pass's set-up and all its pixels stored, for
+  // nothing. Only Draw and this function write a guest target (both through BindTargets).
+  if (REXCVAR_GET(native_lazy_clear)) {
+    if (clear_colour && !t.color->dirty && std::memcmp(colour, t.color->clear_colour, sizeof(colour)) == 0)
+      clear_colour = false;
+    if (t.depth && !t.depth->dirty) {
+      if (clear_depth && t.depth->cleared_z && t.depth->clear_z == z) clear_depth = false;
+      if (clear_stencil && t.depth->cleared_stencil && t.depth->clear_stencil == stencil) clear_stencil = false;
+    }
+    if (!clear_colour && !clear_depth && !clear_stencil) return;
+  }
+  const bool colour_was_dirty = t.color->dirty, depth_was_dirty = t.depth && t.depth->dirty;
+  if (!BindTargets(r, t)) return;
+  if (clear_colour) {
+    r->list->clearColor(0, plume::RenderColor(colour[0], colour[1], colour[2], colour[3]));
+    t.color->dirty = false;
+    std::memcpy(t.color->clear_colour, colour, sizeof(colour));
+  } else {
+    t.color->dirty = colour_was_dirty;
+  }
+  if (clear_depth || clear_stencil) {
     r->list->clearDepthStencil(clear_depth, clear_stencil, z, stencil);
+    // (a part not cleared now keeps its known clear only if nothing drew since)
+    if (clear_depth) t.depth->cleared_z = true, t.depth->clear_z = z;
+    else if (depth_was_dirty) t.depth->cleared_z = false;
+    if (clear_stencil) t.depth->cleared_stencil = true, t.depth->clear_stencil = stencil;
+    else if (depth_was_dirty) t.depth->cleared_stencil = false;
+    t.depth->dirty = false;
+  } else if (t.depth) {
+    t.depth->dirty = depth_was_dirty;
   }
 }
 
@@ -7838,6 +8032,17 @@ void OnResolve(const PPCContext& ctx) {
     src_host_w = t.color->host_w;
     src_host_h = t.color->host_h;
   }
+  // A frame not shown (SetHalfFrames): nothing was drawn, so a texture resolved in every frame keeps the last shown
+  // frame's picture (a copy now would put that frame's finished image, its HUD included, where the scene belongs). One
+  // not resolved in the frame before - a single grab of the picture - is copied.
+  if (LeftOut(r, t.color)) {
+    if (auto it = r->resolved.find(base); it != r->resolved.end() && it->second.resource &&
+                                          (it->second.last_frame + 1 == r->frames || it->second.last_frame == r->frames)) {
+      if (it->second.last_frame != r->frames) ++it->second.streak;  // (resolved in this frame too, as far as that goes)
+      it->second.last_frame = r->frames;
+      return;
+    }
+  }
   {
     static std::unordered_map<uint64_t, bool> logged;
     static const bool log_all = EnvFlag("SVR2011_LOG_RESOLVES");  // (debug: every resolve)
@@ -7929,6 +8134,7 @@ void OnResolve(const PPCContext& ctx) {
   Transition(r, dst.resource.get(), dst.layout, RenderTextureLayout::SHADER_READ);
   if (src_before != RenderTextureLayout::UNKNOWN) Transition(r, src, *src_layout, src_before);
   if (depth) {
+    dst.last_frame = r->frames;
     textures::RegisterResolved(base, dst.resource.get(), backend::DepthFormat(),
                                RenderFormat::UNKNOWN, 1, false, dst_w * dst_h * 4);
   } else {

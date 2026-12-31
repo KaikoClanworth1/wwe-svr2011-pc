@@ -35,12 +35,15 @@ set(SVR2011_SOURCES
     src/touch_controls.cpp
     src/touch_icons.cpp
     src/discord_presence.cpp
+    src/recomp_launcher.cpp
     src/online.cpp
     src/online_net.cpp
     src/online_files.cpp
     src/online_cpu.cpp
     src/online_cas.cpp
     src/online_mods.cpp
+    src/online_rooms.cpp
+    src/online_access.cpp
     src/online_entrance_media.cpp
     src/mod_transfer.cpp
     src/online_chat.cpp
@@ -50,7 +53,9 @@ set(SVR2011_SOURCES
     src/perf_hooks.cpp
     src/caller_nv.cpp
     src/saves.cpp
+    src/save_safe.cpp
     src/dlc.cpp
+    src/dlc_catalog.cpp
     src/caw_logos.cpp
     src/user_movies.cpp
     src/cae_mod_motions.cpp
@@ -62,10 +67,14 @@ set(SVR2011_SOURCES
     src/net_stats.cpp
     src/lockstep_lag.cpp
     src/lockstep_tick_log.cpp
+    src/drop_log.cpp
     src/net_sim.cpp
     src/paint_pages.cpp
     src/match_types.cpp
+    src/backstage_normal.cpp
     src/match_diag.cpp
+    src/log_thread.cpp
+    src/side_files.cpp
     src/match_box.cpp
     src/match_record.cpp
     src/caw_check.cpp
@@ -73,26 +82,45 @@ set(SVR2011_SOURCES
     src/blood.cpp
     src/caw_limits.cpp
     src/match_hud.cpp
+    src/match_clock.cpp
     src/slobber_knocker.cpp
     src/gauntlet_eliminator.cpp
+    src/match_tools.cpp
+    src/menu_panel.cpp
+    src/defeat_clock.cpp
+    src/iquit.cpp
+    src/king_of_the_ring.cpp
+    src/random_pick.cpp
+    src/match_sounds.cpp
     src/movie_sync.cpp
     src/port_map.cpp
     src/thread_cpu.cpp
     src/online_rules.cpp
+    src/backstage_choice.cpp
+    src/practice_access.cpp
     src/three_stages.cpp
     src/mystery_opponent.cpp
     src/cae_attire.cpp
     src/backgrounds_page.cpp
+    src/weapon_icon.cpp
+    src/weapon_pose.cpp
     src/weapons_page.cpp
     src/report_page.cpp
     src/title_mods.cpp
     src/title_new.cpp
+    src/belt_hang.cpp
     src/title_exhibition.cpp
     src/weapon_mods.cpp
+    src/weapon_sounds.cpp
+    src/weapon_motions.cpp
+    src/weapon_grips.cpp
+    src/weapon_grip_bank.cpp
     src/cpu_difficulty.cpp
     src/cpu_ai_trace.cpp
     src/cpu_smart.cpp
     src/crowd_fight.cpp
+    src/backstage_access.cpp
+    src/way_grid.cpp
     src/special_referee.cpp
     src/fast_loads.cpp
     src/fast_start.cpp
@@ -100,15 +128,84 @@ set(SVR2011_SOURCES
     src/sort_filters.cpp
     src/rtwm_streak.cpp
     src/arena_mods.cpp
+    src/arena_room.cpp
     src/arena_lights.cpp
     src/ring_rules.cpp
     src/hctp_room.cpp
+    src/hctp/room_data.cpp
+    src/hctp/objects.cpp
+    src/hctp/fighter.cpp
+    src/hctp/climb.cpp
+    src/hctp/room30.cpp
+    src/hctp/room_svr.cpp
+    src/hctp/room31.cpp
+    src/hctp/rides.cpp
+    src/hctp/rideway.cpp
+    src/hctp/room32.cpp
+    src/hctp/room33.cpp
+    src/hctp/room35.cpp
+    src/hctp/world.cpp
+    src/hctp/log.cpp
+    src/hctp/state.cpp
+    src/hctp/act.cpp
+    src/hctp/wallclimb.cpp
+    src/hctp/whip.cpp
+    src/hctp/hurtpart.cpp
+    src/hctp/lying.cpp
+    src/hctp/armwalk.cpp
+    src/hctp/spray.cpp
+    src/hctp/weaponuse.cpp
+    src/hctp/bend.cpp
+    src/hctp/cover.cpp
+    src/hctp/hold.cpp
+    src/hctp/meter.cpp
+    src/hctp/slobber_anywhere.cpp
+    src/hctp/reversal.cpp
+    src/bone_limits.cpp
+    src/replay_weapons.cpp
+    src/hctp/replay_table.cpp
+    src/hctp/replay_rooms.cpp
+    src/hctp/fall.cpp
+    src/hctp/audio.cpp
+    src/hctp/camera.cpp
+    src/hctp/victory.cpp
+    src/hctp/doorscene.cpp
+    src/hctp/fitcam.cpp
+    src/hctp/areacam.cpp
+    src/hctp/fx.cpp
+    src/hctp/light.cpp
+    src/hctp/moving.cpp
+    src/hctp/sweep.cpp
+    src/hctp/interact.cpp
+    src/hctp/arena_gate.cpp
+    src/hctp/comareas.cpp
+    src/hctp/follow.cpp
+    src/hctp/comchoice.cpp
+    src/hctp/match_files.cpp
+    src/hctp/match_sums.cpp
+    src/sym/sym_rooms.cpp
+    src/sym/gimmicks.cpp
+    src/sym/cars.cpp
+    src/sym/vehicles.cpp
+    src/sym/train.cpp
+    src/sym/ways.cpp
+    src/sym/snow.cpp
+    src/sym/furniture.cpp
+    src/sym/boiler.cpp
+    src/sym/sym_iquit.cpp
+    src/sym/sym_words.cpp
+    src/sym/sym_camera.cpp
+    src/sym/fix_camera.cpp
+    src/sym/sym_weapons.cpp
+    src/sym/sym_effects.cpp
+    src/sym/slobber_sym.cpp
     src/hair_dump.cpp
     src/superstar_mods.cpp
     src/superstar_threads.cpp
     src/stock_looks.cpp
     src/stock_looks_page.cpp
     src/universe_mods.cpp
+    src/universe_ids.cpp
     src/universe_welcome.cpp
     src/universe_log.cpp
     src/extra_universe.cpp
@@ -118,6 +215,7 @@ set(SVR2011_SOURCES
     src/media_mods.cpp
     src/vs_styles.cpp
     src/caw_parts.cpp
+    src/caw_body.cpp
     src/move_packs.cpp
     modmaker/svrfmt/pac.cpp
     modmaker/svrfmt/texture.cpp
@@ -125,6 +223,7 @@ set(SVR2011_SOURCES
     modmaker/svrfmt/mod_travel.cpp
     modmaker/svrfmt/arena_vis.cpp
     modmaker/svrfmt/arena_stage.cpp
+    modmaker/svrfmt/access_stage.cpp
     src/crowd_off.cpp
     src/frame_rate.cpp
     src/roster.cpp
@@ -132,6 +231,10 @@ set(SVR2011_SOURCES
     src/story_arenas.cpp
     src/story_mods.cpp
     src/cutscene_mods.cpp
+    src/exhib_scenes.cpp
+    src/exhib_story.cpp
+    src/scene_glare.cpp
+    src/story_music.cpp
     src/title_belts.cpp
     src/text_guard.cpp
     src/menu_touch.cpp
@@ -211,6 +314,12 @@ if(NOT SVR2011_BUILD_COMMIT OR SVR2011_BUILD_COMMIT MATCHES "Format")
     if(SVR2011_DIRTY)
         string(APPEND SVR2011_BUILD_COMMIT " + local changes")
     endif()
+    # (another commit checked out: set up again by itself, else the program carries the last build's name)
+    execute_process(COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --path-format=absolute --git-path logs/HEAD
+                    OUTPUT_VARIABLE SVR2011_HEAD_LOG OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(SVR2011_HEAD_LOG AND EXISTS "${SVR2011_HEAD_LOG}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVR2011_HEAD_LOG}")
+    endif()
 endif()
 if(NOT SVR2011_BUILD_COMMIT)
     set(SVR2011_BUILD_COMMIT "unknown")
@@ -287,6 +396,21 @@ else()
     add_executable(svr2011 ${SVR2011_SOURCES})
 endif()
 
+# Recomp Achievements (RecompLauncher: src/recomp_launcher.h), without its RetroAchievements part.
+if(WIN32 OR ANDROID)
+    set(RL_ACH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/recomp-achievements)
+    file(GLOB RL_ACH_RC CONFIGURE_DEPENDS ${RL_ACH_DIR}/third_party/rcheevos/src/runtime/*.c
+        ${RL_ACH_DIR}/third_party/rcheevos/src/util/*.c)
+    add_library(svr2011_rl_ach STATIC ${RL_ACH_DIR}/src/rl_achievements.c ${RL_ACH_DIR}/src/rl_ra.c
+        ${RL_ACH_DIR}/third_party/cjson/cJSON.c ${RL_ACH_RC})
+    target_include_directories(svr2011_rl_ach PUBLIC ${RL_ACH_DIR}/include PRIVATE
+        ${RL_ACH_DIR}/third_party/rcheevos/include ${RL_ACH_DIR}/third_party/rcheevos/src
+        ${RL_ACH_DIR}/third_party/cjson)
+    target_compile_definitions(svr2011_rl_ach PRIVATE RC_DISABLE_LUA _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(svr2011_rl_ach PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(svr2011 PRIVATE svr2011_rl_ach)
+    target_compile_definitions(svr2011 PRIVATE SVR2011_RECOMP_ACHIEVEMENTS=1)
+endif()
 if(SVR2011_FSR2)
     target_compile_definitions(svr2011 PRIVATE SVR2011_FSR2=1)
 endif()
@@ -325,6 +449,15 @@ if(SVR2011_DEBUG_SUITE)
 endif()
 
 rexglue_setup_target(svr2011 GPU_PLUGINS xenos)
+# One rounding for a multiply and one for the add after it, on every platform (docs/FLOAT_CONTRACT.md). Online every
+# game works the match out for itself from the same presses, so a phone, a Switch and a PC must get the same bits.
+# Clang's default joins both inside one expression where the processor has the instruction: ARM does, x86-64-v2
+# doesn't. std::fma (the game's own fmadds) stays what it is. The SDK's libraries have -ffp-model=strict themselves.
+foreach(svr_fp_target svr2011 svr2011_recomp)
+    if(TARGET ${svr_fp_target})
+        target_compile_options(${svr_fp_target} PRIVATE -ffp-contract=off)
+    endif()
+endforeach()
 # Whole-program optimisation (30 Nov perf look): the recompiled game is ~400 files of small functions that call each
 # other across files (per-thread lookups of four lines, register save helpers, small vector maths); without it none
 # of them inline. ThinLTO over the game's recompiled code and the port's own code only - the SDK's libraries stay as
@@ -479,21 +612,28 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/svr2011_launcher.c")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${doc_path}")
     endforeach()
     add_executable(svr2011_modmaker WIN32
-        modmaker/app.cpp launcher/report_send.c launcher/update_log.c launcher/report_receipts.c modmaker/arena_page.cpp modmaker/star_page.cpp modmaker/threads_page.cpp modmaker/simple_star.cpp modmaker/simple_steps.cpp modmaker/simple_arena.cpp modmaker/simple_port.cpp modmaker/disc_list.cpp modmaker/mod_check.cpp modmaker/signs_page.cpp modmaker/forfun_page.cpp modmaker/title_page.cpp modmaker/caw_part_page.cpp modmaker/backgrounds_page.cpp modmaker/staff_page.cpp modmaker/show_page.cpp modmaker/cutscenes_page.cpp
+        modmaker/app.cpp launcher/report_send.c launcher/update_log.c launcher/report_receipts.c modmaker/arena_page.cpp modmaker/star_page.cpp modmaker/threads_page.cpp modmaker/simple_star.cpp modmaker/simple_steps.cpp modmaker/simple_arena.cpp modmaker/simple_port.cpp modmaker/call_pick.cpp modmaker/disc_list.cpp modmaker/mod_check.cpp modmaker/signs_page.cpp modmaker/forfun_page.cpp modmaker/title_page.cpp modmaker/belt_model.cpp modmaker/svrfmt/belt_fbx.cpp modmaker/weapon_page.cpp modmaker/caw_part_page.cpp modmaker/backgrounds_page.cpp modmaker/staff_page.cpp modmaker/show_page.cpp modmaker/cutscenes_page.cpp
         modmaker/media_page.cpp modmaker/full_preview.cpp modmaker/audio_out.cpp modmaker/video_mf.cpp modmaker/hair_sim.cpp modmaker/model_materials.cpp modmaker/material_panel.cpp modmaker/moves_page.cpp modmaker/move_check.cpp modmaker/anims_page.cpp modmaker/assets_page.cpp
+        modmaker/rope_sim.cpp
         modmaker/icons_page.cpp modmaker/caw_page.cpp modmaker/help_page.cpp modmaker/other_page.cpp modmaker/match_page.cpp
         modmaker/tool_run.cpp modmaker/session_log.cpp launcher/movie_maker.c launcher/bink_encode.c launcher/caw_import.c launcher/stfs.c launcher/move_warning.c
         launcher/setup_tab.c launcher/updater.c launcher/verify.c
         modmaker/svrfmt/wwe13.cpp modmaker/editor.cpp modmaker/char_preview.cpp modmaker/svrfmt/ring_kit.cpp modmaker/svrfmt/arena_build.cpp
         modmaker/svrfmt/pac.cpp modmaker/svrfmt/archive.cpp modmaker/svrfmt/texture.cpp modmaker/svrfmt/jboy.cpp modmaker/svrfmt/mod_travel.cpp modmaker/svrfmt/disc.cpp modmaker/pac_editor.cpp modmaker/loudness.cpp modmaker/port_page.cpp modmaker/attire_page.cpp
-        modmaker/pac_attires.cpp modmaker/installed_page.cpp modmaker/svrfmt/char_fbx.cpp modmaker/rig_map.cpp launcher/unzip.c
+        modmaker/pac_attires.cpp modmaker/backstage_discs.cpp modmaker/installed_page.cpp modmaker/svrfmt/char_fbx.cpp modmaker/rig_map.cpp launcher/unzip.c
         modmaker/svrfmt/fbx_write.cpp modmaker/svrfmt/png.cpp modmaker/svrfmt/arena.cpp modmaker/svrfmt/arena_vis.cpp modmaker/svrfmt/arena_stage.cpp modmaker/svrfmt/arena_full.cpp
-        modmaker/svrfmt/arena_import.cpp modmaker/svrfmt/model_objects.cpp modmaker/svrfmt/zip_write.cpp
+        modmaker/svrfmt/arena_import.cpp modmaker/svrfmt/model_objects.cpp modmaker/svrfmt/weapon.cpp modmaker/svrfmt/zip_write.cpp
         modmaker/third_party/ufbx/ufbx.c launcher/bink_decode.c
         ${IMGUI_SRC}/imgui.cpp ${IMGUI_SRC}/imgui_draw.cpp ${IMGUI_SRC}/imgui_tables.cpp
         ${IMGUI_SRC}/imgui_widgets.cpp ${IMGUI_SRC}/backends/imgui_impl_win32.cpp
         ${IMGUI_SRC}/backends/imgui_impl_dx11.cpp
         launcher/launcher.rc src/utf8.manifest)
+    # (the Room Maker)
+    target_sources(svr2011_modmaker PRIVATE modmaker/room_page.cpp modmaker/room_preview.cpp modmaker/room_view.cpp modmaker/room_import.cpp modmaker/blender_link.cpp modmaker/svrfmt/room_build.cpp modmaker/svrfmt/room_fx.cpp
+        modmaker/svrfmt/room_model.cpp modmaker/newer_page.cpp)
+    # (the Weapons page's "In a superstar's hands", with the game's own table of grips)
+    target_sources(svr2011_modmaker PRIVATE modmaker/weapon_view.cpp modmaker/weapon_gizmo.cpp modmaker/svrfmt/motion_fbx.cpp modmaker/svrfmt/weapon_hold.cpp src/weapon_grip_bank.cpp
+                   modmaker/svrfmt/announce_desk.cpp modmaker/svrfmt/object_reduce.cpp modmaker/arena_desk.cpp)
     target_include_directories(svr2011_modmaker PRIVATE modmaker modmaker/third_party/ufbx ${CMAKE_CURRENT_BINARY_DIR}/modmaker_inc
         ${REXSDK_DIR}/thirdparty/libmspack/libmspack/mspack
         ${IMGUI_SRC} ${IMGUI_SRC}/backends ${REXSDK_DIR}/thirdparty/stb)
@@ -502,12 +642,12 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/svr2011_launcher.c")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt" SVR2011_MM_VERSION LIMIT_COUNT 1)
     target_compile_definitions(svr2011_modmaker PRIVATE "PORT_VERSION=\"${SVR2011_MM_VERSION}\"")
     target_link_libraries(svr2011_modmaker PRIVATE version d3d11 dxgi d3dcompiler ole32 shell32 windowscodecs comdlg32
-        mfplat mfreadwrite mfuuid propsys delayimp xaudio2 bcrypt winhttp rstrtmgr dbghelp
+        mfplat mfreadwrite mfuuid propsys delayimp xaudio2 bcrypt winhttp rstrtmgr dbghelp ws2_32
         mspack)  # (rexmspack.dll: LGPL, beside the program)
     # (Media Foundation only when used: Windows "N" without the Media Feature Pack)
     target_link_options(svr2011_modmaker PRIVATE -Wl,/DELAYLOAD:mfplat.dll -Wl,/DELAYLOAD:mfreadwrite.dll)
     set_target_properties(svr2011_modmaker PROPERTIES OUTPUT_NAME "SvR2011 Mod Maker")
-    add_executable(svr2011_launcher WIN32 launcher/svr2011_launcher.c launcher/move_warning.c launcher/apk_package.c launcher/switch_package.c launcher/report.c launcher/report_send.c launcher/update_log.c launcher/report_receipts.c launcher/reports_tab.c launcher/suggestions_tab.c launcher/supporters_tab.c launcher/week_tab.c launcher/settings_page.c launcher/preinstall.c launcher/entrance_clash.c launcher/report_match.c launcher/report_flow.c launcher/stfs.c launcher/caw_import.c launcher/caw_edit.c launcher/save_cleaner.c launcher/verify.c launcher/movie_maker.c launcher/bink_encode.c launcher/bink_decode.c launcher/updater.c launcher/release_check.c launcher/unzip.c launcher/mods_tab.c launcher/backgrounds.c launcher/music_tab.c launcher/roster_tab.c launcher/texpacks_tab.c launcher/ui_theme.c launcher/setup_tab.c launcher/discover_tab.c launcher/music_level.c launcher/nat_check.c launcher/launcher.rc src/utf8.manifest)
+    add_executable(svr2011_launcher WIN32 launcher/svr2011_launcher.c launcher/move_warning.c launcher/apk_package.c launcher/switch_package.c launcher/report.c launcher/report_send.c launcher/update_log.c launcher/report_receipts.c launcher/reports_tab.c launcher/suggestions_tab.c launcher/supporters_tab.c launcher/week_tab.c launcher/settings_page.c launcher/preinstall.c launcher/entrance_clash.c launcher/report_match.c launcher/report_flow.c launcher/stfs.c launcher/caw_import.c launcher/caw_edit.c launcher/save_cleaner.c launcher/junk_files.c launcher/junk_tab.c launcher/verify.c launcher/movie_maker.c launcher/bink_encode.c launcher/bink_decode.c launcher/updater.c launcher/release_check.c launcher/unzip.c launcher/mods_tab.c launcher/backgrounds.c launcher/music_tab.c launcher/roster_tab.c launcher/texpacks_tab.c launcher/ui_theme.c launcher/setup_tab.c launcher/discover_tab.c launcher/music_level.c launcher/nat_check.c launcher/launcher.rc src/utf8.manifest)
     set_target_properties(svr2011_launcher PROPERTIES OUTPUT_NAME "SvR2011 Launcher")
     # The hybrid CRT: the VC++ part (vcruntime) built in, the Universal CRT from Windows (ucrtbase.dll /
     # api-ms-win-crt-*, part of Windows 10+; Windows 7/8.1 with update KB2999226). The launcher starts

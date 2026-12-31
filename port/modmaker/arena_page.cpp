@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "app.h"
+#include "blender_link.h"
 #include "arena_page_internal.h"
 #include "json.h"
 #include "mod_check.h"
@@ -16,6 +17,7 @@
 #include <shellapi.h>
 
 #include "editor.h"
+#include "svrfmt/model_objects.h"
 #include "svrfmt/arena.h"
 #include "svrfmt/arena_build.h"
 #include "svrfmt/arena_import.h"
@@ -61,6 +63,12 @@ std::unique_ptr<Arena> g_pending;
 std::string g_pending_fbx;
 bool g_pending_to_editor = false;
 bool g_pending_no_crowd = false;  // (a new empty arena)
+// More than half of what went to Blender did not come back: the arena is taken with all of it KEPT, and the one
+// with it removed waits here for the creator's word (Main, 30 Dec: a scene opened from an older file, or a slip
+// of the add-on, must not empty an arena unasked).
+std::unique_ptr<Arena> g_ask_removed;
+int g_ask_gone = 0, g_ask_of = 0;
+bool g_ask_open = false;
 // test aid (--test-edit-save <file>): once the editor has its arena, editor::TestEdit,
 // name "Test Edit", save the mod there and quit
 std::wstring g_test_save;
@@ -80,6 +88,7 @@ void StartProject(int i) {
   g_proj.arena = i;
   g_proj.edited.reset();
   g_proj.fbx.clear();
+  editor::MakeSmaller() = false;
   editor::SetArena(nullptr, "");
   std::snprintf(g_proj.name, sizeof g_proj.name, "%s (custom)", g_arenas[i].name);
   Touch();
@@ -141,6 +150,7 @@ void ImportArena(int i) {
     if (!a->Load(pac, &err)) { Status(err); return; }
     ImportOptions opt;
     ImportReport rep;
+    a->file_max = svrfmt::kArenaFileAny;  // (as the save: the import then leaves the pictures to it)
     const bool ok = ImportFbx(*a, fbx8, opt, rep);
     for (const auto& w : rep.warnings) Log("  " + w);
     for (const auto& e : rep.errors) Log("  error: " + e);
@@ -156,6 +166,179 @@ void ImportArena(int i) {
     g_pending = std::move(a);
     g_pending_fbx = fbx8;
     g_pending_to_editor = false;
+  });
+}
+
+// ---- the Blender link (blender_link.h, docs/BLENDER_COMPANION.md)
+// Edit in Blender: the arena as the project has it now (its edits too) is exported into a job folder and opened in
+// Blender, sorted into collections there. Send back to Mod Maker: the edited FBX and its textures are imported onto
+// the same arena that was exported (ImportFbx, as Import from Blender does) and become the project.
+struct LinkArena {
+  std::string job;
+  int tile = -1;
+  std::shared_ptr<const Arena> base;  // what was exported: what the edits are applied to
+};
+LinkArena g_link_arena;  // (the newest job only; UI thread)
+
+void EditInBlender(int i) {
+  const std::wstring job = blender_link::NewJob("arena");
+  if (job.empty()) return Status("The Mods folder can't be written to.");
+  std::shared_ptr<Arena> mine;
+  if (g_proj.arena == i && g_proj.backstage < 0 && g_proj.edited) mine = std::make_shared<Arena>(*g_proj.edited);
+  const std::string pac = ArenaPath(i), title = g_arenas[i].name, out = Utf8(job), name = blender_link::JobName(job);
+  // (the walk-in line as the project has it, for Blender's guide strip "Where the superstars walk in" - the user,
+  // 30 Dec: the stage marked while the arena is built there. Only for the project's own arena: the editor holds it.)
+  std::string stage;
+  if (mine && editor::HasArena()) {
+    bool flat = false;
+    float h = 18, z0 = 90, z1 = 238;
+    editor::StageGuide(flat, h, z0, z1);
+    char b[160];
+    std::snprintf(b, sizeof b, ",\"stage\":{\"flat\":%s,\"height\":%.1f,\"ramp\":[%.0f,%.0f]}", flat ? "true" : "false", h, z0, z1);
+    stage = b;
+    // (the models the game draws a second time mirrored across x = 0 - half an arena's fences, stands and truss are
+    // stored once: Blender shows the other half as a locked copy - the user, 30 Dec: "missing half the arena")
+    std::string ids;
+    for (int id : editor::MirroredIds()) ids += (ids.empty() ? "" : ",") + std::to_string(id);
+    stage += ",\"mirrored\":[" + ids + "]";
+    // (and the light rigs, beams and glows, which hang over the ring as white sheets there: drawn as wires)
+    std::string glows;
+    for (int id : editor::EffectIds()) glows += (glows.empty() ? "" : ",") + std::to_string(id);
+    stage += ",\"glows\":[" + glows + "]";
+  }
+  RunInBackground([=] {
+    Progress("Sending " + title + " to Blender ...");
+    std::shared_ptr<Arena> a = mine;
+    std::string err;
+    if (!a) {
+      a = std::make_shared<Arena>();
+      if (!a->Load(pac, &err)) return Status(err);
+    }
+    ExportReport rep;
+    if (!svrfmt::ExportArena(*a, out, title, rep)) {
+      for (const auto& w : rep.warnings) Log("  " + w);
+      return Status("The arena could not be written for Blender (see the log).");
+    }
+    const int models = rep.models, textures = rep.textures;
+    OnUiThread([=] {
+      g_link_arena = {name, i, a};
+      using blender_link::Quote;
+      if (!blender_link::SendWhenPaired("arena.open", "{\"job\":" + Quote(name) + ",\"folder\":" + Quote(out) + ",\"model\":\"arena.fbx\",\"name\":" + Quote(title) + stage + "}"))
+        return;  // (the status line says why)
+      Status(title + " goes to Blender: " + std::to_string(models) + " objects, " + std::to_string(textures) + " textures.");
+    });
+  });
+}
+
+void LinkReturn(const blender_link::Request& rq, std::function<void(blender_link::Reply)> done) {
+  const std::wstring f = blender_link::JobFile(rq.job, rq.args["model"].Str());
+  std::error_code ec;
+  std::string ext = Utf8(fs::path(f).extension().wstring());
+  for (auto& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (f.empty() || ext != ".fbx" || !fs::is_regular_file(f, ec)) return done({false, "", "The arena did not arrive (an .fbx in the job folder)."});
+  if (g_link_arena.job != blender_link::JobName(rq.job) || !g_link_arena.base)
+    return done({false, "", "The Mod Maker no longer has this arena open for Blender (it was restarted, or another arena was sent since). "
+                            "Use Import from Blender on the Arena page with the file " + Utf8(f) + "."});
+  if (Busy()) return done({false, "", "The Mod Maker is busy: send it again when its job has finished."});
+  const int tile = g_link_arena.tile;
+  // what it replaces is kept: the project's arena as it is now
+  std::string kept;
+  if (g_proj.arena == tile && g_proj.edited) {
+    const fs::path to = fs::path(rq.job) / L"before" / L"arena_before.pac";
+    std::string serr;
+    if (const Bytes old = g_proj.edited->Save(&serr); !old.empty() && WriteFile(PathStr(to), old)) kept = PathStr(to);
+  }
+  StartProject(tile);
+  const std::shared_ptr<const Arena> base = g_link_arena.base;
+  const std::string fbx8 = Utf8(f), tex = PathStr(fs::path(rq.job) / L"textures");
+  RunInBackground([=] {
+    Progress("Taking the arena back from Blender ...");
+    auto a = std::make_unique<Arena>(*base);
+    ImportOptions opt;
+    opt.textures_dir = tex;
+    // (what was deleted in Blender is gone from the arena: every model that went out and did not come back, the
+    // ring's own pieces excepted - the list of what went out is the job's arena.json)
+    {
+      Bytes jb;
+      Json j;
+      if (svrfmt::ReadFile(PathStr(fs::path(fbx8).parent_path() / L"arena.json"), jb) && ParseJson(std::string(jb.begin(), jb.end()), j))
+        for (const auto& [key, m] : j["models"].fields) opt.exported.insert(m["id"].Int(-1));
+      opt.exported.erase(-1);
+      opt.hide_missing = opt.hide_missing_zones = !opt.exported.empty();
+    }
+    ImportReport rep;
+    a->file_max = svrfmt::kArenaFileAny;  // (as the save: the import then leaves the pictures to it)
+    const bool ok = ImportFbx(*a, fbx8, opt, rep);
+    using blender_link::Quote;
+    std::string issues;
+    auto add = [&](int level, const std::string& text) {
+      issues += std::string(issues.empty() ? "" : ",") + "{\"level\":" + std::to_string(level) + ",\"text\":" + Quote(text) + ",\"fix\":\"\"}";
+    };
+    for (const auto& e : rep.errors) Log("  error: " + e), add(2, e);
+    for (const auto& w : rep.warnings) Log("  " + w), add(1, w);
+    std::string serr;
+    Bytes saved;
+    if (ok) saved = a->Save(&serr);  // (checks it would load)
+    if (!serr.empty()) add(2, serr);
+    if (!ok || !serr.empty()) {
+      Status("Blender's arena could not be taken (see the log).");
+      return done({false, "\"issues\":[" + issues + "]", "The Mod Maker could not take the arena: " + (rep.errors.empty() ? serr : rep.errors[0])});
+    }
+    std::unique_ptr<Arena> without;  // (the arena with the missing ones removed, when that has to be asked)
+    const int gone = rep.models_hidden, of = int(opt.exported.size());
+    if (gone > 0 && gone * 2 > of) {
+      auto kept_all = std::make_unique<Arena>(*base);
+      ImportOptions keep = opt;
+      keep.hide_missing = keep.hide_missing_zones = false;
+      ImportReport rep2;
+      kept_all->file_max = svrfmt::kArenaFileMax;
+      if (ImportFbx(*kept_all, fbx8, keep, rep2)) {
+        without = std::move(a);
+        a = std::move(kept_all);
+        rep.models_hidden = 0;
+        const std::string note = std::to_string(gone) + " of the " + std::to_string(of) + " models that went to Blender did not come back. "
+                                 "They are KEPT for now: the Mod Maker asks whether to remove them.";
+        Log("  " + note), add(1, note);
+      }
+    }
+    {
+      if (without) saved = a->Save(&serr);  // (the kept arena is the one that goes in)
+      // the numbers as the game gets them, and the word when they are past what every device loads (the user, 30 Dec:
+      // arenas of any size, "anything over the current limit tho and the mod maker will warn")
+      const svrfmt::ArenaGeometry g = svrfmt::GeometryOf(*a);
+      char n[400];
+      std::snprintf(n, sizeof n, "The arena now: %zu points, %zu triangle corners, %zu meshes, %.1f MB.", g.verts, g.indices, g.meshes,
+                    double(saved.size()) / (1024.0 * 1024.0));
+      Log(std::string("  ") + n);
+      if (g.Over() || saved.size() > svrfmt::kArenaFileMax) {
+        std::snprintf(n, sizeof n,
+                      "Bigger than every device loads: %zu points (%zu), %zu triangle corners (%zu), %zu meshes (%zu), %.1f MB (%.0f). "
+                      "It may run on a strong PC; phones and weaker devices may not load it. \"Make it fit\" in Blender's panel brings it down.",
+                      g.verts, svrfmt::kMaxArenaVertsNew, g.indices, svrfmt::kMaxArenaIndicesNew, g.meshes, svrfmt::kMaxArenaMeshesNew,
+                      double(saved.size()) / (1024.0 * 1024.0), double(svrfmt::kArenaFileMax) / (1024.0 * 1024.0));
+        Log(std::string("  ") + n), add(1, n);
+      }
+    }
+    char b[256];
+    // (the removed count last: the add-on's own test reads the line's start)
+    std::snprintf(b, sizeof b, "%d models changed, %d objects added, textures: %d replaced, %d added; %d removed", rep.models_changed,
+                  rep.objects_added, rep.textures_replaced, rep.textures_added, rep.models_hidden);
+    Status(std::string("From Blender: ") + b);
+    std::string names;  // (which ones: what was not touched in Blender must not be in this list)
+    for (size_t i = 0; i < rep.changed.size() && i < 12; ++i) names += (i ? ", " : "") + rep.changed[i];
+    if (rep.changed.size() > 12) names += " and " + std::to_string(rep.changed.size() - 12) + " more";
+    if (!names.empty()) Log("  changed: " + names);
+    {
+      std::lock_guard lock(g_pending_mutex);
+      g_pending = std::move(a);
+      g_pending_fbx = fbx8;
+      g_pending_to_editor = false;
+      g_ask_removed = std::move(without);
+      g_ask_gone = gone, g_ask_of = of;
+      g_ask_open = g_ask_removed != nullptr;
+    }
+    done({true, "\"issues\":[" + issues + "],\"summary\":" + Quote(names.empty() ? std::string(b) : std::string(b) + ". Changed: " + names) +
+          ",\"kept\":" + Quote(kept), ""});
   });
 }
 
@@ -194,7 +377,9 @@ struct BuildJob {
   Image banner, load, card;
   std::map<std::string, Image> vs;
   Bytes theme_pac;  // its own VS theme (the vs pictures go into it)
+  bool make_smaller = false;  // (or a backstage area: its pictures made to fit)
   Bytes kept_pac;   // the opened mod's arena.pac, unedited since: written as it is
+  std::vector<ZipEntry> desk_files;  // (arena_desk: its own announce table's packs, made on the UI thread)
   std::wstring gimmick_pac;
   std::string project;  // (ModProjectText: the page's project keys, into the mod)
 };
@@ -259,6 +444,7 @@ bool PrepareBuild(BuildJob& job) {
     job.banner.rgba.assign(256 * 128 * 4, 40);
     for (size_t i = 3; i < job.banner.rgba.size(); i += 4) job.banner.rgba[i] = 255;
   }
+  job.make_smaller = editor::MakeSmaller();
   job.id = ModId();
   job.manifest = "type=arena\nid=" + job.id + "\nname=" + g_proj.name + "\nauthor=" + g_proj.author +
                  "\nversion=" + g_proj.version + "\n" + MadeWith() + "base=" + g_arenas[g_proj.arena].banner + "\n" +
@@ -269,7 +455,8 @@ bool PrepareBuild(BuildJob& job) {
                  (g_proj.crowd_area[0] ? std::string("crowd_area=") + g_proj.crowd_area + "\n" : std::string()) +
                  (g_proj.referee[0] ? std::string("referee=") + g_proj.referee + "\n" : std::string()) +
                  (g_proj.ring_announcer[0] ? std::string("ring_announcer=") + g_proj.ring_announcer + "\n" : std::string()) +
-                 editor::ManifestLines();
+                 editor::ManifestLines() + (g_proj.backstage < 0 ? arena_desk::ManifestLines() : std::string());
+  if (g_proj.backstage < 0) arena_desk::AddFiles(job.desk_files);
   return true;
 }
 
@@ -280,6 +467,7 @@ bool FinishBuild(BuildJob& job, std::vector<ZipEntry>& files) {
     files.push_back({"manifest.txt", Bytes(job.manifest.begin(), job.manifest.end())});
     AddModProject(files, job.project);
     files.push_back({"arena.pac", std::move(job.kept_pac)});
+    for (auto& f : job.desk_files) files.push_back(std::move(f));
     files.push_back({"banner.dds", DdsEncode(job.banner, DxtFormat::kDxt5, false)});
     if (job.load.w) files.push_back({"load.dds", DdsEncode(job.load, DxtFormat::kDxt5, false)});
     if (job.card.w) files.push_back({"card.dds", DdsEncode(job.card, DxtFormat::kDxt5, false)});
@@ -290,12 +478,13 @@ bool FinishBuild(BuildJob& job, std::vector<ZipEntry>& files) {
     for (const auto& [name, img] : job.vs) files.push_back({"vs/" + name + ".dds", DdsEncode(img, DxtFormat::kDxt5, false)});
     return true;
   }
-  if (const int grown = GrowVisibility(*job.arena))  // (moved / turned objects: svrfmt/arena.h)
+  if (const int grown = RefreshBounds(*job.arena))  // (moved / turned objects: svrfmt/arena.h)
     Log("  " + std::to_string(grown) + " visibility boxes grown to hold moved objects.");
   if (const int added = ListAllInVisibility(*job.arena))  // (models the game would cull: svrfmt/arena_vis.h)
     Log("  " + std::to_string(added) + " models added to the visibility tree (the game hides models it leaves out).");
   Progress("Fitting the arena into the game's room ...");
-  job.arena->file_max = kArenaFileMax;  // (bigger than shipped: needs= below - only when the stage is the pac's last entry)
+  // (bigger than shipped: needs= below - only when the stage is the pac's last entry)
+  job.arena->file_max = job.backstage || job.make_smaller ? kArenaFileMax : kArenaFileAny;
   const auto halved = job.arena->FitFile(job.keep);
   if (!halved.empty())
     Log("  " + std::to_string(halved.size()) + " textures halved to fit the game's room for this arena.");
@@ -303,14 +492,24 @@ bool FinishBuild(BuildJob& job, std::vector<ZipEntry>& files) {
   std::string err;
   Bytes pac = job.arena->Save(&err);
   if (!err.empty()) { Status("error: " + err); return false; }
-  if (ArenaNeedsNew(*job.arena, pac.size())) {  // (bigger than shipped / more 3D detail: svrfmt/arena.h)
-    job.manifest += std::string("needs=") + kNeedsVersion + "\n";
-    Log(std::string("  The arena is bigger than its slot's or holds more 3D detail than the game's own: it needs version ") +
-        kNeedsVersion + " or newer (older ones crash loading it).");
+  if (const std::string needs = ArenaNeeds(*job.arena, pac.size(), kNeedsVersion); !needs.empty()) {  // (svrfmt/arena.h)
+    job.manifest += "needs=" + needs + "\n";
+    Log("  The arena is bigger than its slot's or holds more 3D detail than the game's own: it needs version " + needs +
+        " or newer (older ones crash loading it).");
   }
+  if (const std::string big = ArenaBigWarning(GeometryOf(*job.arena), pac.size(), ArenaMemoryOf(pac)); !big.empty()) Log("  WARNING: " + big);
   if (!job.backstage) {  // (the entrance stage: stage=, and a warning when the game can't walk it - svrfmt ArenaStageKey)
     std::string warn;
-    if (const std::string key = ArenaStageKey(*job.arena, warn); !key.empty()) {
+    // (with the game side's test switch: the arena's own height and ramp, set or measured in the 3D editor - Extras'
+    // stage=<height> [<ramp starts z> <ramp ends z>]; without it only flat / raised is written, as before)
+    std::string own = editor::StageLine();
+    if (own.empty() && editor::StageSwitch()) {  // (none set in the editor: the drawn floor's line, else the collision's)
+      own = ArenaStageOwnLine(*job.arena);
+    }
+    if (!own.empty()) {
+      job.manifest += "stage=" + own + "\n";
+      Log("  Entrance stage: " + own);
+    } else if (const std::string key = ArenaStageKey(*job.arena, warn); !key.empty()) {
       job.manifest += "stage=" + key + "\n";
       Log("  Entrance stage: " + key + (warn.empty() ? std::string() : " - WARNING: " + warn));
     }
@@ -318,6 +517,7 @@ bool FinishBuild(BuildJob& job, std::vector<ZipEntry>& files) {
   files.push_back({"manifest.txt", Bytes(job.manifest.begin(), job.manifest.end())});
   AddModProject(files, job.project);
   files.push_back({"arena.pac", std::move(pac)});
+  for (auto& f : job.desk_files) files.push_back(std::move(f));
   if (job.backstage) {
     if (!job.gimmick_pac.empty()) {
       Bytes g;
@@ -527,6 +727,7 @@ void DetailsFields() {
     Hint("Who announces the entrances in this arena: the game's own ring announcer, or a staff mod.");
     ImGui::TextDisabled("Commentators can't be changed: the game seats them with a small desk model that no "
                         "superstar model fits.");
+    if (arena_desk::Draw()) Touch();
   }
 }
 
@@ -903,7 +1104,7 @@ void VsTab() {
 // ---- the Start tab: the grid of the game's arenas
 
 void ArenaGrid() {
-  ImGui::BeginChild("grid", ImVec2(-320 * g_scale, 0), false);
+  BeginPane("grid", ImVec2(-320 * g_scale, 0), false);
   ImGui::TextDisabled("The game's arenas, read from the game folder and never changed. Pick the one to start from.");
   const float avail = ImGui::GetContentRegionAvail().x;
   const int cols = std::clamp(int(avail / (190 * g_scale)), 2, 5);
@@ -939,7 +1140,7 @@ void ArenaGrid() {
     }
     ImGui::PopID();
   }
-  ImGui::EndChild();
+  EndPane();
 }
 
 void StartSide() {
@@ -965,6 +1166,12 @@ void StartSide() {
   ImGui::TextDisabled("Blender");
   if (ImGui::Button("Export to Blender...", ImVec2(-1, 0))) ExportArena(g_sel);
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("arena.fbx + textures as PNG + arena.json into a folder you choose.");
+  if (blender_link::Listening()) {  // (the Blender link is on)
+    if (ImGui::Button("Edit in Blender", ImVec2(-1, 0))) EditInBlender(g_sel);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Opens this arena in Blender, sorted into collections. When you are done there, press\n"
+                        "Send back to Mod Maker in Blender's SvR 2011 tab: the changes and textures come back here.");
+  }
   if (ImGui::Button("Import from Blender...", ImVec2(-1, 0))) ImportArena(g_sel);
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("The edited FBX back onto this arena (then edit on in 3D, or save).");
   ImGui::EndDisabled();
@@ -1091,6 +1298,58 @@ void SetVsTest(const std::string& spec) {
   }
 }
 
+void LinkInit() { blender_link::On("arena.return", LinkReturn); }
+void LinkTest(int tile) { EditInBlender(tile); }  // (test aid: Edit in Blender for that tile)
+
+void AskBox() {
+  std::lock_guard lock(g_pending_mutex);
+  if (!g_ask_removed || g_pending) return;  // (the kept arena goes in first)
+  // test aid SVR2011_TEST_ARENA_ASK=remove|keep: the box's button pressed (hidden runs)
+  static const std::string test_answer = [] { const char* e = std::getenv("SVR2011_TEST_ARENA_ASK"); return std::string(e ? e : ""); }();
+  auto meshes_drawn = [](const Arena& a) {
+    size_t n = 0;
+    for (const auto& m : a.models)
+      for (const auto& s : m.model.meshes)
+        for (const auto& st : s.strips) if (!st.indices.empty()) { ++n; break; }
+    return n;
+  };
+  if (!test_answer.empty() && g_proj.edited) {
+    Log("  arena question (test): " + test_answer + "; meshes drawn, kept " + std::to_string(meshes_drawn(*g_proj.edited)) + ", removed " +
+        std::to_string(meshes_drawn(*g_ask_removed)));
+    if (test_answer == "remove") {
+      g_pending = std::move(g_ask_removed);
+      g_pending_fbx = g_proj.fbx;
+      g_pending_to_editor = false;
+      Status("From Blender: " + std::to_string(g_ask_gone) + " models removed.");
+    } else {
+      g_ask_removed.reset();
+      Status("From Blender: the " + std::to_string(g_ask_gone) + " models that did not come back are kept.");
+    }
+    return;
+  }
+  if (g_ask_open) ImGui::OpenPopup("Removed in Blender?"), g_ask_open = false;
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+  if (!ImGui::BeginPopupModal("Removed in Blender?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+  ImGui::Text("%d of the %d models that went to Blender did not come back.", g_ask_gone, g_ask_of);
+  ImGui::TextUnformatted("If you deleted them there, remove them from the arena too.\n"
+                         "If you did not (another scene was opened or pasted over), keep them.");
+  ImGui::Spacing();
+  if (ImGui::Button("Remove them")) {
+    g_pending = std::move(g_ask_removed);
+    g_pending_fbx = g_proj.fbx;
+    g_pending_to_editor = false;
+    Status("From Blender: " + std::to_string(g_ask_gone) + " models removed.");
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Keep them")) {
+    g_ask_removed.reset();
+    Status("From Blender: the " + std::to_string(g_ask_gone) + " models that did not come back are kept.");
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
 void Tick() {
   VsTestStep();
   std::lock_guard lock(g_pending_mutex);
@@ -1175,6 +1434,7 @@ void StartBackstage(int area) {
   g_proj.arena = -1;
   g_proj.edited.reset();
   g_proj.fbx.clear();
+  editor::MakeSmaller() = false;
   editor::SetArena(nullptr, "");
   std::snprintf(g_proj.name, sizeof g_proj.name, "%s (custom)", kAreas[area].name);
   editor::SetArea(kAreas[area].ids, kAreas[area].spot);
@@ -1186,6 +1446,7 @@ void SetArenaFromPac(const Bytes& pac, int host, const std::string& name, const 
                      const std::wstring& picture) {
   LeaveBackstage();
   g_proj = Project();
+  arena_desk::Reset();
   if (Image img; !picture.empty() && LoadPicture(picture, img)) {  // (the disc's arena picture: banner + loading screen)
     g_proj.load.Set(Resize(img, 1024, 512));
     Image half = img;  // (halved step by step down to the banner: one bilinear step from 1024 wide would alias)
@@ -1195,6 +1456,7 @@ void SetArenaFromPac(const Bytes& pac, int host, const std::string& name, const 
   }
   editor::Ring() = RingSpec();
   editor::Light() = editor::Lighting();
+  editor::MakeSmaller() = false;
   editor::SetArena(nullptr, "");
   std::snprintf(g_proj.name, sizeof g_proj.name, "%s", name.c_str());
   g_proj.source = source;
@@ -1218,6 +1480,7 @@ void SetArenaFromPac(const Bytes& pac, int host, const std::string& name, const 
 void SetBackstageFromPac(const Bytes& pac, int area, const std::string& name, const std::wstring& gimmick_pac,
                          const std::string& gimmick) {
   g_proj = Project();
+  arena_desk::Reset();
   editor::Ring() = RingSpec();
   editor::Light() = editor::Lighting();
   std::snprintf(g_proj.name, sizeof g_proj.name, "%s", name.c_str());
@@ -1252,6 +1515,10 @@ bool ReadModOrProject(const ProjectIn& in, bool mod) {
   const bool backstage = type == "backstage";
   const ZipEntry* pac = in.Find("arena.pac");
   int host = -1, area = -1;
+  if (backstage && ("\n" + in.text).find("\nrows=") != std::string::npos) {  // (src/backstage_rows.h)
+    Status("This mod holds several backstage areas in one. It installs and plays as one mod, but can't be edited here.");
+    return false;
+  }
   if (backstage) {
     area = in.GetInt("area", -1);
     if (area < 0 || area > 6) { Status("The mod does not say which backstage area it rebuilds (area=)."); return false; }
@@ -1268,6 +1535,7 @@ bool ReadModOrProject(const ProjectIn& in, bool mod) {
   std::snprintf(g_proj.version, sizeof g_proj.version, "%s", in.Get("version").c_str());
   std::snprintf(g_proj.city, sizeof g_proj.city, "%s", in.Get("city").c_str());
   std::snprintf(g_proj.crowd_area, sizeof g_proj.crowd_area, "%s", in.Get("crowd_area").c_str());
+  editor::MakeSmaller() = in.Get("fit") == "1";
   std::snprintf(g_proj.referee, sizeof g_proj.referee, "%s", in.Get("referee").c_str());
   std::snprintf(g_proj.ring_announcer, sizeof g_proj.ring_announcer, "%s", in.Get("ring_announcer").c_str());
   if (!g_proj.version[0]) std::snprintf(g_proj.version, sizeof g_proj.version, "1.0");
@@ -1282,6 +1550,7 @@ bool ReadModOrProject(const ProjectIn& in, bool mod) {
   g_proj.theme_label = in.Get("vs_theme");
   g_proj.theme_font = in.Get("vs_font");
   ++g_vs_rev;
+  arena_desk::Read(in);
   if (const ZipEntry* b = in.Find("banner.dds")) {
     Image img;
     if (DdsDecode(b->data, img)) g_proj.banner.Set(std::move(img));
@@ -1339,6 +1608,7 @@ void WriteProject(ProjectOut& out) {
   out.Key("version", g_proj.version);
   out.Key("city", g_proj.city);
   out.Key("crowd_area", g_proj.crowd_area);
+  if (editor::MakeSmaller()) out.Key("fit", 1);
   out.Key("referee", g_proj.referee);
   out.Key("ring_announcer", g_proj.ring_announcer);
   if (g_proj.backstage >= 0) out.Key("area", g_proj.backstage);
@@ -1346,6 +1616,7 @@ void WriteProject(ProjectOut& out) {
   out.Key("fbx", g_proj.fbx);
   out.Key("source", g_proj.source);
   out.text += editor::ManifestLines();
+  if (g_proj.backstage < 0) out.text += arena_desk::ManifestLines();
   for (int k = 0; k < 3; ++k) out.Key("ring.tex" + std::to_string(k), editor::Ring().ropes[k].texture);
   if (g_proj.backstage >= 0 && g_proj.own_area) {
     char b[160];
@@ -1363,6 +1634,7 @@ void WriteProject(ProjectOut& out) {
     if (!g_proj.banner.Empty()) out.files.push_back({"banner.dds", DdsEncode(g_proj.banner.image, DxtFormat::kDxt5, false)});
     if (!g_proj.load.Empty()) out.files.push_back({"load.dds", DdsEncode(g_proj.load.image, DxtFormat::kDxt5, false)});
     if (!g_proj.card.Empty()) out.files.push_back({"card.dds", DdsEncode(g_proj.card.image, DxtFormat::kDxt5, false)});
+    if (g_proj.backstage < 0) arena_desk::AddFiles(out.files);
     if (!g_proj.theme_pac.empty())  // (its own theme, the replaced pictures baked in)
       out.files.push_back({"vs/theme.pac", BakeTheme(g_proj.theme_pac, g_proj.vs)});
     else
@@ -1382,7 +1654,7 @@ void WriteProject(ProjectOut& out) {
     // the arena as edited (the kit / lighting apply at mod build, not here): a copy
     // taken now, compressed in the background
     auto copy = std::make_shared<Arena>(*g_proj.edited);
-    GrowVisibility(*copy);  // (as at build)
+    RefreshBounds(*copy);  // (as at build)
     ListAllInVisibility(*copy);
     out.deferred.push_back([copy](std::vector<ZipEntry>& files) {
       Progress("Compressing the arena ...");
@@ -1407,6 +1679,8 @@ std::string StateText() {
 void Reset() {
   LeaveBackstage();
   g_proj = Project();
+  arena_desk::Reset();
+  editor::MakeSmaller() = false;
   editor::SetArena(nullptr, "");
   editor::Ring() = RingSpec();
   editor::Light() = editor::Lighting();
@@ -1447,9 +1721,14 @@ void ArenaProblems(std::vector<Problem>& p) {
     else if (b.biggest > 360 * 1024)
       p.push_back(Warning("One of the objects you added or changed is big (" + Human(b.biggest) + "): close to the size that has crashed "
                           "arenas while loading.").With("Open it in the 3D editor", [] { GoTo(PageId::kEditor); }).At(kSaLook));
-    if (b.file > b.file_max || b.unpacked > b.unpacked_max)
-      p.push_back(Warning("The arena is bigger than the game has room for: when it's saved, its biggest pictures are made smaller "
-                          "until it fits (they look a little softer).").At(kSaLook).Note());
+    if (const std::string big = editor::BigWarning(b); !big.empty()) {
+      if (b.can_grow && !editor::MakeSmaller() && (b.file > b.file_max || b.unpacked > b.unpacked_max))
+        p.push_back(Warning(big).With("Make its pictures smaller", [] { editor::MakeSmaller() = true; Touch(); }, "its biggest pictures are made smaller when it is saved").At(kSaLook));
+      else
+        p.push_back(Warning(big).At(kSaLook).Note());
+    } else if (b.file > b.file_max || b.unpacked > b.unpacked_max) {
+      p.push_back(Warning("When the arena is saved, its biggest pictures are made smaller until it fits (they look a little softer).").At(kSaLook).Note());
+    }
   }
 }
 

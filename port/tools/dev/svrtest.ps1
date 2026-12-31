@@ -43,8 +43,14 @@ $ErrorActionPreference = "Stop"
 if ($Command -eq "lan") { & (Join-Path $PSScriptRoot "svrtest_lan.ps1") @Rest; exit $LASTEXITCODE }  # (svrtest_lan.ps1)
 $tools = Split-Path $PSScriptRoot -Parent
 $port = Split-Path $tools -Parent
-$gameFiles = if (Test-Path (Join-Path (Split-Path $port -Parent) "Game Files\pac")) { Join-Path (Split-Path $port -Parent) "Game Files" } `
-             else { "D:\Xbox Games Ports\WWE Smackdown Vs Raw 2011\Game Files" }
+$playerFiles = if (Test-Path (Join-Path (Split-Path $port -Parent) "Game Files\pac")) { Join-Path (Split-Path $port -Parent) "Game Files" } `
+               else { "D:\Xbox Games Ports\WWE Smackdown Vs Raw 2011\Game Files" }
+# the tests' own copy of the read-only data on F: (30 Dec). Its marker is written only after every size and hash was right, and
+# renamed below when a run changed the copy: without the marker, Game Files as before. SVRTEST_GAME_FILES=player: Game Files too
+$copyFiles = "F:\SvR2011 Work\game_files"; $copyMark = Join-Path $copyFiles "COPY_OK.txt"
+$useCopy = $env:SVRTEST_GAME_FILES -ne "player" -and (Test-Path (Join-Path $copyFiles "pac")) -and (Test-Path $copyMark)
+$gameFiles = if ($useCopy) { $copyFiles } else { $playerFiles }
+function Get-CopyState { $m = Get-ChildItem -LiteralPath $copyFiles -Recurse -File -Force | Where-Object { $_.Name -notlike "COPY_*" } | Measure-Object Length -Sum; "$($m.Count) files $($m.Sum) bytes" }
 . (Join-Path $tools "test_guard.ps1")
 Add-Type -AssemblyName System.Drawing
 if (-not ("SvrTestWin" -as [type])) {
@@ -83,6 +89,8 @@ for ($i = 0; $i -lt $Rest.Count; $i++) {
         '^--boot$' { $o.boot = $true; continue }
         '^--fresh$' { $o.fresh = $true; continue }
         '^--cpu$' { $o.cpu = $v; $i++; continue }
+        '^--ports$' { $o.ports = $v; $i++; continue }  # (ports=0,1: each person's controller - test_match.cpp)
+        '^--pads$' { $o.pads = $v; $i++; continue }  # (--boot: who plays each person, a pad 0-3 or -1 a CPU - controlled tests, ctest.ps1)
         '^--exe$' { $o.exe = $v; $i++; continue }
         '^--backend$' { $o.backend = $v; $i++; continue }
         '^--mods$' { $o.mods = $v; $i++; continue }
@@ -122,7 +130,9 @@ $p2p = 36500..36599 | Where-Object { $_ -notin $used } | Get-Random
 if (-not $p2p) { throw "svrtest: no free UDP port in 36500-36599" }
 
 # ---- the private game folder
-$root = Join-Path $port "runs\svrtest"
+# (SVRTEST_ROOT: another folder for the game folders and the results, e.g. on another drive; its path must hold \port\runs\ - test_guard.ps1 knows a test game by it)
+if ($env:SVRTEST_ROOT -and $env:SVRTEST_ROOT -notlike "*\port\runs\*") { throw "SVRTEST_ROOT must be a folder below some \port\runs\" }
+$root = if ($env:SVRTEST_ROOT) { $env:SVRTEST_ROOT } else { Join-Path $port "runs\svrtest" }
 $game = Join-Path $root "game$($o.slot)"
 New-Item -ItemType Directory -Force $game, (Join-Path $game "Mods"), (Join-Path $root "music"), (Join-Path $root "movies") | Out-Null
 # pac: a real folder. The game patches pac\string.pac and pac\menu\menu.pac in place at start (game_files.cpp
@@ -130,6 +140,13 @@ New-Item -ItemType Directory -Force $game, (Join-Path $game "Mods"), (Join-Path 
 # the files in pac\ and pac\menu\ are private copies (refreshed when Game Files' copy is newer), and only the sub-folders the game never writes (bg, ch, edit, evt, evtdsc) are junctions.
 function Remove-Junction([string]$path) {  # (the link only, never what it points at)
     if ((Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue).LinkType -eq "Junction") { cmd /c rmdir "`"$path`"" | Out-Null }
+}
+# (a link to the other place, Game Files or the copy, is made anew; never while a game runs in this folder)
+$inUse = [bool]@(Get-Process | Where-Object { try { ([string]$_.Path).StartsWith("$game\", [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
+function Update-Junction([string]$path, [string]$target) {
+    $l = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $inUse -and $l.LinkType -eq "Junction" -and ([string]@($l.Target)[0]).TrimEnd('\') -ne $target.TrimEnd('\')) { Remove-Junction $path }
+    if (-not (Test-Path -LiteralPath $path)) { New-Item -ItemType Junction -Path $path -Target $target | Out-Null }
 }
 function Mirror-Pac([string]$src, [string]$dst, [string[]]$copyDirs) {
     Remove-Junction $dst
@@ -143,16 +160,16 @@ function Mirror-Pac([string]$src, [string]$dst, [string[]]$copyDirs) {
     foreach ($d in Get-ChildItem -LiteralPath $src -Directory) {
         $to = Join-Path $dst $d.Name
         if ($d.Name -in $copyDirs) { Mirror-Pac $d.FullName $to @() }
-        elseif (-not (Test-Path -LiteralPath $to)) { New-Item -ItemType Junction -Path $to -Target $d.FullName | Out-Null }
+        else { Update-Junction $to $d.FullName }
     }
 }
 Mirror-Pac (Join-Path $gameFiles "pac") (Join-Path $game "pac") @("menu")
 foreach ($d in "sound", "movies", "native_shaders", "nxeart", "pad_icons") {
     $link = Join-Path $game $d
     $src = Join-Path $gameFiles $d
-    if ((Test-Path $link) -or -not (Test-Path $src)) { continue }
-    if (Test-Path $src -PathType Container) { New-Item -ItemType Junction -Path $link -Target $src | Out-Null }
-    else { Copy-Item $src $link }  # (nxeart is a file)
+    if (-not (Test-Path $src)) { continue }
+    if (Test-Path $src -PathType Container) { Update-Junction $link $src }
+    elseif (-not (Test-Path $link)) { Copy-Item $src $link }  # (nxeart is a file)
 }
 foreach ($f in "default.xex", "plist360.arc", "plist360_4x3.arc") {
     if (-not (Test-Path (Join-Path $game $f))) { Copy-Item (Join-Path $gameFiles $f) $game }
@@ -160,9 +177,14 @@ foreach ($f in "default.xex", "plist360.arc", "plist360_4x3.arc") {
 $build = switch ($o.exe) { "release" { Join-Path $port "out\build\SourceRelease" } "dbg" { Join-Path $port "out\build\DebugSuite" } default { Split-Path $o.exe -Parent } }
 $exeName = switch ($o.exe) { "release" { "svr2011.exe" } "dbg" { "svr2011_dbg.exe" } default { Split-Path $o.exe -Leaf } }
 foreach ($f in $exeName, "rexruntime.dll", "rexgpu-xenos.dll", "rexffmpeg.dll", "rexmspack.dll") {
-    # (the two LGPL DLLs: not in a build from an SDK copy without them)
-    if ($f -in "rexffmpeg.dll", "rexmspack.dll" -and -not (Test-Path (Join-Path $build $f))) { continue }
     $src = Join-Path $build $f
+    # (the two LGPL DLLs: a build folder may lack them - the SDK's own then; without them the game stops at the start
+    # with Windows' "rexffmpeg.dll was not found" box. Skipped only for a build from an SDK copy without them)
+    if ($f -in "rexffmpeg.dll", "rexmspack.dll" -and -not (Test-Path $src)) {
+        $src = (Join-Path (Split-Path $port -Parent) "recomp\rexglue-sdk\out\win-amd64\$f"),
+               "D:\Xbox Games Ports\WWE Smackdown Vs Raw 2011\recomp\rexglue-sdk\out\win-amd64\$f" | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $src) { if (-not (Test-Path (Join-Path $game $f))) { Write-Host "svrtest: no $f in $build or the SDK - a build that needs it won't start" }; continue }
+    }
     if (-not (Test-Path $src) -and $f -ne $exeName) { $src = Join-Path $port "out\build\SourceRelease\$f" }
     if (-not (Test-Path $src)) { throw "svrtest: no $f in $build - build it first" }
     # (only when the build changed; a game that just ended can hold the exe a moment)
@@ -201,7 +223,9 @@ $userdata = if ($o.userdata) { $o.userdata } else { Join-Path $port "runs\univ_u
 # never the player's user data, nor one whose DLC is a link (the game patches the installed DLC's string.pac and
 # catalog.dlc in place)
 $udFull = [IO.Path]::GetFullPath($userdata).TrimEnd('\')
-if ($udFull.StartsWith([IO.Path]::GetFullPath($gameFiles).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw "svrtest: --userdata is inside Game Files - use a private copy" }
+foreach ($gf in $playerFiles, $copyFiles) {
+    if ($udFull.StartsWith([IO.Path]::GetFullPath($gf).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw "svrtest: --userdata is inside $gf - use a private copy" }
+}
 $dlc = Join-Path $userdata "0000000000000000"
 if ((Test-Path $dlc) -and (Get-Item -LiteralPath $dlc -Force).LinkType) { throw "svrtest: $dlc is a link - give the test user data a private DLC copy" }
 # a user data with no save starts the game's first-time screens: no route gets past them ("fast start: gave up
@@ -212,14 +236,21 @@ if (-not $o.fresh -and -not (Test-Path (Join-Path $userdata "Saves\SaveData.dat"
            "0000000000000000 (the DLC) into it, or pass --userdata <a test user data>; --fresh for a first-start test")
 }
 # a tripwire: what the game patches at start, in Game Files, before the run (compared in result.json)
-$watched = @("pac\string.pac", "pac\menu\menu.pac") | ForEach-Object { Join-Path $gameFiles $_ } | Where-Object { Test-Path $_ }
+$watched = @(foreach ($gf in @($playerFiles, $gameFiles | Select-Object -Unique)) { foreach ($w in "pac\string.pac", "pac\menu\menu.pac") { Join-Path $gf $w } }) | Where-Object { Test-Path $_ }
 $watchedTimes = @{}; foreach ($w in $watched) { $watchedTimes[$w] = (Get-Item $w).LastWriteTimeUtc }
 
 # ---- the run's folder and the game's environment
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $name = if ($o.name) { $o.name } else { $Command + $(if ($o.target) { "_" + ($o.target -replace '[^A-Za-z0-9]', '') }) }
 $out = Join-Path $root "$($stamp)_$name"
-New-Item -ItemType Directory -Force $out | Out-Null
+# (without SVRTEST_ROOT the results lie on F: when this folder is there, and here is a junction of the same name: every
+# path under runs\svrtest still works. The game gets the path here, and both hold \port\runs\ for test_guard.ps1)
+$farRoot = "F:\SvR2011 Work\port\runs\svrtest"
+if (-not $env:SVRTEST_ROOT -and (Test-Path -LiteralPath $farRoot -PathType Container)) {
+    $far = Join-Path $farRoot "$($stamp)_$name"
+    New-Item -ItemType Directory -Force $far | Out-Null
+    New-Item -ItemType Junction -Path $out -Target $far | Out-Null
+} else { New-Item -ItemType Directory -Force $out | Out-Null }
 $log = Join-Path $out "game.log"
 $inputFile = Join-Path $out "input.txt"
 Set-Content $inputFile "" -NoNewline
@@ -241,6 +272,7 @@ $defaultArena = if ($ruleHex -in "14", "15", "16", "17", "18") { "22" } elseif (
 if ($Command -eq "script" -and $o.p[1]) {  # (a script's "route match" with these people: test_match.cpp)
     $env:SVR2011_TEST_MATCH = "people=" + (@(1..6 | Where-Object { $o.p[$_] } | ForEach-Object { $o.p[$_] }) -join ",") + " arena=" + $(if ($o.arena) { $o.arena } else { $defaultArena })
     if ($o.rule) { $env:SVR2011_TEST_RULE = $o.rule -replace '^0x', '' }
+    if ($o.pads -or $o.ports) { $env:SVR2011_TEST_MATCH += " ports=$(if ($o.pads) { $o.pads } else { $o.ports }) exact=1" }  # (--pads: who plays each person - test_match.cpp ports=)
 }
 if ($Command -in "match", "entrance") {
     $people = @(1..6 | Where-Object { $o.p[$_] } | ForEach-Object { $o.p[$_] })
@@ -250,6 +282,7 @@ if ($Command -in "match", "entrance") {
     if ($o.arena) { $spec += " arena=$($o.arena)" } else { $spec += " arena=$defaultArena" }
     if ($o.attire) { $spec += " attires=$($o.attire)" }
     if ($o.cpu -eq "all") { $spec += " cpu=all" }  # (every person a CPU: test_match.cpp)
+    if ($o.ports) { $spec += " ports=$($o.ports)" }
     # (only the people given: a slot the route's presses picked is emptied - a 1v1 had a third wrestler; a Royal
     # Rumble's other entrants are the game's own)
     if ($o.rule -notmatch '^(0x)?14$') { $spec += " exact=1" }
@@ -269,7 +302,7 @@ if ($Command -in "match", "entrance") {
 # (a flag named twice) stays silent and leaves the player's mouse alone
 $toml = Join-Path $game "svr2011.toml"
 if (Test-Path $toml) {
-    $lines = @(Get-Content $toml | Where-Object { $_ -notmatch '^\s*(audio_mute|mnk_mode)\s*=' })
+    $lines = @(Get-Content -Encoding UTF8 $toml | Where-Object { $_ -notmatch '^\s*(audio_mute|mnk_mode)\s*=' })
     [IO.File]::WriteAllLines($toml, [string[]]($lines + @("audio_mute = true", "mnk_mode = false")))
 }
 $gameArgs = @("--log_file=`"$log`"", "--log_level=$($o.loglevel)", "--audio_mute=true", "--fullscreen=false", "--monitor=2",
@@ -286,6 +319,7 @@ if ($o.boot) {
     if ($o.attire) { $bm += " attires=$($o.attire)" }
     if ($o.rule) { $bm += " rule=$ruleHex" }
     if ($o.cpu -eq "all") { $bm += " cpu=all" }
+    if ($o.pads -or $o.ports) { $bm += " pads=$(if ($o.pads) { $o.pads } else { $o.ports })" }
     $gameArgs += "--dbg_boot=match", "--dbg_match=`"$bm`""
     if ($o.entrances) { $gameArgs += "--dbg_entrances=true" }
 }
@@ -359,8 +393,9 @@ try {
     # (--wait <seconds>, default 240: how long the command's cue - a script's "all steps done", a route's end, the
     # match hand-off - may take; a long route such as a Universe month needs more)
     $deadline = (Get-Date).AddSeconds($o.wait)
-    while ((Get-Date) -lt $deadline -and -not $proc.HasExited -and -not (LogHas $cue) -and -not (LogHas "script input: no route")) { Start-Sleep -Milliseconds 500 }
+    while ((Get-Date) -lt $deadline -and -not $proc.HasExited -and -not (LogHas $cue) -and -not (LogHas "script input: no route") -and -not (LogHas "SVRDBG: boot: FAILED")) { Start-Sleep -Milliseconds 500 }
     if (LogHas "script input: no route") { $ok = $false; $why = (@(Select-String -Path $log -Pattern "script input: no route" -SimpleMatch)[0].Line -split '\] ', 2)[-1] -replace '^.*script input: ', '' }
+    elseif ((LogHas "SVRDBG: boot: FAILED") -and -not (LogHas $cue)) { $ok = $false; $why = "the boot did not reach its match or page within 90 s (shot_998000.png; the log's last 'fast start:' line)" }
     elseif (LogHas $cue) { $timings.cue_s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1) }
     else {
         $ok = $false
@@ -429,6 +464,15 @@ $fps = @($lines | Where-Object { $_ -match '\] fps: ' } | Select-Object -Last 3 
 $crashes = @(Get-ChildItem (Join-Path $userdata "crashes"), (Join-Path $game "UserData\crashes") -Filter "crash_*.txt" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 } | ForEach-Object { $_.FullName })
 if ($crashes) { $ok = $false; $why = "crashed: $($crashes -join ', ')" }
 $touched = @($watched | Where-Object { (Get-Item $_).LastWriteTimeUtc -ne $watchedTimes[$_] })
+# (the copy on F: against its marker: the count and size of its files, and nothing written after the marker. Else it's out of use)
+if ($useCopy -and (Test-Path $copyMark)) {
+    $m = Get-Item $copyMark; $now = Get-CopyState
+    $new = @(Get-ChildItem -LiteralPath $copyFiles -Recurse -File -Force | Where-Object { $_.Name -notlike "COPY_*" -and $_.LastWriteTimeUtc -gt $m.LastWriteTimeUtc } | ForEach-Object { $_.FullName })
+    if ($new -or (Get-Content $copyMark -TotalCount 1) -ne $now) {
+        $touched += $(if ($new) { $new } else { "$copyFiles ($now)" })
+        Rename-Item $copyMark "COPY_CHANGED_$(Get-Date -Format 'yyyyMMdd-HHmmss').txt" -ErrorAction SilentlyContinue
+    }
+}
 if ($touched) { $ok = $false; $why = "GAME FILES CHANGED during the run: $($touched -join ', ')"; Write-Warning $why }
 # (wrestlers no CPU AI ran for 10 s after the bell - match_record.cpp's "record: person N ... no CPU AI" line: --cpu all
 # gives person 0 a CPU's port, yet no AI runs for him (13 Nov), so his idle / AI numbers are nobody's - not the CPU's)

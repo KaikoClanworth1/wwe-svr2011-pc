@@ -4,6 +4,7 @@
 #include "online_net.h"
 #include "fps_overlay.h"
 #include "online_overlay.h"
+#include "online_files.h"
 
 #include <algorithm>
 #include <array>
@@ -34,6 +35,10 @@
 #if defined(__ANDROID__)
 #include <jni.h>
 #include <SDL3/SDL_system.h>
+#endif
+
+#if defined(__SWITCH__)
+#include "../switch/nx_connection.h"
 #endif
 
 #include <rex/cvar.h>
@@ -79,6 +84,12 @@ void SetTimeout(Socket s, int seconds) {
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
+#endif
+
+#if defined(__SWITCH__)
+constexpr size_t kReadSize = 8192;  // (on the stack twice, the relay's and its request's: a thread has 128 KB there)
+#else
+constexpr size_t kReadSize = 65536;
 #endif
 
 bool SendAll(Socket s, const std::string& data) {
@@ -308,7 +319,7 @@ std::optional<Response> SocketRequest(const std::string& method, const Url& url,
     for (const auto& [k, v] : headers) request += k + ": " + v + "\r\n";
     request += "\r\n" + body;
     if (SendAll(s, request)) {
-      char buf[65536];
+      char buf[kReadSize];
       int n;
       while ((n = int(recv(s, buf, sizeof(buf), 0))) > 0 && raw.size() < (32u << 20)) raw.append(buf, size_t(n));
     }
@@ -384,6 +395,46 @@ std::optional<Response> BridgeRequest(const std::string& method, const std::stri
   return ParseRaw(raw);
 }
 
+#elif defined(__SWITCH__)
+
+// https through the console's own connection (switch/nx_connection.h: the certificate and the name are always checked).
+bool OpenTls(nx_net::Connection& c, const Url& url, bool no_delay) {
+  nx_net::Url u;
+  u.https = true, u.host = url.host, u.port = url.port;
+  std::string why;
+  if (c.Open(u, "/SvR2011", why, no_delay)) return true;
+  static std::atomic<int> said{0};  // (asked every few seconds: not a line each time)
+  if (said++ < 10) REXLOG_WARN("online: https - {}", why);
+  return false;
+}
+std::string TlsHead(const std::string& method, const Url& url, const char* version, const Headers& headers) {
+  std::string head = method + " " + url.path + " " + version + "\r\nHost: " + url.host +
+                     (url.port == 443 ? "" : ":" + std::to_string(url.port)) + "\r\nUser-Agent: SvR2011-Switch/1.0\r\n";
+  for (const auto& [k, v] : headers) head += k + ": " + v + "\r\n";
+  return head;
+}
+
+std::optional<Response> TlsRequest(const std::string& method, const Url& url, const Headers& headers,
+                                   const std::string& body) {
+  nx_net::Connection c;
+  if (!OpenTls(c, url, false)) return std::nullopt;
+  // (HTTP/1.0: the answer comes plain, up to the server's close)
+  const std::string head = TlsHead(method, url, "HTTP/1.0", headers) + "Connection: close\r\nContent-Length: " +
+                           std::to_string(body.size()) + "\r\n\r\n";
+  if (!c.Write(head.data(), head.size()) || (!body.empty() && !c.Write(body.data(), body.size()))) return std::nullopt;
+  std::string raw;
+  const bool whole = c.ReadAll(raw, 32u << 20);
+  auto r = ParseRaw(raw);
+  if (!r) return r;
+  // Cut short? By its length where the server says one, else by how the connection ended.
+  if (const auto it = r->headers.find("content-length"); it != r->headers.end() && method != "HEAD") {
+    if (r->body.size() < size_t(std::strtoull(it->second.c_str(), nullptr, 10))) return std::nullopt;
+  } else if (!whole) {
+    return std::nullopt;
+  }
+  return r;
+}
+
 #endif
 
 std::optional<Response> RequestImpl(const std::string& method, const Url& url, const Headers& headers,
@@ -391,6 +442,8 @@ std::optional<Response> RequestImpl(const std::string& method, const Url& url, c
   if (url.https) {
 #if defined(__ANDROID__)
     return BridgeRequest(method, full_url, headers, body);
+#elif defined(__SWITCH__)
+    return TlsRequest(method, url, headers, body);
 #else
     static std::once_flag once;
     std::call_once(once, [] { REXLOG_WARN("online: https servers aren't supported on this platform yet"); });
@@ -414,7 +467,7 @@ std::string ServerBase() {
 void HandleHttp(Socket s) {
   SetTimeout(s, 60);
   std::string data;
-  char buf[65536];
+  char buf[kReadSize];
   size_t head_end;
   while ((head_end = data.find("\r\n\r\n")) == std::string::npos) {
     const int n = int(recv(s, buf, sizeof(buf), 0));
@@ -547,6 +600,8 @@ void HandleGp(Socket s) {
         if (!session || session->status != 200 || JsonField(session->body, "ok") != "true") {
           const std::string why = !session ? "the server didn't answer" : JsonField(session->body, "error");
           REXLOG_WARN("online: presence login refused: {}", why.empty() ? "not signed in" : why);
+          // (a token the server no longer takes: the gate names it at the next try - only set here, the poll clears it)
+          if (session && session->status == 401) svr2011::SetOnlineSignInRefused(true);
           // (an account the server keeps off online: why, on screen - the launcher's Online tab does the steps)
           if (session && session->status == 403 && !why.empty())
             svr2011::ShowNotice("Online: " + why + " (the launcher's Online tab)", 12.0f);
@@ -768,7 +823,7 @@ std::unique_ptr<Half> StartHalf(const Url& /*url*/, const std::string& full_url,
 
 #else
 
-// Plain http over a socket (no TLS here: https servers need Windows or Android).
+// Plain http over a socket (no TLS here: https servers need Windows, Android or the Switch).
 struct SocketHalf : Half {
   Socket s = kBadSocket;
   std::string early;  // (body bytes read with the headers)
@@ -824,8 +879,59 @@ struct SocketHalf : Half {
   void Finish() override { SendAll(s, "0\r\n\r\n"); }
 };
 
+#if defined(__SWITCH__)
+// The same over https, each half on a connection of its own: one thread each.
+struct TlsHalf : Half {
+  nx_net::Connection c;
+  std::string early;
+  int Start(const Url& url, bool post, const Headers& headers) {
+    if (!OpenTls(c, url, true)) return 0;
+    std::string head = TlsHead(post ? "POST" : "GET", url, post ? "HTTP/1.1" : "HTTP/1.0", headers);
+    if (post) head += "Transfer-Encoding: chunked\r\nContent-Type: application/octet-stream\r\n";
+    head += "\r\n";
+    if (!c.Write(head.data(), head.size())) return 0;
+    if (post) return 200;
+    std::string answer;
+    char buf[4096];
+    while (answer.find("\r\n\r\n") == std::string::npos && answer.size() < 65536) {
+      const int n = c.Read(buf, sizeof(buf));
+      if (n <= 0) return 0;
+      answer.append(buf, size_t(n));
+    }
+    const size_t end = answer.find("\r\n\r\n");
+    if (end == std::string::npos || answer.compare(0, 5, "HTTP/") != 0) return 0;
+    early = answer.substr(end + 4);
+    return std::atoi(answer.c_str() + answer.find(' ') + 1);
+  }
+  int Read(uint8_t* buf, size_t size) override {
+    if (!early.empty()) {
+      const size_t n = std::min(size, early.size());
+      std::memcpy(buf, early.data(), n);
+      early.erase(0, n);
+      return int(n);
+    }
+    const int n = c.Read(buf, size);
+    return n > 0 ? n : -1;
+  }
+  bool Write(const uint8_t* data, size_t size) override {
+    char head[16];
+    std::snprintf(head, sizeof(head), "%zx\r\n", size);
+    const std::string chunk = head + std::string(reinterpret_cast<const char*>(data), size) + "\r\n";
+    return c.Write(chunk.data(), chunk.size());
+  }
+  void Finish() override { c.Write("0\r\n\r\n", 5); }
+};
+#endif
+
 std::unique_ptr<Half> StartHalf(const Url& url, const std::string& /*full_url*/, bool post, const Headers& headers,
                                 int* status) {
+#if defined(__SWITCH__)
+  if (url.https) {
+    auto half = std::make_unique<TlsHalf>();
+    *status = half->Start(url, post, headers);
+    return half;
+  }
+#endif
   auto half = std::make_unique<SocketHalf>();
   *status = half->Start(url, post, headers);
   return half;

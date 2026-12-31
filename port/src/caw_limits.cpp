@@ -123,6 +123,12 @@ rex::memory::Memory* g_memory = nullptr;
 // (test aid SVR2011_TEST_FALLBACK_CAP_MB=<MB>: a lower cap - a full fallback memory sooner)
 const uint32_t kFallbackMax = [] {
   if (const char* v = std::getenv("SVR2011_TEST_FALLBACK_CAP_MB"); v && *v) return uint32_t(std::strtoul(v, nullptr, 10)) << 20;
+#if defined(__SWITCH__)
+  // (this memory is the console's own too, 3.2 GB for the game and its graphics driver. On: a match that needs more ends with the
+  // "out of game memory" notice instead of the console closing the game. Off until a match with rooms is seen to need it)
+  constexpr bool kLowerOnSwitch = false;
+  if (kLowerOnSwitch) return 96u << 20;
+#endif
   return 192u << 20;
 }();
 std::mutex g_fallback_mutex;

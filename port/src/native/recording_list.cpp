@@ -9,7 +9,13 @@
 #include <cstring>
 #include <type_traits>
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
+
+REXCVAR_DEFINE_BOOL(native_record_light, false, "GPU",
+                    "Native renderer, phones with few fast cores: the record thread (native_record_thread) takes "
+                    "its work in bigger batches, sleeps when it has none instead of spinning, and stays on the "
+                    "phone's slow cores - the fast ones are left to the game's own threads. At the next start");
 
 namespace svr2011::native {
 
@@ -22,8 +28,26 @@ constexpr size_t kMaxChunks = 256;  // (reserved: the worker reads the list whil
 constexpr size_t kPublishEvery = 512;
 constexpr int kWorkerSpins = 8, kFinishSpins = 32;
 #else
-constexpr size_t kPublishEvery = 32;
-constexpr int kWorkerSpins = 256, kFinishSpins = 2000;
+// native_record_light (phones with few fast cores; Mali mode turns it on): the worker's spinning - each spin a
+// yield, a kernel call - held most of a fast core on a Galaxy A51 (4 fast cores for the logic thread, the render
+// thread and the game's two or three list builders). Light: batches of 128, the worker sleeps as soon as it has
+// caught up, and stays on the phone's slow cores (android_perf.h) - replaying is a small job.
+struct Tune {
+  size_t publish_every = 32;
+  int worker_spins = 256, finish_spins = 2000;
+  bool light = false;
+};
+const Tune& Tuning() {
+  static const Tune tune = [] {
+    Tune t;
+    if (REXCVAR_GET(native_record_light)) t = {128, 0, 400, true};
+    return t;
+  }();
+  return tune;
+}
+#define kPublishEvery Tuning().publish_every
+#define kWorkerSpins Tuning().worker_spins
+#define kFinishSpins Tuning().finish_spins
 #endif
 
 template <typename T>
@@ -190,6 +214,9 @@ void RecordingList::Finish() {
 
 void RecordingList::Worker() {
   svr2011::PerfHintThread();  // (android_perf.h: in the phone's hint session with the frame's thread)
+#if !defined(__SWITCH__)
+  if (Tuning().light) svr2011::KeepOnSlowCores("the renderer's record thread");
+#endif
   uint64_t pos = 0, epoch = 0;
   while (true) {
     const uint64_t e = epoch_.load(std::memory_order_seq_cst);

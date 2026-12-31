@@ -60,9 +60,19 @@ import java.util.List;
 
 final class DiscoverPage {
     static final int kPerPage = 24, kTries = 6;
+    static final long kStep = 1 << 20;
     static final int[] kBackoff = {2, 5, 10, 30};  // (seconds between tries; then 30 s each)
-    static final String[] kTypes = {"", "entrance", "superstar", "arena", "moveset", "show"};
-    static final String[] kTypeNames = {"All types", "Entrance", "Superstar", "Arena", "Move-set", "Show"};
+    static final String[] kTypes = {"", "entrance", "superstar", "arena", "moveset", "show", "weapon", "title", "backstage"};
+    static final String[] kTypeNames = {"All types", "Entrance", "Superstar", "Arena", "Move-set", "Show", "Weapon", "Title", "Backstage"};
+    // The types the server takes (its list answer's "kinds", 2.3.0): the first five always; Weapon and Title only when
+    // it lists them - an older server has no "kinds" (and would refuse them). Bit n = kTypes[n].
+    static final int kBaseKinds = 0x3E;
+    // The newer types this app installs, named on every Discovery request (kinds=, 2.3.0 - docs/DISCOVERY_API.md):
+    // the server leaves a mod whose every type a client didn't name out of its lists, so older apps never see one.
+    // backstage (rooms) only while the game takes backstage mods (src/backstage_switch.h).
+    static final String kKinds = "kinds=weapon,title" + (BackstageSwitch.ON ? ",backstage" : "");
+    private int kinds_ = kBaseKinds;
+    private final List<Integer> typeRows_ = new ArrayList<>();  // (the type list's rows: kTypes index, 0 all)
     static final String[] kSorts = {"new", "updated", "popular", "name"};
     static final String[] kSortNames = {"Newest", "Recently updated", "Most downloaded", "Name"};
     static final String[] kSortNamesRated = {"Newest", "Recently updated", "Most downloaded", "Name", "Most upvoted"};  // (+ sort=upvotes while upvotes are on)
@@ -106,6 +116,12 @@ final class DiscoverPage {
         return OnlinePage.base(a_.settings().getString("online_server", OnlinePage.kDefaultServer));
     }
 
+    // A Discovery request's URL: the server's base, the path and kinds= (an /api/mods request only).
+    String url(String path) {
+        if (path.startsWith("/api/mods") && !path.contains("kinds=")) path += (path.indexOf('?') >= 0 ? "&" : "?") + kKinds;
+        return base() + path;
+    }
+
     String token() { return a_.settings().getString("online_token", ""); }
 
     View view() {
@@ -132,6 +148,7 @@ final class DiscoverPage {
         });
         find.addView(words_, a_.fullWidth(6));
         type_ = spinner(kTypeNames);
+        kindsApply();
         a_.row(find, "Type", null, type_);
         sort_ = spinner(kSortNames);  // (sorts(): "Most upvoted" while the server has upvotes on)
         a_.row(find, "Order", null, sort_);
@@ -249,6 +266,53 @@ final class DiscoverPage {
         sort_.setSelection(pos < (rated ? kSortNamesRated : kSortNames).length ? pos : 0);
     }
 
+    // The list answer's "kinds" (2.3.0 servers): the types it takes; none - an older server: the first five only.
+    void kinds(JSONArray list) {
+        int k = kBaseKinds;
+        for (int i = 0; list != null && i < list.length(); i++)
+            for (int n = 1; n < kTypes.length; n++) if (kTypes[n].equals(list.optString(i))) k |= 1 << n;
+        if (k == kinds_) return;
+        kinds_ = k;
+        kindsApply();
+    }
+
+    // The type list and the edit form's ticks as the server's kinds allow (the list keeps its choice while it is there).
+    void kindsApply() {
+        int pos = type_.getSelectedItemPosition(), was = pos >= 0 && pos < typeRows_.size() ? typeRows_.get(pos) : 0, keep = 0;
+        typeRows_.clear();
+        List<String> names = new ArrayList<>();
+        for (int n = 0; n < kTypes.length; n++) {
+            if (n > 0 && (kinds_ & (1 << n)) == 0) continue;
+            if (n == was) keep = typeRows_.size();
+            typeRows_.add(n);
+            names.add(kTypeNames[n]);
+        }
+        type_.setAdapter(adapter(names.toArray(new String[0])));
+        type_.setSelection(keep);
+        for (int k = 0; k < eTypes_.length; k++)
+            if (eTypes_[k] != null) {
+                boolean on = (kinds_ & (1 << (k + 1))) != 0;
+                eTypes_[k].setVisibility(on ? View.VISIBLE : View.GONE);
+                if (!on) eTypes_[k].setChecked(false);
+            }
+    }
+
+    // A new championship installed (manifest type=title and new=1).
+    static boolean newTitle(File dest) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                 new FileInputStream(new File(dest, "manifest.txt")), "UTF-8"))) {
+            boolean title = false, fresh = false;
+            for (String l; (l = r.readLine()) != null;) {
+                l = l.trim();
+                if (l.equals("type=title")) title = true;
+                if (l.equals("new=1")) fresh = true;
+            }
+            return title && fresh;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     String sortKey() {
         int pos = sort_.getSelectedItemPosition();
         return pos >= 0 && pos < kSorts.length ? kSorts[pos] : pos == kSorts.length && sortsRated_ ? "upvotes" : "new";
@@ -285,7 +349,7 @@ final class DiscoverPage {
             boolean again = false;
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(base() + path).openConnection();
+                c = (HttpURLConnection) new URL(url(path)).openConnection();
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(30000);
                 String t = token();
@@ -368,7 +432,8 @@ final class DiscoverPage {
         } catch (java.io.UnsupportedEncodingException e) {
             q = "";
         }
-        final String path = "/api/mods?q=" + q + "&type=" + kTypes[type_.getSelectedItemPosition()]
+        final int row = type_.getSelectedItemPosition();
+        final String path = "/api/mods?q=" + q + "&type=" + kTypes[row >= 0 && row < typeRows_.size() ? typeRows_.get(row) : 0]
             + "&sort=" + sortKey() + "&page=" + page_n_;
         if (!downloading_) a_.status("Looking…");
         final Answer[] r = new Answer[1];
@@ -443,6 +508,7 @@ final class DiscoverPage {
         JSONObject j = json(r);
         total_ = j.optInt("total", 0);
         sorts(j.optBoolean("upvotes_on", false));
+        kinds(j.optJSONArray("kinds"));
         JSONArray mods = j.optJSONArray("mods");
         final List<ImageView> thumbs = new ArrayList<>();
         for (int i = 0; mods != null && i < mods.length() && i < kPerPage; i++) {
@@ -871,13 +937,20 @@ final class DiscoverPage {
         a_.background(() -> {
             File dir = new File(a_.getCacheDir(), "discovery");
             dir.mkdirs();
-            File part = new File(dir, "discovery_" + id + ".part"), file = new File(dir, "discovery.svrmod");
+            partsClean(dir);
+            File part = new File(dir, "discovery_" + id + ".part"), file = new File(dir, "discovery.svrmod"), tag = tagOf(part);
             String why = downloadTo("/api/mods/" + id + "/file", part);
-            if (!why.isEmpty() || !part.renameTo(file)) {
-                part.delete();
+            if (why.isEmpty() && part.renameTo(file)) {
+                tag.delete();
+            } else {
+                boolean kept = !cancel_ && !why.isEmpty() && tag.exists();
+                if (!kept) {
+                    part.delete();
+                    tag.delete();
+                }
                 result[0] = cancel_ ? "Download of \"" + name + "\" cancelled - nothing was installed."
                     : "Download of \"" + name + "\" failed (" + (why.isEmpty() ? "the file couldn't be put in place" : why)
-                        + ") - nothing was installed. Try again in a moment.";
+                        + ") - nothing was installed. Try again in a moment" + (kept ? ": it goes on where it stopped." : ".");
                 return;
             }
             a_.runOnUiThread(() -> progressText_.setText("Installing \"" + name + "\"…"));
@@ -885,7 +958,7 @@ final class DiscoverPage {
             File had = recFolder(id);
             final boolean wasOff = had != null && new File(had, "disabled").exists();
             try (InputStream in = new FileInputStream(file)) {
-                ModsPage.Installed r = ModsPage.install(a_, in, false, mods_::askMoves);
+                ModsPage.Installed r = ModsPage.install(a_, in, false, mods_::askMoves, had);
                 if (wasOff) new java.io.FileOutputStream(new File(r.dest, "disabled")).close();  // (its on / off kept)
                 prefs().edit().putLong("mod" + id, version(m)).putString("dir" + id, r.dest.getAbsolutePath())
                     .putString("ver" + id, m.optString("version")).putString("hash" + id, Long.toHexString(hash)).apply();
@@ -894,7 +967,9 @@ final class DiscoverPage {
                 }
                 installed[0] = true;
                 result[0] = "Installed \"" + r.name + "\" - it's on the Mods tab and loads the next time the game starts."
-                    + (r.note.isEmpty() ? "" : " " + r.note);
+                    + (r.note.isEmpty() ? "" : " " + r.note)
+                    + (r.dest != null && newTitle(r.dest) ? " A new championship: it needs the game 2.3.0, isn't in online "
+                       + "matches, and three titles with their own belt fit at once." : "");
                 android.util.Log.i("SvR2011", "discovery: mod " + id + " \"" + name + "\" installed to " + r.dest);
             } catch (ModsPage.Declined e) {
                 result[0] = "Downloaded \"" + name + "\" - not installed: " + e.getMessage() + ".";
@@ -928,25 +1003,54 @@ final class DiscoverPage {
         });
     }
 
+    // A broken download's .tag beside its part: the file's ETag, which version of the mod it is.
+    static File tagOf(File part) { return new File(part.getPath() + ".tag"); }
+
+    // The parts nobody came back for in 14 days.
+    static void partsClean(File dir) {
+        File[] parts = dir.listFiles((d, n) -> n.startsWith("discovery_") && n.endsWith(".part"));
+        if (parts == null) return;
+        for (File p : parts) {
+            if (System.currentTimeMillis() - p.lastModified() < 14L * 86400000L) continue;
+            p.delete();
+            tagOf(p).delete();
+        }
+    }
+
     // The file into `part` as it comes, with progress (launcher/discover_tab.c download_to). "" when every byte is in
-    // (the Content-Length's, when the server gave one); else why not.
+    // (the Content-Length's, when the server gave one); else why not. A connection that breaks is tried again, kTries
+    // without kStep more of the file; when it gives up, the part stays with its .tag and the next download goes on from
+    // there (If-Range: only while the mod's file is the same one).
     String downloadTo(String path, File part) {
-        long have = 0, total = -1;
+        long have = 0, total = -1, triedAt;
         int tries = 0;
         boolean done = false;
-        String why = "";
+        String why = "", etag = "";
+        final File tag = tagOf(part);
+        if (tag.isFile() && part.isFile()) {  // (what an earlier download of it got)
+            try (InputStream in = new FileInputStream(tag)) {
+                etag = new String(readAll(in), StandardCharsets.UTF_8).trim();
+            } catch (IOException ignored) {
+            }
+            if (!etag.isEmpty()) have = part.length();
+        }
+        triedAt = have;
         byte[] buf = new byte[1 << 16];
         while (!done && !cancel_) {
             boolean broke = true, busy = false;
             int status = 0;
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(base() + path).openConnection();
+                c = (HttpURLConnection) new URL(url(path)).openConnection();
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(30000);  // (30 s without a byte: broken)
                 String t = token();
                 if (!t.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + t);
-                if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                c.setRequestProperty("Accept-Encoding", "identity");  // (the sizes and the Range are the file's own bytes)
+                if (have > 0) {
+                    c.setRequestProperty("Range", "bytes=" + have + "-");
+                    if (!etag.isEmpty()) c.setRequestProperty("If-Range", etag);
+                }
                 status = c.getResponseCode();
                 long len = c.getContentLengthLong();
                 if (status == 206 && have > 0) {  // (the rest, from where it broke)
@@ -961,10 +1065,22 @@ final class DiscoverPage {
                     } else if (len >= 0) total = have + len;
                 }
                 if (status == 200 || (status == 206 && have == 0)) {  // (the whole file: from the start)
-                    have = 0;
+                    have = triedAt = 0;
                     total = len;
+                    etag = c.getHeaderField("ETag") != null ? c.getHeaderField("ETag") : "";
+                    tag.delete();
+                    if (!etag.isEmpty()) {
+                        try (OutputStream out = new FileOutputStream(tag)) {
+                            out.write(etag.getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
                 }
-                if (status == 200 || status == 206) {
+                // (the rest of the file, then twice the mod unpacked: the install's stage and the copy in the game folder)
+                final long need = total - have + 2 * total + (64L << 20), room = part.getParentFile().getUsableSpace();
+                if ((status == 200 || status == 206) && total > 0 && room > 0 && room < need) {
+                    broke = false;
+                    why = "it needs " + FileOps.human(need) + " of free storage, there is " + FileOps.human(room);
+                } else if (status == 200 || status == 206) {
                     long t0 = System.currentTimeMillis(), last = 0, at0 = have;
                     try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(part, have > 0)) {
                         for (;;) {
@@ -993,6 +1109,9 @@ final class DiscoverPage {
                     if (!cancel_ && !broke && why.isEmpty()) done = true;
                 } else if (status == 502 || status == 503 || status == 504) {
                     busy = true;  // (the server is there but its storage is slow just now: tried again)
+                } else if (status == 416 && have > 0) {  // (nothing after what is here: from the start)
+                    have = 0;
+                    etag = "";
                 } else if (status != 0) {
                     broke = false;  // (the server said no - 404, 403...: not worth trying again)
                     why = "the server said " + status;
@@ -1003,6 +1122,10 @@ final class DiscoverPage {
                 if (c != null) c.disconnect();
             }
             if (done || cancel_ || !broke && !busy || !why.isEmpty()) break;
+            if (have >= triedAt + kStep) {  // (it goes forward: a big file over a bad line breaks many times)
+                tries = 0;
+                triedAt = have;
+            }
             if (++tries >= kTries) {
                 why = "the connection kept breaking";
                 break;
@@ -1060,16 +1183,20 @@ final class DiscoverPage {
         eDesc_ = formField(form, "Description", 2000, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         eDesc_.setSingleLine(false);
         eDesc_.setMinLines(3);
-        LinearLayout types = new LinearLayout(a_);
-        types.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout types = null;  // (rows of three: eight don't fit one row on a phone)
         for (int k = 0; k < eTypes_.length; k++) {
+            if (k % 3 == 0) {
+                types = new LinearLayout(a_);
+                types.setOrientation(LinearLayout.HORIZONTAL);
+                form.addView(types, a_.fullWidth(6));
+            }
             eTypes_[k] = new CheckBox(a_);
             eTypes_[k].setText(kTypeNames[k + 1]);
             eTypes_[k].setTextColor(LauncherActivity.kText);
             eTypes_[k].setButtonTintList(android.content.res.ColorStateList.valueOf(LauncherActivity.kRed));
             types.addView(eTypes_[k], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
-        form.addView(types, a_.fullWidth(6));
+        kindsApply();
         Button save = a_.button("Save", LauncherActivity.kRed), cancel = a_.button("Cancel", LauncherActivity.kCard);
         save.setOnClickListener(v -> saveEdit());
         cancel.setOnClickListener(v -> {
@@ -1116,6 +1243,7 @@ final class DiscoverPage {
             boolean on = false;
             for (int i = 0; ty != null && i < ty.length(); i++) on |= kTypes[k + 1].equals(ty.optString(i));
             eTypes_[k].setChecked(on);
+            if ((kinds_ & (1 << (k + 1))) == 0) eTypes_[k].setVisibility(View.GONE);
         }
         edit_.setVisibility(View.VISIBLE);
         updateOwner();
@@ -1330,7 +1458,7 @@ final class DiscoverPage {
         Answer r = new Answer();
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(base() + path).openConnection();
+            c = (HttpURLConnection) new URL(url(path)).openConnection();
             c.setConnectTimeout(10000);
             c.setReadTimeout(60000);
             c.setRequestMethod(method);  // (Android's HttpURLConnection takes PATCH)
@@ -1387,12 +1515,22 @@ final class DiscoverPage {
                 + "\r\nContent-Disposition: form-data; name=\"svrmod\"; filename=\"" + fileName.replace("\"", "")
                 + "\"\r\nContent-Type: application/zip\r\n\r\n").getBytes(StandardCharsets.UTF_8);
             byte[] tail = ("\r\n--" + b + "--\r\n").getBytes(StandardCharsets.UTF_8);
+            // (whether the server takes it, before anything is sent: a refusal in the middle of an upload can't be read;
+            // an older server doesn't know the question - 404)
+            if (size >= 0) {
+                Answer may = send("GET", "/api/mods/upload_check?size=" + size + "&id=" + id, null, null, t);
+                if (may.status >= 400 && !json(may).optString("error").isEmpty()) {
+                    r.status = may.status;
+                    r.data = may.data;
+                    return;
+                }
+            }
             HttpURLConnection c = null;
             try (InputStream in = a_.getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("can't read the file");
-                c = (HttpURLConnection) new URL(base() + "/api/mods/" + id + "/file").openConnection();
+                c = (HttpURLConnection) new URL(url("/api/mods/" + id + "/file")).openConnection();
                 c.setConnectTimeout(10000);
-                c.setReadTimeout(300000);  // (the server stores it before it answers)
+                c.setReadTimeout(900000);  // (the server stores it before it answers)
                 c.setRequestMethod("PUT");
                 c.setDoOutput(true);
                 c.setRequestProperty("Authorization", "Bearer " + t);

@@ -362,6 +362,12 @@ static int install_zip(const WCHAR *zip, WCHAR *err, size_t errn)
     remove_tree(work);
     CreateDirectoryW(work, NULL);
     CreateDirectoryW(files, NULL);
+    {   /* (the files unpacked, and the new ones beside the old while they are swapped) */
+        const long long total = unzip_total(zip);
+        if (total > 0 && (!update_room(work, (unsigned long long)total * 3 / 2, err, errn) ||
+                          (s_game[0] && dir_exists(s_game) && !update_room(s_game, (unsigned long long)total / 2, err, errn))))
+            goto done;
+    }
     say(L"Unpacking the update\x2026");
     if (!unzip_file(zip, files)) {
         swprintf_s(err, errn, L"Could not unpack the update.");
@@ -401,6 +407,8 @@ static int install_release(const UpdateInfo *info, WCHAR *err, size_t errn)
     swprintf_s(name, 80, L"SvR2011-PC-v%s.zip", info->version);
     join(zip, dir, name);
     if (!file_exists(zip)) {
+        if (info->size && !update_room(dir, UPDATE_NEED(info->size), err, errn))
+            return 0;
         say(L"Downloading version %s\x2026", info->version);
         swprintf_s(part, MAX_PATH + 8, L"%s.part", zip);
         if (!update_download_cb(info->url, part, on_progress, NULL, &s_cancel, err, errn))
@@ -796,6 +804,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if ((slash = wcsrchr(s_launcher, L'\\')))
         *slash = 0;
     wcscpy_s(s_game, MAX_PATH, s_launcher);
+    if (update_managed(s_launcher)) {   /* (RecompLauncher's copy: it replaces the files itself) */
+        update_log(s_game, "updater", L"not started: RecompLauncher keeps this copy up to date");
+        console_setup();
+        cprint(L"RecompLauncher keeps this up to date\n");
+        return 1;
+    }
     if (!argv || argc < 2) {
         MessageBoxW(NULL, L"Start the SvR 2011 launcher and use its Update button.", TITLE, MB_OK | MB_ICONINFORMATION);
         return 1;

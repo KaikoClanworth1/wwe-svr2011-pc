@@ -418,7 +418,7 @@ void Draw() {
                      "its model, name and entrance. It shows on CHANGE ATTIRE; the superstar's pictures stay.");
   std::vector<Problem> problems;
   Problems(problems);
-  ImGui::BeginChild("attire_body", ImVec2(ImGui::GetContentRegionAvail().x * 0.58f, -48 * g_scale), false);
+  BeginPane("attire_body", ImVec2(ImGui::GetContentRegionAvail().x * 0.58f, -48 * g_scale), false);
   const auto& stars = Stars();
   const StarInfo* who = StarOrDlcById(g_at.star);
   ImGui::SetNextItemWidth(320 * g_scale);
@@ -589,7 +589,7 @@ void Draw() {
     }
   }
   if (ImGui::CollapsingHeader("Attires inside a model pac")) Editor();
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginGroup();
   {  // (the gear another attire lends: shown on that attire's entry)
@@ -691,7 +691,7 @@ void Editor() {
   ImGui::BeginDisabled(!g_ed.dirty);
   PushAccent();
   if (ImGui::Button("Save the pac as...", ImVec2(220 * g_scale, 0))) {
-    const std::wstring f = PickFile(true, L"Save the edited model pac (a copy)", kPacFilter, 1, L"pac", fs::path(g_ed.file).filename().c_str());
+    const std::wstring f = PickFile(true, L"Save the edited model pac (a copy)", kPacFilter, 1, L"pac", fs::path(g_ed.file).filename().wstring().c_str());
     if (!f.empty() && InGamePac(f)) Status("Not into the game's pac folder: save the copy elsewhere (a superstar mod carries it).");
     else if (!f.empty()) {
       const bool ok = WriteFile(Utf8(f), EpacWrite(g_ed.pac));

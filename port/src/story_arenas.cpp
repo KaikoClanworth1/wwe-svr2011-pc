@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -37,6 +38,8 @@
 
 #include "generated/default/svr2011_init.h"
 #include "arena_mods.h"
+#include "caller_nv.h"
+#include "story_arenas.h"
 #include "story_designer.h"
 #include "superstar_mods.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -157,13 +160,35 @@ std::string FolderOf(uint32_t tag, int arena) {
   return svr2011::ArenaModName(folder).empty() ? std::string() : folder;
 }
 
-std::string ModOf(const uint8_t* moment) { return FolderOf(Rd16(moment + kTag), int(Rd16(moment + kArena))); }
+// A scene's tag (scene moments, 30 Dec): the scene's constructor (sub_82627E30) writes all of its 4048 bytes field by
+// field but three kinds of gap - the cast records' +6 / +7, one byte after each of the 16 4-byte entries from +3408,
+// one after the first byte of the 8 records from +3472 - and a slot is used again without being cleared, so a gap holds
+// what an older moment left there. Nothing reads them (they'd be garbage), the moment's sum counts them (sub_82626D40:
+// the 4048 bytes) and the moment is copied whole. So the tag is the last cast record's +6 / +7 (+62) and its check,
+// the tag ^ A55A, the gaps at +3411 and +3415: an older moment's bytes pass both 1 in 65536 times and then need a tag
+// of an arena mod made from the scene's own arena. A new scene has the four made zero here (the constructor's hook).
+constexpr uint32_t kSceneTag = 62, kCheckHi = 3411, kCheckLo = 3415, kCheck = 0xA55A;
+
+uint32_t SceneTag(const uint8_t* scene) {
+  const uint32_t tag = Rd16(scene + kSceneTag);
+  return tag && (uint32_t(scene[kCheckHi]) << 8 | scene[kCheckLo]) == (tag ^ kCheck) ? tag : 0;
+}
+
+void PutSceneTag(uint8_t* scene, uint32_t tag) {
+  const uint32_t check = tag ? tag ^ kCheck : 0;
+  Wr16(scene + kSceneTag, tag);
+  scene[kCheckHi] = uint8_t(check >> 8), scene[kCheckLo] = uint8_t(check);
+}
+
+// (`moment`: its body; the byte 8 before it its type, 0 a match, 1 a scene)
+uint32_t TagOf(const uint8_t* moment) { return moment[-8] == 0 ? Rd16(moment + kTag) : moment[-8] == 1 ? SceneTag(moment) : 0; }
+std::string ModOf(const uint8_t* moment) { return FolderOf(TagOf(moment), int(Rd16(moment + kArena))); }
 
 // -- the stories' copies
 bool Tagged(const svrfmt::Bytes& d) {
   for (uint32_t i = 0; i < kMomentCount; ++i) {
     const uint8_t* m = d.data() + kMoments + i * kMomentSize;
-    if (Rd16(m - 6) != 0xFFFF && m[-8] == 0 && Rd16(m + kTag)) return true;
+    if (Rd16(m - 6) != 0xFFFF && TagOf(m)) return true;
   }
   return false;
 }
@@ -271,14 +296,17 @@ REX_HOOK_RAW(sub_828B59A8) {
   ctx.r3.u64 = g_text;
 }
 
-// The arena of the story's current moment, set for the files read from here on (a scene: the game's arenas).
+// The arena of the story's current moment, set for the files read from here on: a match's or a scene's custom arena
+// (a scene keeps its arena at +2 as a match does, and the set's loader reads that one for either: sub_822FCC38 /
+// sub_822FCAF8), else the game's arenas.
 static void ArenaOfMoment(PPCContext& ctx, uint8_t* base, uint32_t story, const char* when) {
   const uint32_t moment = Call(ctx, base, sub_8262A670, story);
-  const bool match = moment && base[moment - 8] == 0;
-  const uint32_t tag = match ? Rd16(base + moment + kTag) : 0;
-  const std::string folder = match ? ModOf(base + moment) : std::string();
-  svr2011::SetStoryArena(folder, match ? int(Rd16(base + moment + kArena)) : -1);
-  REXLOG_INFO("[svr2011] story arenas: {} - a {}, tag {:04X}: {}", when, match ? "match" : "scene", tag,
+  const uint8_t type = moment ? base[moment - 8] : 0xFF;
+  const uint32_t tag = moment ? TagOf(base + moment) : 0;
+  const std::string folder = moment ? ModOf(base + moment) : std::string();
+  svr2011::SetStoryArena(folder, folder.empty() ? -1 : int(Rd16(base + moment + kArena)));
+  REXLOG_INFO("[svr2011] story arenas: {} - a {}, arena {}, tag {:04X}: {}", when, type == 0 ? "match" : type == 1 ? "scene" : "moment",
+              moment ? int(Rd16(base + moment + kArena)) : -1, tag,
               folder.empty() ? std::string("the game's arena") : svr2011::ArenaModName(folder));
 }
 
@@ -302,3 +330,184 @@ REX_HOOK_RAW(sub_8262A430) {
   __imp__sub_8262A430(ctx, base);
   if (story && (from == 0x8276C810 || from == 0x82321F94)) ArenaOfMoment(ctx, base, story, "the next moment plays");
 }
+
+// ---- a scene's arena (user 30 Dec: "add custom arenas to story scenes too")
+//
+// A scene's constructor (sub_82627E30(scene)): its four tag bytes made zero - they are gaps it leaves as they were.
+REX_EXTERN(__imp__sub_82627E30);
+REX_HOOK_RAW(sub_82627E30) {
+  const uint32_t scene = ctx.r3.u32;
+  __imp__sub_82627E30(ctx, base);
+  if (scene) PutSceneTag(base + scene, 0);
+}
+
+// The scene editor's place list (sub_826539C8(editor) builds it, sub_82653890(editor) takes the pick): two tabs, each
+// editor +704 + 12 x tab = {?, +4 its entries, +8 how many}; an entry 16 bytes: +0 the arena (78 the backstage), +4 the
+// place there, +8 the bit of the scene's location mask it needs, +12 what unlocks it. An arena's row is named by
+// sub_828B54E0(arena) (78's by the place). Its picker is editor +692: +56 the tab, +692 the row; +720 another picker
+// whose +56 goes to the scene as well (sub_826528C8(editor, arena, place, that)).
+// Each custom arena that was made from an arena in the list gets a row of its own after the tab's rows: a copy of its
+// arena's row - the same place, mask bit and lock - named by the mod. The editor's lists stay the game's: ours are put
+// in only while those two run.
+namespace {
+constexpr uint32_t kPlaceLists = 704, kPlacePicker = 692, kPickerTab = 56, kPickerRow = 692, kBackstage = 78;
+constexpr uint32_t kRowText = 0x0FA0B300;  // (our rows' names: + the mod's number in g_rows; menu_hooks.cpp asks StoryArenaString)
+constexpr uint32_t kRowName = 0x82653C5C;  // (sub_828B54E0 from sub_826539C8, r31 the entry)
+constexpr uint32_t kPickSet = 0x8265394C;  // (sub_826528C8 from sub_82653890)
+struct Row {
+  int tab;
+  uint32_t entry;  // (its guest address in our list)
+  std::string folder;
+};
+std::vector<Row> g_rows;
+uint32_t g_lists[2] = {}, g_sizes[2] = {};  // (our lists: guest memory, kept)
+uint32_t g_saved[2][2] = {};                 // (the game's: entries, count)
+bool g_in = false;
+std::string g_pick;  // (the mod of the row picked, while sub_82653890 runs)
+std::map<uint32_t, uint32_t> g_names;
+
+// Our lists in place of the editor's (false: no custom arena gets a row).
+bool PutLists(uint8_t* base, uint32_t editor) {
+  if (g_in || !editor) return false;
+  const std::vector<std::string> folders = svr2011::ArenaModFolders();
+  if (folders.empty()) return false;
+  g_rows.clear();
+  auto* memory = rex::Runtime::instance()->memory();
+  bool any = false;
+  for (int t = 0; t < 2; ++t) {
+    uint8_t* l = base + editor + kPlaceLists + 12 * t;
+    const uint32_t entries = Rd32(l + 4), count = Rd32(l + 8);
+    g_saved[t][0] = entries, g_saved[t][1] = count;
+    if (!entries || !count || count > 400) continue;
+    std::vector<std::pair<uint32_t, std::string>> add;  // (the row copied, the mod)
+    for (const std::string& f : folders) {
+      const int from = svr2011::ArenaModBase(f);
+      if (from < 0 || from == int(kBackstage)) continue;
+      for (uint32_t i = 0; i < count; ++i)
+        if (Rd32(base + entries + 16 * i) == uint32_t(from)) {
+          add.emplace_back(entries + 16 * i, f);
+          break;
+        }
+    }
+    if (add.empty()) continue;
+    const uint32_t need = (count + uint32_t(add.size())) * 16;
+    if (g_sizes[t] < need) {
+      g_lists[t] = memory->SystemHeapAlloc(need), g_sizes[t] = g_lists[t] ? need : 0;
+      if (!g_lists[t]) continue;
+    }
+    std::memcpy(base + g_lists[t], base + entries, count * 16);
+    for (size_t k = 0; k < add.size(); ++k) {
+      const uint32_t at = g_lists[t] + (count + uint32_t(k)) * 16;
+      std::memcpy(base + at, base + add[k].first, 16);
+      g_rows.push_back({t, at, add[k].second});
+    }
+    l[4] = uint8_t(g_lists[t] >> 24), l[5] = uint8_t(g_lists[t] >> 16), l[6] = uint8_t(g_lists[t] >> 8), l[7] = uint8_t(g_lists[t]);
+    const uint32_t n = count + uint32_t(add.size());
+    l[8] = uint8_t(n >> 24), l[9] = uint8_t(n >> 16), l[10] = uint8_t(n >> 8), l[11] = uint8_t(n);
+    any = true;
+  }
+  if (!any) return false;
+  g_in = true;
+  return true;
+}
+
+void TakeLists(uint8_t* base, uint32_t editor) {
+  if (!g_in) return;
+  g_in = false;
+  for (int t = 0; t < 2; ++t) {
+    uint8_t* l = base + editor + kPlaceLists + 12 * t;
+    const uint32_t e = g_saved[t][0], n = g_saved[t][1];
+    l[4] = uint8_t(e >> 24), l[5] = uint8_t(e >> 16), l[6] = uint8_t(e >> 8), l[7] = uint8_t(e);
+    l[8] = uint8_t(n >> 24), l[9] = uint8_t(n >> 16), l[10] = uint8_t(n >> 8), l[11] = uint8_t(n);
+  }
+}
+}  // namespace
+
+REX_EXTERN(__imp__sub_826539C8);
+REX_HOOK_RAW(sub_826539C8) {
+  const uint32_t editor = ctx.r3.u32;
+  const bool ours = PutLists(base, editor);
+  __imp__sub_826539C8(ctx, base);
+  if (!ours) return;
+  TakeLists(base, editor);
+  REXLOG_INFO("[svr2011] story arenas: a scene's places opened - {} custom arena row(s) added", g_rows.size());
+}
+
+// An arena row's name in that list: a custom arena's row gets a text id of ours.
+REX_EXTERN(__imp__sub_828B54E0);
+REX_HOOK_RAW(sub_828B54E0) {
+  const bool row = g_in && uint32_t(ctx.lr) == kRowName;
+  const uint32_t entry = row ? SVR_CALLER_NV(ctx, r31) : 0;  // (the caller's: caller_nv.h)
+  __imp__sub_828B54E0(ctx, base);
+  if (!row) return;
+  for (size_t k = 0; k < g_rows.size(); ++k)
+    if (g_rows[k].entry == entry) {
+      ctx.r3.u64 = kRowText + uint32_t(k);
+      return;
+    }
+}
+
+// The row picked: a custom arena's tags the scene, any other row clears its tag.
+REX_EXTERN(__imp__sub_82653890);
+REX_HOOK_RAW(sub_82653890) {
+  const uint32_t editor = ctx.r3.u32;
+  const bool ours = !g_rows.empty() && PutLists(base, editor);
+  g_pick.clear();
+  if (ours)
+    if (const uint32_t picker = Rd32(base + editor + kPlacePicker)) {
+      const uint32_t tab = Rd32(base + picker + kPickerTab), row = Rd32(base + picker + kPickerRow);
+      if (tab < 2) {
+        const uint32_t entry = Rd32(base + editor + kPlaceLists + 12 * tab + 4) + 16 * row;
+        for (const Row& r : g_rows)
+          if (r.tab == int(tab) && r.entry == entry) g_pick = r.folder;
+      }
+    }
+  __imp__sub_82653890(ctx, base);
+  if (ours) TakeLists(base, editor);
+  g_pick.clear();
+}
+
+REX_EXTERN(__imp__sub_826528C8);
+REX_HOOK_RAW(sub_826528C8) {
+  const bool pick = uint32_t(ctx.lr) == kPickSet;
+  const std::string folder = g_pick;
+  __imp__sub_826528C8(ctx, base);
+  if (!pick) return;
+  const uint32_t scene = Call(ctx, base, sub_82649E88);
+  if (!scene || base[scene - 8] != 1) return;
+  const int arena = int(Rd16(base + scene + kArena));
+  if (folder.empty()) {
+    if (SceneTag(base + scene)) REXLOG_INFO("[svr2011] story arenas: a stock place picked for a scene - its custom arena is off");
+    PutSceneTag(base + scene, 0);
+    return;
+  }
+  const std::string name = svr2011::ArenaModName(folder);
+  if (!BackUpStories()) {
+    REXLOG_WARN("[svr2011] story arenas: the stories couldn't be copied to story_backups - {} not put in a scene", name);
+    svr2011::StoryNoticeText("YOUR STORIES COULDN'T BE BACKED UP - THE ARENA MOD WASN'T SET");
+    PutSceneTag(base + scene, 0);
+    return;
+  }
+  const uint32_t tag = TagFor(folder, arena);
+  PutSceneTag(base + scene, tag);
+  REXLOG_INFO("[svr2011] story arenas: {} picked for a scene - tag {:04X}, arena {}", name, tag, arena);
+}
+
+namespace svr2011 {
+// (story_arenas.h) A custom arena's row in a scene's place list: its name.
+uint32_t StoryArenaString(uint32_t id) {
+  if (id < kRowText || id >= kRowText + g_rows.size()) return 0;
+  const std::string name = ArenaModName(g_rows[id - kRowText].folder);
+  if (name.empty()) return 0;
+  constexpr uint32_t kSize = 64;
+  auto* memory = rex::Runtime::instance()->memory();
+  uint32_t& t = g_names[id];  // (a buffer a row, written again each time: the rows change with the mods)
+  if (!t) t = memory->SystemHeapAlloc(kSize);
+  if (!t) return 0;
+  char* out = memory->TranslateVirtual<char*>(t);
+  size_t n = 0;
+  for (; n + 1 < kSize && n < name.size(); ++n) out[n] = char(std::toupper(uint8_t(name[n])));
+  out[n] = 0;
+  return t;
+}
+}  // namespace svr2011

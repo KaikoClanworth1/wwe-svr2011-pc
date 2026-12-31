@@ -1,5 +1,6 @@
 // Free camera / photo mode: see free_cam.h.
 #include "free_cam.h"
+#include "match_types.h"
 
 #include <algorithm>
 #include <atomic>
@@ -62,6 +63,7 @@ Mode g_mode = Mode::kOff;
 bool g_capture = false;              // (F6 from off: take the game's view at the next draw)
 bool g_paused = false;               // F8
 std::atomic<bool> g_hide_ui{false};  // F7
+std::atomic<bool> g_zoomed{false};   // (the scene's last view: the free camera's, zoomed)
 // The match's clock stood still a moment (not by F8): the game's own pause menu (START), a replay - its UI shows
 // and its keys are its own (FreeCamFrame). 2.1.8 reports 43e5cc / 176c9a: an F7 pressed before (in a menu, or a
 // match ago) hid every match's pause menu, and a flying camera kept the arrows / W A S D the menu moves with -
@@ -303,8 +305,13 @@ void InstallFreeCam(rex::ui::Window* window) {
 }
 
 void FreeCamSceneView(uint8_t* base, uint32_t view, uint32_t eye, uint32_t dir) {
-  if (view == kSceneView && !Lockstep()) OnSceneView(base, eye, dir);
+  if (view != kSceneView) return;
+  if (!Lockstep()) OnSceneView(base, eye, dir);
+  std::lock_guard lock(g_mutex);
+  g_zoomed = !Lockstep() && g_mode != Mode::kOff && g_zoom != 1.0f;
 }
+
+bool FreeCamZoomed() { return g_zoomed.load(); }
 
 void FreeCamFrame(uint8_t* base) {
   static bool hinted = false;
@@ -324,7 +331,7 @@ void FreeCamFrame(uint8_t* base) {
   static bool was_in = false;
   const bool in = InMatch();
   if (was_in && !in && (g_mode != Mode::kOff || g_capture || g_paused || g_hide_ui.load())) {
-    g_mode = Mode::kOff, g_capture = false, g_paused = false, g_hide_ui = false;
+    g_mode = Mode::kOff, g_capture = false, g_paused = false, g_hide_ui = false, g_zoomed = false;
     REXLOG_INFO("[svr2011] free camera: the match is over - off, UI shown");
   }
   was_in = in;
@@ -485,7 +492,7 @@ void MatchCameraAfter(uint8_t* base) {
   for (int i = 0; i < 3; ++i) WrF(base + g_saved.eye + 4 * i, g_saved.e[i]), WrF(base + g_saved.dir + 4 * i, g_saved.d[i]);
 }
 
-bool UiHidden() { return g_hide_ui.load() && !g_clock_still.load(); }
+bool UiHidden() { return (g_hide_ui.load() && !g_clock_still.load()) || HctpDoorSceneActive(); }  // (F7, or a backstage door's shot)
 
 bool FreeCamScriptKey(const char* name, int ms) {
   static const struct {
@@ -519,6 +526,10 @@ bool FreeCamScriptKey(const char* name, int ms) {
 REX_EXTERN(__imp__sub_822285F0);
 REX_HOOK_RAW(sub_822285F0) {
   svr2011::g_follow = uint32_t(ctx.lr) == 0x82398B10 && svr2011::Rd32(base + 0x82E3CCF8) == 1;
-  __imp__sub_822285F0(ctx, base);
+  if (svr2011::g_follow) svr2011::HctpFollowCamera(ctx.r3.u32);
+  {
+    const svr2011::HctpShotSeen seen(base);  // (hctp/camera.cpp: SYM's train trips)
+    __imp__sub_822285F0(ctx, base);
+  }
   svr2011::g_follow = false;
 }

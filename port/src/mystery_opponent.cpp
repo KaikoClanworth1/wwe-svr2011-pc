@@ -62,6 +62,9 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "generated/default/svr2011_init.h"
+#include "king_of_the_ring.h"
+#include "match_hud.h"
+#include "random_pick.h"
 #include "rtwm_streak.h"
 #include "superstar_mods.h"
 #include "../modmaker/svrfmt/bytes.h"
@@ -86,6 +89,7 @@ using svrfmt::Rd32, svrfmt::Rd16, svrfmt::Wr32, svrfmt::Wr16;
 
 uint8_t* g_base = nullptr;
 std::atomic<bool> g_on{false};
+std::atomic<svr2011::MysteryGiven> g_given{nullptr};  // (KING OF THE RING: who the opponent is)
 uint32_t g_pick = 0;                     // the opponent (0: not chosen yet)
 std::atomic<uint32_t> g_replaced{0};     // the COM panel's pick the hidden one replaced (its id)
 std::atomic<int64_t> g_select_seen{0};  // the select screen's last frame (ms)
@@ -94,7 +98,8 @@ std::atomic<bool> g_vs{false};           // the COM panel done: the VS screen (u
 std::atomic<bool> g_loading{false};      // the people built: the loading screen, until the entrances
 std::atomic<int64_t> g_vs_since{0};      // (ms) the COM panel's pick
 std::atomic<int64_t> g_entrances_since{0};  // (ms) the entrances started (0: not now) - until the bell
-std::atomic<uint32_t> g_player_id{0};    // the player's pick (the VS screen's name)
+constexpr uint32_t kNobody = 1000;            // (0 is one: the Created Superstar in save slot 0)
+std::atomic<uint32_t> g_player_id{kNobody};  // the player's pick (the VS screen's name)
 std::atomic<bool> g_auto_done{false};
 std::atomic<bool> g_online{false};         // an online MYSTERY OPPONENT match (MysteryOpponentOnline)      // the COM panel completed for the player (B26)
 std::atomic<int64_t> g_hold_until{0};     // (ms) the entrances' input hold ends then (0: not set - the 4-minute cap)
@@ -135,16 +140,28 @@ bool SamePerson(uint8_t* base, uint32_t id, uint32_t player) {
          Rd16(a + kSamePerson) == player || Rd16(b + kSamePerson) == id;
 }
 
-uint32_t Choose(uint8_t* base, uint32_t player) {
-  if (const char* v = std::getenv("SVR2011_TEST_MYSTERY")) {
+// 0 a man, 1 a woman, -1 unknown. A Created Superstar (ids 0-49) has no roster record: theirs is in the save, as
+// sub_8257AF18 finds it.
+int Gender(uint8_t* base, uint32_t id) {
+  if (id < 50) {
+    const uint32_t save = Rd32(base + 0x82E407B4);
+    return save ? base[save + 0x13F9C + id * 1724 + kGender] : -1;
+  }
+  const uint8_t* rec = Record(base, id);
+  return rec ? rec[kGender] : -1;
+}
+
+uint32_t Choose(uint8_t* base, uint32_t player, const std::vector<uint32_t>& taken = {}) {
+  if (const char* v = taken.empty() ? std::getenv("SVR2011_TEST_MYSTERY") : nullptr) {
     const uint32_t id = uint32_t(std::atoi(v));
     if (Record(base, id)) return id;
   }
-  const uint8_t* me = Record(base, player);
+  const int me = Gender(base, player);
   const bool any_gender = rex::cvar::GetFlagByName("mixed_gender_matches") != "false";
   auto fits = [&](uint32_t id) {
     const uint8_t* rec = Record(base, id);
-    return rec && !SamePerson(base, id, player) && (any_gender || !me || rec[kGender] == me[kGender]);
+    return rec && !SamePerson(base, id, player) && (any_gender || me < 0 || rec[kGender] == me) &&
+           std::none_of(taken.begin(), taken.end(), [&](uint32_t t) { return SamePerson(base, id, t); });
   };
   std::vector<uint32_t> pool;
   for (uint32_t id = 1; id < 1000; ++id) {
@@ -174,23 +191,37 @@ class Hidden final : public rex::ui::ImGuiDialog {
     // loading screens; the select layout while its panels draw)
     const bool vs = g_vs.load() || g_loading.load();
     const bool select = !vs && NowMs() - g_select_seen.load() < 300;
+    static int64_t vs_since = 0;  // (test pictures: the cover once the VS screen itself is up)
+    if (!vs) vs_since = 0;
+    else if (!vs_since) vs_since = NowMs();
     if (!select && !vs) return;
     const float w = io.DisplaySize.x, h = io.DisplaySize.y;
+    const bool king = g_given.load() != nullptr;
+    if (king && g_loading.load()) {
+      svr2011::DrawKingOfTheRing(w, h);
+      return;
+    }
+    // (KING OF THE RING: the opponent's name in the "?"s' places, once it is known)
+    std::string who = king ? svr2011::KingOfTheRingOpponentName() : std::string();
+    const bool named = !who.empty();
+    if (!named) who = "?";
     const float gw = std::min(w, h * 16.0f / 9.0f), gh = gw * 9.0f / 16.0f;
     const float s = gh / 720.0f, ox = (w - gw) * 0.5f, oy = (h - gh) * 0.5f;
     auto P = [&](float fx, float fy) { return ImVec2(ox + fx * gw, oy + fy * gh); };
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    ImFont* font = ImGui::GetFont();
+    ImFont* font = king ? svr2011::MatchHudFont() : ImGui::GetFont();
     const ImU32 kDark = IM_COL32(8, 8, 12, 250), kRed = IM_COL32(200, 30, 32, 255), kWhite = IM_COL32(255, 255, 255, 255);
     auto centred = [&](float size, ImVec2 a, ImVec2 b, const char* text, ImU32 colour) {
-      const ImVec2 z = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+      ImVec2 z = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+      if (const float room = (b.x - a.x) * 0.94f; named && z.x > room)
+        size *= room / z.x, z = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
       dl->AddText(font, size, ImVec2((a.x + b.x - z.x) * 0.5f, (a.y + b.y - z.y) * 0.5f), colour, text);
     };
     auto question = [&](ImVec2 a, ImVec2 b) {
       dl->AddRectFilledMultiColor(a, b, kDark, IM_COL32(28, 6, 8, 250), IM_COL32(28, 6, 8, 250), kDark);
       const float qs = std::min(b.y - a.y, b.x - a.x) * 0.9f;
-      centred(qs, ImVec2(a.x + 5 * s, a.y + 5 * s), ImVec2(b.x + 5 * s, b.y + 5 * s), "?", IM_COL32(0, 0, 0, 200));
-      centred(qs, a, b, "?", kRed);
+      centred(qs, ImVec2(a.x + 5 * s, a.y + 5 * s), ImVec2(b.x + 5 * s, b.y + 5 * s), who.c_str(), IM_COL32(0, 0, 0, 200));
+      centred(qs, a, b, who.c_str(), kRed);
     };
     if (select) {
       // The COM panel (picked by itself: B26): a "?" over its model and its
@@ -198,18 +229,24 @@ class Hidden final : public rex::ui::ImGuiDialog {
       question(P(0.60f, 0.03f), P(0.86f, 0.315f));
       const ImVec2 a = P(0.522f, 0.318f), b = P(0.852f, 0.372f);
       dl->AddRectFilled(a, b, IM_COL32(12, 12, 16, 255), 3 * s);
-      centred(32 * s, a, b, "?", kWhite);
+      centred(32 * s, a, b, who.c_str(), kWhite);
     } else {
       // The VS screen: the opponent's model, their half of the names, the ticker.
       question(P(0.50f, 0.08f), P(0.82f, 0.515f));
       const ImVec2 a = P(0.50f, 0.555f), b = P(0.84f, 0.70f);  // (down over the names line: "VS. <name>" showed under it)
       dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
-      centred(44 * s, a, b, "MYSTERY OPPONENT", kWhite);
+      const std::string them = named ? who : king ? "KING OF THE RING" : "MYSTERY OPPONENT";
+      centred(44 * s, a, b, them.c_str(), kWhite);
       dl->AddRectFilled(P(0.135f, 0.79f), P(0.80f, 0.858f), IM_COL32(24, 24, 28, 255));
       const std::string me = Name(Record(g_base, g_player_id.load()));
-      const std::string ticker = me.empty() ? "MAIN EVENT - MYSTERY OPPONENT" : "MAIN EVENT - " + me + " vs. MYSTERY OPPONENT";
+      const std::string event = king ? "KING OF THE RING - " : "MAIN EVENT - ";
+      const std::string ticker = event + (me.empty() ? "" : me + " vs. ") + them;
       centred(24 * s, P(0.135f, 0.79f), P(0.80f, 0.858f), ticker.c_str(), IM_COL32(255, 200, 60, 255));
     }
+    // (test pictures of the VS screen: 3, 4 and 5 s after the pick, so that one surely lies on the screen itself)
+    const int64_t up = vs ? NowMs() - vs_since : 0;
+    const char* at = up > 5000 ? "opponent, versus, third: " : up > 4000 ? "opponent, versus, second: " : up > 3000 ? "opponent, versus, first: " : "opponent, versus: ";
+    svr2011::HudShot(std::string(select ? "opponent, select: " : at) + who);
   }
 };
 
@@ -232,8 +269,15 @@ uint32_t MysteryOpponentString(uint32_t id, rex::memory::Memory* memory) {
   return text[k];
 }
 
-void MysteryOpponentSetup(uint8_t* base, bool on) {
+uint32_t RandomSuperstar(uint8_t* base, uint32_t player, const std::vector<uint32_t>& taken) {
+  return Choose(base, player, taken.empty() ? std::vector<uint32_t>{player} : taken);
+}
+std::string SuperstarName(uint8_t* base, uint32_t id) { return Name(Record(base, id)); }
+bool SameSuperstar(uint8_t* base, uint32_t a, uint32_t b) { return SamePerson(base, a, b); }
+
+void MysteryOpponentSetup(uint8_t* base, bool on, MysteryGiven given) {
   g_base = base;
+  g_given = on ? given : nullptr;
   g_on = on;
   g_pick = 0;
   if (g_replaced.exchange(0)) REXLOG_INFO("mystery opponent: the replaced pick's title fix-up cleared (a new set-up)");
@@ -242,9 +286,9 @@ void MysteryOpponentSetup(uint8_t* base, bool on) {
   g_entrances_since = 0;
   g_hold_until = 0;
   g_player_ready = false;
-  g_player_id = 0;
+  g_player_id = kNobody;
   g_auto_done = false;
-  if (on) REXLOG_INFO("mystery opponent: on");
+  if (on) REXLOG_INFO("mystery opponent: on{}", given ? " (given)" : "");
 }
 
 bool MysteryOpponentMatch() { return g_on.load(); }
@@ -287,8 +331,10 @@ void MysteryOpponentFill(PPCContext& ctx, uint8_t* base, uint32_t match) {
   uint8_t* me = base + match + kSlots;
   uint8_t* slot = base + match + kSlots + kSlotSize;
   const uint32_t player = Rd32(me + 8) / 100;
-  if (!g_pick || SamePerson(base, g_pick, player)) {
-    g_pick = Choose(base, player);
+  const MysteryGiven given = g_given.load();
+  if (given || !g_pick || SamePerson(base, g_pick, player)) {
+    const uint32_t named = given ? given(base, player) : 0;
+    g_pick = named ? named : Choose(base, player);
     if (!g_pick) {
       REXLOG_WARN("mystery opponent: nobody to choose from");
       return;
@@ -378,7 +424,7 @@ bool MysteryOpponentHoldsInput() {
   const int64_t since = g_entrances_since.load(), until = g_hold_until.load(), now = NowMs();
   // (held only from the opponent's entrance start - ReleaseHoldSoon - for its first seconds: the player's own
   // entrance before it skips as ever, report c00163)
-  const bool held = since && g_on.load() && until && now < until;
+  const bool held = since && g_on.load() && !g_given.load() && until && now < until;
   if (static const bool log = std::getenv("SVR2011_TEST_MYSTERY_HOLD_LOG") != nullptr; log) {
     static bool was = false;
     if (held != was) REXLOG_INFO("mystery opponent: input {}", held ? "held (the reveal)" : "free");
@@ -388,7 +434,7 @@ bool MysteryOpponentHoldsInput() {
 }
 
 void MysteryOpponentLive(uint8_t* base, uint32_t live) {
-  if (!g_on.load() || !live) return;
+  if (!g_on.load() || g_given.load() || !live) return;
   // (entrances on: the reveal. A standard-ring one on one with entrances on
   // already has 1 here as built, so this changes nothing then)
   base[live + 38] = 1;
@@ -438,6 +484,7 @@ REX_HOOK_RAW(sub_82463FD0) {
       g_vs = true;
       g_vs_since = NowMs();
       REXLOG_INFO("mystery opponent: the COM panel done (cursor state {})", Rd32(base + self + kCursorState));
+      if (const auto given = g_given.load(); given && g_player_id.load() != kNobody) given(base, g_player_id.load());
       return;
     }
   }
@@ -461,7 +508,7 @@ REX_HOOK_RAW(sub_828C3AC8) {
         if (base[match + kSlots + uint32_t(i) * kSlotSize - 8] == 1) hidden = i;
     }
   static const bool no_order = std::getenv("SVR2011_TEST_MYSTERY_NO_ORDER") != nullptr;  // (tests: the game's order)
-  if (!no_order && ((g_on.load() && base[kLive] == kRule) || (g_online.load() && hidden >= 0)) && ctx.r3.u32) {
+  if (!no_order && ((g_on.load() && !g_given.load() && base[kLive] == kRule) || (g_online.load() && hidden >= 0)) && ctx.r3.u32) {
     const uint32_t order = ctx.r3.u32, people = Rd32(base + 0x82E3DDFC);
     if (people) {
       // (the last-entering team: the one with the highest order - swapped with the hidden one's)
@@ -497,6 +544,7 @@ REX_HOOK_RAW(sub_82465038) {
   const bool mod_shown = svr2011::RtwmShowModBegin(base);  // (RTWM's Streak list: its panel shows the mod)
   __imp__sub_82465038(ctx, base);
   svr2011::RtwmShowModEnd(base, mod_shown);
+  if (cursor && !(g_on.load() && Rd32(base + cursor + 284) == 1)) svr2011::RandomPickFrame(ctx, base, cursor);  // (random_pick.h)
   if (!g_on.load() || !cursor) return;
   if (!g_player_ready.load()) {
     g_auto_done = false;

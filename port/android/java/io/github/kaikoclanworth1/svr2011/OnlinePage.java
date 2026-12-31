@@ -62,6 +62,7 @@ final class OnlinePage {
     private boolean friendsBusy_;
     private final android.os.Handler timer_ = new android.os.Handler(android.os.Looper.getMainLooper());
     private TextView natText_;
+    private TextView playNote_;  // (under "Play online": not signed in)
     private Button natCheck_;
 
     OnlinePage(LauncherActivity a) { a_ = a; }
@@ -86,7 +87,15 @@ final class OnlinePage {
         c.addView(about);
 
         LinearLayout play = a_.card(c, "Online");
-        a_.toggle(play, "Play online", null, "online_enabled", false);
+        // (switched on without an account: online can't work - the game used to say only "the server is not
+        // available". It says so here and leads to the sign-in below; the game says it too.)
+        android.widget.Switch playSwitch = a_.toggle(play, "Play online", null, "online_enabled", false, null, () -> {
+            if (!signedIn()) askToSignIn();
+        });
+        playSwitch.setOnClickListener(v -> refreshPlayNote());  // (after the change: switched off, the line goes)
+        playNote_ = a_.text("", 13, 0xFFFFB74D);
+        playNote_.setPadding(0, 0, 0, a_.dp(8));
+        play.addView(playNote_);
 
         // Connection: only when the player asks.
         LinearLayout connection = a_.card(c, "Connection");
@@ -354,6 +363,37 @@ final class OnlinePage {
 
     boolean signedIn() { return !settings().getString("online_token", "").isEmpty(); }
 
+    // "Play online" on and nobody signed in: the line under it says so.
+    void refreshPlayNote() {
+        if (playNote_ == null) return;
+        boolean off = settings().getBool("online_enabled", false) && !signedIn();
+        playNote_.setText(off ? "You're not signed in, so online won't work yet: sign in or create an account under "
+            + "Account below." : "");
+        show(playNote_, off);
+    }
+
+    // Asked when "Play online" is switched on without an account: Sign in goes to the account's fields.
+    void askToSignIn() {
+        refreshPlayNote();
+        new android.app.AlertDialog.Builder(a_, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Sign in to play online")
+            .setMessage("Online needs an account on the server. Sign in, or create an account, under Account on "
+                + "this page.")
+            .setPositiveButton("Sign in", (d, w) -> goToSignIn())
+            .setNegativeButton("Later", null)
+            .show();
+    }
+
+    void goToSignIn() {
+        if (signedIn()) return;
+        if (mode_ != kSignIn && mode_ != kSignUp) mode_ = kSignIn;
+        refreshAccount();
+        name_.requestFocus();  // (its scroll view brings it into sight)
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager)
+            a_.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        if (im != null) im.showSoftInput(name_, 0);
+    }
+
     // (signed in, an account the server keeps off online: its step shows)
     boolean steps() { return signedIn() && needsCode_; }
 
@@ -378,6 +418,7 @@ final class OnlinePage {
 
     void refreshAccount() {
         boolean in = signedIn(), steps = steps();
+        refreshPlayNote();
         String name = settings().getString("online_name", "");
         show(signedIn_, in);
         who_.setText("Signed in as " + name + (isCustom(server()) ? " on " + server() : "") + "."

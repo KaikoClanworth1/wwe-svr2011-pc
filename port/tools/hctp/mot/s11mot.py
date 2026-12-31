@@ -44,6 +44,8 @@ def _sample(ks, nframes=None):
         for c, lst in chans.items():
             while idx[c] < len(lst) and lst[idx[c]][0] <= fr:
                 f, tgt, v = lst[idx[c]]
+                if c in state and state[c][2] <= f:   # (the key before is reached as this one starts: hctp_motion.sample)
+                    cur[c] = state[c][3]
                 v0 = cur.get(c, v)
                 if c[0] != 'r':
                     v = v0 + ((v - v0 + 32768) % 65536 - 32768)

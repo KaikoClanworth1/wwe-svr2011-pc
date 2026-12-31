@@ -88,6 +88,10 @@ static Row s_rows[] = {
       L"Off: Create a Superstar with no points budget, stack any parts (they may clip). Stock: the game's own points "
       L"budget and part counts.",
       "caw_no_limits", L"Off (no limits)\0Stock\0", TRUE_FALSE, 0 },
+    { SP_GAMEPLAY, 7, R_PLAIN, L"Backstage: normal moves and pins",
+      L"On: in backstage matches superstars use their own move-sets, and a pin wins, not a K.O. Offline matches only, "
+      L"not in story matches.",
+      "backstage_normal", ON_OFF, TRUE_FALSE, 1 },
 
     { SP_CPU, 0, R_CPU_PRESET, L"Preset",
       L"Auto: the CPU as the Difficulty you pick in the game. Legend+: harder than Legend - every row below at its "

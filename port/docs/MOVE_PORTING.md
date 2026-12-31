@@ -39,6 +39,16 @@ page (`port/docs/MOVE_MODDING.md`).
   turned 180 degrees about the vertical and 1500 root units down -z.** Turned into the victim's frame
   (`w13_retarget.facing_frame`, root x -> -x, z -> -1500 - z, facing and IK together), 2K15's AA 2 - a copy
   of 2011's 5010 - matches 2011's attacker to a few units. Unturned, the victim played its part metres away.
+- **How 2011 itself places a pair** (24 Dec, read from the code): each track is told from its person's own base, and
+  `sub_823AECD0(slide, one, .., other, turn f2, distance f3)` sets one base from the other's. Its callers
+  (`sub_822CBD00`) pass turn 180 with 15 or 10 units (face to face), turn 0 with 15 or 10 (from behind), or distance 0.
+  Hands on the victim over the 885 stock pairs: front grapples 180 / 15, rear 0 / 10, running 180 / 10, corner 180 / 0
+  (situation 11: 0 / 0), legs of a lying victim 180 or 0 / 15; no clear answer for strikes, splashes and the top
+  turnbuckle. The Mod Maker's preview (`FindPairPlace`) places
+  the pair by the move's start (WAZE +0x73; a ported move: its template's): 0 -> 180 / 15 (35 moves, mostly strikes 110-123 and strike
+  reversals 827-852 start apart and never touch there: 180 / 0), 1 -> 0 / 10, any other by hand contact, else one base.
+  That is an inference from the stock moves, not the game's own choice, which wasn't traced: hand contact alone put
+  the stock RKO and King Side Kick inside each other. Tag moves are still drawn on one base.
 - **WWE '12 is laid out the same way** (found 25 Oct): its moves that 2011 also has start, turned, as 2011's do -
   Gory Bomb 2 0 units apart (2011: 100), Attitude Adjustment 2 142 (229), Tombstone Piledriver 1 376 (329) -
   and about 1500 apart unturned. Every WWE '12 grapple ported before this started its pair metres apart.
@@ -149,6 +159,18 @@ slot can't be tested with a forced start in a normal match.
   Rope" / "Diving" goes on a CORN template (the names had given 56220 STN2 and Santino Cobra).
   - Follow-up, not done: two-person corner moves whose victim starts off the template's in x / z only (WWE '13's
     Stratusfaction 2 on 23201: 1658 units) would take the same anchoring; left out until seen in-game.
+- **Arms by IK** (24 Dec, reports 1b3c51 / 00acef, potential fix). A YANM IK stream belongs to its own bone's chain
+  (`yanm_decode.IK_CHAIN`): a calf's point is the ankle, a forearm's the wrist. Most moves store the arms as angles;
+  174 of 2K14's 4919 store them as IK (Military Press Spinebuster 50540, Jack Hammer 2, Sharpshooter, 450 Splash 1 ...).
+  Solved on the leg whatever the bone, each foot went to its hand's place: both people folded up, feet at their
+  heads. Checked on 50540: its lead-in record x 0 has the same start with the arms as angles - 0.4-1.2 cm apart at
+  key 0. Such a move ported before has to be ported again.
+- **No pin template for a move without a pin** (same reports, potential fix). 2011's moves that go into a pin of their
+  own have two-person parts x 1 (hold), x 2 (kick-out), x 80 (after the three); 2K14 numbers its own alike (0001 / 0002 /
+  0080). A source without them, on such a template, played its whole motion again in every part (50540 on Snap Swing
+  Neckbreaker 5282: four times over). `choose_template(pins=False)` skips them, the strikes with a second hit (x 1)
+  too. 13 of 218 sampled 2K14 moves get another template by it; the others keep theirs. A template given by hand
+  (`--template`) is kept as asked.
 - **Per-key sounds** (WAZA evt records) are scaled per phase to the ported phase's length, as the motions' own
   events are (2.2.7, report d97ff8). They are still the template's sounds, not the source's.
 - **Impact sounds on the ported landings** (2.2.7, report d97ff8, potential: the user's listen decides). 2011's

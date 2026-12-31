@@ -133,6 +133,8 @@ void InstallScriptLogSink() {
 
 ScriptInputDriver::ScriptInputDriver(std::filesystem::path command_file)
     : InputDriver(nullptr, 0), file_(std::move(command_file)) {
+  // (test aid SVR2011_TEST_EXTRA_PAD=1: the idle Test Pad from the start - with ports=0,1 a second wrestler who stands still)
+  if (std::getenv("SVR2011_TEST_EXTRA_PAD")) g_extra_pads = 1;
   // (a copy the game restarted itself into - online_overlay.cpp: the commands
   // already there were the last copy's)
   if (std::getenv("SVR2011_RELAUNCHED")) {
@@ -196,6 +198,12 @@ void ScriptInputDriver::ParseLine(const std::string& line) {
     if (in >> rt) step.right_trigger = static_cast<uint8_t>(std::clamp(rt, 0, 255));
     int lt = 0;  // and the left trigger
     if (in >> lt) step.left_trigger = static_cast<uint8_t>(std::clamp(lt, 0, 255));
+    queue_.push_back(step);
+  } else if (verb == "sticks") {  // (both held in one step: a grapple while walking)
+    int v[4] = {};
+    in >> v[0] >> v[1] >> v[2] >> v[3] >> step.ms;
+    auto clamp = [](int n) { return static_cast<int16_t>(std::clamp(n, -32768, 32767)); };
+    step.lx = clamp(v[0]), step.ly = clamp(v[1]), step.rx = clamp(v[2]), step.ry = clamp(v[3]);
     queue_.push_back(step);
   } else if (verb == "trigger") {
     std::string side;

@@ -13,6 +13,9 @@
 // a CPU's momentum gain.
 #include "cpu_smart.h"
 
+#include "backstage_access.h"
+#include "backstage_normal.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -514,7 +517,34 @@ REX_HOOK_RAW(sub_828526E0) {
     return;
   }
   g_level = MatchLevel(base);
-  const SmartTuning t = For(t_person);
+  SmartTuning t = For(t_person);
+  if (HctpComWeapons(base)) t.weapons = -100;  // (HCTP's rooms: the go-chances of the weapon machines at 0 - hctp/comchoice.cpp does it)
+  // (in the room of a ring match: the weapons he'd go for lie at the ring, and he picks the nearest of the whole arena)
+  if (BackstageAccessThinks()) t.weapons = -100;
+  // (BACKSTAGE MATCHES, normal moves and pins: the room's own machine for an opponent who is down has no cover)
+  if (R32(base, first) == kBackstageDownMachine && BackstagePinsActive(base)) {
+    if (HctpComWaits(t_person)) return;  // (HCTP's rooms: his man doesn't lie yet; the next update asks again)
+    std::lock_guard lock(g_mutex);
+    std::vector<uint8_t> own(base + first, base + first + (kBackstageDownStates + 1) * kState);  // (one more: HctpDownPicks')
+    if (Machine* machine = Prepare(base, first, t))
+      std::memcpy(base + first, machine->changed.data(), std::min(machine->changed.size(), own.size()));
+    BackstageCover(base, base + first, t_person, t.pins);
+    HctpDownPicks(base, base + first, t_person);
+    __imp__sub_828526E0(ctx, base);
+    std::memcpy(base + first, own.data(), own.size());
+    return;
+  }
+  // (... and with INFINITE FINISHERS its machines that set a finisher up need one too)
+  if (const uint32_t count = BackstageNormalActive(base) ? BackstageSetupStates(R32(base, first)) : 0) {
+    std::lock_guard lock(g_mutex);
+    std::vector<uint8_t> own(base + first, base + first + count * kState);
+    if (Machine* machine = Prepare(base, first, t))
+      std::memcpy(base + first, machine->changed.data(), std::min(machine->changed.size(), own.size()));
+    BackstageSetupCover(base, base + first, count, t_person);
+    __imp__sub_828526E0(ctx, base);
+    std::memcpy(base + first, own.data(), own.size());
+    return;
+  }
   if (t == kSmartStock) {
     __imp__sub_828526E0(ctx, base);
     return;
@@ -614,6 +644,8 @@ REX_HOOK_RAW(sub_827FF630) {
   const uint32_t ai = ctx.r3.u32;
   __imp__sub_827FF630(ctx, base);
   if (!ctx.r3.u32 || !Ptr(ai)) return;
+  // (another game's room with a meter that starts empty: its own rule, no waiting time)
+  if (const int own = GameSpecialChoice(base, R32(base, ai)); own >= 0) return void(ctx.r3.u64 = uint64_t(own));
   const int fin = For(PersonOfCharacter(base, R32(base, ai))).finishers;
   if (fin <= 0) return;
   const uint32_t frames = R32(base, kMatchFrames);
@@ -626,4 +658,24 @@ REX_HOOK_RAW(sub_827FF630) {
     }
   }
   ctx.r3.u64 = 0;
+}
+
+// Whether an AI may walk over a square of its ground grid (r3: the square, 24 bytes - +3 its kind; r4: who). A place off
+// the grid has no square: sub_8281FD78 passes 0 then, and the game reads through it (24 Dec: a crash in a FATAL-4-WAY,
+// two men standing behind the barrier). No square: not walkable, as an unknown kind - the way ends before it.
+REX_EXTERN(__imp__sub_82851658);
+REX_HOOK_RAW(sub_82851658) {
+  static const uint32_t hole = [] {  // (test aid SVR2011_TEST_AI_GRID_HOLE=<n>: every n-th look-up as if off the grid)
+    const char* v = std::getenv("SVR2011_TEST_AI_GRID_HOLE");
+    return v ? uint32_t(std::atoi(v)) : 0u;
+  }();
+  static std::atomic<uint32_t> looks{0};
+  if (hole && ++looks % hole == 0) ctx.r3.u64 = 0;
+  if (!ctx.r3.u32) {
+    static std::atomic<uint32_t> told{0};
+    if (const uint32_t n = ++told; n <= 3 || (n & (n - 1)) == 0)
+      REXLOG_WARN("[svr2011] CPU: a way leads off the ground's grid - it ends there (lr {:08X}, {} times)", uint32_t(ctx.lr), n);
+    return;  // (r3 = 0)
+  }
+  __imp__sub_82851658(ctx, base);
 }

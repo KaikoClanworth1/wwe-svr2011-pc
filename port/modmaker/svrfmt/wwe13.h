@@ -45,6 +45,8 @@ void ConvertModel13(Model& m, float scale, Convert13Stats& st);
 
 // An entrance prop's evtobj entry (PACH {0: model, 10: textures, ...}) from WWE '12 - 2K16: its model converted, the rest kept.
 bool ConvertProp13(const Bytes& in, Bytes& out, float scale, std::string* error = nullptr);
+// A converted prop pack's pictures whose alpha is a shine level made opaque (see wwe13.cpp). -> pictures changed, -1: no PACH
+int OpaquePropPictures(const Bytes& in, Bytes& out);
 
 // HMD collision in cm -> 10 cm.
 Bytes ConvertHmd13(const Bytes& raw, float scale);

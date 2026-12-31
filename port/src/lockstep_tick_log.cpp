@@ -22,6 +22,8 @@
 #include <string>
 
 #include "generated/default/svr2011_init.h"
+#include "net_stats.h"
+#include "match_diag.h"
 
 namespace {
 
@@ -103,6 +105,22 @@ REX_HOOK_RAW(sub_82895078) {  // (the tick)
     }
     REXLOG_INFO("tick: waiting after {} ({} us): frame {} -> {}, +2268 {} -> {}, local entry {}, entries{}", sig, us,
                 frame_before, frame, f2268_before, f2268, Rd32(o + 2232), entries);
+  }
+
+  // (past the bell: does the steps' counter (net_stats.h OnlineStepsTaken) go on the same on both sides, and what do +2264 / +2276 say there?
+  // One line each 300 lockstep frames - the same frames on every game, so two logs can be laid side by side - and whenever the match clock
+  // stops or goes, or the camera mode changes)
+  {
+    static uint32_t last_frame = ~0u, last_mode = ~0u, last_clock = 0, still = 0, first_steps = 0;
+    const uint32_t clock = svr2011::MatchClock(base), mode = Rd32(base + 0x82E3CCF8), steps = svr2011::OnlineStepsTaken();
+    if (frame < last_frame) first_steps = steps;  // (a new match: the counter itself goes on)
+    const bool stood = still >= 10;
+    still = clock == last_clock ? std::min(still + 1, 11u) : 0;
+    const bool stops = still == 10, goes = !still && (stood || last_clock == 0) && clock != last_clock;
+    if ((frame != last_frame && frame % 300 == 0) || mode != last_mode || stops || goes)
+      REXLOG_INFO("tick: at frame {}: steps {}, match clock {}{}, +2264 {}, camera mode {}, state {}", frame, steps - first_steps, clock,
+                  stops ? " (stands)" : goes ? " (goes)" : "", w_after, mode, state);
+    last_frame = frame, last_mode = mode, last_clock = clock;
   }
 
   if (g_report == Clock::time_point{}) g_report = t0;

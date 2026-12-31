@@ -33,9 +33,11 @@
 #include <algorithm>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <cstdio>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +52,7 @@
 #include "char_preview.h"
 #include "editor.h"
 #include "imgui.h"
+#include "rope_sim.h"
 #include "svrfmt/arena.h"
 #include "svrfmt/pac.h"
 #include "tool_run.h"
@@ -141,6 +144,7 @@ float PartStart(const Loaded& L, int part) {
 }
 
 Request g_req;
+bool g_reopen = false;  // the same request opened again at the next frame's start (another arena or camera track)
 bool Scene() { return !g_req.scene_evp.empty(); }
 // Segment 0 is an entrance's hidden intro (no entrant); a victory scene (6000+, pac\evt\Winning*.pac) has only that one.
 bool Intro(const Seg& s) { return s.slot == 0 && g_req.entrance < 6000 && !Scene(); }
@@ -226,14 +230,32 @@ bool FromPack(const fs::path& pack, int n, Bytes& evp, Bytes& evt) {
   return true;
 }
 
-bool FindEntrance(const std::wstring& game, const std::wstring& own_pack, int n, Bytes& evp, Bytes& evt, std::string& from) {
+// A prop a pack brings (pack.txt "pacentry evt\\evtobj.pac SOBJ <id> <file>": a ported entrance's own bag, car, goblet).
+bool PropFromPack(const fs::path& pack, uint32_t id, Bytes& sobj) {
+  Bytes t;
+  if (pack.empty() || !svrfmt::ReadFile(PathStr(pack / L"pack.txt"), t)) return false;
+  std::istringstream in(std::string(t.begin(), t.end()));
+  const std::string want = std::to_string(id);
+  for (std::string line; std::getline(in, line);) {
+    char pac[260], group[16], name[64], file[260];
+    if (std::sscanf(line.c_str(), "pacentry %259s %15s %63s %259[^\r\n]", pac, group, name, file) != 4) continue;
+    if (std::strcmp(group, "SOBJ") || want != name) continue;
+    std::string f = file;
+    while (!f.empty() && std::isspace(uint8_t(f.back()))) f.pop_back();
+    return svrfmt::ReadFile(PathStr(pack / Wide(f)), sobj) && !sobj.empty();
+  }
+  return false;
+}
+
+// (in: the pack folder it came from, empty for the game's own)
+bool FindEntrance(const std::wstring& game, const std::wstring& own_pack, int n, Bytes& evp, Bytes& evt, std::string& from, fs::path& in) {
   std::error_code ec;
-  if (!own_pack.empty() && FromPack(own_pack, n, evp, evt)) return from = "the project's moves", true;
+  if (!own_pack.empty() && FromPack(own_pack, n, evp, evt)) return in = own_pack, from = "the project's moves", true;
   for (const wchar_t* where : {L"Moves", L"Superstars"})
     for (const auto& e : fs::directory_iterator(fs::path(game) / L"Mods" / where, ec)) {
       if (!e.is_directory(ec) || fs::exists(e.path() / L"disabled", ec)) continue;
       const fs::path pack = std::wstring(where) == L"Moves" ? e.path() : e.path() / L"moves";
-      if (FromPack(pack, n, evp, evt)) return from = PathStr(fs::path(where) / e.path().filename()), true;
+      if (FromPack(pack, n, evp, evt)) return in = pack, from = PathStr(fs::path(where) / e.path().filename()), true;
     }
   std::vector<fs::path> pacs;
   for (const auto& e : fs::directory_iterator(fs::path(game) / L"pac" / L"evt", ec))
@@ -503,6 +525,7 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
   auto L = std::make_unique<Loaded>();
   L->number = req.entrance;
   Bytes evp, evt;
+  fs::path pack;  // (the pack the entrance is in: its props too)
   const bool scene = !req.scene_evp.empty();
   if (scene) {
     if (!svrfmt::ReadFile(PathStr(req.scene_evp), evp) || !svrfmt::ReadFile(PathStr(req.scene_evt), evt)) {
@@ -510,7 +533,7 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
       return L;
     }
     L->source = PathStr(fs::path(req.scene_evp).filename());
-  } else if (!FindEntrance(game, req.pack, req.entrance, evp, evt, L->source)) {
+  } else if (!FindEntrance(game, req.pack, req.entrance, evp, evt, L->source, pack)) {
     L->error = "Entrance " + std::to_string(req.entrance) + " isn't in the game or in an installed pack.";
     return L;
   }
@@ -571,8 +594,9 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
         Bytes sobj;
         std::string err;
         int idx = -1;
-        if (ReadPacEntry(evtobj, std::to_string(model).c_str(), sobj, "SOBJ")) idx = char_preview::AddProp(sobj, &err);
-        if (idx < 0) Log("full preview: prop " + std::to_string(model) + " not shown (" + (err.empty() ? "not in evtobj.pac" : err) + ")");
+        if (PropFromPack(pack, model, sobj) || ReadPacEntry(evtobj, std::to_string(model).c_str(), sobj, "SOBJ"))
+          idx = char_preview::AddProp(sobj, &err);
+        if (idx < 0) Log("full preview: prop " + std::to_string(model) + " not shown (" + (err.empty() ? "not in its pack or evtobj.pac" : err) + ")");
         it = loaded.emplace(model, idx).first;
       }
       // (a title belt - evtobj 2002-2030, 2050-2052, 23xx, 25xx, 3xxx-5xxx: the champion's, from the belt models)
@@ -641,9 +665,16 @@ std::unique_ptr<Loaded> LoadAll(const Request& req, const std::wstring& game) {
   }
   L->arena = std::make_unique<svrfmt::Arena>();
   std::string aerr;
-  if (!L->arena->Load(PathStr(fs::path(game) / L"pac" / L"bg" / L"bg29.pac"), &aerr)) {
-    L->arena.reset();
-    Log("full preview: the practice arena (pac\\bg\\bg29.pac) didn't load: " + aerr);
+  // (the arena picked in the window - the user's 29 Dec, "choose the arena and ring used for entrances" - else the
+  // practice arena; one that doesn't load falls back to it)
+  const std::wstring arena_pac = PreviewArenaPac();
+  if (!L->arena->Load(PathStr(fs::path(arena_pac)), &aerr)) {
+    Log("full preview: the arena " + Utf8(arena_pac) + " didn't load: " + aerr);
+    L->arena = std::make_unique<svrfmt::Arena>();
+    if (!L->arena->Load(PathStr(fs::path(game) / L"pac" / L"bg" / L"bg29.pac"), &aerr)) {
+      L->arena.reset();
+      Log("full preview: the practice arena (pac\\bg\\bg29.pac) didn't load: " + aerr);
+    }
   }
   return L;
 }
@@ -765,6 +796,81 @@ float CameraLift(const Seg& s, float key) {
   return v[v.size() / 2];
 }
 
+// ---- the ropes (rope_sim.h)
+
+bool g_ropes_on = true;
+ropes::Sim g_ropes;
+int g_ropes_half = -1;  // (where on the timeline they are, in half keys: the game's 60 steps a second; -1 nowhere)
+
+// The bodies as capsules along their bones at key `at` of the whole timeline (arena space); none in the intro.
+void BodyCapsules(const Loaded& L, float at, std::vector<ropes::Capsule>& out) {
+  static const std::vector<const char*> names = {"koshi",     "mune",   "kubi", "atama",  "l_ninoude", "l_kote", "l_te",  "r_ninoude", "r_kote",
+                                                 "r_te",      "l_momo", "l_sune", "l_ashi", "l_tsumasaki", "r_momo", "r_sune", "r_ashi", "r_tsumasaki"};
+  // (from, to - -1: `len` along the bone itself -, radius: units of 10 cm)
+  static const struct { int a, b; float len, r; } parts[] = {
+      {0, 1, 0, 1.4f},  {1, 2, 0, 1.3f},  {3, -1, 1.4f, 0.95f},                          // the trunk, the head
+      {4, 5, 0, 0.6f},  {5, 6, 0, 0.5f},  {6, -1, 1.0f, 0.4f},                           // the left arm and hand
+      {7, 8, 0, 0.6f},  {8, 9, 0, 0.5f},  {9, -1, 1.0f, 0.4f},                           // the right ones
+      {10, 11, 0, 0.8f}, {11, 12, 0, 0.6f}, {12, 13, 0, 0.45f},                          // the left leg and foot
+      {14, 15, 0, 0.8f}, {15, 16, 0, 0.6f}, {16, 17, 0, 0.45f}};
+  out.clear();
+  size_t si = 0;
+  while (si + 1 < L.segs.size() && at >= float(L.segs[si].keys)) at -= float(L.segs[si].keys), ++si;
+  if (si >= L.segs.size()) return;
+  const Seg& s = L.segs[si];
+  if (Intro(s)) return;
+  const auto body = [&](const std::shared_ptr<char_preview::Clip>& clip, const std::vector<float>& lift, const std::vector<float>& pivot) {
+    std::vector<char_preview::Joint> j;
+    if (!clip) return;
+    const float key = std::min(at, float(std::max(0, char_preview::ClipKeys(*clip) - 1)));
+    if (!char_preview::ClipJoints(*clip, key, KeyLerp(pivot, key), names, j)) return;
+    const float up = kSceneY + KeyLerp(lift, key);
+    for (const auto& p : parts) {
+      const char_preview::Joint &a = j[size_t(p.a)], &b = j[size_t(p.b < 0 ? p.a : p.b)];
+      ropes::Capsule c{};
+      c.r = a.ok && b.ok ? p.r * L.scale : 0;
+      for (int k = 0; k < 3; ++k) {
+        c.a[k] = a.t[k] + (k == 1 ? up : 0);
+        c.b[k] = (p.b < 0 ? a.t[k] + a.x[k] * p.len * L.scale : b.t[k]) + (k == 1 ? up : 0);
+        if (!a.ok || !b.ok) c.a[k] = c.b[k] = k == 1 ? 1000.0f : 0.0f;  // (a part this model hasn't: out of the way)
+      }
+      out.push_back(c);
+    }
+  };
+  body(s.body, s.lift, s.pivot);
+  for (const Seg::Person& p : s.others) body(p.body, p.lift, p.pivot);
+}
+
+// The ropes brought to g_key, on the entrance's own clock: paused they stand still, and the same key always shows the
+// same. After a jump (the time bar, a restart) they start straight a second earlier, so they are as he left them.
+void MoveRopes(const Loaded& L) {
+  if (!g_ropes_on || !L.arena || !L.grounded || !char_preview::ModelReady()) {
+    editor::SetRopeBend(nullptr);
+    g_ropes_half = -1;
+    return;
+  }
+  const int now = int(std::floor(g_key * 2 + 1e-3f));
+  std::vector<ropes::Capsule> bodies;
+  if (g_ropes_half < 0 || now < g_ropes_half || now > g_ropes_half + 30) {
+    g_ropes.Reset();
+    g_ropes.on_bend = [](const ropes::Bend& b) {
+      static const char* const side[] = {"-z", "-x", "+z", "+x"};
+      static const char* const height[] = {"bottom", "middle", "top"};
+      char t[128];
+      std::snprintf(t, sizeof t, "full preview: the %s rope on the %s side was pushed %.0f cm (most at key %.0f)", height[b.height], side[b.side],
+                    b.most * 10, b.key);
+      Log(t);
+    };
+    g_ropes_half = std::max(0, now - 60) - 1;
+  }
+  while (g_ropes_half < now) {
+    ++g_ropes_half;
+    BodyCapsules(L, float(g_ropes_half) / 2, bodies);
+    g_ropes.Step(bodies, float(g_ropes_half) / 2);
+  }
+  editor::SetRopeBend(g_ropes.Offsets());
+}
+
 // ---- the camera at a segment's key
 
 struct Cam {
@@ -808,6 +914,32 @@ bool CameraAt(const Seg& s, float t, Cam& out) {
     start = float(s.cam[i].frame), count = float(s.cam[i].count);
   }
   out = at(t);
+  // A track with a key every frame (a camera that follows the entrant is baked that way: no glide count) stood still
+  // through each half key while the body moved on - the picture shook 30 times a second in every following shot (the
+  // user, 30 Dec: "he starts jittering really badly" near and far; measured: the head went back and forth on the
+  // screen in 36 % of the frames at half keys, 1 % at whole keys). Between two such keys the camera goes the part of
+  // the way the time has gone, unless they are a cut (far apart or turned away).
+  {
+    size_t next = 0;
+    while (next < s.cam.size() && float(s.cam[next].frame) <= t) ++next;
+    if (next > 0 && next < s.cam.size()) {
+      const CamKey& a = s.cam[next - 1];
+      const CamKey& b = s.cam[next];
+      const float f = t - float(a.frame);
+      if (b.count == 0 && b.frame - a.frame == 1 && f > 0 && f < 1 && !(count > 0 && t < start + count)) {
+        float far2 = 0, turn = 0;
+        for (int k = 0; k < 3; ++k) {
+          far2 += (b.pos[k] - a.pos[k]) * (b.pos[k] - a.pos[k]);
+          turn = std::max(turn, std::fabs(LerpAngle(a.rot[k], b.rot[k], 1) - a.rot[k]));
+        }
+        if (far2 < 12.0f * 12.0f && turn < 0.2f) {
+          for (int k = 0; k < 3; ++k)
+            out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f, out.rot[k] = LerpAngle(a.rot[k], b.rot[k], f);
+          out.fov = a.fov + (b.fov - a.fov) * f;
+        }
+      }
+    }
+  }
   // the zoom: each event approaches its target by `rate` of the way a frame (0: at once)
   float z = 0;
   bool have = false;
@@ -957,10 +1089,21 @@ void StartMusic(const Loaded& L) {
     return;
   }
   const fs::path work = fs::path(g_game) / L"Mods" / L".convert" / L"full_preview";
-  const fs::path mp3 = work / (L"music_" + std::to_wstring(L.music) + L".mp3");
+  // (Settings > Speed "Fast theme songs": kept as WAV, no encoding; else MP3 by the encoder's quickest setting. One made before
+  // in either form is taken as it is)
   std::error_code ec;
-  if (fs::exists(mp3, ec) && fs::file_size(mp3, ec) > 0) {
-    audio_out::Load(mp3.wstring());
+  for (const wchar_t* ext : {L".wav", L".mp3"}) {
+    const fs::path have = work / (L"music_" + std::to_wstring(L.music) + ext);
+    if (fs::exists(have, ec) && fs::file_size(have, ec) > 0) {
+      audio_out::Load(have.wstring());
+      return;
+    }
+  }
+  const fs::path mp3 = work / (L"music_" + std::to_wstring(L.music) + (g_settings.fast_songs ? L".wav" : L".mp3"));
+  const fs::path pck = fs::path(g_game) / L"sound" / L"Music.pck";
+  if (!fs::exists(pck, ec)) {
+    g_music_note = "no theme (the game folder has no sound\\Music.pck)";
+    Log("full preview: no theme - " + PathStr(pck) + " isn't there");
     return;
   }
   fs::create_directories(work, ec);
@@ -968,17 +1111,22 @@ void StartMusic(const Loaded& L) {
   std::snprintf(ev, sizeof ev, "Play_MUS_%04d_0_0", L.music);
   g_music_note = "getting the theme from the game's sound files...";
   const int gen = g_gen;
-  const bool started = RunToolJson(L"wwise.py", {L"theme", (fs::path(g_game) / L"sound" / L"Music.pck").wstring(), Wide(ev), mp3.wstring()},
-                                   [mp3, gen](int code, const std::string& text) {
+  const auto asked = std::chrono::steady_clock::now();
+  const bool started = RunToolJson(L"wwise.py", {L"theme", pck.wstring(), Wide(ev), mp3.wstring(), L"--fast"},
+                                   [mp3, gen, asked](int code, const std::string& text) {
                                      if (gen != g_gen || !g_open) return;
                                      std::error_code e2;
                                      if (code == 0 && fs::exists(mp3, e2)) {
                                        g_music_note.clear();
+                                       Log("full preview: the theme was ready after " +
+                                           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked).count()) + " ms (" +
+                                           PathStr(mp3.filename()) + ")");
                                        audio_out::Load(mp3.wstring());
                                        if (g_playing) audio_out::Play(g_key / 30.0);
                                      } else {
                                        g_music_note = "no theme (the game's theme couldn't be read: see the log)";
-                                       Log("full preview: wwise.py: " + text);
+                                       Log("full preview: the theme tool ended with " + std::to_string(code) +
+                                           (text.empty() ? std::string(": it said nothing - its own lines are just above") : ": " + text));
                                      }
                                    });
   if (!started) g_music_note = "no theme: the game's themes need the Mod Maker tools (the launcher's Setup page)";
@@ -999,6 +1147,7 @@ void Apply(std::unique_ptr<Loaded> L) {
   editor::SetGameTransparency(!std::getenv("SVR2011_MM_NO_GAME_ALPHA"));  // (test aid: the env turns it off for an A/B shot)
   Log("full preview: the superstar's size x" + std::to_string(g_cur->scale));
   if (g_cur->arena) editor::ViewArena(g_cur->arena.get(), "Practice arena", "");
+  g_ropes_half = -1;
   g_stage = StageGrid();
   if (g_cur->arena) BuildStageGrid(*g_cur->arena, g_stage);
   g_tt_screen = g_cur->arena && g_cur->arena->FindTexture("tf_titan") != nullptr;
@@ -1046,7 +1195,8 @@ void Apply(std::unique_ptr<Loaded> L) {
         if (!k->shown) continue;
         float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, p[3] = {k->pos[0], k->pos[1], k->pos[2]};
         const char* bone = !all && holder < 0 ? nullptr : k->state == 4 ? "atama" : k->state == 1 || k->state == 188 ? "r_te" : k->state == 187 ? "l_te" : nullptr;
-        if (all && k->state != 4 && k->state != 1) bone = nullptr;  // (an entrance: as before)
+        if (all && k->state == 184) continue;  // (on a body part, by a number not read here: not drawn in the ring's middle)
+        if (all && k->state != 4 && k->state != 1 && k->state != 187 && k->state != 188) bone = nullptr;  // (an entrance)
         if (bone) {
           float br[9], bt[3];
           if (!char_preview::EntrantBone(bone, br, bt)) continue;
@@ -1150,6 +1300,7 @@ void Close() {
   audio_out::Unload();
   CloseTitantron();
   editor::SetViewExtra(nullptr);
+  editor::SetRopeBend(nullptr);
   editor::SetSelfLit({});
   editor::SetGameTransparency(true);  // (the game's rules: every view uses them now)
   editor::SetStageTime(0, false);
@@ -1198,6 +1349,13 @@ void TestOpen(int entrance, int star, float key, bool camera) {
 }
 
 void Draw() {
+  // (the user's crash of 29 Dec, picking SummerSlam: the Arena box called Open in the middle of the window's drawing,
+  // which frees the loaded entrance the rest of that frame still reads)
+  if (g_reopen) {
+    g_reopen = false;
+    const Request again = g_req;
+    Open(again);
+  }
   if (g_test_pending && !g_game.empty()) {
     g_test_pending = false;
     Request r;
@@ -1206,6 +1364,7 @@ void Draw() {
     r.gear = true;
     r.song = g_test_song;
     r.movie = g_test_movie;
+    if (const char* h = std::getenv("SVR2011_TEST_FULL_HEIGHT")) r.height = float(std::atof(h));  // (a mod's height=, for the dump)
     const StarInfo* si = StarById(g_test_star);
     r.title = si ? si->name : "superstar " + std::to_string(g_test_star);
     Open(r);
@@ -1295,6 +1454,7 @@ void Draw() {
       const bool tt = g_titantron_on && (g_bink || g_tt_mf) && g_tt_srv && !Intro(s) && g_key / 30.0 < TitantronSeconds();
       if (tt) TitantronAt(g_key / 30.0);
       editor::SetTextureOverride("tf_titan", tt && g_tt_screen ? g_tt_srv : nullptr);
+      MoveRopes(L);
       if (L.arena) {
         editor::SetStageTime(float(g_key / 30.0), true);  // (the arena's own lights and beams, the entrance's)
         editor::DrawView(w, h);
@@ -1357,6 +1517,9 @@ void Draw() {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Plays from the walk to the ring (the last part).");
       }
       ImGui::SameLine();
+      ImGui::Checkbox("Ropes move", &g_ropes_on);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("The ring's ropes give way where the superstar leans on them, steps through or climbs.\nOnly in this view: the game moves its ropes itself.");
+      ImGui::SameLine();
       ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - 120 * g_scale));
       float k = g_key;
       if (ImGui::SliderFloat("##time", &k, 0, float(L.total - 1), (Clock(g_key) + " / " + Clock(float(L.total))).c_str())) {
@@ -1378,6 +1541,12 @@ void Draw() {
         ImGui::Checkbox("Titantron", &g_titantron_on);
         ImGui::SameLine();
       }
+      if (PreviewArenaCombo("Arena", 210 * g_scale)) {  // (another arena: loaded again, at the same key)
+        g_test_key = g_key, g_test_camera = g_use_camera;
+        g_reopen = true;  // (next frame: Open frees what this window is still drawing from)
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where the entrance is shown. The Superstar page's ring follows it too.");
+      ImGui::SameLine();
       {  // the entrance's two camera tracks (the game plays one at random)
         const char* names[] = {"random", "A", "B"};
         int pick = g_cam_pin + 1;
@@ -1389,7 +1558,7 @@ void Draw() {
               g_cam_pin = i - 1;
               if (g_cam_pin >= 0 && g_cam_pin != g_cam_now) {  // (another track: loaded again, at the same key)
                 g_test_key = g_key, g_test_camera = g_use_camera;
-                Open(g_req);
+                g_reopen = true;  // (next frame: Open frees what this window is still drawing from)
               }
             }
           ImGui::EndCombo();
@@ -1408,7 +1577,7 @@ void Draw() {
       const std::string theme = audio_out::State() == 1 ? " - theme " + Clock(float(audio_out::Length() * 30)) :
                                 audio_out::State() == -1 ? " - no theme: " + audio_out::Error() :
                                 g_music_note.empty() ? std::string() : " - " + g_music_note;
-      if (Scene()) ImGui::TextDisabled("SvR 2011's own faces and no sound: the source's facial animation, voices and sounds aren't converted.");
+      if (Scene()) ImGui::TextDisabled("No sound: the source's voices and sounds aren't converted.");
       else ImGui::TextDisabled("Entrance %d %s - from %s%s%s", L.number, L.name.c_str(), L.source.c_str(),
                           L.fingers ? ", with its finger tracks" : "", theme.c_str());
       if (!L.pyro.empty()) {

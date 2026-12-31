@@ -25,6 +25,7 @@ The recompiled game code is **generated on your machine from your own disc**. It
 2. Apply this port's runtime fixes to the SDK:
    ```bash
    git -C recomp/rexglue-sdk apply ../../port/patches/rexglue-sdk-svr2011.patch
+   git -C recomp/rexglue-sdk apply ../../port/patches/rexglue-sdk-alertable-wait.patch
    ```
    And get **plume** (the graphics layer the native renderer draws through) into `recomp\plume`, with this port's additions:
    ```bash

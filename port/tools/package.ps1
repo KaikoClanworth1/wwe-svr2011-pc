@@ -32,33 +32,61 @@ if ($WithModMaker) {
     New-Item -ItemType Directory -Force $mmtools | Out-Null
     foreach ($t in @("svrfmt.py", "jboy.py", "ch_tool.py", "svr10_char.py", "svr10_bruise.py", "svr10_moves.py",
                      "svr10_superstar.py", "movepack.py", "w13_char.py", "svr08_stage.py", "svr08_gimmick.py",
-                     "discfs.py", "dlc_src.py", "stfs.py", "arena_port.py", "ps2_arena.py", "vs_port.py", "vs_renders.py", "crowd_walkway.py",
+                     "discfs.py", "dlc_src.py", "stfs.py", "arena_port.py", "stage_line.py", "ps2_arena.py", "vs_port.py", "vs_renders.py", "crowd_walkway.py",
                      # the Port page's converters (Mod Maker 3 contract) and what they import / read
                      "superstar_port.py", "abilities_port.py", "ratings_port.py", "ps2_records.py", "ps2_moves.py", "prop_bones.py", "prop_bones_stock.json", "svr08_char.py", "entrance_port.py", "ymks.py", "svr08_entrance.py",
                      "hctp_entrance.py", "hctp_motion.py", "svr10_entrance.py", "wwe13_entrance.py", "w13_retarget.py",
-                     "w13_skeletons.py", "yanm_decode.py", "belt_port.py", "weapon_port.py", "reskin_port.py", "title_port.py", "caw_part.py",
-                     "moves_port.py", "dlc_move_ids.json", "ymbs.py", "ymbs_retarget.py", "attire_port.py", "pro_slots.json", "announcer_calls.json", "bink2_convert.py",
+                     "w13_skeletons.py", "yanm_decode.py", "belt_port.py", "weapon_port.py", "reskin_port.py", "title_port.py", "caw_part.py", "caw_cloth.py",
+                     "moves_port.py", "dlc_move_ids.json", "ymbs.py", "ymbs_retarget.py", "pro_slots.json", "announcer_calls.json", "bink2_convert.py", "movie_shrink.py",
                      "wwe13_pack.py", "arena_tool.py", "arena_names.py",  # (imports checked transitively: arena_port needs these; arena_names since the named arena lists)
-                     "ps2_entrance.py", "sym_entrance.py", "svr06_entrance.py", "jbi_entrance.py",  # (entrance_port: PS2 discs, SYM, SvR 2006, JBI)
-                     "hand_tracks.py", "svr06_hands.py", "finger_retarget.py",  # (entrance_port: finger tracks)
-                     "face_tracks.py", "cutscene_port.py",  # (entrance_port: face tracks, report a1b6b1)
+                     "ps2_entrance.py", "ps2_teams.py", "sym_entrance.py", "svr06_entrance.py", "jbi_entrance.py",  # (entrance_port: PS2 discs, SYM, SvR 2006, JBI)
+                     "hand_tracks.py", "svr06_hands.py", "finger_retarget.py", "prop_motion.py",  # (entrance_port: finger tracks, the props' motion)
+                     "face_tracks.py", "face_rig.py", "w13_face.py", "scene_face.py", "cutscene_port.py",  # (entrance_port: face tracks, report a1b6b1)
                      "entrance_ring.py",  # (Simple mode: an entrance's tracks for the preview)
-                     "model_budget.py", "xact.py", "svr07_char.py", "wwise.py",
+                     "ra_calls.py",  # (another game's ring announcer calls: the Superstar page's "From another game...")
+                     "model_budget.py", "bone_limits.py", "xact.py", "svr07_char.py", "wwise.py",
                      "svr11_build.py", "svr11_skeleton.json", "rig_maps.json", "rig_maps.py", "svr11_skeleton.py",
+                     "face_shapes.py",  # (svr11_build: a model's jaw / blink shape keys onto the face bones; imports k24_char)
                      "moveset_maps.py", "moveset_maps.json", "moveset_port.py", "fix_model.py", "gear_port.py",
                      "ps2_char.py", "ps2_port.py", "ps2_media.py", "lone_pac.py", "threads_parts.py", "entrance_props.py", "hctp_bike.py",  # (FBX import: builder + skeleton / rig maps; ps2_char: PS2 superstar models, imports discfs + the builder; ps2_media: their themes / titantrons)
-                     "backstage_port.py")) {  # (backstage_port: HCTP backstage rooms - its scripts in hctp\ below)
+                     "k24_cak.py", "k24_props.py", "k24_weapon_anims.py", "k24_anim.py", "k24_retarget.py", "k24_weapon_motions.py",  # (Newer 2K games: WWE 2K24 and raw files)
+                     "k24_moves.py", "k24_entrance.py",  # (moves_port / entrance_port import them for game id wwe2k24 - Main, 27 Dec 2026)
+                     "k24_face.py", "face_rig.py", "k24_jsfb.py",  # (2K24 faces: k24_entrance / moves_port / k24_char import k24_face, which needs face_rig; k24_jsfb: k24_arena, k24_char, k24_props)
+                     "k24_weapon.py", "k24_char.py", "k24_music.py", "k24_arena.py", "light_looks.py", "k24_env.py",  # (k24_env: light_looks' 2K24 folder reader imports it - Main, 29 Dec; 2K24 rows: weapon model, superstar, songs, arena - k24_arena takes hctp2jboy / hctp_fake56 from tools\hctp, shipped below)
+                     "backstage_port.py", "room_port.py",  # (HCTP backstage rooms - its scripts in hctp\ below; WWE '12 - 2K14's backstage)
+                     "backstage_discs.py")) {  # (the page Rooms from your discs: runs hctp\convert.py and sym\convert.py)
         $f = Join-Path $PSScriptRoot $t
         if (Test-Path $f) { Copy-Item $f $mmtools } else { Write-Warning "Mod Maker Tools: no $t yet" }
     }
-    # backstage_port.py's room scripts (tools\hctp, the motion converter in hctp\mot): the .py files only
-    foreach ($sub in @("hctp", "hctp\mot")) {
+    # the room converters' scripts (tools\hctp, the motion converter in hctp\mot, tools\sym): the .py files only
+    foreach ($sub in @("hctp", "hctp\mot", "sym")) {
+        if (-not (Test-Path (Join-Path $PSScriptRoot $sub))) { Write-Warning "Mod Maker Tools: no $sub yet"; continue }
         $dst = Join-Path $mmtools $sub
         New-Item -ItemType Directory -Force $dst | Out-Null
         Get-ChildItem (Join-Path $PSScriptRoot $sub) -Filter *.py | Copy-Item -Destination $dst
     }
     $data = Join-Path $PSScriptRoot "data"  # (reskin_port.py's stock texture table)
     if (Test-Path $data) { Copy-Item $data (Join-Path $mmtools "data") -Recurse -Force }
+    # the Blender add-on (docs\BLENDER_COMPANION_HOWTO.md): the folder the Mod Maker's "Open Blender" loads for one
+    # session (start_session.py + svr2011_companion), and the same add-on as a zip for Blender's "Install from Disk".
+    # Its tests stay out.
+    $addon = Join-Path $PSScriptRoot "blender_addon"
+    if (Test-Path (Join-Path $addon "start_session.py")) {
+        $adst = Join-Path $mmtools "blender_addon"
+        New-Item -ItemType Directory -Force (Join-Path $adst "svr2011_companion") | Out-Null
+        Copy-Item (Join-Path $addon "start_session.py") $adst
+        Get-ChildItem (Join-Path $addon "svr2011_companion") -File | Copy-Item -Destination (Join-Path $adst "svr2011_companion")
+        $azip = Join-Path $adst "svr2011_companion.zip"
+        if (Test-Path $azip) { Remove-Item $azip }
+        # (not Compress-Archive: Windows PowerShell 5.1 writes the names with "\", which only Windows reads as folders)
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $za = [IO.Compression.ZipFile]::Open($azip, 'Create')
+        try {
+            foreach ($af in Get-ChildItem (Join-Path $adst "svr2011_companion") -File | Sort-Object Name) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $af.FullName, "svr2011_companion/" + $af.Name)
+            }
+        } finally { $za.Dispose() }
+    } else { Write-Warning "Mod Maker Tools: no blender_addon yet" }
     # Import audit: every staged script's imports (top-level, inside functions, __import__('x')) that are
     # tools\*.py modules must be staged too - beside the script or at the top of Mod Maker Tools (2.1.0 shipped
     # ps2_port.py without ps2_media.py: "ModuleNotFoundError: No module named 'ps2_media'").
@@ -83,7 +111,9 @@ if ($WithModMaker) {
             if ((Test-Path (Join-Path $py.DirectoryName "$m.py")) -and
                 (((Get-Content $py.FullName -Raw) -match 'sys\.path\.insert\(0,\s*os\.path\.dirname\(os\.path\.abspath\(__file__\)\)\)') -or
                  (((Get-Content $py.FullName -Raw) -match '(\w+)\s*=\s*os\.path\.dirname\(os\.path\.abspath\(__file__\)\)') -and
-                  ((Get-Content $py.FullName -Raw) -match ('sys\.path\.insert\(0,\s*' + $Matches[1] + '\)'))))) { continue }   # (or HERE = ...; sys.path.insert(0, HERE))
+                  ((Get-Content $py.FullName -Raw) -match ('sys\.path\.insert\(0,\s*' + $Matches[1] + '\)'))) -or
+                 ((Get-Content $py.FullName -Raw) -match 'sys\.path\[:0\]\s*=\s*\[(.*,\s*)?(HERE|os\.path\.dirname\(os\.path\.abspath\(__file__\)\))\s*[,\]]') -or
+                 ((Get-Content $py.FullName -Raw) -match 'for p in \(HERE\s*,.*(\r?\n\s*sys\.path|\) if p not in sys\.path\])'))) { continue }   # (or HERE = ...; sys.path.insert(0, HERE); or sys.path[:0] = [..., HERE, ...])
             $missing += "$($py.Name) imports $m (tools\$m.py)"
         }
     }
@@ -124,6 +154,7 @@ $vcrt = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140_at
 Get-ChildItem $build -Filter "*.dll" | Where-Object { $files -notcontains $_.Name -and $vcrt -notcontains $_.Name.ToLower() } |
     Copy-Item -Destination $stage
 Copy-Item (Join-Path $port "dist\Read Me.txt") $stage
+Copy-Item (Join-Path (Split-Path $port -Parent) "recomplauncher.json") $stage   # (RecompLauncher reads it from the top of the zip)
 Copy-Item (Join-Path $port "dist\Third-party notices.txt") $stage   # (credits and licence texts; the APK carries it too: build_apk.py)
 # NVIDIA DLSS (experimental): a build with the DLSS SDK (CMake SVR2011_DLSS_SDK) has nvngx_dlss.dll beside the exe -
 # copied above with the other DLLs. It ships only in this zip, never in the repository, with NVIDIA's licence

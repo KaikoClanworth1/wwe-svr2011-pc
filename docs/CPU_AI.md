@@ -232,6 +232,16 @@ build's first step is a better test player (section 8).
 (a switch's cases), `xex_image.py` (the game image), `pach.py` / `sm.py` / `namer.py` (com.pac's containers, state
 machines, a logged state's names), `run.ps1` / `analyze.py` (a logged match, its counts).
 
+**The CPU's submission holds** (read in com.pac, 30 Dec): its holds begin with the strong grapple (19), which 14 of
+`AIE/S999`'s machines have. In the ordinary ones it is a rare pick: 5 % on a man who is down (`1671`, condition 6),
+5 % of an 80 % branch at arm's length (`1674`, condition 102), before `cpu_ai_moves` raises it. The hold itself is a machine
+of one state (`169`: action 42). Seen in 2 matches with the log (acts 21450, 21100), in 7 others not once.
+Whether a hold by the CPU may count is asked of the live rules' +7 (`0x82E3DE00`; +1 pins).
+
+`SVR2011_TEST_CPU_HOLD=<seconds>` (test aid, not run yet): from that match clock on, the CPU's next such grapple or strike is the 19
+its machine has beside it, until a hold is on - once a match. The `jude: frame` line each second has the rules, the
+result, the difficulty, the place in the table of rolls, both men's health and motion.
+
 ## 10. What is built (branch cpu-ai, 17-22 Nov)
 
 The user's answer to the plan: go, and **smarter at every difficulty** - not only a preset; the harder difficulties

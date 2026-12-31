@@ -87,12 +87,17 @@ int receipt_wants_pictures(const ReportReceipt *r);
    (2.1.9): <note>", "We need more information: <question>"). */
 void receipt_state_text(const ReportReceipt *r, WCHAR *badge, int badge_n, WCHAR *line, int line_n);
 
-/* The reports blacklist (24 Nov 2026, server/report_blacklist.py): a form's open check - POST /api/reports/blocked
-   with the account's token. 1 when the server answered: *report / *suggestion 1 for the forms this account is kept
-   off, message its words ("You have been blacklisted from ... due to <reason>"; "" when none). 0: no answer (the form
-   stays open - the server still refuses a send). */
-int receipts_blocked(const WCHAR *server, const char *token, int *report, int *suggestion, WCHAR *message,
-                     int message_n);
+/* A form's open check - POST /api/reports/blocked, with the account's token when signed in. 1 when the server
+   answered, 0: no answer (the form stays open - the server still refuses a send).
+   - the reports blacklist (24 Nov 2026, server/report_blacklist.py): report / suggestion 1 for the forms this account
+     is kept off, message its words ("You have been blacklisted from ... due to <reason>"; "" when none);
+   - the dashboard's messages for everyone (2.3.0), "" when off: closed - Suggestions are closed, and why; notice -
+     what Report a problem says on top (reports can still be sent). */
+typedef struct {
+    int report, suggestion;
+    WCHAR message[600], closed[600], notice[600];
+} ReportForms;
+int receipts_forms(const WCHAR *server, const char *token, ReportForms *forms);
 
 /* A report that reads like a suggestion (report_english.h's report_text_suggestion, the player's YES): its text
    kept in <game>\UserData\suggestion_draft.txt (UTF-8: what happened, a blank line, what was before) for the

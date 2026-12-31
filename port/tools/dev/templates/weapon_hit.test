@@ -1,0 +1,29 @@
+# TEMPLATE: a weapon hit on a standing, passive opponent. PROVEN (23 Dec) with the chair, kendo stick, sledgehammer,
+# dumbbell, bat, tire, trash can, title belt and weapon mods. Copy, change the lines marked <<, run with
+#   powershell -File port\tools\dev\ctest.ps1 <your file>
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D     # << who; 4D = Extreme Rules one on one (no DQ)
+seed   1
+# mods  <a weapon mod's folder>                          # << only for a weapon mod
+# args  --extreme_weapons=27:1                           # << a stock weapon the match doesn't load by itself
+#                                                        #    (the chair 4 and sledgehammer 102 always are); a mod: mod:<folder>:3
+limit  1500
+
+place  p1 centre yaw 3.1416        # the attacker at the middle, facing +z
+place  p2 0,11 yaw 0               # the victim 11 units (1.1 m) in front, facing him
+weapon 4 0,4                       # << the weapon's model id (or mod:<folder>), lying 4 units in front
+frames 20
+
+p1 press A                         # A picks up
+need   p1 holds within 240         # NOT RUN if it isn't picked up (a standing weapon: see the guide, "from under the ring")
+wait   p1 standing within 240
+p1 press X                         # X swings
+wait   p2 hurt within 150          # FAIL if the victim loses no health: "hurt 10" = at least 10, "hurt =10" exactly
+expect p2 reacts
+expect p1 holds
+
+# the end: empty hands (a chair is thrown with B; a hand weapon is let go with A)
+wait   p1 standing within 300
+place  p1 centre yaw 0
+frames 10
+p1 press B                         # << A for a hand weapon
+wait   not p1 holds within 180

@@ -10,6 +10,7 @@
 #include <cwctype>
 #include <string>
 
+#include "audio_out.h"
 #include "app.h"
 #include "char_preview.h"
 #include <cmath>
@@ -111,8 +112,15 @@ void PartFromAnotherGame(StarPart part, int step, int slot = 1) {
 void StepTitle(int step) { simple::StepTitle(kSteps[step]); }
 
 // A step's choice still the style's: said plainly.
+// (a converted superstar keeps the base they came with - StarProject.base: no style is theirs until one is picked)
+std::string StyleOrOwn() {
+  if (g_star.base <= 0) return kStyles[g_star.style].name;
+  const StarInfo* b = StarById(g_star.base);
+  return "their own (" + (b ? b->name : "superstar " + std::to_string(g_star.base)) + ")";
+}
 void FromStyle(const char* what) {
-  ImGui::TextDisabled("%s: from %s (your fighting style).", what, kStyles[g_star.style].name);
+  if (g_star.base > 0) ImGui::TextDisabled("%s: %s, as converted.", what, StyleOrOwn().c_str());
+  else ImGui::TextDisabled("%s: from %s (your fighting style).", what, kStyles[g_star.style].name);
 }
 
 // ---- the steps
@@ -122,13 +130,16 @@ void StepName() {
   TextField("Short name", g_star.short_name, sizeof g_star.short_name, "optional: for small spaces", 260);
   ImGui::Spacing();
   ImGui::TextUnformatted("How do they fight?");
+  if (g_star.base > 0) ImGui::TextDisabled("Now: %s, as converted - size, moves and commentary. A card replaces them.", StyleOrOwn().c_str());
   const float w = CardWidth(), h = 80 * g_scale;
   const int per_row = CardsPerRow(w);
   for (int i = 0; i < kStyleCount; ++i) {
     if (i % per_row) ImGui::SameLine(0, 8 * g_scale);
-    if (Card(kStyles[i].name, kStyles[i].name, kStyles[i].about, g_star.style == i, w, h) && g_star.style != i) {
+    const bool chosen = g_star.base <= 0 && g_star.style == i;  // (with a base of their own no card is the chosen one)
+    if (Card(kStyles[i].name, kStyles[i].name, kStyles[i].about, chosen, w, h) && !chosen) {
       const std::wstring was = StyleChPac();
       g_star.style = i;
+      g_star.base = -1;            // (a style picked: its superstar is the base now)
       g_star.ratings_set = false;  // (the new style's attributes)
       if (g_star.model.empty() || g_star.model == was) g_star.model = StyleChPac();  // (still the style's look: follows it)
       Touch();
@@ -400,7 +411,18 @@ void StepEntrance() {
   if (FromAnotherGame(4, "The game's entrances", "One of 2011's, or one you added.",
                       "A superstar's entrance from your other games: a disc, a folder or one file.")) {
     simple_port::ForStarResult r;
-    if (simple_port::ForStar(simple_port::kEntrance, r)) TakeForStar(r, 4);
+    // (Watch there: on this superstar, with their theme - not the other game's superstar's)
+    simple_port::SetStarLook([](full_preview::Request& q) {
+      const std::wstring pack = q.pack, movie = q.movie;
+      const std::string what = q.title;
+      FillPreviewLook(q, q.entrance);
+      q.pack = pack;
+      if (!movie.empty()) q.movie = movie;  // (the entrance's own titantron video, as "Use it" would take it)
+      q.title = what + "'s entrance on " + (g_star.name[0] ? g_star.name : "your superstar");
+    });
+    const bool took = simple_port::ForStar(simple_port::kEntrance, r);
+    simple_port::SetStarLook(nullptr);
+    if (took) TakeForStar(r, 4);
     return;
   }
   StepEntranceOwn();
@@ -409,7 +431,7 @@ void StepEntranceOwn() {
   if (EntrancePicker("Entrance", g_star.entrance, "The style's", 360)) Touch();
   if (g_star.entrance < 0) FromStyle("Entrance");
   {
-    const int n = g_star.entrance >= 0 ? g_star.entrance : kStyles[g_star.style].template_id;  // (the style's: its superstar's)
+    const int n = g_star.entrance >= 0 ? g_star.entrance : BaseId();  // (the style's: its superstar's)
     ImGui::BeginDisabled(Busy());
     if (ImGui::Button("Watch the entrance", ImVec2(240 * g_scale, 0))) {
       if (char_preview::HasGear()) char_preview::SetGear(true);  // (worn for the entrance, as in the game)
@@ -434,7 +456,7 @@ void StepEntranceOwn() {
 // A move-set slot as a row: its move (yours or the style's), Change..., Watch it, the style's again.
 void SlotRow(int slot, const char* label, bool two_people) {
   ImGui::PushID(slot);
-  const std::vector<int> base = ProfileMoves(kStyles[g_star.style].template_id);
+  const std::vector<int> base = ProfileMoves(BaseId());
   const auto mine = g_star.moveset.find(slot);
   const int was = slot < int(base.size()) ? base[size_t(slot)] : 0;
   const int now = mine != g_star.moveset.end() ? mine->second : was;
@@ -477,7 +499,7 @@ void StepMoves() {
   SlotRow(0x24 / 2, "Finisher 2", true);
   MovePicker();
   ImGui::Spacing();
-  ImGui::TextDisabled("All the other moves come from %s. The full editor's Moveset changes any of them.", kStyles[g_star.style].name);
+  ImGui::TextDisabled("All the other moves come from %s. The full editor's Moveset changes any of them.", StyleOrOwn().c_str());
 }
 
 void StepTaunts() {
@@ -565,7 +587,7 @@ void StepExtras() {
   if (ImGui::SliderFloat("Height", &g_star.height, 0.8f, 1.25f, "x%.2f")) Touch();
   if (const float tall = char_preview::ModelHeight(); tall > 0) {
     ImGui::SameLine();
-    ImGui::TextDisabled("about %d cm", int(std::lround(tall * 10 * StarScale(kStyles[g_star.style].template_id) * g_star.height)));
+    ImGui::TextDisabled("about %d cm", int(std::lround(tall * 10 * StarScale(BaseId()) * g_star.height)));
   }
   ImGui::SetNextItemWidth(260 * g_scale);
   if (ImGui::BeginCombo("Announcer calls them", g_star.call < 0 ? "The Superstar" : kNickNames[g_star.call])) {
@@ -574,14 +596,37 @@ void StepExtras() {
       if (ImGui::Selectable((std::string(kNickNames[i]) + "##n" + std::to_string(i)).c_str(), g_star.call == i)) g_star.call = i, Touch();
     ImGui::EndCombo();
   }
-  ImGui::TextDisabled("More (abilities, hometown, the announcer's own name clips) in the full editor.");
+  // (the user, 30 Dec: their own announcer call from a sound file, like a song - the full editor's Name recording)
+  ImGui::Spacing();
+  ImGui::TextUnformatted("Your own announcer call (optional)");
+  FileRow("Pick a recording...", g_star.voice, "none (the call above)", kSoundFilter, 1,
+          "A short recording of the name, said the ring announcer's way (an MP3, WAV, OGG or other sound file):\n"
+          "it plays when the ring announcer calls your superstar, in place of the call above.");
+  ImGui::SameLine();
+  CallFromGameButton();
+  if (!g_star.voice.empty()) {
+    static std::wstring loaded;   // (the recording in the player)
+    static bool start = false;
+    const bool playing = loaded == g_star.voice && (start || audio_out::Playing());
+    if (ImGui::SmallButton(playing ? "Stop##voice" : "Listen##voice")) {
+      if (playing) audio_out::Pause(), start = false;
+      else audio_out::Load(g_star.voice), loaded = g_star.voice, start = true;
+    }
+    if (start && loaded == g_star.voice) {
+      if (audio_out::State() == 1) audio_out::Play(0), start = false;
+      else if (audio_out::State() == -1) start = false, Status("That recording can't be played: " + audio_out::Error());
+    }
+    CallGainRow();
+    ImGui::TextDisabled("Keep it short (a few seconds): the announcer's own words around it are left out.");
+  }
+  ImGui::TextDisabled("More (abilities, hometown) in the full editor.");
 }
 
 void StepFinish() {
   ImGui::TextUnformatted("Your superstar");
   ImGui::Indent();
   auto row = [](int step, const std::string& text) { simple::SummaryRow(kSteps, step, text, g_star.simple_step); };
-  row(kStepName, std::string(g_star.name[0] ? g_star.name : "(no name yet)") + ", " + kStyles[g_star.style].name);
+  row(kStepName, std::string(g_star.name[0] ? g_star.name : "(no name yet)") + ", " + StyleOrOwn());
   const int now = GameStarOf(g_star.model);
   const StarInfo* s = now ? StarById(now) : nullptr;
   row(kStepLook, s ? "looks like " + s->name : g_star.model.empty() ? std::string("(none yet)") : FileName(g_star.model));
@@ -696,7 +741,7 @@ void SimpleDraw() {
   step = std::clamp(step, 0, int(kStepCount) - 1);
   if (g_star.model.empty()) g_star.model = StyleChPac();  // (valid from the first step: the style's look)
   if (!g_star.ratings_set) {
-    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(kStyles[g_star.style].template_id, k);
+    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(BaseId(), k);
     g_star.ratings_set = true;
   }
   {  // (brought in with everything: their moves come after the look - simple_port.cpp)
@@ -714,6 +759,20 @@ void SimpleDraw() {
   const float top = ImGui::GetCursorPosY();
   Heading("Your superstar", "Step by step: each step has one thing to choose. Everything you skip comes from your fighting style.");
   if (HeadingButton("Full editor", top, false)) g_star.simple = false;
+  {  // "Send model to Blender", left of it: the made model, to change in Blender and send back (greyed until one is made)
+    const ImVec2 after = ImGui::GetCursorPos();
+    const char* label = "Send model to Blender";
+    const float bw = ImGui::CalcTextSize(label).x + 40 * g_scale, full = ImGui::CalcTextSize("Full editor").x + 40 * g_scale;
+    ImGui::SetCursorPos(ImVec2(std::max(0.0f, ImGui::GetWindowWidth() - bw - full - 32 * g_scale), top));
+    const bool made = MadeModel();
+    ImGui::BeginDisabled(!made);
+    if (ImGui::Button(label, ImVec2(bw, 0))) ToBlender(true);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip(made ? "Your made model opens in Blender, as the game has it. Change it there, then Send back to Mod Maker:\nit is checked and made again here, at the height it has now. Its shape, skin weights and colour pictures\ncome back; the settings of the Materials step and swinging hair and cloth come back with it.\nEdits made in the Materials tab come back where a whole part has them; one on a single piece may need setting again."
+                             : "Make your model first (the Look step). Then it can go to Blender for more changes.");
+    ImGui::SetCursorPos(after);
+  }
   std::vector<Problem> problems;
   Problems(problems);
   bool step_has_error[kStepCount] = {};
@@ -722,7 +781,7 @@ void SimpleDraw() {
   ImGui::SameLine();
 
   // the step's card (middle)
-  ImGui::BeginChild("card", ImVec2(-330 * g_scale, -52 * g_scale), true);
+  BeginPane("card", ImVec2(-330 * g_scale, -52 * g_scale), true);
   StepTitle(step);
   switch (step) {
     case kStepName: StepName(); break;
@@ -736,7 +795,7 @@ void SimpleDraw() {
     case kStepExtras: StepExtras(); break;
     default: StepFinish(); break;
   }
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
 
   static int capture_frames = 0;

@@ -27,7 +27,9 @@ namespace fs = std::filesystem;
 constexpr uint32_t kSavePtr = 0x82E407B4;
 constexpr uint32_t kHeader = 0x18;        // (the file's header the in-memory save leaves out)
 constexpr uint32_t kFlag = 0x7DBC7;       // file offset: 1 = show the Universe welcome
-constexpr uint32_t kSum = 0x1A, kSumFrom = 0x1C;
+// The checksum: big-endian u32 at 0x18, the byte sum of 0x1C..0x812DC (the game's sub_827235D8; save_safe.cpp checks
+// it at start). Before 2.3.0 this file redid only its low 16 bits, summed to the file's end: such a save is taken too.
+constexpr uint32_t kSum = 0x18, kSumFrom = 0x1C, kSumTo = 0x812DC;
 
 fs::path g_save;     // Saves\SaveData.dat
 fs::path g_failed;   // <user data>\save_write_failed.txt
@@ -79,21 +81,25 @@ bool PatchSave(uint32_t at, const uint8_t* v, uint32_t n, bool only_if_zero, con
     bool zero = true;
     for (uint32_t i = 0; i < n; ++i) zero &= d[at + i] == 0;
     if (only_if_zero && !zero) continue;
-    uint32_t sum = 0;
-    for (size_t i = kSumFrom; i < d.size(); ++i) sum += uint8_t(d[i]);
-    if ((uint32_t(uint8_t(d[kSum])) << 8 | uint8_t(d[kSum + 1])) != (sum & 0xFFFF)) {
+    if (d.size() < kSumTo || at < kSumFrom || at + n > kSumTo) continue;
+    uint32_t sum = 0, to_end = 0;
+    for (size_t i = kSumFrom; i < d.size(); ++i) (i < kSumTo ? sum : to_end) += uint8_t(d[i]);
+    const uint32_t have = uint32_t(uint8_t(d[kSum])) << 24 | uint32_t(uint8_t(d[kSum + 1])) << 16 |
+                          uint32_t(uint8_t(d[kSum + 2])) << 8 | uint8_t(d[kSum + 3]);
+    // (the game's sum; or the low half as this file redid it before 2.3.0, summed to the end)
+    if (have != sum && (have & 0xFFFF) != ((sum + to_end) & 0xFFFF)) {
       REXLOG_WARN("[svr2011] saves: {}'s checksum isn't the one known - left alone", file.string());
       continue;
     }
     for (uint32_t i = 0; i < n; ++i) sum = sum - uint8_t(d[at + i]) + v[i], d[at + i] = char(v[i]);
-    d[kSum] = char(sum >> 8 & 0xFF), d[kSum + 1] = char(sum & 0xFF);
+    for (int i = 0; i < 4; ++i) d[kSum + i] = char(sum >> (24 - 8 * i) & 0xFF);  // (all 32 bits)
     std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out);  // (in place: a hard link stays one)
     if (!f) {
       Failed("can't be opened for writing");
       continue;
     }
     f.seekp(kSum);
-    f.write(d.data() + kSum, 2);
+    f.write(d.data() + kSum, 4);
     f.seekp(at);
     f.write(d.data() + at, n);
     f.flush();

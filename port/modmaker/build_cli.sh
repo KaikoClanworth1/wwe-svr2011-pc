@@ -19,9 +19,10 @@ mkdir -p "$here/../out/modmaker/g719"
 [ -f "$here/../out/modmaker/g719/libg719_decode.dll" ] || clang -O2 -shared -fms-runtime-lib=static \
   -Wl,/DEF:"$here/g719_stub.def" -Wl,/NODEFAULTLIB:libucrt.lib -Wl,/DEFAULTLIB:ucrt.lib \
   -o "$here/../out/modmaker/g719/libg719_decode.dll" "$here/g719_stub.c"
+# (rig_map.cpp: svrfmt/motion_fbx.cpp names an FBX's rig with mm::DetectRig - without it the link fails, 27 Dec 2026)
 # zip reading (svrfmt/zip_write.cpp unzip_inflate): the launcher's inflate
 clang -O2 -w -c -o "$here/../out/modmaker/obj/unzip.o" "$here/../launcher/unzip.c"
 clang++ -std=c++20 -O2 -Wall -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -DSVRFMT_INFLATE \
   -I "$sdk/thirdparty/stb" -I "$here/third_party/ufbx" -I "$mspack" \
-  -o "$here/../out/modmaker/svrmod.exe" "$here/svrmod_cli.cpp" "$here"/svrfmt/*.cpp \
+  -o "$here/../out/modmaker/svrmod.exe" "$here/svrmod_cli.cpp" "$here"/svrfmt/*.cpp "$here/rig_map.cpp" \
   "$here/../out/modmaker/obj/ufbx.o" "$here/../out/modmaker/rexmspack.lib" "$here/../out/modmaker/obj/unzip.o" -lole32 -lwindowscodecs

@@ -1,0 +1,38 @@
+# Rooms 35 / 36: the fountain basins (706_4 at x 90..128; 705_3 at x 342..380; z -386..-341 in 35, -365..-320 in 36).
+# HCTP: the rim (attr E3) starts its climb (HCTP 12021) on a RUN into it; walking into it never climbs (re_hctp_rules 3.1).
+# Run with --mods <folder> --only <name>.
+room hctp35
+
+[basin35_walk: walking +z into basin 706_4's rim does not climb it; he stays out]
+start 109,-405,0;300,-430,0
+park auto
+walk 0 4000
+walk 180 3000
+wait 1000
+never climb: fighter 0 walked into it attr E[23]
+
+[basin35_run: running +z into the rim climbs it (the converted 12021), and he ends on his feet]
+start 109,-412,0;300,-430,0
+park auto
+run 0 2500
+wait 5000
+expect climb: fighter 0 ran into it attr E3
+expect act \d+ on fighter 0 (is over|ended by its own jump to (20500|1700))
+
+[basin35_705_run: the same at the east basin 705_3]
+start 361,-412,0;200,-430,0
+park auto
+run 0 2500
+wait 5000
+expect climb: fighter 0 ran into it attr E3
+
+# (core c60eda7a, in build 3: E3 rim, E2 water, DC / DE through-walls climb on a run only; ladders, panels, crates, cars
+# keep the walk-in after 20 updates pushing head-on)
+[basin36_walk: room 36, walking into 706_4's rim (E3) or its water (E2) does not climb]
+room hctp36
+start 109,-385,0;300,-430,0
+park auto
+walk 0 4000
+walk 180 3000
+wait 1000
+never climb: fighter 0 walked into it attr E[23]

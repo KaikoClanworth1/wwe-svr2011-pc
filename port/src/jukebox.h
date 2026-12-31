@@ -50,6 +50,17 @@ bool JukeboxEvent(uint8_t* base, const char* e, uint32_t object);
 // player starting: CREATE AN ENTRANCE -> USER PLAYLIST, music.cpp).
 void JukeboxStopMyMusic();
 
+// An HCTP backstage room plays HCTP's music (hctp/audio.cpp): the game's own stays muted and no MY MUSIC song starts
+// until it lets go. Never on elsewhere.
+void JukeboxHold(bool on);
+// The game's own music is heard again at once (the winner's theme in his scene there): only after JukeboxStopMatchMusic, some
+// 2.5 s before, or the match's music is heard with it.
+void JukeboxLetGoNow();
+// The match's own music is stopped (it fades about 2 s; unheard while it's held).
+void JukeboxStopMatchMusic();
+// While true the Stop_Menu_Music / Play_Menu_Music just posted is the jukebox's, not the game's.
+bool JukeboxPosts();
+
 // Once a frame, from the game's world update (frame_rate.cpp): what the page
 // asked for - the song stopped and another started, or a preview.
 void JukeboxUpdate(PPCContext& ctx, uint8_t* base);

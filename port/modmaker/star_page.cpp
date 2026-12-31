@@ -16,6 +16,8 @@
 #include <thread>
 
 #include "app.h"
+#include "blender_link.h"
+#include "call_pick.h"
 #include "audio_out.h"
 #include "mod_check.h"
 #include "char_preview.h"
@@ -95,9 +97,13 @@ const Ability kAbilities[] = {
 
 StarProject g_star;
 void GoStep(int step);  // (below: a fix that needs a choice opens its step in Simple mode)
+void FollowRealSize();  // (below: a converted model's real size, as height= for the base in use)
+float g_real_size = 0, g_real_height = 0;  // (its real size against the model as built; the height made of it)
+int g_real_style = -1;                     // (for this base superstar: BaseId(), not the style's index - a base of
+                                           // their own and the style at the same index are two bases)
 std::string Who();
 std::wstring StyleChPac() {
-  return (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(kStyles[g_star.style].template_id) + L".pac")).wstring();
+  return (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(BaseId()) + L".pac")).wstring();
 }
 // test aids: --star <id> picks the model, --star-* files, --test-star-save <file> saves the mod and quits
 int g_test_id = 0;
@@ -718,7 +724,7 @@ void OverlayMoves(const std::string& t, std::vector<int>& full, std::map<int, st
 // (the earlier picks and a moves list file go: they'd sit under or over the new set), a pack joins the project's.
 void TakeWholeMoveset(const std::vector<int>& full, const std::map<int, std::string>& notes, const std::wstring& pack,
                       const std::string& from) {
-  const std::vector<int> base = ProfileMoves(kStyles[g_star.style].template_id);
+  const std::vector<int> base = ProfileMoves(BaseId());
   g_star.moveset.clear(), g_star.moveset_note.clear(), g_star.moves.clear();
   int n = 0;
   std::string skipped;
@@ -883,7 +889,7 @@ void MovesetSection() {
     ImGui::Unindent();
     return;
   }
-  const std::vector<int> base = ProfileMoves(kStyles[g_star.style].template_id);
+  const std::vector<int> base = ProfileMoves(BaseId());
   ImGui::SetNextItemWidth(240 * g_scale);
   ImGui::InputTextWithHint("##mf", "find a slot or a move", g_moveset_find, sizeof g_moveset_find);
   ImGui::SameLine();
@@ -957,7 +963,7 @@ void MovesetSection() {
       if (test_now) g_watch_slot_test = -1;
       ImGui::BeginDisabled(!can_watch || Busy() || !anims_page::HasMotion(play));
       if (ImGui::SmallButton(">##w") || test_now) {  // the move in the preview: the model does it, the style's superstar takes it
-        char_preview::SetDummy((fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(kStyles[g_star.style].template_id) + L".pac")).wstring());
+        char_preview::SetDummy((fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(BaseId()) + L".pac")).wstring());
         anims_page::WatchMove(play);
         g_watching = true;
       }
@@ -1239,7 +1245,7 @@ void StockTronRow() {
     ImGui::InputTextWithHint("##find", "find a superstar", find, sizeof find);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     const std::string f = Lower(find);
-    ImGui::BeginChild("trons", ImVec2(300 * g_scale, 0), true);
+    BeginPane("trons", ImVec2(300 * g_scale, 0), true);
     int hovered = 0;
     for (const StockTron& t : StockTrons()) {
       const std::string label = t.names.empty() ? "titantron " + std::to_string(t.id) : t.names;
@@ -1253,7 +1259,7 @@ void StockTronRow() {
       ImGui::PopID();
     }
     if (StockTrons().empty()) ImGui::TextDisabled("No titantron movies in the game folder (movies\\titantron).");
-    ImGui::EndChild();
+    EndPane();
     ImGui::SameLine();
     ImGui::BeginGroup();
     const int show = hovered ? hovered : g_tron_frame_id > 0 ? g_tron_frame_id : g_star.titantron;
@@ -1298,6 +1304,23 @@ void ThemeGainRow() {
   ImGui::Unindent();
 }
 
+void CallFromGameButton() {
+  if (ImGui::Button("From another game...##call")) call_pick::Open(g_star.source_game, g_star.source_id);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The ring announcer's call of a superstar from WWE '12, WWE '13, WWE 2K16 or WWE 2K17 (a disc under My game discs):\n"
+                      "you listen to their calls and take one as your superstar's.");
+  {  // test aid SVR2011_TEST_CALL_PICK=<game>,<superstar number>: the window opened on them (a hidden picture)
+    static bool once = false;
+    if (const char* t = once ? nullptr : std::getenv("SVR2011_TEST_CALL_PICK")) {
+      once = true;
+      const std::string v = t;
+      call_pick::Open(v.substr(0, v.find(',')), std::atoi(v.substr(v.find(',') == std::string::npos ? v.size() : v.find(',') + 1).c_str()));
+    }
+  }
+  std::wstring f;
+  if (call_pick::Draw(f)) g_star.voice = f, Touch(), Status("The announcer's call is your superstar's name recording now.");
+}
+
 // call_gain=: the mod's own name recording (voice=) plays at the game's call level (-7 dB) plus this
 int g_test_scroll_call = 0;  // (--star-call-gain: the row scrolled into view for a screenshot, a few frames)
 void CallGainRow() {
@@ -1332,20 +1355,21 @@ std::string HeightText() {
 bool PrepareJob(Job& j) {
   const Style& st = kStyles[g_star.style];
   if (!g_star.ratings_set) {
-    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(st.template_id, k);
+    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(BaseId(), k);
     g_star.ratings_set = true;
   }
   j.id = StarId();
   j.project = ModProjectText(PageId::kStar);
   {  // (a model over the old 192 pages: newer games only)
-    int worst = 0;
+    int worst = 0, bones = 0;
     if (!g_star.model.empty())
-      for (const auto& p : ModelBudget(g_star.model)) worst = std::max(worst, p.pages);
-    j.needs = worst > kModelPagesOld ? kNeedsVersion : "";
+      for (const auto& p : ModelBudget(g_star.model)) worst = std::max(worst, p.pages), bones = std::max(bones, p.bones);
+    // (more bones than the replay recorder had room for before 2.3.0 - moving hair: the higher of the two versions)
+    j.needs = bones > kBonesOld ? kBonesNeedsVersion : worst > kModelPagesOld ? kNeedsVersion : "";
   }
   j.manifest = "type=superstar\nid=" + j.id + "\nname=" + g_star.name + "\nshort=" +
-               (g_star.short_name[0] ? g_star.short_name : g_star.name) + "\nbase=" + std::to_string(st.template_id) +
-               "\nstyle=" + st.name + "\nauthor=" + g_star.author + "\nversion=" + g_star.version + "\n" + MadeWith();
+               (g_star.short_name[0] ? g_star.short_name : g_star.name) + "\nbase=" + std::to_string(BaseId()) +
+               (g_star.base > 0 ? std::string() : std::string("\nstyle=") + st.name) + "\nauthor=" + g_star.author + "\nversion=" + g_star.version + "\n" + MadeWith();
   if (!j.needs.empty()) j.manifest += "needs=" + j.needs + "\n";
   j.manifest += "ratings=";
   for (int k = 0; k < 7; ++k) j.manifest += std::to_string(g_star.ratings[k]) + (k < 6 ? "," : "\n");
@@ -1754,7 +1778,7 @@ void IssueList(const std::vector<FbxIssue>& list) {
 void FbxReportPanel(const FbxRig& r, bool show = true) {
   std::error_code ec;
   const auto t = fs::last_write_time(g_star.fbx, ec);
-  const std::string key = Utf8(g_star.fbx) + "|" + std::to_string(t.time_since_epoch().count()) + "|" + FbxMapText() + "|" +
+  const std::string key = Utf8(g_star.fbx) + "|" + std::to_string(int64_t(t.time_since_epoch().count())) + "|" + FbxMapText() + "|" +
                           PairsText(g_star.fbx_on) + "|" + PairsText(g_star.fbx_pic) + "|" + std::to_string(g_star.fbx_reduce) +
                           (g_star.fbx_keep_face ? "f" : "") + "|" + std::to_string(g_star.fbx_hair) + "|" + PairsText(g_star.fbx_cloth);
   if (key != g_fbx_report_key && !g_fbx_report_busy && !Busy()) {
@@ -1763,9 +1787,26 @@ void FbxReportPanel(const FbxRig& r, bool show = true) {
     for (size_t i = 0; i < r.bones.size(); ++i) targets.push_back(FbxTarget(r, i));
     const std::string fbx = Utf8(g_star.fbx), rig = r.rig;
     const FbxImportOptions opts = FbxOptions();
-    RunInBackground([key, fbx, targets, rig, opts] {
+    std::vector<std::string> gear;  // (the Outfit step's "only in the entrance" parts, by node name)
+    for (const auto& [k, v] : g_star.fbx_on)
+      if (v == "g") gear.push_back(k.substr(0, k.find(" / ")));
+    RunInBackground([key, fbx, targets, rig, opts, gear] {
       Progress("Checking the model ...");
       auto list = FbxInspect(fbx, targets, rig, opts);
+      // (a part worn only in the entrance is not "left out": said as what it is)
+      for (auto& is : list) {
+        const size_t at = is.text.find(" hidden in the file and left out.");
+        if (at == std::string::npos || gear.empty()) continue;
+        bool all = true;
+        std::string names = is.text.substr(0, is.text.rfind(' ', at - 1));  // ("A, B are" / "A is": the names)
+        for (size_t a = 0; a < names.size();) {
+          size_t e = names.find(", ", a);
+          if (e == std::string::npos) e = names.size();
+          all = all && std::find(gear.begin(), gear.end(), names.substr(a, e - a)) != gear.end();
+          a = e + 2;
+        }
+        if (all) is.text = names + ": worn only in the entrance. Fitted by itself as entrance gear when the model is made.", is.fix = "Nothing to do. Untick \"Only in the entrance\" in the Outfit step to wear it always.";
+      }
       OnUiThread([key, list] { g_fbx_report = list, g_fbx_report_key = key, g_fbx_report_busy = false; });
     });
   }
@@ -1789,12 +1830,16 @@ void FbxReportPanel(const FbxRig& r, bool show = true) {
 
 // The FBX -> build.json (FbxToBuildInput) -> ch.pac (tools/svr11_build.py), in <game>\Mods\.convert\<name>_fbx.
 constexpr const wchar_t* kFbxBuilder = L"svr11_build.py";
-void MakeFromFbx() {
+void FinishTrip(const std::wstring& made);  // (the Blender link, below: the Materials tab's edits onto the model made again)
+std::string g_link_carry;  // the Blender link: what was said about the Materials settings of a model back from Blender - the next Make's last word repeats it
+// keep_height: the Blender link's "Send model to Blender" coming back - the made model is at the game's size already,
+// so this Make leaves Height at that value (0: Height is set from the model's own size, as always).
+void MakeFromFbx(float keep_height = 0) {
   const FbxRig& r = FbxSkeleton();
   if (!r.error.empty() || r.bones.empty()) return;
   std::vector<std::string> targets;
   for (size_t i = 0; i < r.bones.size(); ++i) targets.push_back(FbxTarget(r, i));
-  const int tid = kStyles[g_star.style].template_id;
+  const int tid = BaseId();
   const std::wstring tpl = (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(tid) + L".pac")).wstring();
   const fs::path work = fs::path(g_game) / L"Mods" / L".convert" / (Wide(IdFrom(g_star.name, "superstar")) + L"_fbx");
   const FbxImportOptions opts = FbxOptions();
@@ -1805,7 +1850,7 @@ void MakeFromFbx() {
     WriteLogTo((work / L"make.log").wstring());
     PostMessageW(g_wnd, WM_CLOSE, 0, 0);
   };
-  RunInBackground([fbx, targets, tpl, work, opts, test_end] {
+  RunInBackground([fbx, targets, tpl, work, opts, test_end, keep_height] {
     Progress("Posing the FBX into the game's stance ...");
     Bytes pac;
     FbxImportReport rep;
@@ -1840,11 +1885,11 @@ void MakeFromFbx() {
       after.push_back({back < 0.8 || back > 1.25 ? 1 : 0, text, back < 0.8 || back > 1.25 ? "Fine for most models; the moves are made for sizes near the roster's." : ""});
     }
     OnUiThread([after] { g_fbx_after = after; });
-    WhenIdle([work, tpl, scale, test_end] {
+    WhenIdle([work, tpl, scale, test_end, keep_height] {
       const std::wstring in = (work / L"build.json").wstring(), out = (work / L"ch.pac").wstring(), report = (work / L"report.json").wstring();
       std::error_code ec;
       fs::remove(out, ec);
-      const bool started = RunToolJson(kFbxBuilder, {in, out, report}, [out, scale, test_end](int code, const std::string& text) {
+      const bool started = RunToolJson(kFbxBuilder, {in, out, report}, [out, scale, test_end, keep_height](int code, const std::string& text) {
         // its answer: {"ok", "error", "warnings": [...], "attires": [{"pages", "dropped": [...]}]}
         Json j;
         const bool parsed = ParseJson(text, j);
@@ -1874,10 +1919,15 @@ void MakeFromFbx() {
         }
         g_star.model = out;
         // the game holds the hips at the fighting style's height: the model was scaled to it; height= brings it back
-        const double back = 1.0 / std::max(0.01, scale);
+        // (not for the made model edited in Blender: it is at the game's size already, the height set before stays)
+        const double back = keep_height > 0 ? double(keep_height) : 1.0 / std::max(0.01, scale);
         g_star.height = float(std::clamp(back, 0.8, 1.25));
         Touch();
-        Status("Built the model from the FBX" + std::string(back < 0.8 || back > 1.25 ? " (its own size is beyond the height range: set to the nearest)" : "") + ".");
+        Status("Built the model from the FBX" + std::string(back < 0.8 || back > 1.25 ? " (its own size is beyond the height range: set to the nearest)" : "") + "." +
+               (g_link_carry.empty() ? std::string() : " " + g_link_carry));
+        if (!g_link_carry.empty()) g_fbx_after.push_back({g_link_carry.find("ot matched") != std::string::npos || g_link_carry.find("changed the shape") != std::string::npos ? 1 : 0, g_link_carry, ""});
+        g_link_carry.clear();
+        FinishTrip(out);
         Log("FBX: built " + Utf8(out) + ", height " + std::to_string(g_star.height).substr(0, 4));
         test_end();
       });
@@ -1898,6 +1948,12 @@ constexpr int kFbxStepCount = 5;
 std::string FbxMaterialOf(const std::string& mesh) {
   const size_t s = mesh.find(" / ");
   return s == std::string::npos ? mesh : mesh.substr(s + 3);
+}
+// A part marked "only in the entrance" in the Outfit step (fbx_on value "g"): left out of the body, fitted as the
+// attire's entrance gear after Make (EntranceOnlyParts below).
+bool FbxMeshEntranceOnly(const std::string& name) {
+  const auto on = g_star.fbx_on.find(name);
+  return on != g_star.fbx_on.end() && on->second == "g";
 }
 bool FbxMeshOn(const FbxMeshInfo& m) {
   const auto on = g_star.fbx_on.find(m.name);
@@ -2168,6 +2224,17 @@ void FbxMakeButton(const char* label, float width) {
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     ImGui::SetTooltip("Poses it into the game's stance with the skeleton matching, moves its weights to the 2011 bones, packs its\n"
                       "pictures into one sheet and builds the game's model file on the fighting style's superstar.");
+  // (why it can't be pressed - the user, 30 Dec: "it would not let me hit make the model", with nothing said)
+  if (Busy()) {
+    ImGui::SameLine();
+    ImGui::TextColored(kWarn, "Wait: the Mod Maker is working (the yellow box at the top says on what).");
+  } else if (!r.error.empty()) {
+    ImGui::SameLine();
+    ImGui::TextColored(kBad, "The FBX can't be read: see step 1.");
+  } else if (r.bones.empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("Reading the FBX ...");
+  }
 }
 
 void FbxRows(bool simple) {
@@ -2237,6 +2304,13 @@ void FbxRows(bool simple) {
       heading("A rigged model (one with a skeleton) from Blender, Unity / VRChat, Mixamo, 3ds Max or UE: its bones are "
               "matched to the game's by their names.");
       FileRow("Pick an FBX file...", g_star.fbx, "none yet", kFbxFilter, 1, "An .fbx with a skeleton and its skin weights.");
+      if (ImGui::Button("Launch in Blender")) ToBlender(false);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Blender opens with your fighting style's superstar from the game as a template. Import your own model there,\n"
+                          "size it against the template, then Send back to Mod Maker: it becomes the FBX here, with its pictures.\n"
+                          "Needs Blender 5.2 or newer and Blender integration switched on (Settings).");
+      ImGui::SameLine();
+      ImGui::TextDisabled("(size your model against the game's, then send it back)");
       if (!picked) break;
       ImGui::Spacing();
       if (!r.error.empty()) {
@@ -2377,18 +2451,20 @@ void FbxRows(bool simple) {
       static const char* kKinds[] = {"skin", "eye", "hair", "lash"};
       static const char* kKindNames[] = {"body / clothes", "eye", "hair", "eyelashes"};
       const float h = std::min(std::max(200.0f * g_scale, ImGui::GetContentRegionAvail().y - 60 * g_scale), (40.0f + 32.0f * float(r.meshes.size())) * g_scale);
-      if (ImGui::BeginTable("fbxmeshes", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, h))) {
+      if (ImGui::BeginTable("fbxmeshes", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY, ImVec2(0, h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Part");
         ImGui::TableSetupColumn("Triangles", ImGuiTableColumnFlags_WidthFixed, 84 * g_scale);
         ImGui::TableSetupColumn("It is", ImGuiTableColumnFlags_WidthFixed, 140 * g_scale);
+        ImGui::TableSetupColumn("Only in the entrance", ImGuiTableColumnFlags_WidthFixed, 150 * g_scale);
         ImGui::TableHeadersRow();
         for (size_t i = 0; i < r.meshes.size(); ++i) {
           const FbxMeshInfo& m = r.meshes[i];
           ImGui::PushID(int(i));
           ImGui::TableNextRow();
           ImGui::TableNextColumn();
-          bool o = FbxMeshOn(m);
+          const bool entrance_only = FbxMeshEntranceOnly(m.name);
+          bool o = FbxMeshOn(m) || entrance_only;
           if (ImGui::Checkbox(m.name.c_str(), &o)) {
             if (o == !m.hidden) g_star.fbx_on.erase(m.name);
             else g_star.fbx_on[m.name] = o ? "1" : "0";
@@ -2414,11 +2490,33 @@ void FbxRows(bool simple) {
             ImGui::EndCombo();
           }
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("How the game draws it: skin and clothes, an eye (shiny, it looks around), hair, eyelashes.");
+          ImGui::TableNextColumn();
+          {  // (the user, 30 Dec: a jacket in the same FBX, worn for the entrance only - the game's entrance gear)
+            bool g = entrance_only;
+            ImGui::BeginDisabled(!o);
+            if (ImGui::Checkbox("##entrance", &g)) {
+              if (g) g_star.fbx_on[m.name] = "g";
+              else if (m.hidden) g_star.fbx_on[m.name] = "1";
+              else g_star.fbx_on.erase(m.name);
+              Touch();
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+              ImGui::SetTooltip("Worn on the way to the ring only (a jacket, a coat, a hat): the game takes it off for the match,\n"
+                                "as the superstars' own entrance gear. It is fitted by itself when you make the model.");
+          }
           ImGui::PopID();
         }
         ImGui::EndTable();
       }
-      ImGui::TextDisabled("%d of %d parts, %d triangles (the game takes up to about 32,000 vertices - step 5 checks it)", on, int(r.meshes.size()), tris);
+      ImGui::TextDisabled("%d of %d parts, %d triangles (the game takes about 85,000 to 110,000 vertices, depending on the model - step 5 checks it)", on, int(r.meshes.size()), tris);
+      if (!g_star.gear_parts.empty() && g_star.gear_fbx != g_star.fbx) {  // (after a trip to Blender: the page's FBX is Blender's)
+        std::string names;
+        for (const auto& [k, v] : g_star.gear_parts) names += (names.empty() ? "" : ", ") + k;
+        ImGui::TextWrapped("Only in the entrance, kept from %s: %s. Fitted again each time the model is made.", Utf8(fs::path(g_star.gear_fbx).filename().wstring()).c_str(), names.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Leave them out##gearparts")) g_star.gear_parts.clear(), g_star.gear_fbx.clear(), Touch();
+      }
       break;
     }
     default: {
@@ -2437,7 +2535,7 @@ void FbxRows(bool simple) {
         bool reduce = g_star.fbx_reduce > 0;
         if (ImGui::Checkbox("Reduce detail", &reduce)) g_star.fbx_reduce = reduce ? 10000 : 0, Touch();
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Fewer vertices so it fits the game (up to about 32,000 for a wrestler). Off: the model as it is - Make says\n"
+          ImGui::SetTooltip("Fewer vertices so it fits the game (about 85,000 to 110,000 for a wrestler, depending on the model). Off: the model as it is - Make says\n"
                             "when it's too big. For full control reduce it in Blender instead (Decimate modifier).");
         if (reduce) {
           ImGui::SameLine();
@@ -2448,6 +2546,22 @@ void FbxRows(bool simple) {
           if (ImGui::Checkbox("Keep the face", &g_star.fbx_keep_face)) Touch();
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("The head and its hair left as they are: only the rest of the model is reduced.");
         }
+      }
+      {  // (the user, 30 Dec: at the height lines, "Launch in blender with hight ref" - size it, and its arms and legs,
+        // against the game's own model, then Send back)
+        ImGui::Spacing();
+        ImGui::BeginDisabled(Busy());
+        // (the user, 30 Dec, after trying it: "it should be importing the already made model, since the referance would
+        // be in the same pose" - once a model is made, the made one goes with the reference; before that, the FBX)
+        const bool made_one = MadeModel();
+        if (ImGui::Button("Launch in Blender with a height reference")) made_one ? ToBlender(true, true) : ToBlender(false);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip(made_one ? "Blender opens with your MADE model and the fighting style's model from the game as a reference, both in the\n"
+                                       "game's own pose. Size yours, and its arms and legs, against it, then Send back to Mod Maker: it is made\n"
+                                       "again at that size."
+                                     : "Blender opens with the fighting style's model from the game as a reference. Import your model beside it,\n"
+                                       "scale it and its arms and legs to match, then Send back to Mod Maker.");
       }
       ImGui::Spacing();
       FbxMakeButton(made ? "Make the model again" : "Make the model", 260);
@@ -2625,7 +2739,14 @@ int GearShown(int a) {
 void OpenFullPreview(int n, int start_part) {
   full_preview::Request r;
   r.entrance = n;
-  r.star = kStyles[g_star.style].template_id;
+  FillPreviewLook(r, n);
+  r.start_part = start_part;
+  full_preview::Open(r);
+}
+// The project's superstar into a Full preview request (also the Entrance step's "From another game": simple_port's
+// Watch shows the entrance being brought over on them - its own pack, movie and title are put back by the caller).
+void FillPreviewLook(full_preview::Request& r, int n) {
+  r.star = BaseId();
   const int gear = n >= 6000 ? 0 : GearShown(g_view_attire);  // (a victory scene: in the attire, as after a match)
   const auto [pac, in] = AttireSource(gear ? gear : g_view_attire);
   r.model = !pac.empty() ? pac : StyleChPac();
@@ -2634,9 +2755,7 @@ void OpenFullPreview(int n, int start_part) {
   r.song = n >= 6000 && !g_star.victory_song.empty() ? g_star.victory_song : g_star.song, r.movie = g_star.movie, r.pack = g_star.pack;
   if (r.movie.empty() && g_star.titantron > 0) r.movie = StockTronFile(g_star.titantron);
   r.title = g_star.name[0] ? g_star.name : "your superstar";
-  r.start_part = start_part;
   r.height = g_star.height;  // (the mod's height=: on the superstar's own size)
-  full_preview::Open(r);
 }
 
 const std::vector<int>& GearDonors() {
@@ -2753,18 +2872,28 @@ void GearTransplant(const std::wstring& target, int attire, int donor, std::func
 
 // Entrance gear from an FBX: the pieces (a coat or hat skinned to a humanoid rig) posed onto this model's body
 // (FbxToBuildInput with it as the template, automatic bone matching), then svr11_build --gear-json --onto.
-void GearFromFbx(const std::wstring& target, int attire, const std::wstring& fbx, std::function<void(const std::wstring&)> done) {
+// `only`: just these parts of the FBX (the Outfit step's "only in the entrance" parts of the model's own FBX), with
+// the page's own materials and pictures in `base`.
+void GearFromFbx(const std::wstring& target, int attire, const std::wstring& fbx, std::function<void(const std::wstring&)> done,
+                 std::vector<std::string> only = {}, FbxImportOptions base = FbxImportOptions()) {
   const fs::path work = fs::path(g_game) / L"Mods" / L".convert" / L"gear" / (fs::path(fbx).stem().wstring() + L"_gear");
-  const std::wstring out = (work.parent_path() / (fs::path(target).stem().wstring() + L"_a" + std::to_wstring(attire) + L"_fbxgear.pac")).wstring();
+  // (the FBX import's own model is always "ch.pac": named by its folder then, or two projects would share one file)
+  const std::wstring stem = fs::path(target).filename() == L"ch.pac" ? fs::path(target).parent_path().filename().wstring() : fs::path(target).stem().wstring();
+  const std::wstring out = (work.parent_path() / (stem + L"_a" + std::to_wstring(attire) + L"_fbxgear.pac")).wstring();
   Status("Fitting the gear from " + Utf8(fs::path(fbx).filename().wstring()) + " ...");
-  RunInBackground([target, attire, fbx, work, out, done] {
+  RunInBackground([target, attire, fbx, work, out, done, only, base] {
     Progress("Posing the gear onto the model ...");
     std::vector<FbxBone> fb;
     std::string err;
     Bytes pac;
     FbxImportReport rep;
-    FbxImportOptions opts;
+    FbxImportOptions opts = base;
     opts.gear_json = true;
+    opts.max_vertices = 0;
+    if (!only.empty()) {
+      opts.include.clear(), opts.only_included = true;
+      for (const auto& n : only) opts.include[n] = true;
+    }
     bool ok = ReadFbxSkeleton(Utf8(fbx), fb, err) && ReadFile(Utf8(target), pac);
     if (ok) {
       std::vector<RigBone> rb;
@@ -2796,6 +2925,116 @@ void GearFromFbx(const std::wstring& target, int attire, const std::wstring& fbx
       if (!started) Status("Fitting gear needs the Mod Maker tools (Python): see the log.");
     });
   });
+}
+
+// The Outfit step's "only in the entrance" parts: once Make has written the model (the FBX import's ch.pac), they are
+// fitted onto it as attire 1's entrance gear, from the same FBX with the page's materials - by itself, each time the
+// model is made again. Every frame of the page; a model that has its gear (another file) is left alone.
+// The picks follow the file: while an FBX is the page's, its picks are remembered under its path; when another FBX
+// becomes the page's (picked by hand, or a model back from Blender - whose own picks the trip clears), the parts of
+// that file that have no pick get the ones remembered for it. Every frame of the page; nothing is taken away.
+void PicsPerFbx() {
+  static std::wstring last;
+  if (g_star.fbx == last) {
+    if (!last.empty() && !g_star.fbx_pic.empty()) g_star.fbx_pic_of[last] = g_star.fbx_pic;
+    return;
+  }
+  last = g_star.fbx;
+  const auto had = g_star.fbx_pic_of.find(last);
+  if (last.empty() || had == g_star.fbx_pic_of.end()) return;
+  int back = 0;
+  for (const auto& [name, pic] : had->second) {
+    std::error_code ec;
+    const auto now = g_star.fbx_pic.find(name);
+    if ((now == g_star.fbx_pic.end() || now->second.empty()) && !pic.empty() && fs::is_regular_file(Wide(pic), ec)) g_star.fbx_pic[name] = pic, ++back;
+  }
+  if (back) Touch(), Log("FBX: " + std::to_string(back) + " picture pick(s) remembered for " + Utf8(fs::path(last).filename().wstring()) + " are back");
+}
+
+void EntranceOnlyParts() {
+  static std::wstring tried;
+  static fs::file_time_type tried_time;
+  {  // test aid SVR2011_TEST_FBX_MAKE_STAY=1: Make from the page's FBX once, and the Mod Maker stays open (a hidden
+    // run's picture of what follows the Make; --star-fbx-make quits when the model is built)
+    static bool made = false;
+    if (!made && !Busy() && !g_star.fbx.empty() && std::getenv("SVR2011_TEST_FBX_MAKE_STAY")) made = true, MakeFromFbx();
+  }
+  if (Busy() || g_star.fbx.empty() || g_star.model.empty()) return;
+  // (remembered apart from the page's FBX - Main, 30 Dec: "Send model to Blender" makes Blender's file the page's FBX,
+  // which has no jacket in it; the parts ticked in the FBX the player picked stay the entrance gear after the trip)
+  // Which parts: the ticked ones that the page's FBX really holds. After the trip the page's FBX is Blender's body,
+  // which has no jacket: the tick still stands under the old name, but nothing in this file answers to it, and what
+  // was remembered stays. (Not told by the file's folder: a model sized in Blender against the template lies in a
+  // job folder too, and its parts can be ticked like any other's.)
+  if (const FbxRig& rig = FbxSkeleton(); rig.error.empty() && !rig.meshes.empty()) {
+    std::map<std::string, std::string> parts;
+    for (const auto& me : rig.meshes) {
+      const std::string& k = me.name;
+      if (!FbxMeshEntranceOnly(k)) continue;
+      // its picture: its own, else the one picked for another part with the same material (the user, 30 Dec: the
+      // jacket came out with no texture - the Materials step had the picture on "Body / Kaiko", same material)
+      auto pic = g_star.fbx_pic.find(k);
+      if (pic == g_star.fbx_pic.end() || pic->second.empty())
+        for (auto it = g_star.fbx_pic.begin(); it != g_star.fbx_pic.end(); ++it)
+          if (!it->second.empty() && FbxMaterialOf(it->first) == FbxMaterialOf(k)) pic = it;
+      parts[k] = pic != g_star.fbx_pic.end() ? pic->second : std::string();
+    }
+    const bool mine = g_star.gear_fbx == g_star.fbx;  // (the remembered parts are this file's)
+    if (!parts.empty() ? (parts != g_star.gear_parts || !mine) : (mine && !g_star.gear_parts.empty())) {
+      g_star.gear_parts = parts;
+      g_star.gear_fbx = parts.empty() ? std::wstring() : g_star.fbx;
+      // (a tick starts nothing - the user, 30 Dec: a job began by itself and Make was greyed out. The model on the
+      // page counts as done; the parts are fitted after the next Make)
+      std::error_code ec0;
+      tried = g_star.model, tried_time = fs::last_write_time(g_star.model, ec0);
+    }
+  }
+  const fs::path m = g_star.model;
+  if (m.filename() != L"ch.pac" || m.parent_path().filename().wstring().find(L"_fbx") == std::wstring::npos) return;
+  std::vector<std::string> only;
+  for (const auto& [k, v] : g_star.gear_parts) only.push_back(k);
+  if (only.empty() || g_star.gear_fbx.empty()) return;
+  std::error_code ec;
+  const auto t = fs::last_write_time(m, ec);
+  if (ec || (tried == g_star.model && tried_time == t)) return;  // (once a made model: a failure isn't tried every frame)
+  tried = g_star.model, tried_time = t;
+  const std::wstring from = g_star.model;
+  if (!fs::is_regular_file(g_star.gear_fbx, ec)) {
+    Status("The entrance-only parts could not be fitted: their FBX is gone (" + Utf8(fs::path(g_star.gear_fbx).filename().wstring()) + "). Pick it again in the Model step.");
+    return;
+  }
+  Log("FBX: " + std::to_string(only.size()) + " part(s) only in the entrance: fitting them as entrance gear from " + Utf8(g_star.gear_fbx));
+  FbxImportOptions base = FbxOptions();
+  for (const auto& [k, pic] : g_star.gear_parts) {
+    if (!pic.empty()) base.picture[k] = pic;
+    if (!base.material.count(k))  // (and the material settings of a part with the same material)
+      for (const auto& [name, f] : base.material)
+        if (FbxMaterialOf(name) == FbxMaterialOf(k)) {
+          base.material[k] = f;
+          break;
+        }
+  }
+  GearFromFbx(from, 1, g_star.gear_fbx, [from](const std::wstring& made) {
+    if (g_star.model != from) return;  // (another model by now)
+    g_star.gear_body = from;
+    g_star.model = made;
+    g_star.gear.erase(1);
+    // (shown at once: "Entrance gear" under the 3D view takes it off; test aid SVR2011_TEST_GEAR_OFF: off, for a picture)
+    char_preview::SetGear(std::getenv("SVR2011_TEST_GEAR_OFF") == nullptr);
+    Touch();
+    Status("The entrance-only parts are fitted: worn on the way to the ring, off in the match (\"Entrance gear\" under the 3D view shows either).");
+  }, only, base);
+}
+// What "Send model to Blender" sends: the body as made, without the entrance-only parts fitted onto it (they stay the
+// entrance gear and are fitted again onto what comes back - never baked into the body).
+std::wstring ModelForBlender() {
+  std::error_code ec;
+  if (!g_star.gear_parts.empty() && !g_star.gear_body.empty() && g_star.model.find(L"_fbxgear") != std::wstring::npos &&
+      fs::is_regular_file(g_star.gear_body, ec))
+    return g_star.gear_body;
+  // (a project opened again: its model has the gear on it and the body alone is not on disk - "Make the model first")
+  if (!g_star.gear_parts.empty() && g_star.gear_body.empty() && g_star.model.find(L"_fbx") == std::wstring::npos) return {};
+  return g_star.model;
 }
 
 void ApplyTestMaterials();
@@ -3121,7 +3360,9 @@ void PortEntrance() {
         std::error_code ec;
         if (code != 0 || !fs::exists(pack / L"pack.txt", ec)) {
           Json e;
-          Status("The entrance didn't convert" + (ParseJson(out, e) && !e["error"].Str().empty() ? ": " + e["error"].Str() : std::string(" (see the log).")));
+          const std::string why = ParseJson(out, e) ? e["error"].Str() : std::string();
+          Status("The entrance didn't convert" + (!why.empty() ? ": " + why : std::string(" (see the log).")));
+          if (why.find("one take") != std::string::npos) g_star.entrance_note = "not converted: " + why, Touch();  // (the fix goes)
           return;
         }
         JoinPack(pack);
@@ -3482,7 +3723,9 @@ void Problems(std::vector<Problem>& p) {
                               ". Anyone you share this with won't see it unless they have that mod too. "
                               "If it\'s someone else\'s work, ask or credit them first.")
                           .With("Put it in this mod (from " + v.whose + ")", [v] { TakeEntranceIn(v); }, "the victory scene is copied into this mod"));
-    const bool can_port = !g_star.source_game.empty() && g_star.source_entrance >= 0;
+    // (a one-take that never shows its entrant is refused by the converter - entrance_port.py one_take_reason: the fix
+    // is not offered again. The older, wrong note about every one-take is dropped at load.)
+    const bool can_port = !g_star.source_game.empty() && g_star.source_entrance >= 0 && g_star.entrance_note.find("one take") == std::string::npos;
     if (g_star.entrance > 0 && !have.count(g_star.entrance)) {
       Problem pr = Warning(who + " has no entrance yet - in the game " + who + " would walk out with none." +
                            (g_star.entrance_note.empty() ? "" : " (Their own didn't come across" +
@@ -3617,6 +3860,8 @@ void Problems(std::vector<Problem>& p) {
 int g_view_attire = 1;  // the attire the preview shows (1-4)
 
 void Preview() {
+  PicsPerFbx();
+  EntranceOnlyParts();
   // the attire shown: an attire<N> file's first attire, else the model's own attire N
   const std::vector<int> own = OwnAttires();
   std::vector<int> have;
@@ -3647,7 +3892,8 @@ void Preview() {
                                                                          : ("Attire " + std::to_string(a) + " of the model").c_str());
     }
   }
-  char_preview::SetHeight(g_star.height * StarScale(kStyles[g_star.style].template_id));  // as the game: base x height=
+  FollowRealSize();
+  char_preview::SetHeight(g_star.height * StarScale(BaseId()));  // as the game: base x height=
   ImGui::BeginGroup();
   const ImVec2 avail = ImGui::GetContentRegionAvail();
   const float w = std::max(220 * g_scale, avail.x);
@@ -3670,14 +3916,28 @@ void Draw() {
   }
   if (!g_test_done) {  // the test aids, once the page shows
     g_test_done = true;
+    if (const wchar_t* st = _wgetenv(L"SVR2011_TEST_STAR_STYLE")) {  // <style index>: picked as the Fighting style box does
+      g_star.style = std::clamp(_wtoi(st), 0, int(std::size(kStyles)) - 1), g_star.base = -1, g_star.ratings_set = false;
+      Log("test: fighting style " + std::string(kStyles[g_star.style].name) + ", base " + std::to_string(BaseId()));
+    }
     if (g_test_id) {
       for (int i = 0; i < int(std::size(kStyles)); ++i)
-        if (kStyles[i].template_id == g_test_id) g_star.style = i;
+        if (kStyles[i].template_id == g_test_id) g_star.style = i, g_star.base = -1;
       if (const StarInfo* s = StarById(g_test_id)) std::snprintf(g_star.name, sizeof g_star.name, "Test %s", s->name.c_str());
       g_star.model = (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(g_test_id) + L".pac")).wstring();
     }
     if (!g_test_model.empty()) g_star.model = g_test_model;
     if (!g_test_fbx.empty()) g_star.fbx = g_test_fbx, ParseFbxMap(g_test_fbx_map), g_fbx_open_once = true;
+    // (test aid SVR2011_TEST_FBX_ENTRANCE=<mesh name>[;<mesh name>...]: those parts of the --star-fbx model ticked
+    // "Only in the entrance" in the Outfit step)
+    if (const char* only = !g_test_fbx.empty() ? std::getenv("SVR2011_TEST_FBX_ENTRANCE") : nullptr) {
+      const std::string all = only;
+      for (size_t at = 0; at <= all.size();) {
+        const size_t end = (std::min)(all.find(';', at), all.size());
+        if (end > at) g_star.fbx_on[all.substr(at, end - at)] = "g";
+        at = end + 1;
+      }
+    }
     if (g_test_fbx_make && !g_star.fbx.empty()) WhenIdle([] { MakeFromFbx(); });
     if (!g_test_fbx_report.empty() && !g_star.fbx.empty()) {
       const FbxRig& r = FbxSkeleton();
@@ -3773,23 +4033,27 @@ void Draw() {
   }
   std::vector<Problem> problems;
   Problems(problems);
-  ImGui::BeginChild("form", ImVec2(-360 * g_scale, -48 * g_scale), false);
+  BeginPane("form", ImVec2(-360 * g_scale, -48 * g_scale), false);
   TextField("Name", g_star.name, sizeof g_star.name, "the superstar's name (up to 31 letters)");
   TextField("Short name (optional)", g_star.short_name, sizeof g_star.short_name, "on the match screens");
   ImGui::SetNextItemWidth(320 * g_scale);
-  if (ImGui::BeginCombo("Fighting style", kStyles[g_star.style].name)) {
+  const StarInfo* base_star = g_star.base > 0 ? StarById(g_star.base) : nullptr;
+  const std::string own_name = g_star.base > 0 ? "Their own: " + (base_star ? base_star->name : "superstar " + std::to_string(g_star.base)) : std::string();
+  if (ImGui::BeginCombo("Fighting style", g_star.base > 0 ? own_name.c_str() : kStyles[g_star.style].name)) {
     for (int i = 0; i < int(std::size(kStyles)); ++i)
-      if (ImGui::Selectable(kStyles[i].name, g_star.style == i)) {
+      if (ImGui::Selectable(kStyles[i].name, g_star.base <= 0 && g_star.style == i)) {
         g_star.style = i;
+        g_star.base = -1;  // (a style picked: its superstar is the base now)
         g_star.ratings_set = false;
       }
     ImGui::EndCombo();
   }
   Hint("The style decides the move-set, the entrance motions and the starting attributes (from one of the game's "
        "superstars underneath). The moves can be changed in the game's CREATE A MOVE-SET.");
-  ImGui::TextDisabled("%s", kStyles[g_star.style].about);
+  if (g_star.base > 0) ImGui::TextDisabled("Size, moves and commentary of the game's own, as converted. Picking a style replaces them.");
+  else ImGui::TextDisabled("%s", kStyles[g_star.style].about);
   if (!g_star.ratings_set) {
-    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(kStyles[g_star.style].template_id, k);
+    for (int k = 0; k < 7; ++k) g_star.ratings[k] = StarRating(BaseId(), k);
     g_star.ratings_set = true;
   }
   ImGui::Spacing();
@@ -3814,7 +4078,7 @@ void Draw() {
     ImGui::SetNextItemWidth(80 * g_scale);
     ImGui::InputFloat("Height (scale)", &g_star.height, 0, 0, "%.2f");
     g_star.height = std::clamp(std::round(g_star.height * 100) / 100, 0.8f, 1.25f);
-    const float base = StarScale(kStyles[g_star.style].template_id);
+    const float base = StarScale(BaseId());
     Hint("The superstar's size against the base superstar's (the style's): 1.00 is the base's own size (the key "
          "is left out), 1.05 is 5% taller. The game stretches the skeleton, so grapples and moves follow. For "
          "converted or older models that come out too tall or too short. The game's moves are made for sizes "
@@ -3851,7 +4115,7 @@ void Draw() {
     ImGui::Indent();
     if (EntrancePicker("Entrance", g_star.entrance, "The style's")) Touch();
     ImGui::SameLine();
-    if (ImGui::Button("Full preview")) OpenFullPreview(g_star.entrance >= 0 ? g_star.entrance : kStyles[g_star.style].template_id);
+    if (ImGui::Button("Full preview")) OpenFullPreview(g_star.entrance >= 0 ? g_star.entrance : BaseId());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The whole entrance in the practice arena: its camera, the theme, the titantron.");
     Hint("The entrance motions and pyro (the music and movie are the files above): any the game has - every "
          "superstar's, Jeff Hardy's from SvR 2010 it ships unused (535) - or one an installed move pack adds "
@@ -4019,6 +4283,7 @@ void Draw() {
   }
   FileRow("Name recording (optional)...", g_star.voice, "none (the name call above)", kSoundFilter, 1,
           "A short recording of the name, said the ring announcer's way: it plays when he announces the superstar.");
+  CallFromGameButton();
   ImGui::PushID("pic");
   if (ImGui::Button("Select picture (optional)...", ImVec2(220 * g_scale, 0))) {
     const std::wstring f = PickFile(false, L"Select screen picture (a PNG with a transparent background is best)", kPictureFilter, 1);
@@ -4129,7 +4394,7 @@ void Draw() {
   ImGui::PopID();
   ImGui::Spacing();
   DrawProblems(problems);
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("preview", ImVec2(0, -48 * g_scale), true);
   Preview();
@@ -4143,12 +4408,12 @@ void Draw() {
 
 std::string StateText() {
   std::string s = std::string("name=") + g_star.name + "\nshort=" + g_star.short_name + "\nstyle=" +
-                  std::to_string(g_star.style) + "\ncall=" + std::to_string(g_star.call) + "\nauthor=" + g_star.author +
+                  std::to_string(g_star.style) + "\nbase=" + std::to_string(g_star.base) + "\ncall=" + std::to_string(g_star.call) + "\nauthor=" + g_star.author +
                   "\nversion=" + g_star.version + "\nheight=" + HeightText() + "\ngain=" + GainText() + "\nmodel=" + Utf8(g_star.model) + "\nsong=" + Utf8(g_star.song) + "\nvictory_song=" + Utf8(g_star.victory_song) + "\nvictory_gain=" + DbText(g_star.victory_gain, -20.0f, 6.0f) + "\nmusic=" + std::to_string(g_star.music) + "\ntitantron=" + std::to_string(g_star.titantron) + "\nmats=" + MaterialsText(g_star.mats) +
                   "\nmovie=" + Utf8(g_star.movie) + "\nvoice=" + Utf8(g_star.voice) + "\ncall_gain=" + CallGainText() + "\nloading=" + std::to_string(g_star.picture_load.rgba.size()) + "\nratings=";
   // (the style's own attributes, filled in when the page is first drawn, aren't a change: a new project stays clean)
   bool style_ratings = true;
-  for (int k = 0; k < 7; ++k) style_ratings &= g_star.ratings[k] == StarRating(kStyles[g_star.style].template_id, k);
+  for (int k = 0; k < 7; ++k) style_ratings &= g_star.ratings[k] == StarRating(BaseId(), k);
   if (!g_star.ratings_set || style_ratings) s += "style";
   else
     for (int k = 0; k < 7; ++k) s += std::to_string(g_star.ratings[k]) + ",";
@@ -4168,7 +4433,7 @@ std::string StateText() {
   return s;
 }
 
-void Reset() { g_star = StarProject(); }
+void Reset() { g_star = StarProject(), g_real_size = 0; }
 
 // "Made in the game": the created entrances the game found in its profiles at its last start (superstar_mods.cpp
 // ExportCreatedEntrances: <game>\Mods\.cae\<id>.bin + list.txt) - built in the game's own CREATE AN ENTRANCE (ADVANCED
@@ -4233,6 +4498,7 @@ void WriteProject(ProjectOut& out) {
   out.Key("name", g_star.name);
   out.Key("short", g_star.short_name);
   out.Key("style", kStyles[g_star.style].name);
+  if (g_star.base > 0) out.Key("base", std::to_string(g_star.base));
   out.Key("author", g_star.author);
   out.Key("version", g_star.version);
   std::string r;
@@ -4250,8 +4516,14 @@ void WriteProject(ProjectOut& out) {
     out.Key("gear", PairsText(g));
   }
   out.Key("fbx_on", PairsText(g_star.fbx_on));
+  if (!g_star.gear_parts.empty()) out.Key("gear_fbx", Utf8(g_star.gear_fbx)), out.Key("gear_parts", PairsText(g_star.gear_parts));
   out.Key("fbx_kind", PairsText(g_star.fbx_kind));
   out.Key("fbx_pic", PairsText(g_star.fbx_pic));
+  {  // (the picks of the other FBX files this project has had: "<path>*<pairs>", one key each)
+    int n = 0;
+    for (const auto& [path, pics] : g_star.fbx_pic_of)
+      if (path != g_star.fbx && !pics.empty() && n < 8) out.Key(("fbx_pic_of" + std::to_string(n++)).c_str(), Utf8(path) + "*" + PairsText(pics));
+  }
   if (g_star.fbx_reduce > 0) out.Key("fbx_reduce", std::to_string(g_star.fbx_reduce) + (g_star.fbx_keep_face ? "" : ",all"));
   if (g_star.fbx_hair != -1) out.Key("fbx_hair", std::to_string(g_star.fbx_hair));
   out.Key("fbx_cloth", PairsText(g_star.fbx_cloth));
@@ -4348,6 +4620,9 @@ bool Read(const ProjectIn& in, bool mod) {
   const int base = in.GetInt("base", -1);
   for (int i = 0; i < int(std::size(kStyles)); ++i)
     if (style == kStyles[i].name || (style.empty() && base == kStyles[i].template_id)) g_star.style = i;
+  // (a converted superstar's own base stays. Against the style's superstar, never BaseId(): that reads g_star.base
+  // itself, and a second Read without a Reset between would clear the base it had just set)
+  g_star.base = base > 0 && base != kStyles[g_star.style].template_id ? base : -1;
   const std::string ratings = in.Get("ratings");
   if (!ratings.empty()) {
     int k = 0;
@@ -4369,6 +4644,11 @@ bool Read(const ProjectIn& in, bool mod) {
     g_star.source_id = sp == std::string::npos ? -1 : std::atoi(src.c_str() + sp + 1);
     g_star.source_entrance = in.GetInt("source_entrance", -1);
     g_star.entrance_note = in.Get("entrance_note");
+    // (30 Dec: for a few hours every one-take entrance was refused - "Filmed in one take: 2011 plays that part unseen, so
+    // the entrant would not show." That was wrong (2K15's 282 and 715 played whole): such a note is dropped, so the
+    // check offers "Port ...'s entrance" again. What is still refused says "one take that never shows the entrant".)
+    if (g_star.entrance_note.find("one take") != std::string::npos && g_star.entrance_note.find("never shows") == std::string::npos)
+      g_star.entrance_note.clear();
   }
   g_star.pose = in.GetInt("pose", -1);
   if (g_star.pose >= 0 && g_star.pose < 512)  // (an id below 512: that superstar's pose)
@@ -4429,8 +4709,17 @@ bool Read(const ProjectIn& in, bool mod) {
     for (const auto& [a, op] : g) g_star.gear[std::atoi(a.c_str())] = op;
   }
   ParsePairs(in.Get("fbx_on"), g_star.fbx_on);
+  g_star.gear_fbx = Wide(in.Get("gear_fbx")), g_star.gear_body.clear();
+  ParsePairs(in.Get("gear_parts"), g_star.gear_parts);
   ParsePairs(in.Get("fbx_kind"), g_star.fbx_kind);
   ParsePairs(in.Get("fbx_pic"), g_star.fbx_pic);
+  g_star.fbx_pic_of.clear();
+  for (int n = 0; n < 8; ++n) {
+    const std::string v = in.Get(("fbx_pic_of" + std::to_string(n)).c_str());
+    const size_t star = v.find('*');
+    if (star == std::string::npos) continue;
+    ParsePairs(v.substr(star + 1), g_star.fbx_pic_of[Wide(v.substr(0, star))]);
+  }
   {  // (Reduce detail: "<vertices>[,all]"; none: off)
     const std::string t = in.Get("fbx_reduce");
     g_star.fbx_reduce = t.empty() ? 0 : std::clamp(std::atoi(t.c_str()), 0, kReduceMax);
@@ -4603,7 +4892,7 @@ void TestStart(int id, const std::wstring& model, const std::string& name, const
 }
 
 void SetModel(const std::wstring& ch_pac) {
-  g_star.model = ch_pac;
+  g_star.model = ch_pac, g_real_size = 0;  // (another model: its real size is told after, SetRealSize)
   Touch();
 }
 
@@ -4747,6 +5036,26 @@ void TestFbxReport(const std::wstring& out) {  // with --star-fbx: the import re
 }
 
 void TestHeight(float scale) { g_star.height = std::clamp(scale, 0.8f, 1.25f); }
+// (a converted model's own size: the builder's height for it - a WWE 2K24 body is sized to 2011's legs and says how
+// much taller it stood in its own game)
+void SetHeight(float scale) { g_star.height = std::clamp(std::round(scale * 100) / 100, 0.8f, 1.25f), Touch(); }
+// (a converted model whose real size is known against the model as built - WWE 2K24 holds every wrestler at one size
+// and has the real height in its roster table (report.json "k24" to_real): the game shows a superstar at the model as
+// built x the base's own scale (record +28: stock's files stand all about as tall, Mickie James 0.858, Kelly Kelly
+// 0.884, Terry Funk 0.974, Big Show 1.121) x height=, so height= is to_real / the base's scale. Within 1 % of 1: none.
+// Follows the fighting style - the base - until the player sets the height on the page.)
+void FollowRealSize() {
+  if (g_real_size <= 0) return;
+  if (g_real_style >= 0 && std::fabs(g_star.height - g_real_height) > 0.004f) return void(g_real_size = 0);  // (the player's own)
+  if (g_real_style == BaseId()) return;
+  float h = std::clamp(g_real_size / StarScale(BaseId()), 0.8f, 1.25f);
+  if (std::fabs(h - 1.0f) < 0.01f) h = 1.0f;
+  SetHeight(h);
+  g_real_style = BaseId(), g_real_height = g_star.height;
+  Log("superstar: real size x" + std::to_string(g_real_size) + " on base " + std::to_string(BaseId()) + " (scale " +
+      std::to_string(StarScale(BaseId())) + "): height " + std::to_string(g_star.height));
+}
+void SetRealSize(float to_real) { g_real_size = to_real > 0.5f && to_real < 1.5f ? to_real : 0, g_real_style = -1, FollowRealSize(); }
 void TestCallGain(float db) { g_star.call_gain = std::clamp(db, -20.0f, 12.0f), g_test_scroll_call = 40; }
 
 void TestFiles(const std::wstring& song, const std::wstring& movie, const std::wstring& voice, int call) {
@@ -4754,6 +5063,617 @@ void TestFiles(const std::wstring& song, const std::wstring& movie, const std::w
   if (!movie.empty()) g_star.movie = movie;
   if (!voice.empty()) g_star.voice = voice;
   if (call >= 0) g_star.call = call;
+}
+
+// ---- the Blender link (blender_link.h, docs/BLENDER_COMPANION.md)
+// star.check: the model Blender exported into its job folder gets the import report a picked FBX gets (FbxInspect,
+// with the automatic bone mapping), sent back in the same words. star.send: the same file becomes this page's FBX.
+namespace {
+std::set<std::string> g_link_resize;  // ... those of them that went with a height reference: made again at the size it has in Blender
+std::set<std::string> g_link_edit;  // the jobs that carry the made model ("Send model to Blender"): Make again when it comes back
+std::wstring LinkFbx(const blender_link::Request& rq, std::function<void(blender_link::Reply)>& done) {
+  const std::wstring f = blender_link::JobFile(rq.job, rq.args["model"].Str());
+  std::error_code ec;
+  std::string ext = Utf8(fs::path(f).extension().wstring());
+  for (auto& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (f.empty() || ext != ".fbx" || !fs::is_regular_file(f, ec)) {
+    done({false, "", "The model did not arrive (an .fbx in the job folder)."});
+    return L"";
+  }
+  return f;
+}
+
+void LinkCheck(const blender_link::Request& rq, std::function<void(blender_link::Reply)> done) {
+  const std::wstring f = LinkFbx(rq, done);
+  if (f.empty()) return;
+  if (Busy()) return done({false, "", "The Mod Maker is busy: check again when its job has finished."});
+  const std::string fbx = Utf8(f);
+  RunInBackground([fbx, done] {
+    Progress("Checking the model from Blender ...");
+    std::vector<svrfmt::FbxBone> bones;
+    std::string err;
+    if (!svrfmt::ReadFbxSkeleton(fbx, bones, err)) return done({false, "", "The model can't be read: " + err});
+    std::vector<RigBone> rb;
+    for (const auto& b : bones) rb.push_back({b.name, b.parent});
+    const std::vector<std::string> targets = MapRig(rb);
+    const std::string rig = DetectRig(rb);
+    using blender_link::Quote;
+    std::string issues, unmapped;
+    int counts[3] = {}, mapped = 0;
+    for (const auto& is : svrfmt::FbxInspect(fbx, targets, rig, svrfmt::FbxImportOptions())) {
+      const int level = std::clamp(is.level, 0, 2);
+      ++counts[level];
+      issues += std::string(issues.empty() ? "" : ",") + "{\"level\":" + std::to_string(level) + ",\"text\":" + Quote(is.text) + ",\"fix\":" + Quote(is.fix) + "}";
+    }
+    for (size_t i = 0; i < bones.size(); ++i) {
+      if (!targets[i].empty()) ++mapped;
+      else if (bones[i].skinned) unmapped += std::string(unmapped.empty() ? "" : ",") + Quote(bones[i].name);
+    }
+    const std::string sum = "Rig: " + rig + ". " + std::to_string(mapped) + " of " + std::to_string(bones.size()) + " bones matched. " +
+                            std::to_string(counts[2]) + " must fix, " + std::to_string(counts[1]) + " warnings, " + std::to_string(counts[0]) + " tips.";
+    Status("Blender's model was checked: " + std::to_string(counts[2]) + " must fix, " + std::to_string(counts[1]) + " warnings.");
+    done({true, "\"issues\":[" + issues + "],\"rig\":" + Quote(rig) + ",\"summary\":" + Quote(sum) + ",\"unmapped\":[" + unmapped + "]", ""});
+  });
+}
+
+// The made model back from Blender. Its parts carry the made model's part names (tooth_12 ...), not the names the
+// Materials step's settings were given under, so each part is matched to the mesh of the build before it by where its
+// points are (the build's own input, build.json, has every mesh's name and points): a part takes the settings of the
+// mesh most of its points lie in. A part with no such mesh is new: it gets the normal settings, and the status line
+// names what could not be matched. Then the model is made again at the height it had.
+struct BuildMeshes {
+  std::vector<std::string> names;
+  std::vector<std::vector<std::array<int, 3>>> points;  // to a hundredth of a unit
+};
+bool ReadBuildMeshes(const fs::path& file, BuildMeshes& out) {
+  Bytes b;
+  Json j;
+  if (!ReadFile(PathStr(file), b) || !ParseJson(std::string(b.begin(), b.end()), j)) return false;
+  for (const auto& attire : j["attires"].items)
+    for (const auto& m : attire["meshes"].items) {
+      out.names.push_back(m["name"].Str());
+      std::vector<std::array<int, 3>> pts;
+      for (const auto& p : m["positions"].items)
+        if (p.items.size() == 3) pts.push_back({int(std::lround(p.items[0].n * 100)), int(std::lround(p.items[1].n * 100)), int(std::lround(p.items[2].n * 100))});
+      out.points.push_back(std::move(pts));
+    }
+  return !out.names.empty();
+}
+// A made model's parts by the names its FBX export gives them (svrfmt::ExportCharacterFbx: "<model>_<mesh>", or the
+// model's name alone when it has one mesh) -> the Materials tab's key for them (model id, mesh).
+std::map<std::string, std::pair<uint32_t, int>> PartKeys(const Bytes& pac) {
+  std::vector<MeshMat> meshes;
+  std::map<std::string, std::pair<uint32_t, int>> out;
+  if (!ReadMaterials(pac, 1, false, meshes)) return out;
+  std::map<uint32_t, int> count;
+  for (const auto& m : meshes) ++count[m.model_id];
+  for (const auto& m : meshes)
+    out[(m.model.empty() ? "model" + std::to_string(m.model_id) : m.model) + (count[m.model_id] > 1 ? "_" + std::to_string(m.mesh) : "")] = {m.model_id, m.mesh};
+  return out;
+}
+std::string PartOf(const std::string& mesh_name) { return mesh_name.substr(0, mesh_name.find(" / ")); }  // ("node / material")
+// The part a piece belongs to: Body_3 -> Body (the add-on joins a part's pieces into one object of that name).
+std::string WholeOf(const std::string& mesh_name) {
+  std::string n = PartOf(mesh_name);
+  size_t at = n.size();
+  while (at > 0 && std::isdigit(static_cast<unsigned char>(n[at - 1]))) --at;
+  return at > 0 && at < n.size() && n[at - 1] == '_' ? n.substr(0, at - 1) : n;
+}
+// The Materials TAB's edits (made on the finished model, kept by its own part numbers) over a trip to Blender: the
+// model made again has other part numbers. Kept from the model coming back until its Make has ended.
+struct Trip {
+  bool on = false;
+  BuildMeshes back;                                      // the meshes that came back from Blender
+  BuildMeshes went;                                      // the pieces as they went (the job's model.fbx)
+  std::map<std::string, std::string> went_src, back_src; // a piece that went / a mesh that came back -> the mesh of the build before it is of
+  std::map<std::string, std::pair<uint32_t, int>> sent;  // the parts of the model that went, by name
+} g_trip;
+
+// After that Make: each part of the model made again is matched to the mesh that came back by where its points are,
+// that mesh's name is the part it was when it left, and the part takes the edit that part had.
+// (test aid SVR2011_TEST_BLENDER_TRIPS=<n>: when a model back from Blender has been made again, the made model goes
+// to the still connected Blender once more, n trips in all)
+void TestNextTrip() {
+  static int left = std::getenv("SVR2011_TEST_BLENDER_TRIPS") ? std::atoi(std::getenv("SVR2011_TEST_BLENDER_TRIPS")) - 1 : 0;
+  if (left > 0 && blender_link::Paired()) --left, WhenIdle([] { ToBlender(true); });
+}
+void FinishTripNow(const std::wstring& made) {
+  if (!g_trip.on) return TestNextTrip();
+  g_trip.on = false;
+  const fs::path work = fs::path(made).parent_path();
+  const std::wstring tpl = (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(BaseId()) + L".pac")).wstring();
+  std::set<std::pair<uint32_t, int>> edited;  // the parts of the model that went that have an edit from the Materials tab
+  for (const auto& [k, e] : g_star.mats)
+    if (std::get<0>(k) == 1 && !std::get<1>(k) && !e.Empty()) edited.insert({std::get<2>(k), std::get<3>(k)});
+  WhenIdle([made, work, tpl, edited] {
+    RunInBackground([made, work, tpl, edited, trip = std::move(g_trip)] {
+      Progress("Putting your Materials edits on the model from Blender ...");
+      std::map<std::pair<uint32_t, int>, std::pair<uint32_t, int>> was;  // a part now -> the part it was
+      std::set<std::pair<uint32_t, int>> covered;                       // the edited pieces whose points are in a part that took an edit
+      Bytes pac, tpl_pac;
+      svrfmt::CharExportReport er;
+      FbxImportReport rep;
+      std::vector<svrfmt::FbxBone> bones;
+      std::string err;
+      BuildMeshes now;
+      std::error_code ec;
+      const fs::path dir = work / L"trip";
+      bool known = false;
+      if (ReadFile(Utf8(made), pac) && ReadFile(Utf8(tpl), tpl_pac) && svrfmt::ExportCharacterFbx(pac, 1, PathStr(dir), "made", er) &&
+          svrfmt::ReadFbxSkeleton(PathStr(dir / L"made.fbx"), bones, err)) {
+        std::vector<RigBone> rb;
+        for (const auto& b : bones) rb.push_back({b.name, b.parent});
+        if (FbxToBuildInput(PathStr(dir / L"made.fbx"), MapRig(rb), tpl_pac, Utf8(tpl), PathStr(dir), rep, FbxImportOptions()) && ReadBuildMeshes(dir / L"build.json", now)) {
+          known = true;
+          const auto keys = PartKeys(pac);
+          std::map<std::array<int, 3>, int> where;
+          for (size_t i = 0; i < trip.back.points.size(); ++i)
+            for (const auto& p : trip.back.points[i]) where.emplace(p, int(i));
+          for (size_t i = 0; i < now.names.size(); ++i) {
+            const auto key = keys.find(PartOf(now.names[i]));
+            if (key == keys.end()) continue;
+            std::map<int, int> votes;
+            for (const auto& p : now.points[i])
+              if (const auto it = where.find(p); it != where.end()) ++votes[it->second];
+            int best = -1;
+            for (const auto& [m, n] : votes)
+              if (best < 0 || n > votes[best]) best = m;
+            if (best < 0 || size_t(votes[best]) * 4 < now.points[i].size()) continue;
+            // the mesh that came back is a piece that went under its own name, or a whole part (its pieces joined in
+            // Blender): then the piece of it that has the most of this part's points, else its first piece
+            const std::string& back_name = trip.back.names[size_t(best)];
+            if (const auto old = trip.sent.find(PartOf(back_name)); old != trip.sent.end()) {
+              was[key->second] = old->second, covered.insert(old->second);
+              continue;
+            }
+            std::vector<std::pair<uint32_t, int>> shares;
+            // (when half of this part's points or more lie in pieces that had an edit, it takes the edit of the one
+            // of them it shares most with: a whole part edited alike comes back whole; one small piece's edit among
+            // many plain ones has no part to sit on any more, and is counted as not carried)
+            std::set<std::array<int, 3>> mine(now.points[i].begin(), now.points[i].end());
+            int piece = -1, most = 0, in_edited = 0, in_any = 0, pieces = 0;
+            std::vector<std::pair<uint32_t, int>> edited_pieces;
+            const auto back_src = trip.back_src.find(back_name);
+            for (size_t k = 0; k < trip.went.names.size(); ++k) {
+              const auto sent = trip.sent.find(PartOf(trip.went.names[k]));
+              const auto went_src = trip.went_src.find(PartOf(trip.went.names[k]));
+              // (the pieces of the same mesh of the build before; where that isn't known, the pieces of its name)
+              const bool same = back_src != trip.back_src.end() && went_src != trip.went_src.end() ? went_src->second == back_src->second
+                                                                                                   : WholeOf(trip.went.names[k]) == WholeOf(back_name);
+              if (!same || sent == trip.sent.end()) continue;
+              int n = 0;
+              for (const auto& p : trip.went.points[k]) n += int(mine.count(p));
+              in_any += n, ++pieces;
+              if (!edited.count(sent->second)) continue;
+              edited_pieces.push_back(sent->second);
+              in_edited += n;
+              if (n > 0) shares.push_back(sent->second);
+              if (n > most) most = n, piece = int(k);
+            }
+            if (piece >= 0 && in_edited * 2 >= in_any) {
+              was[key->second] = trip.sent.at(PartOf(trip.went.names[size_t(piece)]));
+              covered.insert(shares.begin(), shares.end());
+            } else if (in_any == 0 && pieces > 0 && int(edited_pieces.size()) == pieces) {
+              // (reshaped all over in Blender: none of its points is where a piece's were. When EVERY piece of the
+              // part had an edit, it is still that part's edit)
+              was[key->second] = edited_pieces.front();
+              covered.insert(edited_pieces.begin(), edited_pieces.end());
+            }
+          }
+        }
+      }
+      fs::remove_all(dir, ec);
+      OnUiThread([was, known, covered, sent = trip.sent] {
+        // the edits of the parts that went (attire 1, not the gear) come out; each part now gets the edit of the part it was
+        std::set<std::pair<uint32_t, int>> went, found;
+        for (const auto& [name, key] : sent) went.insert(key);
+        std::set<std::pair<uint32_t, int>> edited_before;
+        for (const auto& [k, e] : g_star.mats)
+          if (std::get<0>(k) == 1 && !std::get<1>(k) && !e.Empty() && went.count({std::get<2>(k), std::get<3>(k)})) edited_before.insert({std::get<2>(k), std::get<3>(k)});
+        std::map<MatKey, MatEdit> old;
+        for (auto it = g_star.mats.begin(); it != g_star.mats.end();) {
+          const auto& [attire, gear, model, mesh] = it->first;
+          if (attire == 1 && !gear && went.count({model, mesh})) old.insert(*it), it = g_star.mats.erase(it);
+          else ++it;
+        }
+        std::set<std::pair<uint32_t, int>> edited;
+        for (const auto& [k, e] : old)
+          if (!e.Empty()) edited.insert({std::get<2>(k), std::get<3>(k)});
+        if (edited.empty()) return TestNextTrip();
+        for (const auto& [now_key, old_key] : was)
+          if (const auto it = old.find(MatKey{1, false, old_key.first, old_key.second}); it != old.end() && !it->second.Empty())
+            g_star.mats[MatKey{1, false, now_key.first, now_key.second}] = it->second, found.insert(old_key);
+        for (const auto& k : covered)
+          if (edited_before.count(k)) found.insert(k);
+        Touch();
+        const std::string say = !known ? "The Materials tab's edits could not be put on the model from Blender: look at the Materials tab."
+                                       : "Materials tab edits carried over to the model from Blender: " + std::to_string(found.size()) + " of " + std::to_string(edited.size()) + " edited pieces" +
+                                             (found.size() < edited.size() ? " (the others were single pieces of a part that is one piece now: set them again in the Materials tab)." : ".");
+        Log("Blender link: " + say + " (" + std::to_string(was.size()) + " parts of the new model traced to the parts that went)");
+        g_fbx_after.push_back({!known || found.size() < edited.size() ? 1 : 0, say, ""});
+        Status(say);
+        TestNextTrip();
+      });
+    });
+  });
+}
+
+void CarryThenMake(float keep_height) {
+  g_trip = Trip();
+  {  // (the Materials tab's edits on the model that went: only then is the second matching, after Make, worth its seconds)
+    bool any = false;
+    for (const auto& [k, e] : g_star.mats) any = any || (std::get<0>(k) == 1 && !std::get<1>(k) && !e.Empty());
+    Bytes old;
+    if (any && ReadFile(Utf8(g_star.model), old)) g_trip.sent = PartKeys(old);
+  }
+  const FbxRig& r = FbxSkeleton();
+  if (!r.error.empty() || r.bones.empty()) return MakeFromFbx(keep_height);  // (nothing to match: Make says what is wrong)
+  {  // the made model's swinging hair and cloth: its chain bones carry the builder's names (kami_b03, kami_b03_00 ...),
+     // which no name rule knows as cloth - without this they came back stiff. Each is a cloth chain bone again, but
+     // a chain's LAST bone (the highest number: the tip the builder added, or a hair strand's own tip, which carries
+     // no skin) is left out, because the builder adds a tip anew - else every trip made each chain a joint longer.
+    std::map<std::string, std::string> last;  // chain ("kami_b03") -> its last bone's name
+    for (const auto& b : r.bones)
+      if (b.name.rfind("kami_b", 0) == 0 && b.name.size() >= 8) {
+        std::string& l = last[b.name.substr(0, 8)];
+        if (b.name > l) l = b.name;
+      }
+    const int chains = int(last.size());
+    for (const auto& b : r.bones)
+      if (b.name.rfind("kami_b", 0) == 0 && b.name.size() >= 8) g_star.fbx_cloth[b.name] = b.name.size() > 8 && last[b.name.substr(0, 8)] == b.name ? "0" : "1";
+    if (chains) Log("Blender link: " + std::to_string(chains) + " swinging hair / cloth chains of the made model kept as cloth chains");
+  }
+  {  // the made model's FACE: the first Make shared the head's skin out to the game's face bones (lids, brows, lips,
+     // cheeks, nose: tools/face_shapes.py, from the avatar's shape keys). Those bones are in the model that comes back,
+     // under the game's own names, but the bone matching knows only the head, the jaw and the eyes: every other face
+     // bone's skin fell back onto the head, and the face stood still after one trip (measured 30 Dec: 3224 points of
+     // the user's model). Each maps to itself - it is the game's bone, where the game has it.
+    int face = 0;
+    for (size_t i = 0; i < r.bones.size(); ++i) {
+      const std::string& n = r.bones[i].name;
+      if (!FbxTarget(r, i).empty() || n.rfind("kami_b", 0) == 0) continue;
+      for (const char* k : {"kuchi", "mabuta", "mayu", "hoho", "meziri", "miken", "hana"})
+        if (n.find(k) != std::string::npos) {
+          g_star.fbx_map[n] = n, ++face;
+          break;
+        }
+    }
+    if (face) Log("Blender link: " + std::to_string(face) + " face bones of the made model keep their skin (lids, brows, lips, cheeks, nose)");
+  }
+  std::vector<std::string> targets;
+  for (size_t i = 0; i < r.bones.size(); ++i) targets.push_back(FbxTarget(r, i));
+  const std::wstring tpl = (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(BaseId()) + L".pac")).wstring();
+  const fs::path work = fs::path(g_game) / L"Mods" / L".convert" / (Wide(IdFrom(g_star.name, "superstar")) + L"_fbx");
+  const std::string fbx = Utf8(g_star.fbx);
+  RunInBackground([fbx, targets, tpl, work, keep_height] {
+    Progress("Matching your Materials settings to the model from Blender ...");
+    std::map<std::string, std::string> from;  // a part's name now -> the mesh it was before
+    std::vector<std::string> fresh;           // parts with no mesh before them
+    bool known = false;
+    BuildMeshes before, now, sent;
+    std::vector<std::string> reshaped;  // parts whose shape was changed in Blender
+    std::map<std::string, std::string> went_src;
+    if (ReadBuildMeshes(work / L"build.json", before)) {
+      Bytes pac;
+      FbxImportReport rep;
+      std::error_code ec;
+      const fs::path trip = work / L"trip";
+      if (ReadFile(Utf8(tpl), pac) && FbxToBuildInput(fbx, targets, pac, Utf8(tpl), PathStr(trip), rep, FbxImportOptions()) && ReadBuildMeshes(trip / L"build.json", now)) {
+        known = true;
+        std::map<std::array<int, 3>, int> where;  // a point -> the mesh before that has it (the first, where two share it)
+        for (size_t i = 0; i < before.points.size(); ++i)
+          for (const auto& p : before.points[i]) where.emplace(p, int(i));
+        auto mesh_of = [&](const std::vector<std::array<int, 3>>& pts) {  // the mesh before that holds a quarter of them or more (-1 none)
+          std::map<int, int> votes;
+          for (const auto& p : pts)
+            if (const auto it = where.find(p); it != where.end()) ++votes[it->second];
+          int best = -1;
+          for (const auto& [m, n] : votes)
+            if (best < 0 || n > votes[best]) best = m;
+          return best >= 0 && size_t(votes[best]) * 4 >= pts.size() ? best : -1;
+        };
+        // the parts as they WENT to Blender (the job's model.fbx): a part reshaped all over there has none of its
+        // points where they were, but it still has its name, and the part of that name is matched as it left
+        std::map<std::string, int> sent_from;
+        went_src.clear();
+        if (const fs::path sent_fbx = fs::path(Wide(fbx)).parent_path() / L"model.fbx"; fs::is_regular_file(sent_fbx, ec)) {
+          std::vector<svrfmt::FbxBone> bones;
+          std::string err;
+          FbxImportReport rep2;
+          if (svrfmt::ReadFbxSkeleton(PathStr(sent_fbx), bones, err)) {
+            std::vector<RigBone> rb;
+            for (const auto& b : bones) rb.push_back({b.name, b.parent});
+            if (FbxToBuildInput(PathStr(sent_fbx), MapRig(rb), pac, Utf8(tpl), PathStr(trip), rep2, FbxImportOptions()) && ReadBuildMeshes(trip / L"build.json", sent))
+              for (size_t i = 0; i < sent.names.size(); ++i)
+                if (const int m = mesh_of(sent.points[i]); m >= 0) sent_from[sent.names[i]] = m, went_src[PartOf(sent.names[i])] = before.names[size_t(m)];
+          }
+        }
+        for (size_t i = 0; i < now.names.size(); ++i) {
+          int m = mesh_of(now.points[i]);
+          {  // (a part whose points are no longer where any were: its shape was changed in Blender. An even resize of
+             // the whole model does not count - Make sizes the model to the game's legs, and its points fall in place)
+            size_t still = 0;
+            for (const auto& p : now.points[i]) still += where.count(p);
+            if (now.points[i].size() >= 50 && still * 2 < now.points[i].size()) reshaped.push_back(PartOf(now.names[i]));
+          }
+          if (const auto it = sent_from.find(now.names[i]); m < 0 && it != sent_from.end()) m = it->second;
+          if (m < 0)  // (reshaped all over, but it carries the name of a mesh of the build before: the add-on names a joined part so)
+            for (size_t k = 0; k < before.names.size(); ++k)
+              if (before.names[k] == now.names[i]) {
+                m = int(k);
+                break;
+              }
+          if (m < 0)  // (a whole part, its pieces joined in Blender and reshaped all over: the mesh its pieces were cut from)
+            for (const auto& [name, mesh] : sent_from)
+              if (WholeOf(name) == WholeOf(now.names[i])) {
+                m = mesh;
+                break;
+              }
+          if (m >= 0) from[now.names[i]] = before.names[size_t(m)];
+          else fresh.push_back(now.names[i]);
+        }
+      }
+      fs::remove_all(trip, ec);
+    }
+    OnUiThread([from, fresh, known, keep_height, now, sent, went_src, reshaped, before_names = std::set<std::string>(before.names.begin(), before.names.end())] {
+      if (!g_trip.sent.empty() && !now.names.empty()) g_trip.back = now, g_trip.went = sent, g_trip.went_src = went_src, g_trip.back_src = from, g_trip.on = true;
+      // the settings by mesh name (FbxOptions): the material and the kind. Under the names of before they stay too.
+      std::set<std::string> had, found;
+      // (only the meshes of the build before count: names of builds further back, and of the first FBX, are history)
+      for (const auto& [name, e] : g_star.fbx_mat)
+        if (before_names.count(name)) had.insert(name);
+      for (const auto& [name, k] : g_star.fbx_kind)
+        if (before_names.count(name)) had.insert(name);
+      std::map<std::string, MatEdit> mat;
+      std::map<std::string, std::string> kind;
+      for (const auto& [name, old] : from) {
+        if (const auto it = g_star.fbx_mat.find(old); it != g_star.fbx_mat.end()) mat[name] = it->second, found.insert(old);
+        if (const auto it = g_star.fbx_kind.find(old); it != g_star.fbx_kind.end()) kind[name] = it->second, found.insert(old);
+      }
+      // PICTURES do not carry. The mesh that came back has the MADE model's UVs, which point into the made model's
+      // own sheet - the picture Blender sent back with it and the FBX links. A picture picked on the page for the
+      // first FBX lies in that FBX's UVs: laid on the returned mesh (it has the same name now) every point reads the
+      // wrong place of it - the user, 30 Dec: "it apeared with brown textures". So the page's pick for these names
+      // goes, and a normal map or shine picture picked by hand is replaced by what the made model's sheet holds:
+      // its normal sheet (written beside the model that went, textures\normal.png), and the shine in the sheet's
+      // own alpha.
+      {
+        std::error_code ec;
+        const fs::path normal_sheet = fs::path(g_star.fbx).parent_path() / L"textures" / L"normal.png";
+        const bool has_normal = fs::is_regular_file(normal_sheet, ec);
+        int picks = 0;
+        for (auto& [name, e] : mat) {
+          if (e.normal == 1) {
+            if (has_normal) e.normal_file = normal_sheet.wstring();
+            else e.normal = 0, e.normal_file.clear();
+          }
+          if (!e.shine_mask.empty()) e.shine_mask.clear(), e.spec_alpha = 1;
+        }
+        for (const auto& [name, old] : from) picks += int(g_star.fbx_pic.erase(name));
+        for (const auto& name : fresh) picks += int(g_star.fbx_pic.erase(name));
+        g_star.fbx_pic_of.erase(g_star.fbx);  // (PicsPerFbx may have remembered the first FBX's picks under this file before they were dropped)
+        if (picks) Log("Blender link: " + std::to_string(picks) + " picture(s) picked for the first FBX are not laid on the model from Blender: it brings the made model's own sheet");
+      }
+      // (a part's name now may have been another part's name a trip ago: what stood under it goes first)
+      for (const auto& [name, old] : from) g_star.fbx_mat.erase(name), g_star.fbx_kind.erase(name);
+      for (const auto& name : fresh) g_star.fbx_mat.erase(name), g_star.fbx_kind.erase(name);
+      for (const auto& [name, e] : mat) g_star.fbx_mat[name] = e;
+      for (const auto& [name, k] : kind) g_star.fbx_kind[name] = k;
+      std::string lost;
+      int lost_n = 0;
+      for (const auto& name : had)
+        if (!found.count(name)) lost += std::string(lost_n++ ? ", " : "") + name;  // (a part's own name now: its settings are in place)
+      Touch();
+      std::string say = !known ? (had.empty() ? std::string() : "The Materials settings could not be matched to the model from Blender (the work files of its last Make are gone): look at the Materials step.")
+                               : had.empty() ? std::string()
+                               : "Materials settings carried over to the model from Blender: " + std::to_string(found.size()) + " of " + std::to_string(found.size() + size_t(lost_n)) +
+                                     (lost_n ? ". Not matched: " + lost + "." : ".");
+      if (known && !fresh.empty()) say += std::string(say.empty() ? "" : " ") + std::to_string(fresh.size()) + " new part" + (fresh.size() == 1 ? "" : "s") + " from Blender ha" + (fresh.size() == 1 ? "s" : "ve") + " the normal settings: " +
+                                          fresh.front() + (fresh.size() > 1 ? " ..." : "") + ".";
+      Log("Blender link: back from Blender - " + std::to_string(from.size()) + " parts matched to the meshes before, " + std::to_string(fresh.size()) + " new, settings of " +
+          std::to_string(found.size()) + " meshes carried over" + (lost_n ? ", not matched: " + lost : ""));
+      // (the user's fingers splayed after a body made wider: the skin had left its bones, which stay where the game has them)
+      if (std::set<std::string> old_names(before_names.begin(), before_names.end()); !reshaped.empty()) {
+        std::string which;
+        int n = 0;
+        for (const auto& name : reshaped)
+          if (from.count(name) || std::any_of(from.begin(), from.end(), [&](const auto& f) { return PartOf(f.first) == name; })) which += std::string(n++ ? ", " : "") + name;
+        if (n)
+          say += std::string(say.empty() ? "" : " ") + "You changed the shape of " + which + " in Blender. Its bones stay where the game has them, so where the skin has moved away from "
+                 "them - fingers, elbows, knees - it may bend oddly: look at it moving (an entrance, the 3D view) before you save. Making the whole model bigger or smaller evenly is fine.";
+      }
+      if (!say.empty()) Status(say), g_link_carry = say;
+      WhenIdle([keep_height] { MakeFromFbx(keep_height); });
+    });
+  });
+}
+
+void LinkSend(const blender_link::Request& rq, std::function<void(blender_link::Reply)> done) {
+  const std::wstring f = LinkFbx(rq, done);
+  if (f.empty()) return;
+  if (Busy()) return done({false, "", "The Mod Maker is busy: send it again when its job has finished."});
+  std::string kept;
+  std::error_code ec;
+  if (!g_star.fbx.empty() && fs::is_regular_file(g_star.fbx, ec) && fs::path(g_star.fbx) != fs::path(f)) {  // (what it replaces is kept)
+    const fs::path to = fs::path(rq.job) / L"before" / fs::path(g_star.fbx).filename();
+    if (fs::copy_file(g_star.fbx, to, fs::copy_options::overwrite_existing, ec)) kept = PathStr(to);
+  }
+  g_star.fbx = f, g_star.fbx_map.clear();
+  Touch();
+  GoTo(PageId::kStar);
+  // the made model, edited in Blender ("Send model to Blender"): made again at once, at the height it had
+  const bool again = g_link_edit.count(blender_link::JobName(rq.job)) > 0;
+  if (again) {
+    // (with a height reference the player came to change the size: the Height is what Make finds, not what it was)
+    WhenIdle([h = g_link_resize.count(blender_link::JobName(rq.job)) ? 0.0f : g_star.height] { CarryThenMake(h); });
+  }
+  Status(again ? std::string("Blender sent your model back: it is being made again.") +
+                     (g_star.gear_parts.empty() ? "" : " Check the entrance gear if you changed the shape.") : "Blender sent a superstar model: it is the Superstar page's FBX now.");
+  done({true, "\"kept\":" + blender_link::Quote(kept) + ",\"again\":" + (again ? "1" : "0"), ""});
+}
+}  // namespace
+
+// "Launch in Blender" (edit false): the fighting style's model from the game goes to Blender as a template to size the
+// player's own model against. "Send model to Blender" (edit true): the made model itself, to change and send back.
+// Both are the page's own FBX export, written into a new job folder; Blender gets the request star.open.
+void FinishTrip(const std::wstring& made) { FinishTripNow(made); }
+
+// For "Send model to Blender": which mesh of the model's own FBX each piece of the made model was cut from, as JSON
+// fields ("tooth_3":"Body / Kaiko", ...) - the add-on joins the pieces of one mesh into one object and gives it that
+// mesh's name and material name, so the player sees the parts they made and the names come back as they went.
+// From the build's own input (build.json in the model's work folder) by where the points are; "" when that is gone.
+std::string PiecesOfMeshes(const fs::path& work, const fs::path& sent_fbx, const std::wstring& tpl) {
+  BuildMeshes before, sent;
+  Bytes pac;
+  std::vector<svrfmt::FbxBone> bones;
+  std::string err, out;
+  FbxImportReport rep;
+  std::error_code ec;
+  const fs::path dir = sent_fbx.parent_path() / L"pieces";
+  if (ReadBuildMeshes(work / L"build.json", before) && ReadFile(Utf8(tpl), pac) && svrfmt::ReadFbxSkeleton(PathStr(sent_fbx), bones, err)) {
+    std::vector<RigBone> rb;
+    for (const auto& b : bones) rb.push_back({b.name, b.parent});
+    if (FbxToBuildInput(PathStr(sent_fbx), MapRig(rb), pac, Utf8(tpl), PathStr(dir), rep, FbxImportOptions()) && ReadBuildMeshes(dir / L"build.json", sent)) {
+      std::map<std::array<int, 3>, int> where;
+      for (size_t i = 0; i < before.points.size(); ++i)
+        for (const auto& p : before.points[i]) where.emplace(p, int(i));
+      for (size_t i = 0; i < sent.names.size(); ++i) {
+        std::map<int, int> votes;
+        for (const auto& p : sent.points[i])
+          if (const auto it = where.find(p); it != where.end()) ++votes[it->second];
+        int best = -1;
+        for (const auto& [m, n] : votes)
+          if (best < 0 || n > votes[best]) best = m;
+        if (best >= 0 && size_t(votes[best]) * 4 >= sent.points[i].size())
+          out += std::string(out.empty() ? "" : ",") + blender_link::Quote(PartOf(sent.names[i])) + ":" + blender_link::Quote(before.names[size_t(best)]);
+      }
+    }
+  }
+  fs::remove_all(dir, ec);
+  return out;
+}
+
+void ToBlender(bool edit, bool reference) {
+  if (Busy()) return Status("Wait for the running job to finish first.");
+  if (!blender_link::Listening()) return Status("Switch Blender integration on first (Settings, at the top right).");
+  const std::wstring pac = edit ? ModelForBlender() : StyleChPac();
+  std::error_code ec;
+  if (pac.empty() || !fs::is_regular_file(pac, ec)) return Status(edit ? "Make the model first." : "The fighting style's model is missing from the game folder.");
+  const std::wstring job = blender_link::NewJob("star");
+  if (job.empty()) return Status("The game's Mods folder can't be written to.");
+  const StarInfo* base = StarById(BaseId());
+  const std::string name = edit ? (g_star.name[0] ? std::string(g_star.name) : std::string("your superstar")) : base ? base->name : std::string("the fighting style");
+  // (the work folder of the model's own Make, when this model is that Make's: its build.json tells the pieces apart)
+  const fs::path work = fs::path(g_game) / L"Mods" / L".convert" / (Wide(IdFrom(g_star.name, "superstar")) + L"_fbx");
+  const bool own_make = edit && (fs::path(pac).parent_path() == work || fs::path(pac).filename().wstring().rfind(work.filename().wstring() + L"_a", 0) == 0);
+  const std::wstring tpl = (fs::path(g_game) / L"pac" / L"ch" / (L"ch" + std::to_wstring(BaseId()) + L".pac")).wstring();
+  // (the user, 30 Dec: the height reference "did not import my model as well so i could size it": with a model picked
+  // on the page, the template launch brings it along - a copy in the job folder, with the pictures picked for it, and
+  // the add-on imports it beside the template by itself)
+  std::wstring mine;
+  std::vector<std::wstring> mine_pics;
+  if (!edit && !g_star.fbx.empty() && fs::is_regular_file(g_star.fbx, ec)) {
+    mine = g_star.fbx;
+    for (const auto& [k, v] : g_star.fbx_pic)
+      if (!v.empty()) mine_pics.push_back(Wide(v));
+    // (none picked on the page: the pictures that lie beside the FBX go along, so the add-on's "picture beside the
+    // file" rule finds them there too - the Companion chat, 30 Dec: the model was grey in Blender. A few, not a folder.)
+    if (mine_pics.empty()) {
+      std::error_code de;
+      for (const auto& e : fs::directory_iterator(fs::path(mine).parent_path(), de)) {
+        const std::wstring ext = e.path().extension().wstring();
+        static const wchar_t* const kPic[] = {L".png", L".jpg", L".jpeg", L".tga", L".bmp"};
+        bool pic = false;
+        for (const wchar_t* k : kPic) pic = pic || _wcsicmp(ext.c_str(), k) == 0;
+        if (pic && e.is_regular_file(de) && e.file_size(de) <= (32u << 20) && mine_pics.size() < 12) mine_pics.push_back(e.path().wstring());
+      }
+    }
+  }
+  // (the height reference beside the made model: the fighting style's model, in a folder of its own - both write a
+  // textures folder)
+  const std::wstring ref = edit && reference ? StyleChPac() : std::wstring();
+  const std::string ref_name = base ? base->name : std::string("the fighting style");
+  RunInBackground([pac, job, edit, name, mine, mine_pics, work, own_make, tpl, ref, ref_name] {
+    Progress(edit ? "Writing your model for Blender ..." : "Writing the template for Blender ...");
+    bool with_mine = false;
+    if (!mine.empty()) {
+      std::error_code ce;
+      // (a folder of its own: "the picture beside the file" must not find the template's)
+      fs::create_directories(fs::path(job) / L"mine", ce);
+      with_mine = fs::copy_file(mine, fs::path(job) / L"mine" / L"mine.fbx", fs::copy_options::overwrite_existing, ce);
+      for (const auto& p : mine_pics) fs::copy_file(p, fs::path(job) / L"mine" / fs::path(p).filename(), fs::copy_options::overwrite_existing, ce);
+    }
+    Bytes b;
+    svrfmt::CharExportReport rep;
+    const std::string id = edit ? "model" : "template";
+    if (!ReadFile(Utf8(pac), b) || !svrfmt::ExportCharacterFbx(b, 1, Utf8(job), id, rep)) {
+      for (const auto& w : rep.warnings) Log("  " + w);
+      return Status("The model could not be written for Blender: " + (rep.warnings.empty() ? std::string("see the log") : rep.warnings.front()));
+    }
+    Log(std::string("Blender link: ") + (edit ? "the made model" : "the template (" + name + ")") + " written: " + std::to_string(rep.bones) + " bones, " +
+        std::to_string(rep.meshes) + " meshes, " + std::to_string(rep.vertices) + " vertices, " + std::to_string(rep.textures) + " textures");
+    const std::string parts = own_make ? PiecesOfMeshes(work, fs::path(job) / L"model.fbx", tpl) : std::string();
+    bool with_ref = false;
+    if (!ref.empty()) {
+      Progress("Writing the height reference for Blender ...");
+      Bytes rb;
+      svrfmt::CharExportReport rr;
+      std::error_code ce;
+      fs::create_directories(fs::path(job) / L"template", ce);
+      with_ref = ReadFile(Utf8(ref), rb) && svrfmt::ExportCharacterFbx(rb, 1, Utf8((fs::path(job) / L"template").wstring()), "template", rr);
+      if (!with_ref) Log("Blender link: the height reference could not be written (" + (rr.warnings.empty() ? std::string("is the fighting style's model in the game folder?") : rr.warnings.front()) + ")");
+    }
+    OnUiThread([job, edit, name, id, parts, with_mine, with_ref, ref_name] {
+      using blender_link::Quote;
+      if (edit) g_link_edit.insert(blender_link::JobName(job));
+      if (with_ref) g_link_resize.insert(blender_link::JobName(job));
+      if (!blender_link::SendWhenPaired("star.open", "{\"job\":" + Quote(blender_link::JobName(job)) + ",\"folder\":" + Quote(Utf8(job)) + ",\"model\":" + Quote(id + ".fbx") +
+                                                         ",\"name\":" + Quote(name) + ",\"mode\":" + Quote(edit ? "edit" : "template") + ",\"parts\":{" + parts + "}" +
+                                                         (with_mine ? std::string(",\"mine\":\"mine.fbx\"") : std::string()) +
+                                                         (with_ref ? ",\"template\":\"template/template.fbx\",\"template_name\":" + Quote(ref_name) : std::string()) + "}"))
+        return;  // (the status line says why)
+      bool tab_edits = false;
+      for (const auto& [k, e] : g_star.mats) tab_edits = tab_edits || (std::get<0>(k) == 1 && !std::get<1>(k) && !e.Empty());
+      Status(with_ref ? "Your made model and the height reference (" + ref_name + ") go to Blender, both in the game's pose: size yours and its arms and legs there, then Send back to Mod Maker - it is made again at that size."
+             : edit ? std::string("Your model goes to Blender: change it there, then Send back to Mod Maker.") +
+                        (tab_edits ? " Materials tab edits come back where a whole part has them; an edit on one piece of a part may need setting again." : "") : with_mine ? "The template (" + name + ") and your model go to Blender, side by side: size yours (\"Make mine as tall as the template\", or by hand), then Send back to Mod Maker."
+                                                                                                                                     : "The template (" + name + ") goes to Blender: import your model there, size it, then Send back to Mod Maker.");
+    });
+  });
+}
+bool MadeModel() {
+  std::error_code ec;
+  return g_star.model.find(L".convert") != std::wstring::npos && fs::is_regular_file(g_star.model, ec);
+}
+
+void LinkTest(bool edit) {  // (the test aid: the button's own function; with no model yet, the style's stands in for the made one)
+  // (SVR2011_TEST_BLENDER_MODEL=<ch.pac>: that model as the made one)
+  if (const char* pac = std::getenv("SVR2011_TEST_BLENDER_MODEL")) g_star.model = Wide(pac);
+  // (SVR2011_TEST_BLENDER_MAT=<shine 0-1>: that shine set by hand on every part of the page's FBX, as the Materials step does)
+  if (const char* shine = std::getenv("SVR2011_TEST_BLENDER_MAT"))
+    for (const auto& m : FbxSkeleton().meshes) {
+      MatEdit e;
+      e.has_spec = true, e.spec = float(std::atof(shine));
+      g_star.fbx_mat[m.name] = e;
+    }
+  // (SVR2011_TEST_BLENDER_PIC=<picture>: that picture picked by hand for every part of the page's FBX, as the Materials step does)
+  if (const char* pic = std::getenv("SVR2011_TEST_BLENDER_PIC"))
+    for (const auto& m : FbxSkeleton().meshes) g_star.fbx_pic[m.name] = pic;
+  if (g_star.model.empty()) g_star.model = StyleChPac();
+  if (Bytes b; edit && ReadFile(Utf8(g_star.model), b)) {  // (the Materials tab's keys of the model that goes, for --star-mat)
+    std::string line;
+    int n = 0;
+    for (const auto& [name, key] : PartKeys(b))
+      if (n++ < 4) line += " " + name + "=" + std::to_string(key.first) + "," + std::to_string(key.second);
+    Log("test: parts of the model that goes:" + line + " ... (" + std::to_string(n) + ")");
+  }
+  ToBlender(edit, edit && std::getenv("SVR2011_TEST_BLENDER_REF") != nullptr);  // (SVR2011_TEST_BLENDER_REF: with the height reference)
+}
+
+void LinkInit() {
+  blender_link::On("star.check", LinkCheck);
+  blender_link::On("star.send", LinkSend);
+  blender_link::InUse([] { return g_star.fbx; });
 }
 
 PageHooks hooks = {

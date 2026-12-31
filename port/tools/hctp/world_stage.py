@@ -8,8 +8,8 @@ its (dx, dz) - build_world puts them all in the parking room's place, one over t
 collides only the current one). Stock models 0-199 not taken become stubs (one zero-area triangle: story code
 looks some up by id) and the textures only they used are removed. Collision: every room's triangles in the
 parking pair 1003 / 1004 (rooms in their own order, as hctp_room's tris= indices expect); the other stock pairs
-stay. Texture names get a room prefix (rooms reuse names). HCTP textures are halved (largest first) until the
-bundle fits TEX_BUDGET and the file shipped sizes.
+stay. Texture names get a room prefix (rooms reuse names). A stage over its limit is not made: its textures are only
+halved (largest first, until it fits) when asked for, with halve=True or a tex_budget, and then a WARNING says so.
 """
 import os
 import struct
@@ -25,6 +25,8 @@ import jboy  # noqa: E402
 import arena_tool as at  # noqa: E402
 import svr08_stage as s8  # noqa: E402
 import stage_wrap as sw  # noqa: E402
+import hctp_layers  # noqa: E402
+import hctp_light  # noqa: E402
 
 BLOCK = 20
 STOCK_MODELS = range(0, 200)
@@ -40,9 +42,10 @@ TEX_BUDGET = 3500 * 1024
 ARENA_FILE_MAX = 17 << 20
 
 
-def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None):
+def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None, lit=False, halve=False):
     """rooms: [(fake56 path, (dx, dz), footprint or None)] -> {log, areas: (x0, x1, z0, z1) per room,
-    starts: each room's first triangle in HMD 1004 (before stage_wrap's dummies), triangles: their count}"""
+    starts: each room's first triangle in HMD 1004 (before stage_wrap's dummies), triangles: their count}
+    halve (or a tex_budget): a stage over its limit gets smaller pictures; without it nothing is made and it stops"""
     log = []
     h78, g78, t78, (gi, ei), e78 = s8.stage(p78)
     d78 = {i: s8.unpack(b) for i, b in e78}
@@ -51,6 +54,7 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
     Q = s8.rot_matrix(180)
     models, add, ground, rec, flags_new = {}, {}, set(), [], {}
     taken, areas, starts = set(), [], []
+    set_lights, set_motions = {}, {}   # (the rooms' moving lights and models: hctp_layers.py)
     for k, (p56, (dx, dz), crop) in enumerate(rooms):
         _, _, _, _, e56 = s8.stage(p56)
         d56 = {i: s8.unpack(b) for i, b in e56}
@@ -61,10 +65,21 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
             rename[n] = ('%d%s' % (k, n))[:15]
         if len(set(rename.values())) != len(rename):
             raise SystemExit(f'room {k}: texture names clash after the prefix')
+        if hctp_layers.EXTRA in d56:
+            li, mo = hctp_layers.unpack_extra(d56[hctp_layers.EXTRA])
+            if set(li) & set(set_lights) or set(mo) & set(set_motions):
+                raise SystemExit(f'room {k}: its light / motion numbers are taken')
+            if li and not lit:
+                raise SystemExit(f'room {k}: moving lights need lit=True')
+            set_lights.update(li)
+            # (their places: the room's half turn and move; the turn about Y stays, the other two change sides with it)
+            set_motions.update({n: (p @ Q + d, r * (-1, 1, -1)) for n, (p, r) in mo.items()})
         lines56 = s8.flags_lines(d56[50001].decode('cp932', 'replace'))
         nverts = 0
         for i in sorted(i for i in d56 if i < BLOCK and d56[i][:4] == b'JBOY'):
-            m, kept, dropped = s8.move_model(d56[i], Q, d, crop or KEEP_ALL)
+            moves = any(x.startswith('m(') for x in lines56.get(i, []))   # (moved by its motion: kept at its own middle)
+            behind = 'w' in lines56.get(i, [])   # (a world's only 'w' model: the pieces behind the gates, outside the crop)
+            m, kept, dropped = s8.move_model(d56[i], Q, 0 * d if moves else d, KEEP_ALL if moves or behind else crop or KEEP_ALL)
             if m is None:
                 log.append(f'room {k} model {i}: every triangle outside the crop, left out')
                 continue
@@ -79,7 +94,7 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
             vid = BLOCK * k + i
             models[vid] = m
             taken.add(vid)
-            fl = [x for x in lines56.get(i, []) if not x.startswith('l(')]
+            fl = [x for x in lines56.get(i, []) if not x.startswith('l(') or int(x[2:-1]) in set_lights]
             flags_new[vid] = (['n'] if 'n' not in fl else []) + fl
             nverts += sum(len(s.verts) for s in m.meshes)
             log.append(f'room {k} model {i:2d}->{vid:3d} {m.name:14s} meshes {len(m.meshes):2d} tris {kept:5d} '
@@ -111,7 +126,8 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
         p = line.split()
         if p and p[0].isdigit() and int(p[0]) in taken:
             continue
-        if p and p[0].isdigit() and int(p[0]) > max(taken) and not placed:
+        # (at the latest before the first line that begins with '/': the game reads no further)
+        if not placed and (line.startswith(b'/') or p and p[0].isdigit() and int(p[0]) > max(taken)):
             out_lines += [(f'{i} ' + ' '.join(flags_new[i])).encode() for i in sorted(flags_new)]
             placed = True
         out_lines.append(line)
@@ -153,17 +169,37 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
                 return True
         return False
 
+    asked = halve or tex_budget is not None
+    held = '' if grow else ' (held to the shipped sizes: %s)' % (
+        'a tex_budget was asked for' if tex_budget is not None else "the stage is not the pac's last entry, it can't grow")
+
+    def fits(*sizes):
+        """sizes: (what, bytes, limit). True: all within their limits. Else one picture is halved, or, unasked or with none left to halve, it stops"""
+        over = ['%s %d bytes, %d over its limit of %d' % (what, n, n - most, most) for what, n, most in sizes if n > most]
+        if not over:
+            return True
+        if not asked:
+            raise SystemExit(f'{out_path}: the stage is too big: {"; ".join(over)}{held}. Not made. '
+                             'Its pictures are only made smaller when asked for (halve=True)')
+        if not halve_one():
+            raise SystemExit(f'{out_path}: the stage is too big, with every picture as small as it gets: {"; ".join(over)}{held}')
+        return False
+
     while True:
         b400 = bundle()
-        if grow and unpacked_total(b400) <= unpacked_max - margin:
+        sizes = [('unpacked', unpacked_total(b400), unpacked_max - margin)]
+        if not grow:
+            sizes.append(('its pictures', len(b400), min(orig_400 - margin, tex_budget or TEX_BUDGET)))
+        if fits(*sizes):
             break
-        if not grow and len(b400) <= min(orig_400 - margin, tex_budget or TEX_BUDGET) and \
-                unpacked_total(b400) <= orig_unpacked - margin:
-            break
-        if not halve_one():
-            raise SystemExit('cannot fit the textures')
     packed = {i: f.bpe_pack(r) for i, r in model_raw.items()}
     small = {s8.PARK_HMD: hmd, s8.PARK_INDEX: idx, 50001: flags}
+    if lit:   # (HCTP's own lighting is in the rooms' vertex colours: hctp_light.py)
+        small[30000] = hctp_light.flat_bank(d78[30000])
+        if set_lights:
+            small[30000] = hctp_layers.add_lights(small[30000], set_lights)
+    if set_motions:   # (bg78 has none: a new entry, read at the stage's load like the other arenas')
+        small[30001] = hctp_layers.motion_bank(d78[30000], {n: list(zip(*v)) for n, v in set_motions.items()})
     for kk, v in small.items():
         packed[kk] = f.bpe_pack(v)
     while True:
@@ -171,14 +207,13 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
         packed[400] = f.bpe_pack(b400)
         entries = [(i, packed.get(i, b)) for i, b in e78 if i not in model_raw]
         entries += [(i, packed[i]) for i in model_raw]
+        entries += [(i, packed[i]) for i in small if i not in d78]
         entries.sort(key=lambda e: e[0])
         groups = [(typ, list(ents)) for typ, ents in g78]
         groups[gi][1][ei] = (groups[gi][1][ei][0], f.pach_write(entries))
         data = f.epac_write(h78, groups, t78)
-        if len(data) <= file_max - margin:
+        if fits(('the file', len(data), file_max - margin)):
             break
-        if not halve_one():
-            raise SystemExit('cannot fit the file')
     for i, b in packed.items():
         raw = {**model_raw, **small, 400: b400}[i]
         if len(b) + 64 > len(raw):
@@ -187,6 +222,9 @@ def build(p78, out_path, rooms, margin=64 * 1024, report=False, tex_budget=None)
     log.append(f'textures: HCTP {len(add)}, halved {len(shrunk)} ({sum(shrunk.values())} levels)')
     log.append(f'bundle 400 raw {len(b400)} / shipped {orig_400}; unpacked {unpacked_total(b400)} / {orig_unpacked}; '
                f'file {len(data)} / {orig_file}')
+    if shrunk:
+        log.append(f'WARNING: {out_path}: {len(shrunk)} of {len(add)} pictures made smaller ({sum(shrunk.values())} levels) to fit{held}')
+        print(log[-1], file=sys.stderr, flush=True)
     if report:
         print('\n'.join(log))
     return dict(log=log, areas=areas, starts=starts, triangles=len(rec), file=len(data), orig_file=orig_file)

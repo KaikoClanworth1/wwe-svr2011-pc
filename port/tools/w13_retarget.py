@@ -17,6 +17,8 @@ Root translation: raw = model units / 0.01 (= 10 x cm).
 import math
 import numpy as np
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))   # (the Mod Maker's own Python does not add a script's folder: Python 3.14 embeddable, its ._pth)
 import ymks
 import yanm_decode as Y
 from w13_skeletons import NODES13, NODES11, REST11, MAP
@@ -100,8 +102,12 @@ class Pose13:
             mode = m['tracks'][n['name']]['parts']['ik']['mode']
             if mode not in (1, 2):
                 continue
-            side = n['name'].split()[1]
-            th, ca, fo = self.idx.get('Bip %s Thigh' % side), self.idx[n['name']], self.idx.get('Bip %s Foot' % side)
+            # (the chain is the bone's own: a calf's target is the ankle, a forearm's the wrist. Some 2K14 moves store the
+            # arms this way too - Military Press Spinebuster 50540 - and solved on the leg, whatever the bone, each foot
+            # went to its hand's place: both people folded up with their feet at their heads, reports 1b3c51 / 00acef)
+            up, end = Y.IK_CHAIN.get(n['name'].split()[-1], (None, None))
+            side = n['name'].split()[1] if up else ''
+            th, ca, fo = self.idx.get('Bip %s %s' % (side, up)), self.idx[n['name']], self.idx.get('Bip %s %s' % (side, end))
             if th is None or fo is None:
                 continue
             self._ik(W, loc_t, loc_R, th, ca, fo, e['ik'], mode)

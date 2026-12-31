@@ -62,7 +62,8 @@ Both are off unless asked for. Neither has been measured on a console yet.
 - **PGO** takes three steps:
   1. A counting build, in its own folder: `NX_PGO=generate NX_BUILD=$NX_WORK/bgen bash build_switch.sh build`. Put its `svr2011.nro` at `SvR2011/update/svr2011.nro` on the card and play what should be fast. It is slower than a normal build. Every 30 seconds it writes the session to `SvR2011/pgo/svr2011_<n>.stream` (`SvR2011/logs/nx_pgo.txt` lists the writes).
   2. Copy `SvR2011/pgo` to the PC, then `bash pgo_merge.sh <that folder>`. The profile lands in `$NX_WORK/pgo`. Run it on the PC and drive the counting build was made on.
-  3. `NX_LTO=ON NX_PGO=use bash build_switch.sh build`. The sources must be the ones the counting build was made from: a changed function gets no profile.
+  3. `NX_LTO=ON NX_PGO=use bash build_switch.sh build`. The sources must be the ones the counting build was made from: a changed function gets no profile, and no warning says so.
+  4. That build first runs `pgo_spread.py`, and at its end says how many functions used their counts (it stops under half). Why: the generator deals the functions out to its files anew after hooks or functions were added, and GCC looks for a function's counts only in its own file's profile. 2.2.4's profile with 2.3.0's code: one file used the counts of 9 functions, 65 after this step. To check: `-fdump-ipa-profile`, "Read edge ... count" above 0.
 
 Remove `SvR2011/update/svr2011.nro` from the card to go back to the installed build.
 

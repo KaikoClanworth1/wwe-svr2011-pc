@@ -10,7 +10,8 @@
 extern "C" {
 #endif
 
-/* 1 when the unpacked mod in `dir` carries custom moves: pack.txt (a move pack) or moves\pack.txt (a superstar
+/* 1 when the unpacked mod in `dir` carries custom moves: pack.txt with lines other than SOBJ objects (a move pack; a
+   title's belt is objects) or moves\pack.txt (a superstar
    mod's own moves). */
 int move_warning_dir_has_moves(const WCHAR *dir);
 

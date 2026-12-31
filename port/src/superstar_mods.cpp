@@ -27,16 +27,20 @@
 #include "big_roster.h"
 #include "cam_mod_moves.h"
 #include "cae_mod_motions.h"
+#include "mod_folder.h"
+#include "hctp/slobber_anywhere.h"
 #include "no_mods.h"
 #include "caw_limits.h"
 #include "blood.h"
 #include "mem_trace.h"
+#include "ring_rules.h"
 #include "superstar_mods.h"
 #include "title_new.h"
 #include "mod_transfer.h"
 #include "p2p.h"
 #include "match_box.h"
 #include "superstar_threads.h"
+#include "recomp_launcher.h"
 #include "stock_looks.h"
 #include "story_mods.h"
 #include "extra_universe.h"
@@ -45,7 +49,12 @@
 #include "universe_mods.h"
 #include "universe_welcome.h"
 #include "move_packs.h"
+#include "backstage_access.h"
+#include "weapon_motions.h"
+#include "weapon_sounds.h"
+#include "weapon_mods.h"
 #include "arena_mods.h"
+#include "backstage_normal.h"
 #include "startup_pump.h"
 #include "frame_rate.h"
 #include "cae_attire.h"
@@ -92,9 +101,12 @@
 #include "vs_styles.h"
 #include "caw_parts.h"
 #include "cutscene_mods.h"
+#include "match_sounds.h"
+#include "story_music.h"
 #include "music.h"
 #include "hd_movies.h"
 #include "user_movies.h"
+#include "weapon_grips.h"
 #include "ascii_fold.h"  // (launcher/)
 #include "../modmaker/svrfmt/bytes.h"
 #include "util.h"
@@ -218,6 +230,13 @@ struct Mod {
   // older version holds the old ids - such a slot gets the new id (an old id of 16000 and up can be a 2011 record
   // with bits but no motions, which counts as usable: the save's move would play as nothing)
   std::map<uint16_t, uint16_t> renumbered;
+  // its own list's slots whose move plays on another id since another pack shared its id (move_packs.h MovedMoveId):
+  // a save made before holds the id the files write in that slot - only there the new one is put in; the same id
+  // anywhere else is the other pack's move, the player's choice
+  struct MovedSlot {
+    uint16_t off, from, to;
+  };
+  std::vector<MovedSlot> moved_slots;
   int entrance = -1;            // entrance number (manifest entrance=; profile +0x1C0 +0x14..+0x18)
   int attire_entrance[4] = {-1, -1, -1, -1};  // per attire (manifest attire<N>_entrance=; EntranceForAttire)
   int attire_music[4] = {-1, -1, -1, -1};     // per attire: a theme of the game's own (attire<N>_music=1-253)
@@ -974,7 +993,7 @@ const std::vector<ModAttire>& AttiresForMod(const std::string& folder) {
     std::error_code ec;
     std::vector<fs::path> dirs;
     for (const auto& e : fs::directory_iterator(g_game / "Mods" / "Attires", ec))
-      if (e.is_directory(ec) && !fs::exists(e.path() / "disabled", ec) && fs::exists(e.path() / "manifest.txt", ec))
+      if (svr2011::IsModOn(e) && fs::exists(e.path() / "manifest.txt", ec))
         dirs.push_back(e.path());
     std::sort(dirs.begin(), dirs.end());
     for (const auto& d : dirs) {
@@ -1050,6 +1069,18 @@ uint32_t EntryPages(const svrfmt::Bytes& entry, std::vector<svrfmt::PachEntry>* 
   return pages;
 }
 
+// The bones' matrices an attire's parts take in the person's heap of a match (29-34, ring_rules.cpp): 260 bytes a bone and part.
+// The heap holds 600 KB, the rest comes from the fallback memory (192 MB for the whole match, six people's models in it too).
+// The game's own take up to 95 KB, WWE 2K24's Seth Rollins 210. Over the limit the attire is left out, with a line at the start.
+constexpr uint32_t kBoneBytesMax = 2u << 20;
+uint32_t BoneBytes(const std::vector<svrfmt::PachEntry>& kids) {
+  uint64_t bytes = 0;
+  for (const auto& c : kids)
+    if (const svrfmt::Bytes d = svrfmt::Unpack(c.data); d.size() >= 0x48 && !std::memcmp(d.data(), "JBOY", 4))
+      bytes += uint64_t(Rd32(&d[0x20])) * 260;
+  return uint32_t(std::min<uint64_t>(bytes, 0xFFFFFFFFu));
+}
+
 // Keeps a model pac's attires (kind 2 entries) within the budget: blood
 // overlays left out where needed. -> false: an attire still doesn't fit.
 // `notes` gets what was done.
@@ -1085,6 +1116,11 @@ bool FitModelBudget(svrfmt::Bytes& pac, std::string& notes) {
         fits = false;
         notes += " attire " + std::to_string((en.name[6] - '0') + 1) + ": " + std::to_string(pages) + " pages;";
       }
+      if (const uint32_t bones = BoneBytes(kids); bones > kBoneBytesMax) {
+        fits = false;
+        notes += " attire " + std::to_string((en.name[6] - '0') + 1) + ": its bones take " + std::to_string(bones / 1024) +
+                 " KB (" + std::to_string(kBoneBytesMax / 1024) + " at most);";
+      }
     }
   }
   if (changed) pac = svrfmt::EpacWrite(e);
@@ -1106,7 +1142,7 @@ void LoadMods() {
   }
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.is_directory() && fs::exists(e.path() / "ch.pac", ec) && !fs::exists(e.path() / "disabled", ec))
+    if (svr2011::IsModOn(e) && fs::exists(e.path() / "ch.pac", ec))
       folders.push_back(e.path());
   std::sort(folders.begin(), folders.end());
   // (then the mods fetched from a session's host, this run only: RESTART AND REJOIN - mod_transfer.h)
@@ -1118,7 +1154,7 @@ void LoadMods() {
   if (svr2011::OnlineModsLoad()) {
     std::vector<fs::path> fetched;
     for (const auto& e : fs::directory_iterator(svr2011::OnlineModsRoot() / "Superstars", ec))
-      if (e.is_directory() && fs::exists(e.path() / "ch.pac", ec)) fetched.push_back(e.path());
+      if (svr2011::IsModFolder(e) && fs::exists(e.path() / "ch.pac", ec)) fetched.push_back(e.path());
     std::sort(fetched.begin(), fetched.end());
     for (const auto& f : fetched) sources.push_back({f, true});
     if (!fetched.empty()) fs::create_directories(online_overlay, ec);
@@ -1334,8 +1370,17 @@ void LoadMods() {
           char* eq = std::strchr(line, '=');
           if (line[0] == '#' || !eq) continue;
           const long off = std::strtol(line, nullptr, 0), id = std::strtol(eq + 1, nullptr, 0);
-          if (off >= 0 && off < 0x1C0 && !(off & 1) && id > 0 && id < 65536)
-            m.moves.push_back({uint16_t(off), uint16_t(id)});
+          if (off >= 0 && off < 0x1C0 && !(off & 1) && id > 0 && id < 65536) {
+            // (its own pack's move that shares its id with another pack's: the id it plays on - move_packs.h. An id
+            // that isn't its own pack's means whoever holds it, as ever; said once, the mod may have meant the other)
+            const uint16_t plays = svr2011::MovedMoveId("Superstars", m.folder, uint16_t(id));
+            if (plays == id)
+              if (const std::string note = svr2011::SharedMoveNote(uint16_t(id)); !note.empty())
+                REXLOG_WARN("[svr2011] superstar mods: {}: its moves list names move {}, an id two packs shared ({}) - it "
+                            "plays the first's", m.folder, id, note);
+            m.moves.push_back({uint16_t(off), plays});
+            if (plays != id) m.moved_slots.push_back({uint16_t(off), uint16_t(id), plays});
+          }
         }
         std::fclose(t);
       }
@@ -1630,7 +1675,7 @@ void LoadAttireMods() {
   if (!fs::is_directory(dir, ec)) return;
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.is_directory(ec) && !fs::exists(e.path() / "disabled", ec) && fs::exists(e.path() / "manifest.txt", ec))
+    if (svr2011::IsModOn(e) && fs::exists(e.path() / "manifest.txt", ec))
       folders.push_back(e.path());
   std::sort(folders.begin(), folders.end());
   fs::create_directories(overlay, ec);
@@ -3216,8 +3261,9 @@ REX_HOOK_RAW(sub_828B6CD0) {
     return;
   }
   const uint32_t cursor = SVR_CALLER_NV(ctx, r31);
-  const bool mod = ModOf(ctx.r3.u32) != nullptr;
+  const bool mod = ModOf(ctx.r3.u32) != nullptr, high = ctx.r3.u32 >= 322;
   __imp__sub_828B6CD0(ctx, base);
+  if (mod && high) ctx.r3.u64 = 1;  // (big roster's mods: the game says no to every id from 322 - report 4f149c)
   const int shows = !ctx.r3.u32 ? 0 : mod ? 1 : 2;
   std::lock_guard lock(g_badge_mutex);
   g_badge_seen = NowMs();
@@ -3331,6 +3377,10 @@ REX_HOOK_RAW(sub_826B87B0) {
   if (const uint32_t alias = svr2011::ThreadsAlias(reinterpret_cast<const char*>(base + ctx.r4.u32))) ctx.r4.u64 = alias;
   // the chosen VS screen style's theme (vs_styles.h): asked for by another name, as below
   if (const uint32_t alias = svr2011::VsStyleAlias(reinterpret_cast<const char*>(base + ctx.r4.u32))) ctx.r4.u64 = alias;
+  // a new title's picture (title_new.h): its 5-digit render name, by the title pictures' overlay
+  if (const uint32_t alias = svr2011::TitleArtAlias(reinterpret_cast<const char*>(base + ctx.r4.u32))) ctx.r4.u64 = alias;
+  // an own belt on a borrowed id (title_new.h BeltLendAlias): the lender's SOBJ entry read as the own copy's
+  if (const uint32_t alias = svr2011::BeltLendAlias(reinterpret_cast<const char*>(base + ctx.r4.u32))) ctx.r4.u64 = alias;
   // CAW parts from mods (caw_parts.h): the part lists and thumbnails with their records, by the overlay's names
   if (const uint32_t alias = svr2011::CawPartsAlias(reinterpret_cast<const char*>(base + ctx.r4.u32))) ctx.r4.u64 = alias;
   // a media mod's replacement (renders: media_mods.h) - the first match in
@@ -3450,29 +3500,30 @@ uint32_t CallTable(PPCContext& ctx, uint8_t* base) {
   return T;
 }
 
-void WriteCallNames(PPCContext& ctx, uint8_t* base, uint32_t id) {
+// The names of mod id's own call at the table's row (his id's; a mod past 321: CallRow's).
+void WriteCallNames(PPCContext& ctx, uint8_t* base, uint32_t id, uint32_t row) {
   const uint32_t T = CallTable(ctx, base);
 
   if (NameCallLog()) REXLOG_INFO("[svr2011] name call: table {:08X}", T);
   if (!T) return;
   for (uint32_t c : kIdCategories) {
     const uint32_t count = Rd32(base + T + 420 + c * 8), names = Rd32(base + T + 424 + c * 8);
-    if (!names || id >= count) continue;
+    if (!names || row >= count) continue;
     char n[64];
     std::snprintf(n, sizeof n, "RA_JR_MOD_%u_%u", id, c);
-    if (!std::strcmp(reinterpret_cast<const char*>(base + names + id * 64), n)) continue;  // (already)
+    if (!std::strcmp(reinterpret_cast<const char*>(base + names + row * 64), n)) continue;  // (already)
     if (NameCallLog())
-      REXLOG_INFO("[svr2011] name call: table {} [{}] was \"{:.60}\"", c, id,
-                  reinterpret_cast<const char*>(base + names + id * 64));
-    std::memset(base + names + id * 64, 0, 64);
-    std::memcpy(base + names + id * 64, n, std::strlen(n));
+      REXLOG_INFO("[svr2011] name call: table {} [{}] was \"{:.60}\"", c, row,
+                  reinterpret_cast<const char*>(base + names + row * 64));
+    std::memset(base + names + row * 64, 0, 64);
+    std::memcpy(base + names + row * 64, n, std::strlen(n));
   }
 }
 // announcer=<NAME>: every category where the base's entry says the base's own
 // name ("RA_JR_SSN_MATTHARDY_1": the name from category 8) gets the same
 // entry with NAME instead ("RA_JR_SSN_JEFFHARDY_1"), at the mod's id. The
 // game picks the RA_TC_ announcer's from the RA_JR_ name itself.
-void WriteAnnouncerNames(PPCContext& ctx, uint8_t* base, const Mod& m) {
+void WriteAnnouncerNames(PPCContext& ctx, uint8_t* base, const Mod& m, uint32_t row) {
   const uint32_t T = CallTable(ctx, base);
   if (!T) return;
   auto entry = [&](uint32_t c, uint32_t id) -> char* {
@@ -3484,16 +3535,19 @@ void WriteAnnouncerNames(PPCContext& ctx, uint8_t* base, const Mod& m) {
   std::string token(b8 + 10, strnlen(b8 + 10, 50));
   if (const size_t u = token.rfind('_'); u != std::string::npos) token.resize(u);
   if (token.empty()) return;
+  if (row != m.slot)  // (another mod's row: what an earlier match left there goes)
+    for (uint32_t c = 1; c <= 45; ++c)
+      if (char* d = entry(c, row)) std::memset(d, 0, 64), std::memcpy(d, "dummy", 5);
   for (uint32_t c = 1; c <= 45; ++c) {  // (the categories are 1..45: sub_825EA4E8)
     const char* b = entry(c, m.base);
-    char* d = entry(c, m.slot);
+    char* d = entry(c, row);
     if (!b || !d) continue;
     std::string n(b, strnlen(b, 63));
     const size_t at = n.find("_" + token + "_");
     if (at == std::string::npos) continue;
     n.replace(at + 1, token.size(), m.announcer);
     if (n.size() > 63 || !std::strcmp(d, n.c_str())) continue;
-    if (NameCallLog()) REXLOG_INFO("[svr2011] name call: table {} [{}] \"{:.60}\" -> {}", c, m.slot, d, n);
+    if (NameCallLog()) REXLOG_INFO("[svr2011] name call: table {} [{}] \"{:.60}\" -> {}", c, row, d, n);
     std::memset(d, 0, 64);
     std::memcpy(d, n.data(), n.size());
   }
@@ -3519,7 +3573,7 @@ int FindCall(uint8_t* base, uint32_t T, uint32_t c, const char* prefix, const st
   return -1;
 }
 
-bool Hometown(PPCContext& ctx, uint8_t* base, uint32_t out, const Mod& m) {
+bool Hometown(PPCContext& ctx, uint8_t* base, uint32_t out, const Mod& m, uint32_t row) {
   const uint32_t T = CallTable(ctx, base);
   if (!T) return false;
   const int city = FindCall(base, T, 10, "HTC", m.hometown_city);
@@ -3532,11 +3586,11 @@ bool Hometown(PPCContext& ctx, uint8_t* base, uint32_t out, const Mod& m) {
   }
   uint32_t nick;
   if (!m.announcer.empty()) {
-    WriteAnnouncerNames(ctx, base, m);
-    nick = kNameRow + m.slot;
+    WriteAnnouncerNames(ctx, base, m, row);
+    nick = kNameRow + row;
   } else if (!m.voice.empty()) {
-    WriteCallNames(ctx, base, m.slot);
-    nick = kNameRow + m.slot;
+    WriteCallNames(ctx, base, m.slot, row);
+    nick = kNameRow + row;
   } else if (m.call >= 0) {
     nick = uint32_t(m.call);  // (a Created Superstar nickname's own calls)
   } else {
@@ -3649,7 +3703,7 @@ void CawCall(PPCContext& ctx, uint8_t* base, uint32_t out, uint32_t slot) {
   } else {
     Mod t;
     t.base = kTemplateCall, t.slot = id, t.announcer = c->second;
-    WriteAnnouncerNames(ctx, base, t);
+    WriteAnnouncerNames(ctx, base, t, id);
     Wr32(base + out, kTemplateCall);  // (the Superstar script; his rows at the CAW's id)
     Wr32(base + out + 4, id);
   }
@@ -3702,11 +3756,62 @@ uint32_t CallDonor(PPCContext& ctx, uint8_t* base, uint32_t id) {
   return donor;
 }
 
+namespace {
+uint32_t CallR3(PPCContext& ctx, uint8_t* base, void (*fn)(PPCContext&, uint8_t*), uint32_t r3, uint32_t r4);
+}  // namespace
+// Big roster's mods (ids from 322) had no name call (report 4f149c): sub_825EA208 takes an id past 321 for no one it
+// knows and gives superstar 102 with call 0 instead - and 102's title. HighModCall puts the person back: his id, and
+// the title of his own (+8, as the game asks for it: sub_828BDEF8, when the match isn't of the kind that skips it).
+constexpr uint32_t kMatchSlots = 0x82EDEA88;  // (-> the match's people: sub_828B5A58(it, slot) = the id)
+const Mod* HighModCall(PPCContext& ctx, uint8_t* base, uint32_t out, uint32_t slot) {
+  if (slot == 0xFFFFFFFFu || Rd32(base + out) != 102 || !svr2011::BigRosterOn()) return nullptr;
+  const uint32_t slots = Rd32(base + kMatchSlots);
+  const uint32_t id = slots ? CallR3(ctx, base, sub_828B5A58, slots, slot) : 0;
+  const Mod* m = id >= 322 && id < svr2011::kMaxIds ? ModOf(id) : nullptr;
+  if (!m) return nullptr;
+  Wr32(base + out, id);
+  Wr32(base + out + 4, id);
+  const uint32_t kind = CallR3(ctx, base, sub_82573F18, 0, 0);
+  if (kind && !Rd32(base + kind + 4)) {
+    const uint32_t rules = CallR3(ctx, base, sub_825740C8, 0, 0);
+    uint32_t title = 255;
+    if (rules && base[rules + 14]) title = CallR3(ctx, base, sub_828BDEF8, id, 1);
+    if (title == 255) title = CallR3(ctx, base, sub_828BDEF8, id, 2);
+    Wr32(base + out + 8, title);
+  }
+  return m;
+}
+// The row of the announcer's name table a mod's own call goes in: his id's - the by-id categories have 322 rows, some
+// 352 or 426, so a mod past 321 takes the row of a mod who isn't in the match (big roster's ids are only given out
+// once the low ones are taken), one whose row is never read (no recording and no announcer= of his own) if there is
+// one. The rows are written at each announcement, and each person of the match (slots 0-8) gets another one.
+// 0: none (his base's call then).
+uint32_t CallRow(PPCContext& ctx, uint8_t* base, const Mod& m, uint32_t slot) {
+  if (m.slot < 322) return m.slot;
+  const uint32_t slots = Rd32(base + kMatchSlots);
+  if (!slots) return 0;
+  uint32_t people[9];
+  for (uint32_t i = 0; i < 9; ++i) people[i] = CallR3(ctx, base, sub_828B5A58, slots, i);
+  std::vector<uint32_t> rows;
+  for (int own = 0; own < 2; ++own)  // (0: rows never read; 1: a recording's, written again before it is read)
+    for (uint32_t id = 100; id < 322; ++id) {
+      const Mod* o = ModOf(id);
+      if (!o || !o->announcer.empty() || o->voice.empty() != (own == 0)) continue;
+      if (std::find(std::begin(people), std::end(people), id) == std::end(people)) rows.push_back(id);
+    }
+  return slot < rows.size() ? rows[slot] : 0;
+}
+
 REX_EXTERN(__imp__sub_825EA208);
 REX_HOOK_RAW(sub_825EA208) {
   const uint32_t out = ctx.r3.u32, slot = ctx.r4.u32;
   __imp__sub_825EA208(ctx, base);
   if (!out) return;
+  if (const Mod* high = HighModCall(ctx, base, out, slot)) {
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 8)
+      REXLOG_INFO("[svr2011] superstar mods: the announcer's {} (id {}, past 321): his own name call", high->name, high->slot);
+  }
   if (Rd32(base + out) < 50) {
     CawCall(ctx, base, out, slot);
     return;
@@ -3720,14 +3825,19 @@ REX_HOOK_RAW(sub_825EA208) {
       Wr32(base + out + 4, donor);  // (his own id stays: the call index is the donor's, as a mod's base)
     return;
   }
-  if (!m->hometown_city.empty() && Hometown(ctx, base, out, *m)) return;
-  if (!m->announcer.empty()) {  // (the game's own clips of that name)
-    WriteAnnouncerNames(ctx, base, *m);
-    return;
-  }
-  if (!m->voice.empty()) {  // (its own recording: the mod's own, silent, event names; PlayVoice)
-    WriteCallNames(ctx, base, m->slot);
-    return;
+  const bool own = !m->announcer.empty() || !m->voice.empty();
+  const uint32_t row = own ? CallRow(ctx, base, *m, slot) : m->slot;
+  if (row) {
+    if (!m->hometown_city.empty() && Hometown(ctx, base, out, *m, row)) return;
+    if (own) Wr32(base + out + 4, row);
+    if (!m->announcer.empty()) {  // (the game's own clips of that name)
+      WriteAnnouncerNames(ctx, base, *m, row);
+      return;
+    }
+    if (!m->voice.empty()) {  // (its own recording: the mod's own, silent, event names; PlayVoice)
+      WriteCallNames(ctx, base, m->slot, row);
+      return;
+    }
   }
   if (m->call < 0) {
     Wr32(base + out + 4, m->base);
@@ -3943,6 +4053,7 @@ REX_HOOK_RAW(sub_825FF618) {
 
 REX_EXTERN(__imp__sub_82320DD0);
 REX_HOOK_RAW(sub_82320DD0) {
+  const uint32_t flow = ctx.r3.u32;
   const bool was = t_match_sequencer;
   t_match_sequencer = ctx.r3.u32 && Rd32(base + ctx.r3.u32) == kMatchSequencerVt;
   if (ctx.r3.u32) {
@@ -3951,6 +4062,7 @@ REX_HOOK_RAW(sub_82320DD0) {
   }
   __imp__sub_82320DD0(ctx, base);
   t_match_sequencer = was;
+  svr2011::hctp::AnywhereFlow(ctx, base, flow);  // (a room of the Slobber Knocker ANYWHERE that is over: hctp/slobber_anywhere.cpp)
 }
 
 REX_EXTERN(__imp__sub_8286E4C8);
@@ -4136,18 +4248,19 @@ uint32_t ModZeroEntrance(uint8_t* base, uint32_t mgr, uint32_t idx, uint32_t n) 
   return use;
 }
 }  // namespace
-// Test aid SVR2011_TEST_CAE_LOG: the entrance block CREATE AN ENTRANCE's page loads
-// (sub_82753570(mgr, out): out = a copy of mgr+36, 280 bytes) - music +12, movie +14,
-// entrance +16, champion +18, multi-title +20, created entrance flag +195.
+// The entrance block CREATE AN ENTRANCE's page loads (sub_82753570(mgr, out): out = a copy of mgr+36, 280 bytes) -
+// music +12, movie +14, entrance +16, champion +18, multi-title +20, created entrance flag +195. Logged on every
+// device (was the test aid SVR2011_TEST_CAE_LOG): the editor backing out for some mods and a Created Superstar
+// (reports a81bee, e72063, 362944) left no trace in the players' logs; with the frame's world updates.
 REX_EXTERN(__imp__sub_82753570);
 REX_HOOK_RAW(sub_82753570) {
   const uint32_t out = ctx.r4.u32;
   __imp__sub_82753570(ctx, base);
-  static const bool on = std::getenv("SVR2011_TEST_CAE_LOG") != nullptr;
-  if (on && out)
-    REXLOG_INFO("[svr2011] cae: block music {} movie {} entrance {} champion {} multi {} created {}", Rd16(base + out + 12),
-                Rd16(base + out + 14), Rd16(base + out + 16), Rd16(base + out + 18), Rd16(base + out + 20),
-                base[out + 195]);
+  static std::atomic<int> told{0};
+  if (out && told.fetch_add(1) < 300)
+    REXLOG_INFO("[svr2011] cae: block music {} movie {} entrance {} champion {} multi {} created {} - frame {}, {} "
+                "update(s)", Rd16(base + out + 12), Rd16(base + out + 14), Rd16(base + out + 16), Rd16(base + out + 18),
+                Rd16(base + out + 20), base[out + 195], svr2011::WorldFrame(), svr2011::WorldPassesThisFrame());
 }
 
 // ---- A player's own entrance per attire (docs/ENTRANCE_ATTIRES.md, "per-attire entrances")
@@ -4810,6 +4923,40 @@ REX_HOOK_RAW(sub_828714E8) {
               BlockText(base + out));
 }
 
+// The entrance queue (six 68-byte places at *(0x82E3DDFC) + 5872: +0 the kind, 0 none and above 4 left out; +8 the first one's look, +38 his slot),
+// told as it is made (sub_828C3EA8) and again as the match is about to play it (sub_8275ED10). In a few starts in a hundred only ONE man's
+// entrance plays (baseline: 12 of 450, 22-30 Dec 2026; stock entrances too, either man's): the two lines say whether the other was ever in the
+// queue, or was lost between. With it what the making reads of each person (52 bytes at + 132: +8 his kind, +13 his team, +16 his look). Changes nothing.
+namespace {
+void TellEntranceQueue(const uint8_t* base, const char* when) {
+  const uint32_t match = Rd32(base + 0x82E3DDFC);
+  static int told = 0;
+  if (!match || told >= 80) return;
+  ++told;
+  std::string line, people;
+  int plays = 0;
+  for (uint32_t k = 0; k < 6; ++k) {
+    const uint8_t* e = base + match + 5872 + 68 * k;
+    const uint32_t kind = Rd32(e), who = Rd32(e + 8);
+    if (kind >= 1 && kind <= 4) ++plays;
+    if (kind || who != 51200) line += fmt::format(" {}:kind {} look {} slot {}", k, kind, who, int(int8_t(e[38])));
+    const uint8_t* p = base + match + 132 + 52 * k;
+    if (Rd32(p + 16) != 51200) people += fmt::format(" {}:kind {} team {} look {}", k, Rd32(p + 8), int(int8_t(p[13])), Rd32(p + 16));
+  }
+  REXLOG_INFO("[svr2011] entrances {}: {} in the queue -{}; people -{}", when, plays, line.empty() ? " none" : line, people.empty() ? " none" : people);
+}
+}  // namespace
+REX_EXTERN(__imp__sub_828C3EA8);
+REX_HOOK_RAW(sub_828C3EA8) {
+  __imp__sub_828C3EA8(ctx, base);
+  TellEntranceQueue(base, "made");
+}
+REX_EXTERN(__imp__sub_8275ED10);
+REX_HOOK_RAW(sub_8275ED10) {
+  TellEntranceQueue(base, "to play");
+  __imp__sub_8275ED10(ctx, base);
+}
+
 REX_EXTERN(__imp__sub_82756538);
 REX_HOOK_RAW(sub_82756538) {
   const uint32_t mgr = ctx.r3.u32, idx = ctx.r4.u32, part = ctx.r5.u32;
@@ -4822,10 +4969,10 @@ REX_HOOK_RAW(sub_82756538) {
   // (a number whose mod is gone: cae_mod_motions.cpp; a mod's empty saved entrance: ModZeroEntrance)
   ctx.r3.u64 = svr2011::EntranceFallback(base, mgr, idx, int(part), ctx.r3.u32);
   if (part == 0) ctx.r3.u64 = ModZeroEntrance(base, mgr, idx, ctx.r3.u32);
-  // (test aid SVR2011_TEST_CAE_LOG: the number each slot's scene part plays - a created entrance's are 10000+)
-  static const bool on = std::getenv("SVR2011_TEST_CAE_LOG") != nullptr;
-  static std::set<uint64_t> told;
-  if (on && idx < 16 && told.insert(uint64_t(mgr) << 32 | uint64_t(idx) << 28 | uint64_t(part & 0xFF) << 20 | (ctx.r3.u32 & 0xFFFFF)).second)
+  // (the number each slot's scene part plays - a created entrance's are 10000+; each number once a slot and part, on
+  // every device: see sub_82753570's)
+  static std::set<uint64_t> told;  // (300 lines a run at most)
+  if (idx < 16 && told.size() < 300 && told.insert(uint64_t(mgr) << 32 | uint64_t(idx) << 28 | uint64_t(part & 0xFF) << 20 | (ctx.r3.u32 & 0xFFFFF)).second)
     REXLOG_INFO("[svr2011] cae: slot {} part {} plays {} (created {})", idx, part, ctx.r3.u32,
                 base[mgr + 36 + idx * 280 + 195]);
 }
@@ -4911,6 +5058,7 @@ REX_HOOK_RAW(sub_8275DEE0) {
 // recorded name instead (the game's sound engine has no such event: silent).
 REX_EXTERN(__imp__sub_82BEC030);
 REX_HOOK_RAW(sub_82BEC030) {
+  std::string logged;  // (SVR2011_TEST_SOUND_LOG: this event's name)
   if (ctx.r3.u32 >= 0x10000) {
     const char* e = reinterpret_cast<const char*>(base + ctx.r3.u32);
     // Entrance music with a live vocal: R-Truth's entrance posts
@@ -4953,10 +5101,21 @@ REX_HOOK_RAW(sub_82BEC030) {
         ++lines;
         REXLOG_INFO("[svr2011] sound event: {:.60} (object {:08X}, frame {}, from {:08X})", e, ctx.r4.u32, frame,
                     uint32_t(ctx.lr));
+        logged = std::string(e, strnlen(e, 60));
       }
     }
     uint32_t id = 0;
+    svr2011::MatchSoundsEvent(e);  // (match_sounds.h)
+    svr2011::StoryMusicEvent(e);  // (story_music.h: a Story Designer scene's own song pauses with the game)
     if (svr2011::JukeboxEvent(base, e, ctx.r4.u32)) {  // (jukebox.h: every menu song off)
+      ctx.r3.u64 = 0x7E000001u;  // (a playing id: not 0)
+      return;
+    }
+    if (svr2011::WeaponSoundMuted(e)) {  // (a weapon mod's own sound has its place: weapon_sounds.h)
+      ctx.r3.u64 = 0x7E000001u;  // (a playing id: not 0)
+      return;
+    }
+    if (svr2011::HctpDropsSound(base, e, ctx.r4.u32)) {  // (an HCTP room has its own ambience: hctp/audio.cpp)
       ctx.r3.u64 = 0x7E000001u;  // (a playing id: not 0)
       return;
     }
@@ -4984,6 +5143,7 @@ REX_HOOK_RAW(sub_82BEC030) {
   std::string ev = log_ra ? std::string(reinterpret_cast<const char*>(base + ctx.r3.u32), 0, 60) : "";
   __imp__sub_82BEC030(ctx, base);
   if (log_ra) REXLOG_INFO("[svr2011] name call: {} -> playing id {}", ev, ctx.r3.u32);
+  if (!logged.empty() && !ctx.r3.u32) REXLOG_INFO("[svr2011] sound event: {} - NOT PLAYED (the game has no such event loaded)", logged);
 }
 REX_EXTERN(__imp__sub_825FDCD8);
 REX_HOOK_RAW(sub_825FDCD8) {
@@ -5043,6 +5203,31 @@ REX_HOOK_RAW(sub_828C4060) {
   if (!ctx.r3.u32 && it != g_attire_pairs.end() && attire < 4) ctx.r3.u64 = it->second + attire * 8;
   static const bool log = std::getenv("SVR2011_TEST_ATTIRE_LOG") != nullptr;
   if (log) REXLOG_INFO("[svr2011] attire pair: id {} attire {} -> {:08X}", id, attire, ctx.r3.u32);
+}
+
+// Superstar Threads' attire menu (sub_8279D500) goes by the same table through lookups of its own: sub_828C3FF8(mgr,
+// id, attire) - does the superstar have that attire (the first always) - and sub_828C3F70(mgr, id, attire), its name's
+// string id. A mod isn't in the table, so every attire but its first was locked, without a name (report e37bc6: parts
+// made for a second or third attire couldn't be reached). An attire without Threads parts stays locked.
+REX_EXTERN(__imp__sub_828C3FF8);
+REX_HOOK_RAW(sub_828C3FF8) {
+  const uint32_t attire = ctx.r5.u32, lr = uint32_t(ctx.lr);
+  // (the menu's two calls: 0x8279CF5C can it be picked, 0x8279D6A4 does it get a name)
+  if (lr == 0x8279CF5C || lr == 0x8279D6A4)
+    if (const Mod* m = ModOf(ctx.r4.u32); m && attire) {
+      ctx.r3.u64 = attire < m->attires && (lr != 0x8279CF5C || svr2011::ThreadsAttireParts(base, attire));
+      return;
+    }
+  __imp__sub_828C3FF8(ctx, base);
+}
+REX_EXTERN(__imp__sub_828C3F70);
+REX_HOOK_RAW(sub_828C3F70) {
+  if (const Mod* m = ModOf(ctx.r4.u32)) {
+    const uint32_t attire = ctx.r5.u32;
+    ctx.r3.u64 = m->attire_pairs && attire < m->attires ? Rd32(base + m->attire_pairs + attire * 8) : 9;  // (9: ORIGINAL ATTIRE)
+    return;
+  }
+  __imp__sub_828C3F70(ctx, base);
 }
 
 // ---- The select screen's model framing
@@ -5290,9 +5475,62 @@ REX_HOOK_RAW(sub_8238C808) {
   if (g_starting_pose_x >= 0 && ctx.r4.u32 == kCawPoseMotion) ctx.r5.u64 = uint32_t(g_starting_pose_x);
   __imp__sub_8238C808(ctx, base);
 }
+#ifdef SVR2011_DEBUG_SUITE
+// Test aid, debug suite only: SVR2011_TEST_WEAPON_MOTION_TRACE=1 - every weapon motion (ids 14000-15999, and the idle 20400) the setter
+// sub_82396E80(object, id, x, y) is asked for: the key, what it is set on (a person of the match or one of the 72
+// weapon objects at 0x82DE0220), the object's +96 (a weapon's holder as sub_8218FDD0 writes it), the weapon the
+// person holds (+1828: slot, its model +80 and its type +1156 - the x a weapon's motions go by), the caller and the
+// match frame. For: who asks for the victim's key of a two-person weapon motion (15111 ...), and with whose x.
+// At most 600 lines a run, and 200 more for the idle. Reads only.
+void TraceWeaponMotion(const PPCContext& ctx, uint8_t* base) {
+  static const bool on = std::getenv("SVR2011_TEST_WEAPON_MOTION_TRACE") != nullptr;
+  const uint32_t id = ctx.r4.u32 & 0xFFFF;
+  const bool idle = id == 20400;  // the idle a person stands in, also with a weapon in his hand
+  if (!on || (!idle && (id < 14000 || id >= 16000))) return;
+  static std::atomic<int> lines{0}, idle_lines{0};  // the idle has its own count: it must not use up the others
+  if ((idle ? idle_lines : lines).fetch_add(1) >= (idle ? 200 : 600)) return;
+  constexpr uint32_t kPeople = 0x82E3CC50, kWeapons = 0x82DE0220;
+  const uint32_t obj = ctx.r3.u32;
+  const auto ok = [](uint32_t p) { return p >= 0x40000000u && !(p & 3); };
+  int person = -1, slot = -1;
+  for (uint32_t i = 0; i < 10 && person < 0; ++i)
+    if (Rd32(base + kPeople + i * 4) == obj) person = ok(obj) ? int(Rd32(base + obj + 1156)) : -1;
+  for (uint32_t i = 0; i < 72 && slot < 0; ++i)
+    if (Rd32(base + kWeapons + i * 4) == obj) slot = int(i);
+  std::string what = person >= 0 ? fmt::format("person {}", person)
+                     : slot >= 0 ? fmt::format("weapon slot {}", slot)
+                                 : fmt::format("object {:08X}", obj);
+  std::string held = "-";
+  if (ok(obj)) {
+    if (slot >= 0) {
+      what += fmt::format(" (model {}, type {})", Rd32(base + obj + 80), Rd32(base + obj + 1156));
+    } else if (const uint32_t h = Rd32(base + obj + 1828); h < 72) {
+      const uint32_t w = Rd32(base + kWeapons + h * 4);
+      held = ok(w) ? fmt::format("slot {} model {} type {}", h, Rd32(base + w + 80), Rd32(base + w + 1156))
+                   : fmt::format("slot {} (empty)", h);
+    }
+  }
+  REXLOG_INFO("[svr2011] weapon motion: id {} x {} y {} on {} | +96 {:08X} | holds {} | motion x now {} | caller "
+              "{:08X} | frame {}",
+              id, ctx.r5.u32 & 0xFF, ctx.r6.u32 & 0xFF, what, ok(obj) ? Rd32(base + obj + 96) : 0, held,
+              ok(obj) ? Rd32(base + obj + 216) : 0, uint32_t(ctx.lr), Rd32(base + 0x82E3CD0C));
+}
+#endif
 REX_EXTERN(__imp__sub_82396E80);
 REX_HOOK_RAW(sub_82396E80) {
   if (g_starting_pose_x >= 0 && ctx.r4.u32 == kCawPoseMotion) ctx.r5.u64 = uint32_t(g_starting_pose_x);
+#ifdef SVR2011_DEBUG_SUITE
+  TraceWeaponMotion(ctx, base);
+#endif
+  // (a man's strike with a weapon in his hands, sub_82297D40, and the 15250 of any place: by HCTP's rules with a weapon of an HCTP room's own)
+  if (ctx.r4.u32 == 15250 || (ctx.r4.u32 == 15120 && uint32_t(ctx.lr) >= 0x82297D40 && uint32_t(ctx.lr) < 0x82298740)) {
+    const uint32_t man = ctx.r3.u32, was = ctx.r4.u32, act = svr2011::HctpArmedStrike(base, man, was);
+    if (!act) return;  // (an HCTP room's extinguisher: no strike)
+    ctx.r4.u64 = act;
+    __imp__sub_82396E80(ctx, base);
+    if (act != was) base[man + 2176] = uint8_t(act >> 8), base[man + 2177] = uint8_t(act);  // (as the game does after a 15250)
+    return;
+  }
   __imp__sub_82396E80(ctx, base);
 }
 REX_EXTERN(__imp__sub_8273DF80);
@@ -5510,12 +5748,14 @@ REX_HOOK_RAW(sub_8259C9A8) {
 REX_EXTERN(__imp__sub_8257A218);
 REX_HOOK_RAW(sub_8257A218) {
   g_save_loaded = true;  // (KeepPoolPlaceholders: the slots hold the save's data from here)
+  svr2011::recomp_launcher::SaveLoaded();  // (RecompLauncher: unlocks right after a load aren't Ranked)
   __imp__sub_8257A218(ctx, base);
   const auto r3 = ctx.r3.u64;
   TempFromSave(base);  // (the fetched mods' ids as this save has them: from its image, before they're written)
   CheckSavedProfiles(base);  // (slots whose saved profile is another mod's: handed over by ApplyRecords)
   ApplyRecords(base);
   svr2011::PerModSavesLoaded(base);  // (key refs: the save's teams / titles / cards naming a mod)
+  svr2011::UniverseModIdsLoaded(base);  // (per_mod_saves off: a mod away is nobody while playing - universe_ids.h)
   svr2011::HealCreatedFinishers(base);  // (slots naming a created finisher with no record: report 35cad9)
   svr2011::BigRosterTestCard(base);
   g_moves_checked = false;  // (the save's profiles - its kept edits - get CheckModProfiles' move check too)
@@ -5770,6 +6010,20 @@ void CheckModProfiles(uint8_t* base) {
     if (!moved.empty())
       REXLOG_WARN("[svr2011] superstar mods: {}: saved moves on the ids the mod had before (renumbered), its new ids put "
                   "in:{}", m.folder, moved);
+    {  // (a save from before the mod's move got an id of its own: MovedSlot)
+      std::string own;
+      for (const auto& s : m.moved_slots) {
+        if (s.off + 1u >= kEntrance) continue;
+        const uint16_t raw = Rd16(sp + s.off);
+        if ((raw & 0x7FFF) != s.from || MoveUsable(s.to) != 1) continue;
+        const uint16_t v = uint16_t((raw & 0x8000) | s.to);
+        sp[s.off] = uint8_t(v >> 8), sp[s.off + 1] = uint8_t(v);
+        own += fmt::format(" 0x{:03X}={}->{}", s.off, s.from, s.to);
+      }
+      if (!own.empty())
+        REXLOG_INFO("[svr2011] superstar mods: {}: saved moves on an id another pack shares, the mod's own move's id put "
+                    "in:{}", m.folder, own);
+    }
     for (const auto& [off, id] : m.moves) {
       if (off + 1u >= kEntrance) continue;
       const uint16_t cur = uint16_t(Rd16(sp + off) & 0x7FFF);
@@ -6101,7 +6355,12 @@ REX_HOOK_RAW(sub_8257B240) {
   if (id >= 322 && id < svr2011::kMaxIds && svr2011::BigRosterOn()) {
     if (!g_roster36_ext && g_memory) {
       g_roster36_ext = g_memory->SystemHeapAlloc((svr2011::kMaxIds - 322) * kRoster36Size, 0x10);
-      if (g_roster36_ext) std::memset(base + g_roster36_ext, 0, (svr2011::kMaxIds - 322) * kRoster36Size);
+      // (each as the game starts its own - sub_8257AA18: +4 24, +16 1 "can be edited" -, not all zeros)
+      if (g_roster36_ext)
+        for (uint32_t i = 0; i < svr2011::kMaxIds - 322; ++i) {
+          std::memset(base + g_roster36_ext + i * kRoster36Size, 0, kRoster36Size);
+          CallR3(ctx, base, sub_8257AA18, g_roster36_ext + i * kRoster36Size);
+        }
     }
     if (g_roster36_ext) {
       ctx.r3.u64 = g_roster36_ext + (id - 322) * kRoster36Size;
@@ -6109,6 +6368,31 @@ REX_HOOK_RAW(sub_8257B240) {
     }
   }
   __imp__sub_8257B240(ctx, base);
+}
+
+// The same entries' other two ways in, by id with no check, went past the game's 322 for big roster's mods (report
+// 4f149c): sub_8257BC70(id, entry) writes one (CREATE A MOVE-SET's save: over what follows the table, and the mod's
+// own entry stayed as it was - CREATE A MOVE-SET locks a set whose entry says downloaded (+17) and not to be edited
+// (+16)), sub_8257B210(id) reads its first word.
+REX_EXTERN(__imp__sub_8257BC70);
+REX_HOOK_RAW(sub_8257BC70) {
+  const uint32_t id = ctx.r3.u32, from = ctx.r4.u32;
+  if (id >= 322 && id < svr2011::kMaxIds && svr2011::BigRosterOn()) {
+    const uint32_t to = CallR3(ctx, base, sub_8257B240, id);
+    if (from && to) std::memmove(base + to, base + from, kRoster36Size);
+    ctx.r3.u64 = to;
+    return;
+  }
+  __imp__sub_8257BC70(ctx, base);
+}
+REX_EXTERN(__imp__sub_8257B210);
+REX_HOOK_RAW(sub_8257B210) {
+  const uint32_t id = ctx.r3.u32;
+  if (id >= 322 && id < svr2011::kMaxIds && svr2011::BigRosterOn()) {
+    ctx.r3.u64 = Rd32(base + CallR3(ctx, base, sub_8257B240, id));
+    return;
+  }
+  __imp__sub_8257B210(ctx, base);
 }
 
 REX_EXTERN(__imp__sub_82518F38);
@@ -6326,12 +6610,29 @@ REX_HOOK_RAW(sub_825B75A8) {  // (id, need owned) -> in Universe
 }
 REX_EXTERN(__imp__sub_825B7660);
 namespace {
+// The game's own place for an id that isn't a mod. Its code answers a "downloaded" superstar (record +257) with his
+// id, meant for the DLC ids 50-69. A non-mod id of 150 or more with +257 set - a removed mod's record a save kept on a
+// pool id such as 151 (the pool ids lose only "selectable", not +257), or a package made for another game - got a
+// place past the 150 entries: its entry (P+16 + 24 place) and its pairs (sub_825AD850's index past 11,325) wrote
+// over the rivalry table, the first match cards and the weekly pass's saved registers (the Anthology's Universe
+// crash in sub_825AC640). Such an id has no place: -1, what the game answers for an id not in Universe.
+constexpr int64_t kGamePlaces = 150;
+int64_t GamePlace(PPCContext& ctx, uint8_t* base) {
+  const uint32_t id = ctx.r3.u32, lr = uint32_t(ctx.lr);
+  __imp__sub_825B7660(ctx, base);
+  const int64_t place = int64_t(int32_t(ctx.r3.u32));
+  if (place < kGamePlaces) return place;
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) < 8)
+    REXLOG_WARN("[svr2011] universe: id {} is flagged downloaded but has no place of its own (the game gave place {}, "
+                "past the 150): not in Universe (lr {:08X})", id, place, lr);
+  return -1;
+}
 int64_t UniversePlace(PPCContext& ctx, uint8_t* base, uint32_t id) {  // (any id: the game's place, a mod's side one)
   if (ModOf(id)) return svr2011::UniverseModPlace(base, id);
   const auto saved = ctx;
   ctx.r3.u64 = id;
-  __imp__sub_825B7660(ctx, base);
-  const int64_t place = int64_t(int32_t(ctx.r3.u32));
+  const int64_t place = GamePlace(ctx, base);
   ctx = saved;
   return place;
 }
@@ -6341,7 +6642,7 @@ REX_HOOK_RAW(sub_825B7660) {  // (id) -> Universe place, -1: none
     ctx.r3.u64 = uint64_t(svr2011::UniverseModPlace(base, ctx.r3.u32));
     return;
   }
-  __imp__sub_825B7660(ctx, base);
+  ctx.r3.u64 = uint64_t(GamePlace(ctx, base));
 }
 REX_EXTERN(__imp__sub_825B7B40);
 // (id, id) -> 1: the two may team up - both in Universe, not in one team already, and not both in teams. Its
@@ -6417,11 +6718,20 @@ REX_HOOK_RAW(sub_825AD850) {  // (id, id) -> the pair's rivalry index from the c
     return;
   }
   __imp__sub_825AD850(ctx, base);
+  // (the game's index from two places below 150 is 11,322 at most - GamePlace keeps them there; one from 11,325 on
+  // would be past the rivalry bytes, on the match cards: no pair)
+  if (const int64_t index = int64_t(int32_t(ctx.r3.u32)); index >= 11325) {
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 8)
+      REXLOG_WARN("[svr2011] universe: rivalry pair {} / {} gave index {}, past the table: no pair", a, b, index);
+    ctx.r3.u64 = uint64_t(int64_t(-1));
+  }
 }
 REX_EXTERN(__imp__sub_825B6C60);
 REX_HOOK_RAW(sub_825B6C60) {  // Universe's reset (its tables cleared): the mods' side table too
+  const uint32_t universe = ctx.r3.u32;
   __imp__sub_825B6C60(ctx, base);
-  svr2011::UniverseModsReset();
+  svr2011::UniverseModsReset(base, universe);
 }
 REX_EXTERN(__imp__sub_82589198);
 REX_HOOK_RAW(sub_82589198) {
@@ -6921,6 +7231,7 @@ namespace svr2011 {
 // Around the save writer (superstar_threads.cpp's sub_827235D8 hook): the mods' bytes out to their files and the
 // stubs in (saving), then back (after).
 void PerModSavesForSave(uint8_t* base, bool saving) {
+  if (!g_mod_saves_on) svr2011::UniverseModIdsForSave(base, saving);  // (the save's mod ids while their mods are away)
   if (!g_mod_saves_on) {
     if (!saving && g_mod_saves_fold) {  // (turned off: this save holds the mods' data again)
       std::error_code ec;
@@ -6997,7 +7308,7 @@ void CopySuperstarMovies(const std::filesystem::path& movies) {
   std::error_code ec;
   const fs::path dir = rex::filesystem::GetExecutableFolder() / "Mods" / "Superstars";
   for (const auto& e : fs::directory_iterator(dir, ec)) {
-    if (!e.is_directory() || fs::exists(e.path() / "disabled", ec)) continue;
+    if (!svr2011::IsModOn(e)) continue;
     const std::string folder = e.path().filename().string();
     std::string name = folder, movie;
     if (FILE* t = std::fopen((e.path() / "manifest.txt").string().c_str(), "rb")) {
@@ -7211,7 +7522,7 @@ void PrepareAttirePacks(const fs::path& game, const fs::path& dlc_root) {
   std::set<std::string> keep;
   std::vector<fs::path> folders;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.is_directory(ec) && !fs::exists(e.path() / "disabled", ec) && fs::exists(e.path() / "manifest.txt", ec))
+    if (svr2011::IsModOn(e) && fs::exists(e.path() / "manifest.txt", ec))
       folders.push_back(e.path());
   std::sort(folders.begin(), folders.end());
   std::set<std::pair<uint32_t, uint32_t>> taken;
@@ -7561,6 +7872,369 @@ uint32_t FindInUnsortedBanks(uint8_t* base, uint32_t banks, uint32_t key, uint32
 }
 }  // namespace
 
+// HCTP rooms: a weapon's motions from the HCTP set (re_weapons.md 4.1). The room's bank carries them under a private x,
+// 0xC0 | <the weapon's type>, completed with the game's own of that type. In an HCTP room an id 14000-15999 asked with
+// a type (x 2-63) is answered from that x when the list asked has the id there on any track - for all its tracks then,
+// so man, victim and weapon play the same set. Both bank searches use this. Writes nothing; elsewhere x stays as it is.
+//
+// A ring match with a backstage room loaded (backstage_access.h): a room's weapon keeps its own motions at the ring too. There the ring's own
+// weapons are about as well, the steel chair of the same type 3 as HCTP's, so the type can't decide: the weapon does, by what it is in this
+// match (RoomsOwnWeapon), never by its bare number. A search doesn't say who asks, but every one made for a motion that plays has the id and
+// type out of the +212 / +216 of the man or weapon it plays on. So: whoever has just that motion now, and for a man the weapon it was set
+// with - his own (y 0), or his partner's (y 1, the two with each other at +96), noted as it is set. The private x stays inside the searches:
+// about 30 functions of the game's test a weapon's type (3, 33, below 90 ..), and those keep reading it.
+//
+// A weapon MOD with motions of its own (weapon_motions.h: Mods/Weapons/<folder>/motions.txt, the 2K24 microphone) goes the same
+// way, in every match, with or without a room: its set lies in the banks under a number of the mod's own (128-191; the rooms'
+// 0xC0 | type is 192-255, so the two never meet), and two mods made like the same weapon have two numbers. So "is it a room's
+// weapon" is a number here, not a yes: 0 none, else the x its motions are searched under (OwnXOf). Without a weapon mod that
+// has a set nothing changes for the rooms: every answer is 0 or 0xC0 | type as before.
+namespace {
+constexpr uint32_t kWeaponObjects = 0x82DE0220, kMenAt = 0x82E3CC50;
+struct SetNow {
+  uint32_t object = 0, id = 0, x = 0;
+  uint32_t own = 0;  // (the x its own set is under; 0: the game's)
+};
+thread_local SetNow t_set;           // (the motion being set on this thread: the game searches for it at once)
+thread_local uint32_t t_player = 0;  // (the man or weapon whose motion is being played on)
+struct ManPlays {
+  std::atomic<uint32_t> object{0}, key{0};  // (key: id << 16 | x << 8 | the own x of the weapon in it, 0 where it is the game's)
+};
+ManPlays g_man_plays[6];
+
+uint32_t HeldBy(const uint8_t* base, uint32_t man) {
+  const uint32_t k = Rd32(base + man + 1828);
+  return k < 72 ? Rd32(base + kWeaponObjects + 4 * k) : 0;
+}
+int ManSlot(const uint8_t* base, uint32_t who) {
+  for (int i = 0; i < 6; ++i)
+    if (who && Rd32(base + kMenAt + 4 * uint32_t(i)) == who) return i;
+  return -1;
+}
+bool InBanks(uint8_t* base, uint32_t banks, uint32_t id, uint32_t x) {
+  for (uint32_t y = 0; y < 3; ++y)
+    if (FindInUnsortedBanks(base, banks, id << 16 | x << 8 | y, 0, true)) return true;
+  return false;
+}
+// The x weapon `w` plays motion `id` of type `x` under, or 0 (the game's): a room's weapon while a room is loaded with the
+// match (0xC0 | type, whatever the id - the search falls back an id at a time), else a weapon mod with a set that has the
+// id (its private x; never online - WeaponMotionX).
+uint32_t OwnXOf(const uint8_t* base, uint32_t w, uint32_t id, uint32_t x, bool rooms) {
+  if (!w) return 0;
+  const uint32_t model = Rd32(base + w + 80);
+  if (rooms && svr2011::RoomsOwnWeapon(model)) return 0xC0 | x;
+  const int own = svr2011::WeaponMotionX(int(model), int(x), id);
+  return own >= 0 ? uint32_t(own) : 0;
+}
+uint32_t RingWeaponOwn(uint8_t* base, uint32_t banks, uint32_t id, uint32_t x) {
+  if (t_set.object && t_set.id == id && t_set.x == x) return t_set.own;
+  const bool rooms = svr2011::BackstageAccessRow(base) >= 0;
+  int own = 0, others = 0;
+  int64_t player = -1;
+  uint32_t own_x = 0;
+  bool two = false;  // (two weapons with different sets of their own in the same motion)
+  const auto count = [&](uint32_t object, uint32_t ox) {
+    ++(ox ? own : others);
+    if (ox) two = two || (own_x && own_x != ox), own_x = own_x ? own_x : ox;
+    if (object == t_player) player = ox;
+  };
+  const auto plays = [&](uint32_t o) { return o && (Rd32(base + o + 212) & 0x7FFF) == id && Rd32(base + o + 216) == x; };
+  uint32_t held = 0;
+  bool held_two = false, held_other = false;
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint32_t f = Rd32(base + kMenAt + 4 * i);
+    if (!f) continue;
+    if (plays(f)) {
+      const uint32_t key = g_man_plays[i].key;
+      // (set without a type - the hold after a pick-up is asked with x 0 and gets the held weapon's inside the game: his
+      // weapon says it. Before, he counted as one of the ring's then, and held a weapon mod by the like's pose: Testing, 30 Dec)
+      const bool known = g_man_plays[i].object == f && (key >> 8) == (id << 8 | x);
+      const uint32_t w = known ? 0 : HeldBy(base, f);
+      count(f, known ? key & 0xFF : w && Rd32(base + w + 1156) == x ? OwnXOf(base, w, id, x, rooms) : 0);
+    }
+    if (const uint32_t w = HeldBy(base, f); w && Rd32(base + w + 1156) == x) {
+      if (const uint32_t ox = OwnXOf(base, w, id, x, rooms)) held_two = held_two || (held && held != ox), held = held ? held : ox;
+      else held_other = true;
+    }
+  }
+  for (uint32_t i = 0; i < 72; ++i)
+    if (const uint32_t w = Rd32(base + kWeaponObjects + 4 * i); plays(w)) count(w, OwnXOf(base, w, id, x, rooms));
+  if ((own && others) || two) {  // (a weapon with its own set and one without - or with another set - in the same motion)
+    if (player >= 0) return uint32_t(player);
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 5) REXLOG_INFO("backstage access: motion {} of type {} asked while a room's weapon and one of the ring's play it: the ring's", id, x);
+    return 0;
+  }
+  if (own || others) return own ? own_x : 0;
+  // (nobody plays it: "is there such a motion?" before it is set. The ring match has none at all for some of the rooms' types)
+  return held && !held_two && !held_other && !InBanks(base, banks, id, x) ? held : 0;
+}
+uint32_t RingWeaponX(uint8_t* base, uint32_t banks, uint32_t id, uint32_t x) {
+  if (svr2011::BackstageAccessRow(base) < 0 && !svr2011::WeaponMotionType(x)) return x;  // (no room, and no weapon mod of this type has a set)
+  const uint32_t own = RingWeaponOwn(base, banks, id, x);
+  if (!own || !InBanks(base, banks, id, own)) return x;
+  if (own >= 0xC0) {
+    static std::atomic<uint64_t> told{0};
+    if (!(told.fetch_or(1ull << x) >> x & 1)) REXLOG_INFO("backstage access: type {} plays the rooms' own motions at the ring (first {})", x, id);
+  } else {
+    static std::atomic<uint64_t> told{0};  // (once a private x: 128-191)
+    if (!(told.fetch_or(1ull << (own & 63)) >> (own & 63) & 1))
+      REXLOG_INFO("[svr2011] weapon motions: a weapon mod of type {} plays its own motions under x {} (first {})", x, own, id);
+  }
+  return own;
+}
+struct PlayerNow {
+  explicit PlayerNow(uint32_t object) : was(t_player) { t_player = object; }
+  ~PlayerNow() { t_player = was; }
+  uint32_t was;
+};
+}  // namespace
+
+// Every motion set on a man or a weapon (object, id, x, y).
+REX_EXTERN(__imp__sub_82395E10);
+REX_HOOK_RAW(sub_82395E10) {
+  const uint32_t object = ctx.r3.u32, id = ctx.r4.u32 & 0x7FFF, x = ctx.r5.u32, y = ctx.r6.u32;
+  if (object) svr2011::NoteMotionSet(object, id);
+  if (object && id >= 32100 && id < 32120) svr2011::NoteSceneBeforeBell(ctx, base, object, id);  // (ring_rules.h)
+  const bool rooms = svr2011::BackstageAccessRow(base) >= 0;
+  if (!object || id < 14000 || id >= 16000 || x < 2 || x > 63 || (!rooms && !svr2011::WeaponMotionType(x))) return __imp__sub_82395E10(ctx, base);
+  uint32_t weapon = 0;
+  const int man = ManSlot(base, object);
+  if (man >= 0) {
+    if (y == 0) weapon = HeldBy(base, object);
+    else if (const uint32_t other = Rd32(base + object + 96); y == 1 && ManSlot(base, other) >= 0 && Rd32(base + other + 96) == object) weapon = HeldBy(base, other);
+  } else {
+    for (uint32_t i = 0; i < 72 && !weapon; ++i)
+      if (Rd32(base + kWeaponObjects + 4 * i) == object) weapon = object;
+  }
+  const uint32_t own = weapon && (weapon == object || Rd32(base + weapon + 1156) == x) ? OwnXOf(base, weapon, id, x, rooms) : 0;
+  if (man >= 0) g_man_plays[man].object = object, g_man_plays[man].key = id << 16 | x << 8 | own;
+  const SetNow was = t_set;
+  t_set = {object, id, x, own};
+  __imp__sub_82395E10(ctx, base);
+  t_set = was;
+}
+// A match starts on a temporary copy of the motions; the bell doesn't wait for its own. They are loaded beside it, and once they are all in (sub_82181DD0,
+// its state +16 = 2) the game changes over to them and frees the copy. A player keeps the address of the motion it plays (part +36, for the key +32) and
+// searches again only for another key. The game sees to the men itself; an OBJECT with a motion of the copy went on from the freed memory, and with the next file
+// loaded over that it read rubbish: all five crashes of 30 Dec (lr 823C1CD4) were an object of a room mod with the number 13110, one of the game's own (its entry in
+// the copy at A93C4AC0). The original has no such object. Now a player whose address lies in the freed copy searches again: for room mods with such numbers.
+// The copy is /MOTP/GAME (poses reduced, marks laid out another way), the match's own are /MOT/BM00.. cut down to the match (sub_82162FF0, sub_82162960). Of 16,754
+// motions in both, 20 have another length and most other pose data; 277 are in the copy only (all 20900-20999). So after the change the player must read the own one.
+// Online there is no copy: a match loads its own set straight (sub_82164050; Online measured it, 30 Dec). A Rumble online isn't looked at.
+// Test aids: SVR2011_TEST_MOTIONS_LATE=<match clock> changes over no earlier than that; SVR2011_TEST_MOTIONS_SPOIL=1 fills the copy with 5A as it goes;
+// SVR2011_TEST_MOTIONS_KEEP=1 leaves the cure out (with both of the others: the crash at will).
+namespace {
+constexpr uint32_t kMotionSets = 0x82DE0350, kMotionSetSize = 352, kBellClock = 0x82E3CD0C;
+std::atomic<uint32_t> g_old_motions{0}, g_old_motions_end{0};  // (the freed copy)
+std::atomic<uint32_t> g_start_motions{0}, g_start_motions_size{0};  // (the copy a match starts on, while it's there)
+std::atomic<int> g_old_players{0}, g_old_slots{0};
+int MotionsTest(const char* name) {
+  const char* v = std::getenv(name);
+  return v ? std::atoi(v) : 0;
+}
+bool InOldMotions(uint32_t at) {
+  const uint32_t old = g_old_motions;
+  return old && at >= old && at < g_old_motions_end;
+}
+// What was found in the updates after the change, counted from the players themselves (after their own step): one line, 120 updates later.
+constexpr const char* kPlayerKind[] = {"player", "slot player", "face player"};
+struct MotionCount {
+  std::mutex mutex;
+  std::set<uint32_t> seen[3], old[3], left[3];
+  uint32_t until = 0;
+} g_motion_count;
+std::atomic<bool> g_motion_counting{false};
+void CountPlayer(uint32_t clock, int kind, uint32_t who, bool was_old, bool is_old) {
+  if (!g_motion_counting) return;
+  auto& c = g_motion_count;
+  std::lock_guard lock(c.mutex);
+  if (!g_motion_counting) return;
+  c.seen[kind].insert(who);
+  if (was_old) c.old[kind].insert(who);
+  if (is_old) c.left[kind].insert(who);
+  else c.left[kind].erase(who);
+  if (int32_t(clock - c.until) < 0) return;
+  g_motion_counting = false;
+  REXLOG_INFO("[svr2011] motions: 120 updates after the change - players looked at: {} bodies, {} slots, {} faces; found in the freed copy: {}, {}, {}; still in it: {}, {}, {}",
+              c.seen[0].size(), c.seen[1].size(), c.seen[2].size(), c.old[0].size(), c.old[1].size(), c.old[2].size(), c.left[0].size(), c.left[1].size(),
+              c.left[2].size());
+}
+// (a found player: said after its own step, from where it stands then)
+void SayPlayer(int kind, std::string who, uint32_t at, bool is_old) {
+  if ((kind ? g_old_slots : g_old_players)++ >= 12) return;
+  REXLOG_INFO("[svr2011] motions: a {} was still in the freed copy ({}, {:08X}): {}", kPlayerKind[kind], who, at,
+              !is_old ? "looked up again" : MotionsTest("SVR2011_TEST_MOTIONS_KEEP") ? "TEST: left there" : "not among the match's own, left there");
+}
+}  // namespace
+REX_EXTERN(__imp__sub_82181DD0);
+REX_HOOK_RAW(sub_82181DD0) {
+  const uint32_t sets = Rd32(base + kMotionSets), now = sets ? Rd32(base + sets + 704) : 2;
+  if (Rd32(base + ctx.r3.u32 + 16) != 2 || now > 1 || !Rd32(base + sets + kMotionSetSize * (now ^ 1) + 324)) return __imp__sub_82181DD0(ctx, base);
+  static const int late = MotionsTest("SVR2011_TEST_MOTIONS_LATE"), spoil = MotionsTest("SVR2011_TEST_MOTIONS_SPOIL");
+  const uint32_t clock = Rd32(base + kBellClock);
+  if (int32_t(clock) < late) {
+    ctx.r3.u64 = 0;  // (as while they are still being loaded)
+    return;
+  }
+  const uint32_t set = sets + kMotionSetSize * now, copy = Rd32(base + set + 328);
+  // (the set's own size, +336, is filled only for the match's own buffer: 0 here)
+  const uint32_t size = copy && copy == g_start_motions ? g_start_motions_size.load() : 0;
+  if (spoil && size) std::memset(base + copy, 0x5A, size);  // (not FF: a length of -1 reads as a motion that is over)
+  __imp__sub_82181DD0(ctx, base);
+  if (!copy || Rd32(base + set + 328)) return;
+  g_old_players = 0;
+  g_old_motions_end = copy + size, g_old_motions = copy;
+  {
+    std::lock_guard lock(g_motion_count.mutex);
+    for (int k = 0; k < 3; ++k) g_motion_count.seen[k].clear(), g_motion_count.old[k].clear(), g_motion_count.left[k].clear();
+    g_motion_count.until = clock + 120, g_motion_counting = true;
+  }
+  REXLOG_INFO("[svr2011] motions: the match's own are in at match clock {}, the copy it started on is freed ({:08X}, {} KB){}", clock, copy, size >> 10,
+              spoil && size ? " - TEST: filled with 5A" : "");
+  if (!size) REXLOG_WARN("[svr2011] motions: the size of the copy isn't known, players that are still in it won't be found");
+}
+// (the next match's copy is made: it may lie at the same address)
+REX_EXTERN(__imp__sub_82164050);
+REX_HOOK_RAW(sub_82164050) {
+  g_old_motions = 0;
+  __imp__sub_82164050(ctx, base);
+}
+// The copy a match starts on is in (/MOTP/GAME, a Rumble's /MOT/RRBS; r4 its buffer): the game frees both sets' older ones here and notes the new one. Its size is
+// read from the file's own table (PACH, the count, then number, place and size of each part; r5 is the size only where the file came from the cache). sub_82164050 above runs only for the Rumbles and without a start's copy, so the last match's range is forgotten here.
+REX_EXTERN(__imp__sub_82161400);
+REX_HOOK_RAW(sub_82161400) {
+  const uint32_t copy = ctx.r4.u32;
+  g_old_motions = 0, g_old_slots = 0, g_motion_counting = false;
+  uint64_t size = 0;
+  if (copy && !std::memcmp(base + copy, "PACH", 4)) {
+    const auto le = [&](uint32_t at) { return __builtin_bswap32(Rd32(base + at)); };
+    const uint32_t parts = le(copy + 4);
+    for (uint32_t i = 0; i < parts && parts <= 4096; ++i) size = std::max(size, uint64_t(8) + 12 * parts + le(copy + 12 + 12 * i) + le(copy + 16 + 12 * i));
+  }
+  g_start_motions = copy, g_start_motions_size = size >= 0x10000 && size <= 0x4000000 ? uint32_t(size) : 0;
+  __imp__sub_82161400(ctx, base);
+}
+// A man's or weapon's motion played on (its part r3: +52 whose), and its sound marks (r3 who): they search by the key again.
+REX_EXTERN(sub_823941F8);
+REX_EXTERN(__imp__sub_823C1B10);
+REX_HOOK_RAW(sub_823C1B10) {
+  const PlayerNow now((svr2011::BackstageAccessRow(base) >= 0 || svr2011::WeaponMotionAny()) && ctx.r3.u32 ? Rd32(base + ctx.r3.u32 + 52) : 0);
+  // (no motion wanted, whose +212 = -1: the game reads nothing of it)
+  const uint32_t part = ctx.r3.u32, whose = Rd32(base + part + 52);
+  const auto in_old = [&] { return InOldMotions(Rd32(base + part + 36)) || InOldMotions(Rd32(base + part + 96)); };  // (+96: the same address, kept a second time)
+  const bool plays = g_old_motions && whose && Rd32(base + whose + 212) != 0xFFFFFFFF, was = plays && in_old();
+  if (!was) {
+    __imp__sub_823C1B10(ctx, base);
+    if (plays) CountPlayer(Rd32(base + kBellClock), 0, part, false, in_old());
+    return;
+  }
+  static const bool keep = MotionsTest("SVR2011_TEST_MOTIONS_KEEP") != 0;
+  const uint32_t key = Rd32(base + part + 32), at = Rd32(base + part + 36);
+  // (is it among the match's own? they are cut down to what the match needs: without it the player would stand still for good, so it stays as it was)
+  const auto saved = ctx;
+  ctx.r1.u64 = (saved.r1.u32 - 0x100) & ~15u;
+  ctx.r3.u64 = Rd32(base + part + 76), ctx.r4.u64 = key >> 16, ctx.r5.u64 = key >> 8 & 0xFF, ctx.r6.u64 = key & 0xFF, ctx.r7.u64 = ctx.r1.u32 + 0x80;
+  sub_823941F8(ctx, base);
+  const uint32_t found = ctx.r3.u32;
+  ctx = saved;
+  if (found && !InOldMotions(found) && !keep) Wr32(base + part + 32, 0xFFFFFFFF), Wr32(base + part + 36, 0), Wr32(base + part + 96, 0);
+  __imp__sub_823C1B10(ctx, base);
+  SayPlayer(0, fmt::format("person {}, object {:08X}, motion {}", ManSlot(base, whose), whose, key >> 16), at, in_old());
+  CountPlayer(Rd32(base + kBellClock), 0, part, true, in_old());
+}
+// Two more keep an entry of a bank and search again only where the number in that entry has changed, so they too went on from the freed copy: the 16 slots of an
+// object (r3, 40 bytes each: +0 / +4 / +8 the motion, +16 the entry, +24 looked up; r4 the banks) - on 30 Dec a room object with the number of a motion of the
+// game's had its fade of the whole screen from there, long after the change - and the faces (r3 the banks, r4 where the entry is kept, r5 / r6 / r7 the motion).
+// The game's other two, the blended and the paired motions, it clears itself at the change.
+REX_EXTERN(sub_82394308);
+namespace {
+uint32_t FindMotion(PPCContext& ctx, uint8_t* base, uint32_t banks, uint32_t id, uint32_t x, uint32_t y) {
+  const auto saved = ctx;
+  ctx.r1.u64 = (saved.r1.u32 - 0x100) & ~15u;
+  ctx.r3.u64 = banks, ctx.r4.u64 = id, ctx.r5.u64 = x, ctx.r6.u64 = y;
+  sub_82394308(ctx, base);
+  const uint32_t found = ctx.r3.u32;
+  ctx = saved;
+  return found;
+}
+}  // namespace
+REX_EXTERN(__imp__sub_823C76D8);
+REX_HOOK_RAW(sub_823C76D8) {
+  const uint32_t slot = ctx.r3.u32, at = slot ? Rd32(base + slot + 16) : 0;
+  const uint32_t id = slot ? Rd32(base + slot) : 0, x = slot ? Rd32(base + slot + 4) : 0, y = slot ? Rd32(base + slot + 8) : 0;
+  const bool was = InOldMotions(at);
+  static const bool keep = MotionsTest("SVR2011_TEST_MOTIONS_KEEP") != 0;
+  if (was && !keep) {
+    const uint32_t found = FindMotion(ctx, base, ctx.r4.u32, id, x, y);
+    if (found && !InOldMotions(found)) Wr32(base + slot + 16, 0), Wr32(base + slot + 24, 0);
+  }
+  __imp__sub_823C76D8(ctx, base);
+  if (!slot || !g_old_motions) return;
+  const bool is = InOldMotions(Rd32(base + slot + 16));
+  if (was) SayPlayer(1, fmt::format("slot {:08X}, motion {} {} {}", slot, id, x, y), at, is);
+  CountPlayer(Rd32(base + kBellClock), 1, slot, was, is);
+}
+REX_EXTERN(__imp__sub_823B08E8);
+REX_HOOK_RAW(sub_823B08E8) {
+  const uint32_t banks = ctx.r3.u32, kept = ctx.r4.u32, at = banks ? Rd32(base + kept) : 0, id = ctx.r5.u32, x = ctx.r6.u32, y = ctx.r7.u32;
+  const bool was = InOldMotions(at);
+  static const bool keep = MotionsTest("SVR2011_TEST_MOTIONS_KEEP") != 0;
+  if (was && !keep) {
+    const uint32_t found = FindMotion(ctx, base, banks, id, x, y);
+    if (found && !InOldMotions(found)) Wr32(base + kept, 0);
+  }
+  __imp__sub_823B08E8(ctx, base);
+  if (!banks || !g_old_motions) return;
+  const bool is = InOldMotions(Rd32(base + kept));
+  if (was) SayPlayer(2, fmt::format("kept at {:08X}, motion {} {} {}", kept, id, x, y), at, is);
+  CountPlayer(Rd32(base + kBellClock), 2, kept, was, is);
+}
+REX_EXTERN(__imp__sub_82309798);
+REX_HOOK_RAW(sub_82309798) {
+  const PlayerNow now(svr2011::BackstageAccessRow(base) >= 0 || svr2011::WeaponMotionAny() ? ctx.r3.u32 : 0);
+  __imp__sub_82309798(ctx, base);
+}
+
+namespace {
+uint32_t HctpWeaponX(uint8_t* base, uint32_t banks, uint32_t id, uint32_t x) {
+  if (!banks || id < 14000 || id >= 16000 || x < 2 || x > 63) return x;
+  if (!svr2011::HctpInRoomMatch()) return RingWeaponX(base, banks, id, x);
+  const uint32_t own = 0xC0 | x;
+  for (uint32_t y = 0; y < 3; ++y)
+    if (FindInUnsortedBanks(base, banks, id << 16 | own << 8 | y, 0, true)) return own;
+  // (once a type: no HCTP motion of it for the first id asked - a type without a set, an id neither game's set has, or
+  // another list than the room's)
+  static std::atomic<uint64_t> told{0};
+  if (!(told.fetch_or(1ull << x) >> x & 1))
+    REXLOG_INFO("[svr2011] weapons: HCTP room - list {:08X} has no motion {} under x {} (type {}): the game's own", banks,
+                id, own, x);
+  // (and once an id and type, where the game's own search has nothing either, under this type or under none: this line should never come)
+  static std::mutex mutex;
+  static std::set<uint32_t> looked;
+  std::lock_guard lock(mutex);
+  if (looked.size() < 1000 && looked.insert(id << 8 | x).second) {
+    bool any = false;
+    for (uint32_t y = 0; y < 3 && !any; ++y)
+      any = FindInUnsortedBanks(base, banks, id << 16 | x << 8 | y, 0, true) || FindInUnsortedBanks(base, banks, id << 16 | y, 0, true);
+    if (!any) REXLOG_WARN("[svr2011] weapons: HCTP room - motion {} of type {} found in no set, the game's own neither (list {:08X})", id, x, banks);
+  }
+  return x;
+}
+}  // namespace
+
+// Has a room's match the motion 'id' for weapons of this type? 2: HCTP's own (a set is in), 1: only the game's, 0: neither. A question, no log.
+// (Also in a ring match with a room loaded: there by the type alone, so ask it for a room's weapon only - the ring's own chair has HCTP's chair's type.)
+int svr2011::HctpWeaponMotion(uint8_t* base, uint32_t id, uint32_t type) {
+  const uint32_t banks = Rd32(base + 0x82E3CC40);
+  if (!banks || (!svr2011::HctpInRoomMatch() && svr2011::BackstageAccessRow(base) < 0)) return 0;
+  for (uint32_t y = 0; y < 3; ++y)
+    if (FindInUnsortedBanks(base, banks, id << 16 | (0xC0 | type) << 8 | y, 0, true)) return 2;
+  for (uint32_t y = 0; y < 3; ++y)
+    if (FindInUnsortedBanks(base, banks, id << 16 | type << 8 | y, 0, true) || FindInUnsortedBanks(base, banks, id << 16 | y, 0, true)) return 1;
+  return 0;
+}
+
 // Test aid: SVR2011_TEST_BANK_COPY=1 - each bank the match load copies and trims into heap 42 (sub_82163808: the bank,
 // dest, trimmed size back): where each lands and its size, for what overwrites one (report d10f64).
 REX_EXTERN(__imp__sub_82163808);
@@ -7592,11 +8266,13 @@ REX_EXTERN(__imp__sub_82394740);
 REX_HOOK_RAW(sub_82394740) {
   const uint32_t banks = TestListWithBadBank(base, ctx.r3.u32);
   ctx.r3.u64 = banks;
-  if (!banks || BankGuardOff() || BadBankSlot(base, banks) < 0) {
+  const uint32_t asked = ctx.r5.u32 & 0xFF, x = HctpWeaponX(base, banks, ctx.r4.u32 & 0xFFFF, asked);
+  // (an HCTP weapon motion: the search here, which also sees the keys behind a bank's sorted part)
+  if (x == asked && (!banks || BankGuardOff() || BadBankSlot(base, banks) < 0)) {
     __imp__sub_82394740(ctx, base);
     return;
   }
-  const uint32_t key = (ctx.r4.u32 & 0xFFFF) << 16 | (ctx.r5.u32 & 0xFF) << 8 | (ctx.r6.u32 & 0xFF);
+  const uint32_t key = (ctx.r4.u32 & 0xFFFF) << 16 | x << 8 | (ctx.r6.u32 & 0xFF);
   uint32_t slot = 0;
   ctx.r3.u64 = FindInUnsortedBanks(base, banks, key, 0, true, &slot) ? *GuestAt(base, banks + 272 + slot) : 0u;
 }
@@ -7638,12 +8314,28 @@ std::string BankListPointingInto(uint8_t* base, uint32_t lo, uint32_t size, uint
 }
 }  // namespace svr2011
 
+namespace svr2011::hctp {
+uint32_t ArmedWalkFind(uint8_t* base, uint32_t id, uint32_t x, uint32_t y, uint32_t* index);  // (hctp/armwalk.cpp)
+}
+
 REX_EXTERN(__imp__sub_823941F8);
 REX_HOOK_RAW(sub_823941F8) {
   NoteBankList(ctx.r3.u32);
   const auto& ids = MoveLogIds();
   uint32_t id = ctx.r4.u32 & 0xFFFF, x = ctx.r5.u32 & 0xFF;
   const uint32_t y = ctx.r6.u32 & 0xFF;
+  // (HCTP's walk with a weapon in the HCTP rooms: a bank of its own, under numbers no bank of the game's has - hctp/armwalk.cpp)
+  // (and the men's stances, 26000 + the stance: only when it asks for them itself)
+  if ((id >= 20410 && id <= 20426) || (id >= 27700 && id <= 27859)) {
+    uint32_t index = 0;
+    const uint32_t found = svr2011::hctp::ArmedWalkFind(base, id, x, y, &index);
+    if (found) {
+      if (const uint32_t to = ctx.r7.u32)
+        for (int i = 0; i < 4; ++i) GuestAt(base, to)[i] = uint8_t(index >> (24 - 8 * i));
+      ctx.r3.u64 = found;
+      return;
+    }
+  }
   for (const auto& [from, to] : MotionSwaps())
     if (id == from && y <= 1) {
       id = to, x = 0;
@@ -7652,6 +8344,7 @@ REX_HOOK_RAW(sub_823941F8) {
     }
   const uint32_t banks = TestListWithBadBank(base, ctx.r3.u32), out = ctx.r7.u32;
   ctx.r3.u64 = banks;
+  if (const uint32_t own = HctpWeaponX(base, banks, id, x); own != x) x = own, ctx.r5.u64 = own;  // (HCTP rooms only)
   // (a slot that can't be a bank - BankAt: the search over the good banks here instead of the game's, which read
   // past it and crashed every match; the bank logged once)
   uint32_t bad_bank = 0, bad_count = 0;
@@ -7679,15 +8372,28 @@ REX_HOOK_RAW(sub_823941F8) {
   // Extreme Rules; and no bank has the pull from under the ring (15481) for a drink cup, dumbbell, baseball bat or tire
   // (d88915). With no motion the wrestler stood there until someone hit him. Those play the steel chair's (grip 3, in
   // every match): the game's own weapons' probes for motions they don't have stay misses.
+  // The bat, dumbbell, fire extinguisher and tire first have sets of their own that keep them in the hand
+  // (weapon_grips.h); of those the chair's are left for what a set doesn't have. The tire's is only its weapon tracks:
+  // they go with the chair's bodies, so where the match has the chair's.
   static const bool grip_off = std::getenv("SVR2011_TEST_GRIP_FALLBACK_OFF") != nullptr;
-  if (!ctx.r3.u32 && banks && out && !grip_off && y <= 1 && x >= 2 && x <= 63 && x != 3 && id >= 14000 && id < 16000) {
+  if (!ctx.r3.u32 && banks && out && !grip_off && x >= 2 && x <= 63 && x != 3 && id >= 14000 && id < 16000 &&
+      (y <= 1 || svr2011::WeaponGripType(x))) {
     auto find = [&](uint32_t want_id, uint32_t want_x, uint32_t want_y, uint32_t want_out) {
       ctx.r3.u64 = banks, ctx.r4.u64 = want_id, ctx.r5.u64 = want_x, ctx.r6.u64 = want_y, ctx.r7.u64 = want_out;
       __imp__sub_823941F8(ctx, base);
       return ctx.r3.u32;
     };
     if (BadBankSlot(base, banks) < 0 && (id == 15481 || !find(15080, x, 0, out))) {
-      if (find(id, 3, y, out)) {
+      uint32_t index = 0;
+      const uint32_t own = svr2011::FindWeaponGrip(id, x, y, &index);
+      const bool chair = (y <= 1 || (own && x == 41)) && find(id, 3, y, out);
+      if (own && (x != 41 || chair)) {
+        ctx.r3.u64 = own;
+        svrfmt::Wr32(GuestAt(base, out), index);
+        static std::atomic<uint64_t> told{0};
+        if (!(told.fetch_or(1ull << x) >> x & 1))
+          REXLOG_INFO("[svr2011] weapons: no motion {} for grip {} in this match - its own set's (weapon grips)", id, x);
+      } else if (chair) {
         static std::atomic<uint64_t> told{0};
         if (!(told.fetch_or(1ull << x) >> x & 1))
           REXLOG_INFO("[svr2011] weapons: no motion {} for grip {} in this match - the steel chair's instead", id, x);
@@ -7815,6 +8521,19 @@ REX_HOOK_RAW(sub_8269BBA0) {
                   lr != 0x823893D0 ? "the match's motions" : "CREATE A MOVE-SET's motions",
                   ctx.r3.u32 ? fmt::format("from the virtual fallback memory, at {:08X}", ctx.r3.u32)
                              : std::string("no fallback memory either (the game's own failure follows)"));
+    }
+    // (CREATE A MOVE-SET's block grown for the packs' menu motions, cam_mod_moves.cpp - neither heap 42 nor the
+    // fallback has that much, a phone with 3-4 GB: the game's own 43 MB, its copies cut by the guard)
+    if (!ctx.r3.u32 && lr == 0x823893D0 && size > svr2011::kCamBlockBytes) {
+      PPCContext c = ctx;
+      c.r3.u64 = svr2011::kCamBlockBytes;
+      __imp__sub_8269BBA0(c, base);
+      ctx.r3.u64 = c.r3.u32 ? c.r3.u32 : svr2011::FallbackBlock(svr2011::kCamBlockBytes, true, 0x1000);
+      if (ctx.r3.u32) svr2011::CamBlockShrunk(svr2011::kCamBlockBytes);
+      REXLOG_ERROR("[svr2011] motion buffer: no room anywhere for CREATE A MOVE-SET's grown block ({:.1f} MB) - {}",
+                   size / 1048576.0,
+                   ctx.r3.u32 ? std::string("the game's own 43 MB instead: menu pages past it preview fewer moves")
+                              : std::string("nor for the game's own 43 MB"));
     }
     return;
   }

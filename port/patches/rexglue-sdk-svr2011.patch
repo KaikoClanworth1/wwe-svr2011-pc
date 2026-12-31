@@ -10383,3 +10383,59 @@ diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/comma
  void D3D12CommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
                                                    uint32_t num_registers) {
    if (!num_registers) {
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 20a2cd8..a5d2cc8 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -25,6 +25,18 @@
+ #include <SDL3/SDL.h>
+ 
+ REXCVAR_DEFINE_BOOL(audio_mute, false, "Audio", "Mute audio output");
++// [svr2011] Android: stereo by default, the guest's 5.1 folded here (downmix.h) - SDL there reports back the six
++// channels it was asked for, and a phone's speaker / USB-C output dropped a six-channel stream while Bluetooth mixed it
++// down (SvR 2011 report 75eca9, RedMagic Astra 2: sound over Bluetooth only). On for a TV box's 5.1 over HDMI.
++#if defined(__ANDROID__)
++constexpr bool kAudioSurroundDefault = false;
++#else
++constexpr bool kAudioSurroundDefault = true;
++#endif
++REXCVAR_DEFINE_BOOL(audio_surround, kAudioSurroundDefault, "Audio",
++                    "5.1 sound to an output that takes six channels (off: stereo, folded by the game - Android's "
++                    "default)")
++    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
+ namespace rex::audio::sdl {
+ 
+@@ -53,8 +65,11 @@ bool SDLAudioDriver::Initialize() {
+   SDL_AudioSpec obtained_spec = {};
+   desired_spec.freq = frame_frequency_;
+   desired_spec.format = SDL_AUDIO_F32LE;
+-  desired_spec.channels = frame_channels_;
+-  sdl_device_channels_ = frame_channels_;
++  // [svr2011] audio_surround off: stereo from the first open - SDL's physical device keeps the format of its first
++  // open while anything has it open, so opening six channels and reopening as two could leave a six-channel output.
++  const bool surround = REXCVAR_GET(audio_surround);
++  desired_spec.channels = surround ? frame_channels_ : 2;
++  sdl_device_channels_ = desired_spec.channels;
+   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                           SDLCallback, this);
+   if (!sdl_stream_) {
+@@ -75,7 +90,7 @@ bool SDLAudioDriver::Initialize() {
+ 
+   // A 1-channel device gets the stereo fold too, then SDL collapses to mono.
+   // Handing it a 6ch stream instead would use SDL's own downmix.
+-  if (obtained_spec.channels <= 2) {
++  if (surround && obtained_spec.channels <= 2) {
+     SDL_DestroyAudioStream(sdl_stream_);
+     sdl_stream_ = nullptr;
+     desired_spec.channels = 2;
+@@ -93,6 +108,9 @@ bool SDLAudioDriver::Initialize() {
+     }
+   }
+ 
++  // [svr2011] The device's format again after a reopen (the line below is how a player's log shows what it got).
++  if (!SDL_GetAudioDeviceFormat(sdl_device, &obtained_spec, NULL)) obtained_spec = desired_spec;
++
+   // The endpoint layout decides which mix the callback runs, and it is the
+   // first thing worth knowing when a report says the balance is wrong on one
+   // speaker setup and right on another.

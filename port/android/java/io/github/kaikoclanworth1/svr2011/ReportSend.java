@@ -492,6 +492,7 @@ final class ReportSend {
         String id = "", why = "", secret = "";
         int seenBefore, modsSent, modsStored;
         boolean matchStored, modsDropped;
+        boolean broke;               // no answer, and not all of it had gone out
         String modsWhy = "";
         String code = "";            // the server's refusal code ("sign_in_needed", "discord_needed", ...)
     }
@@ -550,6 +551,7 @@ final class ReportSend {
 
     // One POST: the answer's status and text in r (status 0: no answer, r.why says why).
     static String postOnce(String server, Upload u, boolean withMods, Result r) {
+        r.broke = false;
         List<Piece> body = new ArrayList<>();
         head(body, "report", null, "application/json; charset=utf-8");
         mem(body, json(u.answers, u.match != null ? u.match.getName() : null, u.mods, withMods)
@@ -603,7 +605,7 @@ final class ReportSend {
             HttpURLConnection c = (HttpURLConnection) new URL(base(server) + "/api/reports").openConnection();
             try {
                 c.setConnectTimeout(10000);
-                c.setReadTimeout(120000);
+                c.setReadTimeout(600000);   // (the server puts the mods in its store before it answers: up to 10 minutes there)
                 c.setRequestMethod("POST");
                 c.setDoOutput(true);
                 c.setFixedLengthStreamingMode(total);
@@ -643,11 +645,26 @@ final class ReportSend {
             }
         } catch (Exception e) {
             r.status = 0;
-            r.why = "The server can't be reached (offline, or it's down).";
+            r.why = noAnswer(e, done, total);
+            r.broke = done < total;
             return null;
         } finally {
             if (matchZip != null) matchZip.delete();
         }
+    }
+
+    // No answer came: which of the ways it can fail it was (until 2.2.9 every one read "can't be reached").
+    static String noAnswer(Exception e, long done, long total) {
+        String what = e.getClass().getSimpleName();
+        if (e instanceof java.net.UnknownHostException)
+            return "This phone can't find the server's address (no internet, or a DNS / ad blocker or VPN stops it).";
+        if (e instanceof javax.net.ssl.SSLException && done == 0)
+            return "No secure connection to the server (check the phone's date and time, or a VPN) - " + what + ".";
+        if (done > 0 && done < total)
+            return String.format(Locale.US, "The connection broke at %d%% of %.1f MB (%s). Try Wi-Fi, or send it without "
+                + "the mods and pictures.", (int) (done * 100 / total), total / 1048576.0, what);
+        if (done > 0) return "The report went out, but no answer came back (" + what + ").";
+        return "The server can't be reached (" + what + ").";
     }
 
     // Sends the report: the mods first with it, and when the server refuses that
@@ -674,6 +691,11 @@ final class ReportSend {
             r.why = "";
             answer = postOnce(server, u, false, r);
             r.modsDropped = true;
+        }
+        if (r.status == 0 && r.broke) {   // (the line broke before all of it was out: the server has no report yet - once more)
+            r.why = "";
+            answer = postOnce(server, u, false, r);
+            r.code = jsonValue(answer, "code");
         }
         if (r.status == 200 && !(r.id = jsonValue(answer, "id")).isEmpty()) {
             r.ok = true;

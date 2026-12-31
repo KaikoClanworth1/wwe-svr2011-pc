@@ -348,7 +348,7 @@ void Draw() {
     return;
   }
   if (g_loaded_for != g_game) Scan();
-  ImGui::BeginChild("list", ImVec2(260 * g_scale, 0), true);
+  BeginPane("list", ImVec2(260 * g_scale, 0), true);
   if (ImGui::SmallButton("Rescan")) Scan();
   ImGui::SameLine();
   if (ImGui::SmallButton("Import a .cas...")) {
@@ -378,7 +378,7 @@ void Draw() {
       g_sel = i;
       if (!g_caws[i].loaded) LoadCaw(g_caws[i]);
     }
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("caw", ImVec2(0, 0), false);
   if (g_sel < 0) {

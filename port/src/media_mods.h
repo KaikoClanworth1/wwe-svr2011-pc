@@ -40,6 +40,8 @@ void WinMusicOff();
 bool WinMusicNow();
 // The win's song is this USER PLAYLIST: true if its owner has a track (*file, *gain_db).
 bool VictoryTrackOfPlaylist(const std::u16string& playlist, std::filesystem::path* file, float* gain_db);
+// The track of the superstar with this character id: true if he has one (hctp/audio.cpp: the winner's scene in HCTP's rooms).
+bool VictoryTrackOf(uint32_t id, std::filesystem::path* file, float* gain_db);
 namespace detail {
 void NoteMatchPerson(const uint8_t* base, uint32_t record, uint32_t desc);
 }

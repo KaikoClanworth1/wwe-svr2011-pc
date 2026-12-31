@@ -572,6 +572,57 @@ def mod_requests(url):
     check("a report with the same words -> taken (only Suggestions refuse)", st == 200 and r.get("ok"))
 
 
+def break_messages(url):
+    """The dashboard's two messages (25 Dec 2026): Suggestions closed with a text, a notice on Report a problem. Off
+    by default; SvR Anthology's forms aren't touched. Needs --local-admin (a private server)."""
+    ip = lambda: "198.51.100.%d" % secrets.randbelow(250)
+    sug = lambda **kw: meta(**dict({"kind": "suggestion", "problem": "A ladder mode", "what": "Add ladders."}, **kw))
+    check_ = lambda app="launcher": post_json(url, "/api/reports/blocked", {"app": app})[1]
+    set_setting(url, "reports_need_account", "off")
+    d = check_()
+    check("messages: off by default (%s)" % d, d.get("ok") and not d.get("suggestion") and d.get("message") == ""
+          and d.get("suggestions_closed") == "" and d.get("notice") == "")
+    st, r = post(url, sug(), ip=ip())
+    check("messages: a suggestion while open is taken", st == 200 and r.get("ok"))
+    rid, rsecret = r.get("id"), r.get("secret")
+    set_setting(url, "suggestions_open", "off")
+    d = check_()
+    default = d.get("suggestions_closed", "")
+    check("closed: the text (%s)" % default, "last planned update" in default and not d.get("suggestion")
+          and d.get("message") == "" and not d.get("report") and d.get("notice") == "")
+    d = post_json(url, "/api/reports/blocked", {})[1]
+    check("closed: a form that names no app (old ones, Anthology's released ones) hears nothing", d.get("ok")
+          and not d.get("suggestion") and d.get("suggestions_closed") == "" and d.get("notice") == "")
+    st, r = post(url, sug(), ip=ip())
+    check("closed: a suggestion is refused with it (%s)" % r.get("code"), st == 403 and r.get("error") == default
+          and r.get("code") == "suggestions_closed")
+    st, r = post(url, meta(), ip=ip())
+    check("closed: a report is still taken", st == 200 and r.get("ok"))
+    st, r = edit(url, rid, rsecret, what="Add ladders, and a tall one.", ip=ip())
+    check("closed: an idea already sent can still be changed (%s)" % (r.get("error") or st), st == 200 and r.get("ok"))
+    d = check_("anthology")
+    check("closed: Anthology's form isn't", not d.get("suggestion") and d.get("suggestions_closed") == "")
+    st, r = post(url, sug(app="anthology"), ip=ip())
+    check("closed: Anthology's suggestion is taken", st == 200 and r.get("ok"))
+    set_setting(url, "suggestions_closed_text", "Back in spring.\nSee you then!")
+    d = check_()
+    check("closed: the dashboard's own text, new line kept", d.get("suggestions_closed") == "Back in spring.\nSee you then!")
+    set_setting(url, "suggestions_closed_text", "")
+    check("closed: an empty text still says so", check_().get("suggestions_closed") == "Suggestions are closed.")
+    set_setting(url, "report_notice", "on")
+    d = check_()
+    check("notice: shown (%s)" % d.get("notice"), "break" in d.get("notice", "") and not d.get("report"))
+    set_setting(url, "report_notice_text", "Away until May.")
+    check("notice: the dashboard's own text", check_().get("notice") == "Away until May.")
+    check("notice: not on Anthology's", check_("anthology-android").get("notice") == "")
+    st, r = post(url, meta(), ip=ip())
+    check("notice: reports are still taken", st == 200 and r.get("ok"))
+    set_setting(url, "suggestions_open", "on")
+    set_setting(url, "report_notice", "off")
+    d = check_()
+    check("messages: off again", not d.get("suggestion") and d.get("suggestions_closed") == "" and d.get("notice") == "")
+
+
 def blacklist(url, node_data):
     """The reports blacklist (24 Nov 2026): the dashboard keeps an account off Report a Problem, Suggestions or both
     with a reason; the server refuses its sends with "You have been blacklisted from ... due to <reason>"; the open
@@ -784,6 +835,7 @@ def main():
     anthology(url, a.node_data)
     suggest_rule()
     mod_requests(url)
+    break_messages(url)
     blacklist(url, a.node_data)
     check("index.jsonl: a line for each accepted report (%d)" % len(mine), len(mine) == 12)
 

@@ -501,7 +501,7 @@ static int post_once(const WCHAR *server, const ReportUpload *u, int with_mods, 
     ses = WinHttpOpen(L"SvR2011 Report", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                       WINHTTP_NO_PROXY_BYPASS, 0);
     if (ses) {
-        WinHttpSetTimeouts(ses, 10000, 15000, 120000, 120000);
+        WinHttpSetTimeouts(ses, 10000, 15000, 120000, 600000);
         con = WinHttpConnect(ses, host, uc.nPort, 0);
     }
     if (con)

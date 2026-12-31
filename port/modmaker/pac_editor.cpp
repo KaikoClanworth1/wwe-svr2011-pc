@@ -489,7 +489,7 @@ void Draw() {
   ImGui::InputTextWithHint("##find", "find an entry (in opened lists)", g_find, sizeof g_find);
   const std::string find = Lower(g_find);
   const float left = ImGui::GetContentRegionAvail().x * 0.48f;
-  ImGui::BeginChild("tree", ImVec2(left, 0), true);
+  BeginPane("tree", ImVec2(left, 0), true);
   if (ImGui::BeginTable("entries", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY)) {
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("entry", ImGuiTableColumnFlags_WidthStretch);
@@ -501,7 +501,7 @@ void Draw() {
     ImGui::EndTable();
     g_open_sel = false;
   }
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("sel", ImVec2(0, 0), true);
   SelectedPanel();

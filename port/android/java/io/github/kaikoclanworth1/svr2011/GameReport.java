@@ -19,13 +19,15 @@ final class GameReport {
         }
     }
 
-    // The blacklist's open check for the game's page (report_page.cpp): its words when this account is kept off
-    // Report a Problem, else "" (Receipts.blocked; the app's saved sign-in).
+    // The open check for the game's page (report_page.cpp): "<the blacklist's words when this account is kept off
+    // Report a Problem>\t<the dashboard's notice>" (Receipts.blocked; the app's saved sign-in), "" when neither.
     static String blocked(String server, String gameFolder) {
         try {
             String token = new GameSettings(new File(gameFolder)).getString("online_token", "");
             String[] b = Receipts.blocked(server, token);
-            return b != null && "1".equals(b[0]) ? b[2] : "";
+            if (b == null) return "";
+            String words = "1".equals(b[0]) ? b[2].replace('\t', ' ') : "";
+            return b[4].isEmpty() ? words : words + "\t" + b[4];
         } catch (Throwable e) {
             return "";
         }

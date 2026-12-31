@@ -33,6 +33,7 @@
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #include "stb_image.h"
+#include "../arena_mods.h"
 #include "../title_mods.h"
 #include "../util.h"
 
@@ -724,7 +725,10 @@ void Start() {
     }
     uint32_t used = 0;
     // (title mods' textures\ first: a championship's belt and pictures - title_mods.h - as packs that are always on)
-    for (const fs::path& dir : svr2011::TitleModTextureFolders()) {
+    // (arena mods' textures\ too: their pictures in full, the arena.pac has them small - arena_mods.h)
+    auto mod_folders = svr2011::TitleModTextureFolders();
+    for (auto& dir : svr2011::ArenaModTextureFolders()) mod_folders.push_back(std::move(dir));
+    for (const fs::path& dir : mod_folders) {
       std::error_code ec;
       uint32_t n = 0;
       for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -735,7 +739,7 @@ void Start() {
             g_files.emplace(h, it->path()).second)
           ++n;
       }
-      REXLOG_INFO("texture packs: title mod \"{}\": {} textures", dir.parent_path().filename().string(), n);
+      REXLOG_INFO("texture packs: mod \"{}\": {} textures", dir.parent_path().filename().string(), n);
     }
     for (const std::string& pack : packs) {
       const fs::path dir = g_game / "Texture Packs" / fs::u8path(pack);

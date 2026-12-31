@@ -13,6 +13,7 @@
 #   NX_LTO     ON: link-time optimisation (build)
 #   NX_PGO     generate: a build that counts what runs; use: a build steered by those counts (build)
 #   NX_PGO_DIR the profile's folder, under /work (default $NX_WORK/pgo)
+#   NX_PGO_USE where NX_PGO=use puts the profile dealt out to today's generated files (default $NX_WORK/pgo_use)
 #   NX_BUILD   build folder (default $NX_WORK/b; a counting build needs its own)
 set -e
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,6 +85,7 @@ sources() {
   done
   apply_once "$WORK/rex" "$PORT/patches/rexglue-sdk-svr2011.patch"
   apply_once "$WORK/rex" "$PORT/patches/rexglue-sdk-switch.patch"
+  apply_once "$WORK/rex" "$PORT/patches/rexglue-sdk-alertable-wait.patch"
   apply_once "$WORK/rex/thirdparty/FFmpeg" "$PORT/patches/ffmpeg-switch.patch"
   fetch_repo "$PLUME_URL" "$PLUME_COMMIT" "$WORK/plume"
   apply_once "$WORK/plume" "$PORT/patches/plume-svr2011.patch"
@@ -113,11 +115,17 @@ codegen() {
 
 build() {
   [ -f "$DRIVER/lib/libvulkan.a" ] || { echo "No driver at $DRIVER (NX_DRIVER)"; exit 1; }
+  local pgo="${NX_PGO_DIR:-$WORK/pgo}"
+  if [ "$NX_PGO" = use ]; then
+    python "$HERE/pgo_spread.py" "$pgo" "${NX_PGO_USE:-$WORK/pgo_use}" "$WORK/generated/default" || exit 1
+    pgo="${NX_PGO_USE:-$WORK/pgo_use}"
+  fi
   cmake -G Ninja -S "$PORT/switch" -B "$B" -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release \
     -DPython3_EXECUTABLE=/mingw64/bin/python -DSVR_SDK_ONLY=OFF -DSVR_PORT="$PORT" -DREXSDK_DIR="$WORK/rex" -DPLUME_DIR="$WORK/plume" \
-    -DSVR_GENERATED="$WORK/generated" -DNVK_SDK="$DRIVER" -DSVR_NX_REPORTS_LIVE="${NX_LIVE:-OFF}"     -DSVR_NX_LTO="${NX_LTO:-OFF}" -DSVR_NX_PGO="${NX_PGO:-}" -DSVR_NX_PGO_DIR="${NX_PGO_DIR:-$WORK/pgo}" -Wno-dev > "$WORK/configure.log" 2>&1 \
+    -DSVR_GENERATED="$WORK/generated" -DNVK_SDK="$DRIVER" -DSVR_NX_REPORTS_LIVE="${NX_LIVE:-OFF}"     -DSVR_NX_LTO="${NX_LTO:-OFF}" -DSVR_NX_PGO="${NX_PGO:-}" -DSVR_NX_PGO_DIR="$pgo" -Wno-dev > "$WORK/configure.log" 2>&1 \
     || { tail -20 "$WORK/configure.log"; exit 1; }
   ninja -C "$B" -j "${NX_JOBS:-4}" svr2011 > "$WORK/build.log" 2>&1 || { grep -E "FAILED|error:|undefined reference" "$WORK/build.log" | head -30; exit 1; }
+  [ "$NX_PGO" != use ] || python "$HERE/pgo_spread.py" --count "$pgo" "$B" || exit 1
   cd "$B"
   nacptool --create "SvR 2011" "SvR 2011 port" "${NX_VER:-0.1.0}" svr2011.nacp
   aarch64-none-elf-strip -o svr2011.stripped.elf svr2011.elf

@@ -125,7 +125,7 @@ final class BundledMods {
     }
 
     static String rules() {
-        return "New ones come switched off: switch them on in the Mods tab (while the server doesn't allow mods "
+        return "The HCTP and SYM backstage rooms come switched on, other new ones off: switch them on in the Mods tab (while the server doesn't allow mods "
             + "online, a mod that's on keeps you out of online matches). Mods you have keep their on / off, ones you "
             + "removed stay removed, and you're asked before one you edited is updated.";
     }
@@ -175,8 +175,12 @@ final class BundledMods {
             try {
                 File zip = local;
                 if (rel != null) {
-                    if (rel.modsSize > 0 && a.getCacheDir().getUsableSpace() < rel.modsSize + (64L << 20))
-                        throw new IOException("not enough free space (" + FileOps.human(rel.modsSize + (64L << 20)) + " needed)");
+                    // (the zip itself, and room to unpack its biggest mod beside it - the HCTP / SYM rooms are 396 MB: about
+                    // twice the zip's size; each mod's own need is checked again before it is unpacked, installAll)
+                    long need = rel.modsSize > 0 ? rel.modsSize * 2 + (64L << 20) : 0;
+                    if (need > 0 && a.getCacheDir().getUsableSpace() < need)
+                        throw new IOException("not enough free space (" + FileOps.human(need) + " needed, "
+                            + FileOps.human(a.getCacheDir().getUsableSpace()) + " free)");
                     download(rel, tmp, (got, total) -> a.runOnUiThread(() -> {
                         if (total > 0) bar.setProgress((int) (got * 1000 / total));
                         text.setText("Downloading… " + FileOps.human(got) + (total > 0 ? " of " + FileOps.human(total) : ""));
@@ -280,6 +284,16 @@ final class BundledMods {
                 ZipEntry z = all.get(i);
                 String n = z.getName().replace('\\', '/');
                 step.at(i, all.size());
+                // (a mod needs its .svrmod copied out (its size), unpacked into the cache's stage (about its size again) and
+                // put into Mods (once more, when the cache and the games folder are on different file systems): three times
+                // its size free, else this one is left for next time with the reason, the others go on)
+                long size = z.getSize() > 0 ? z.getSize() : z.getCompressedSize();
+                long free = Math.min(ctx.getCacheDir().getUsableSpace(), modsFolder().getUsableSpace());
+                if (size > 0 && free < size * 3 + (64L << 20)) {
+                    rules.fail(n.substring(n.lastIndexOf('/') + 1), "not enough free space (" + FileOps.human(size * 3 + (64L << 20))
+                        + " needed, " + FileOps.human(free) + " free)");
+                    continue;
+                }
                 try (InputStream in = zip.getInputStream(z); OutputStream out = new FileOutputStream(one)) {
                     FileOps.copy(in, out);
                 } catch (IOException e) {

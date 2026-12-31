@@ -59,6 +59,7 @@
 #include "online_overlay.h"
 #include "online_rules.h"
 #include "match_types.h"
+#include "menu_hooks.h"
 #include "script_input.h"
 
 REXCVAR_DECLARE(uint32_t, p2p_drop_seconds);  // (net_stats.cpp: the match's silent-player timeout)
@@ -98,8 +99,8 @@ constexpr uint32_t kContextGameType = 0x0000800A;  // X_CONTEXT_GAME_TYPE (ranke
 constexpr uint32_t kContextGameMode = 0x0000800B;  // X_CONTEXT_GAME_MODE
 // The port's session properties (0x1000F00x, XUSER type 1 ints the host's session carries to joiners):
 // 0x1000F001 PORT RULES (here), 0x1000F002 the WEAPONS page's set (weapons_page.cpp), 0x1000F003 mod weapons
-// (Arena Porting, planned), 0x1000F004 the match network (here), 0x1000F006 the CPU tab's settings (cpu_difficulty.cpp), 0x1000F007 the CPU AI levers and 0x1000F008 PIN BAR BY DAMAGE (cpu_smart.cpp), 0x1000F005 the netcode (here; the Online Rollback
-// Netcode chat's modes read P2PNetcode).
+// (Arena Porting, planned), 0x1000F004 the match network (here), 0x1000F006 the CPU tab's settings (cpu_difficulty.cpp), 0x1000F007 the CPU AI levers and 0x1000F008 PIN BAR BY DAMAGE (cpu_smart.cpp), 0x1000F009 / 0x1000F00B the host's WEAPONS counts (weapons_page.cpp: weapons 0-7, 8-14), 0x1000F005 the netcode (here; the Online Rollback
+// Netcode chat's modes read P2PNetcode).  0x1000F00A a backstage mod's room (online_rooms.cpp).
 constexpr uint32_t kPortRules = 0x1000F001;        // the port's match rules (match_types: mode << 16 | set)
 constexpr uint32_t kNetMode = 0x1000F004;          // the host's match network (NetMode)
 constexpr uint32_t kNetcode = 0x1000F005;          // the host's netcode (0 lockstep, 1 rollback, 2 lockstep_vclock)
@@ -763,6 +764,7 @@ void ProxyLoop(Proxy* proxy) {
       v2 = it->second.data_v2;
       it->second.game_traffic = Clock::now();
     }
+    if (NetHeldBack(fake)) continue;  // (net_sim.h: a test's lost player whose last packets reach only some)
     std::vector<uint8_t> packet;
     if (v2) {
       packet = DataV2(proxy->streams[from_port], proxy->remote, from_port, buf.data(), size_t(n));
@@ -854,6 +856,7 @@ struct Local {
 std::map<uint32_t, uint32_t> g_contexts;      // the player's (B0006)
 std::map<uint32_t, Property> g_properties;    // (B0007)
 std::map<uint32_t, Local> g_sessions;         // by session object
+std::map<uint64_t, uint32_t> g_starts;        // session id -> its XSessionStarts here (P2PLobby::match; kept when the player leaves and comes back)
 uint64_t g_host_left_session = 0;               // (the session whose host left in a match: told once)
 std::atomic<int64_t> g_host_left_ms{0};
 std::map<uint64_t, std::vector<uint8_t>> g_qos;  // QoS data by session id (XNetQosListen)
@@ -2462,13 +2465,30 @@ void WriteInfo(uint8_t* out, const Session& s) {
 
 // XSESSION_SEARCHRESULT_HEADER + results (92 bytes each) + their contexts and
 // properties, in the caller's buffer.
-uint32_t WriteResults(uint32_t address, uint32_t capacity, const std::vector<Session>& sessions) {
-  size_t need = 8 + sessions.size() * 92;
-  for (const auto& s : sessions) {
-    need += s.contexts.size() * 8 + s.properties.size() * 24;
-    for (const auto& p : s.properties) {
-      if (p.type == 4 || p.type == 6) need += (p.value.size() + 3) & ~size_t(3);
+// The port's own properties (0x1000F00x) are nothing to the game - a joiner reads them in g_found (P2PSessionProperty) -
+// so results too big for its buffer are written without them, instead of a search that finds nothing.
+uint32_t WriteResults(uint32_t address, uint32_t capacity, const std::vector<Session>& all) {
+  auto size_of = [](const std::vector<Session>& list) {
+    size_t n = 8 + list.size() * 92;
+    for (const auto& s : list) {
+      n += s.contexts.size() * 8 + s.properties.size() * 24;
+      for (const auto& p : s.properties) {
+        if (p.type == 4 || p.type == 6) n += (p.value.size() + 3) & ~size_t(3);
+      }
     }
+    return n;
+  };
+  std::vector<Session> sessions = all;
+  size_t need = size_of(sessions);
+  if (!sessions.empty())
+    REXLOG_INFO("p2p: search results: {} bytes of the game's {}, {} properties in the first", need, capacity, sessions[0].properties.size());
+  if (capacity < need) {
+    for (auto& s : sessions)
+      s.properties.erase(std::remove_if(s.properties.begin(), s.properties.end(),
+                                        [](const Property& p) { return (p.id & 0xFFFFFF00u) == 0x1000F000u; }),
+                         s.properties.end());
+    const size_t full = std::exchange(need, size_of(sessions));
+    REXLOG_WARN("p2p: search results: {} bytes don't fit the game's {} - without the port's properties {}", full, capacity, need);
   }
   if (capacity < need) return kInsufficientBuffer;
   uint8_t* b = Guest(address);
@@ -2527,10 +2547,18 @@ std::optional<uint32_t> Xgi(uint32_t message, uint32_t buffer, uint32_t length) 
   }
   switch (message) {
     case 0xB0006: {  // XUserSetContext: kept for the sessions this game hosts
-      std::lock_guard lock(g_mutex);
-      if (auto c = g_contexts.find(u32(16)); c == g_contexts.end() || c->second != u32(20))
-        REXLOG_INFO("p2p: context {:08X} = {}", u32(16), u32(20));
-      g_contexts[u32(16)] = u32(20);
+      bool changed;
+      {
+        std::lock_guard lock(g_mutex);
+        const auto c = g_contexts.find(u32(16));
+        changed = c == g_contexts.end() || c->second != u32(20);
+        if (changed) REXLOG_INFO("p2p: context {:08X} = {}", u32(16), u32(20));
+        g_contexts[u32(16)] = u32(20);
+      }
+      // (0x8001: what the player is doing. An online match goes back to its results and then to the session menu, which read no menu table and
+      // make no menu select: the match's touch layout, frame rate and wide picture stayed on there. It is 2 as the match is gone, its session
+      // still there, and 1 with ONLINE's menus [G: every online match of 29 Dec, PC and phones])
+      if (changed && u32(16) == 0x8001 && (u32(20) == 1 || svr2011::P2PAtResults())) svr2011::MenusShown(true);
       return std::nullopt;
     }
     case 0xB0007: {  // XUserSetProperty
@@ -2554,9 +2582,12 @@ std::optional<uint32_t> Xgi(uint32_t message, uint32_t buffer, uint32_t length) 
       s.flags = flags, s.public_slots = u32(8), s.private_slots = u32(12);
       // (test aid SVR2011_TEST_SESSION_RULE, online_rules.cpp: the match set after CREATE SESSION counted its slots -
       // a 4-person rule's session with 4 public slots, as the game makes one; a joiner's cursor reaches them all)
-      if (const char* r = std::getenv("SVR2011_TEST_SESSION_RULE"); r && *r && (flags & 1) && (flags & 0x20) && s.public_slots < 4) {
-        REXLOG_INFO("p2p: test - the match session's public slots {} -> 4 (SVR2011_TEST_SESSION_RULE)", s.public_slots);
-        s.public_slots = 4;
+      if (const char* r = std::getenv("SVR2011_TEST_SESSION_RULE"); r && *r && (flags & 1) && (flags & 0x20)) {
+        const uint32_t slots = std::strtoul(r, nullptr, 16) == 0x08 ? 6 : 4;  // (6-MAN TAG)
+        if (s.public_slots < slots) {
+          REXLOG_INFO("p2p: test - the match session's public slots {} -> {} (SVR2011_TEST_SESSION_RULE)", s.public_slots, slots);
+          s.public_slots = slots;
+        }
       }
       if (local.host) {
         (void)LocalCpuTuning();  // (its first read publishes the CPU tab's settings: before the properties are copied)
@@ -2676,6 +2707,11 @@ std::optional<uint32_t> Xgi(uint32_t message, uint32_t buffer, uint32_t length) 
       auto it = g_sessions.find(u32(0));
       if (it == g_sessions.end()) return std::nullopt;
       it->second.started = message == 0xB0014;
+      if (message == 0xB0014) {
+        const uint64_t id = it->second.session.id;
+        if (g_starts.size() > 64 && !g_starts.contains(id)) g_starts.clear();
+        ++g_starts[id];
+      }
       return kOk;
     }
     case 0xB0018: {  // XSessionModify
@@ -2683,7 +2719,10 @@ std::optional<uint32_t> Xgi(uint32_t message, uint32_t buffer, uint32_t length) 
       auto it = g_sessions.find(u32(0));
       if (it == g_sessions.end()) return std::nullopt;
       it->second.session.flags = u32(4);
-      it->second.session.public_slots = u32(8);
+      // (test aid SVR2011_TEST_SESSION_RULE: the game says its own count again right after the making - the places of XSessionCreate above stay, or a
+      // third player finds the session full: P3E, 30 Dec 2026)
+      static const bool test_slots = std::getenv("SVR2011_TEST_SESSION_RULE") != nullptr;
+      it->second.session.public_slots = test_slots && it->second.host && (u32(4) & 0x20) ? std::max(u32(8), it->second.session.public_slots) : u32(8);
       it->second.session.private_slots = u32(12);
       UpdateLockstep();
       return kOk;
@@ -2811,6 +2850,13 @@ int P2PSessionRole() {
   return role;
 }
 
+bool P2PAtResults() {
+  std::lock_guard lock(g_mutex);
+  const auto doing = g_contexts.find(0x8001);
+  if (doing == g_contexts.end() || doing->second != 2) return false;
+  return std::any_of(g_sessions.begin(), g_sessions.end(), [](const auto& s) { return (s.second.session.flags & 0x20) != 0; });
+}
+
 void P2PSetHostProperty(uint32_t id, uint32_t value) {
   Property p{id, uint8_t(id >> 28), {uint8_t(value >> 24), uint8_t(value >> 16), uint8_t(value >> 8), uint8_t(value)}};
   std::lock_guard lock(g_mutex);
@@ -2865,6 +2911,7 @@ P2PLobby P2PMatchLobby() {
   }
   if (!best) return out;
   out.in = true, out.host = best->host, out.session = best->session.id;
+  if (const auto it = g_starts.find(best->session.id); it != g_starts.end()) out.match = it->second;
   for (uint64_t x : best->members_public) out.members.push_back(x);
   for (uint64_t x : best->members_private) out.members.push_back(x);
   return out;

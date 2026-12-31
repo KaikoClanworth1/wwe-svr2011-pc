@@ -16,6 +16,15 @@
 #include "stock_looks_page.h"
 #include "match_diag.h"
 #include "match_types.h"
+#include "hctp/slobber_anywhere.h"
+#include "defeat_clock.h"
+#include "iquit.h"
+#include "king_of_the_ring.h"
+#include "match_sounds.h"
+#include "match_tools.h"
+#include "team_matches.h"
+#include "menu_panel.h"
+#include "backstage_normal.h"
 #include "cam_mod_moves.h"
 #include "menu_hooks.h"
 #include "frame_rate.h"
@@ -23,6 +32,8 @@
 #include "no_mods.h"
 #include "pad_types.h"
 
+#include <sstream>
+#include <fstream>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -49,16 +60,26 @@
 #include <rex/system/xmemory.h>
 
 #include "arena_mods.h"
+#include "../modmaker/svrfmt/jboy.h"
+#include "../modmaker/svrfmt/pac.h"
+#include "graphics_page.h"
 #include "match_hud.h"
 #include "online.h"
 #include "online_chat.h"
+#include "online_mods.h"
+#include "online_rooms.h"
 #include "online_rules.h"
 #include "p2p.h"
 #include "script_input.h"
 #include "weapons_page.h"
+#include "weapon_sounds.h"
+#include "weapon_mods.h"
 #include "generated/default/svr2011_init.h"
 #include "free_cam.h"
 #include "crowd_fight.h"
+#include "backstage_access.h"
+#include "ring_rules.h"
+#include "weapon_mods.h"
 #include "caller_nv.h"
 #include "match_box.h"
 #include "match_record.h"
@@ -66,6 +87,9 @@
 #include "thread_cpu.h"
 #include "util.h"
 #include "../modmaker/svrfmt/bytes.h"
+
+// (the commentators at a moved desk: set far below, beside the announce tables' code, whatever namespace that is in)
+void (*g_announce_table_seats)(uint8_t* base) = nullptr;
 
 namespace svr2011 {
 std::atomic<uint32_t> g_match_rule{~0u}, g_match_arena{~0u};  // (the last match placed: LastMatch)
@@ -139,11 +163,16 @@ struct Backstage {
 Backstage g_backstage[] = {
     {0xA070, 0x08, 3, 0x0D},  // TRIPLE THREAT: after TLC (like NORMAL)
     {0xA079, 0x09, 4, 0x0E},  // FATAL-4-WAY: after TLC (like NORMAL)
-    {0xA09C, 0x0A, 6, 0x23},  // 6-MAN: after LADDER (like BATTLE ROYAL)
+    // 6-MAN: after ARMAGEDDON (and LUMBERJACK), before LADDER (like BATTLE ROYAL). Not after LADDER: THREE STAGES OF HELL
+    // has LADDER's node id there (kPlainModes), and of two submenus with one id only the first one's rows ever open.
+    {0xA07F, 0x0A, 6, 0x23},
 };
 constexpr uint32_t kBackstageSubmenu = 0xA05D, kBackstageSubmenuGroup = 0x07;  // its row
 constexpr uint32_t kBackstageAreasGroup = 0x14;                               // its areas
 constexpr uint32_t kBackstageFirstRule = 0x70, kBackstageLastRule = 0x76;
+constexpr uint32_t kTagTornado = 0x09;  // (TAG TEAM TORNADO: two on two online, online_rules.cpp)
+constexpr uint32_t kOneOnTwo = 0x0F;    // (the tornado handicap)
+constexpr uint32_t kSixManTag = 0x08;   // (6-MAN TAG: three against three online)
 
 // Backstage mods with their own row (arena_mods.h BackstageRows: e.g. the SvR
 // 2008 parking lot): in BACKSTAGE (1 on 1, group 0x12), after the row of
@@ -152,8 +181,86 @@ constexpr uint32_t kBackstageFirstRule = 0x70, kBackstageLastRule = 0x76;
 // group is remembered: picking it plays that room's rule with the mod's bg78.
 constexpr uint32_t kBackstage1v1Group = 0x12, kBackstage1v1FirstRule = 0x1B;
 constexpr uint32_t kOwnRowLabel = 0x0FA0B000;
-int g_own_row_index[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 int g_pending_own_row = -1;
+// They are in no list themselves: each BACKSTAGE (ONE ON ONE's, TWO ON TWO's and the three of TRIPLE THREAT, FATAL-4-WAY and 6-MAN; the
+// user, 23 and 24 Dec) gets a submenu for each family of rows - HCTP, SYM, or the manifests' menu= - as a list has 14 rows and never
+// scrolls (seen 24 Dec, build 45): more than 14 rows of a family are pages, "SYM" and "SYM 2". For more than two people only rows with
+// a room and their 15 start places, as copies of their room's 2 on 2 rule (0x70 + room), reshaped for that many people.
+struct OwnMenu {
+  std::string name;
+  std::vector<int> rows;  // (the backstage mods', arena_mods.h BackstageRows)
+};
+struct OwnPick {  // a room's row in the menus: picking it plays that mod
+  uint32_t group, row;
+  int own, six, more;  // (the mod's row, HctpSix, the g_backstage entry or -1)
+};
+std::vector<OwnPick> g_own_picks;
+std::vector<std::string> g_own_menu_names;  // (kOwnMenuLabel + i)
+constexpr uint32_t kOwnMenuLabel = kOwnRowLabel + 0x40;
+constexpr size_t kMaxOwnMenus = 6;  // (in one list of 14 with the game's 7 areas and FREE-ROAMING; in 6-MAN's as many as fit beside 2-2-2 and 10 MINUTES)
+// ... and HCTP's two other match types of six, a submenu each after them in 6-MAN's BACKSTAGE, for HCTP's rooms and for SYM's (which has
+// both backstage too: its rules 19 and 22) (re_play_rules.md 12.1, 15.3, 16.3, 16.5 [C]):
+// three teams of two, partners by slot 0 + 2, 1 + 3, 4 + 5; and ten minutes with a holder - only he can be beaten, who beats
+// him is the new one, the one at the bell wins. The second is the game's own CHAMPIONSHIP SCRAMBLE (live +60, its judge
+// sub_82245618 / sub_82333E10; the holder's person + 1 at live +9990), with everybody there from the start.
+// The plain one is three against three in their rooms, everybody active, the first fall wins it for his side (HCTP's rule 0x12, SYM's type 18
+// [C re_play_rules.md 12.1, 15.3]): kSixSides, set as the match is. Neither game has a match of six each for himself but the ten minutes.
+enum HctpSix : int { kSixPlain = 0, kSixTeams = 1, kSixTime = 2, kSixSides = 3, kSymIQuit = 4 };  // (the last one no match of six: SYM's I QUIT, only in a menu's pick)
+int g_pending_six = kSixPlain, g_six = kSixPlain;
+int g_anywhere_row = -1;  // (HCTP's SLOBBER KNOCKER: ANYWHERE in HANDICAP's group: hctp/slobber_anywhere.cpp)
+bool g_pending_anywhere = false;
+bool g_course_match = false;  // (a Slobber Knocker ANYWHERE was chosen, HCTP's or SYM's: no time limit of the match's own)
+int g_other_anywhere_row = -1;  // (the other course's, SYM's: hctp::AnywhereOther)
+bool g_pending_other_anywhere = false;
+bool g_pending_sym_iquit = false, g_sym_iquit = false;  // (SymIQuitMatch)
+// (1: SYM I QUIT is in ONE ON ONE's BACKSTAGE, offline only; SVR2011_TEST_SYM_IQUIT=0 takes it out, 2 makes every one on one in SYM's rooms one)
+int SymIQuitTest() {
+  static const int v = [] { const char* e = std::getenv("SVR2011_TEST_SYM_IQUIT"); return e ? std::atoi(e) : 1; }();
+  return v;
+}
+constexpr const char* kSixName[] = {" 2-2-2", " 10 MINUTES"};  // (after the family's name)
+bool HasSix(const OwnMenu& m) { return m.name == "HCTP" || m.name == "SYM"; }
+static_assert(svr2011::kMaxBackstageRows <= 0x40);
+constexpr size_t kListRows = 14;                     // (the most a list has)
+constexpr uint8_t kSixTeam[6] = {0, 1, 0, 1, 2, 2}, kSixSide[6] = {0, 1, 0, 1, 0, 1};
+constexpr uint8_t kSixTeamSym[6] = {0, 0, 1, 1, 2, 2};  // (SYM's 2-2-2, its rule 19 [sym-rules, m_TeamTbl 0x398fa0 kind 12])
+const uint8_t* SixTeams(int hctp) { return g_six == kSixSides ? kSixSide : hctp >= 100 && hctp < 200 ? kSixTeamSym : kSixTeam; }
+bool g_session_sym = false;  // (online, 2-2-2: the session's room is one of SYM's)
+constexpr size_t kHctpStarts = 15;  // (an HCTP row's start= places: 2 + 3 + 4 + 6 people)
+bool OwnRowRule(const svr2011::BackstageRow& row, uint32_t rule) {
+  if (row.area < 0) return false;
+  return rule == kBackstage1v1FirstRule + uint32_t(row.area) || (row.hctp > 0 && rule == kBackstageFirstRule + uint32_t(row.area));
+}
+std::vector<OwnMenu> OwnMenus(bool more_than_two) {
+  std::vector<OwnMenu> out;
+  const auto& own = svr2011::BackstageRows();
+  const auto page = [](const std::string& name, size_t n) { return n ? name + " " + std::to_string(n + 1) : name; };
+  for (size_t k = 0; k < own.size() && k < svr2011::kMaxBackstageRows; ++k) {
+    const auto& row = own[k];
+    if (row.area < 0) continue;
+    if (more_than_two && (row.hctp <= 0 || row.starts.size() != kHctpStarts)) {  // (nobody may start outside the room)
+      REXLOG_WARN("match types: backstage row '{}' only for ONE ON ONE: {} start places in its manifest, not {}", row.label, row.starts.size(), kHctpStarts);
+      continue;
+    }
+    const std::string name = !row.menu.empty() ? row.menu : row.hctp >= 30 && row.hctp < 40 ? "HCTP" : row.hctp >= 100 && row.hctp < 200 ? "SYM" : "MORE ROOMS";
+    OwnMenu* to = nullptr;
+    for (size_t n = 0; !to; ++n) {
+      const auto at = std::find_if(out.begin(), out.end(), [&](const OwnMenu& m) { return m.name == page(name, n); });
+      if (at == out.end()) to = &out.emplace_back(OwnMenu{page(name, n), {}});
+      else if (at->rows.size() < kListRows) to = &*at;
+    }
+    to->rows.push_back(int(k));
+  }
+  for (; out.size() > kMaxOwnMenus; out.pop_back())
+    REXLOG_WARN("match types: BACKSTAGE's submenu '{}' left out: there are {} already", out.back().name, kMaxOwnMenus);
+  return out;
+}
+uint32_t OwnMenuLabel(const std::string& name) {
+  const auto at = std::find(g_own_menu_names.begin(), g_own_menu_names.end(), name);
+  const size_t i = size_t(at - g_own_menu_names.begin());
+  if (at == g_own_menu_names.end()) g_own_menu_names.push_back(name);
+  return kOwnMenuLabel + uint32_t(i);
+}
 std::vector<uint32_t> g_own_row_text;  // guest strings
 
 // WEAPONS EVERYWHERE: after each EXTREME RULES row (rules 0x4D-0x50, no
@@ -168,6 +275,40 @@ constexpr uint32_t kExitLabel = 0xAFC1, kMainGroup = 0x01;  // (the main menu's 
 #endif
 constexpr uint32_t kExtremeFirst = 0x4D, kExtremeLast = 0x50;
 constexpr uint32_t kFullGroup = 0x06;  // ONE ON ONE: 14 rows, the most a list shows
+// MORE MATCHES (based on Chanakya's match tools): the last row of ONE ON ONE, FATAL-4-WAY, 6-MAN and HANDICAP, MATCH
+// CREATOR, becomes a submenu of the matches there is no room for (kMoreRows, kTeamRows) and MATCH CREATOR - in ONE ON
+// ONE FALLS COUNT ANYWHERE too (as a 15th row it pushed MATCH CREATOR out of sight). A list with none of them switched
+// on is as it was.
+constexpr uint32_t kMatchCreatorLabel = 0xA0D3, kFcaLabel = 0xA054;
+enum class More { kNone, kIQuit, kClock, kKing, kTeam };
+struct MoreRow {
+  uint32_t in;     // the list (kRows' groups)
+  const char* mod;
+  uint32_t label;  // (its description: + 1)
+  uint32_t rule;
+  More what;
+};
+constexpr MoreRow kMoreRows[] = {{kFullGroup, "i_quit", svr2011::kIQuitLabel, svr2011::kIQuitRule, More::kIQuit},
+                                 {kFullGroup, "defeat_clock", svr2011::kClockLabel, 0x00, More::kClock},
+                                 {kFullGroup, "king_of_the_ring", svr2011::kKingLabel, 0x00, More::kKing}};
+// The team and handicap matches (switch team_matches): a match of the game's with other teams, everyone in the ring at
+// once. Its record gets them while it is set up and played (ShapeTeams; put back as any other: RestoreRule).
+using svr2011::TeamRow, svr2011::kTeamRows;  // (team_matches.h)
+// All but the ones known to go wrong; those too with the test aid SVR2011_TEST_TEAM_ROWS=1. (Offline only: in an online
+// session a row of these lists counts for nothing, ForgetOfflineRow, and PORT RULES knows none of them.)
+bool TeamRowOn(const TeamRow& m) {
+  static const bool all = svr2011::EnvFlag("SVR2011_TEST_TEAM_ROWS");
+  return !m.held || all;
+}
+struct MoreAt {
+  uint32_t group, row;
+  More what;
+  int team;  // (kTeamRows, for kTeam)
+};
+std::vector<MoreAt> g_more_at;
+More g_pending_more = More::kNone;
+int g_pending_team = -1;
+int g_team = -1;  // the row of kTeamRows set up last (-1: another match)
 struct WeaponsRow {
   uint32_t group;
   uint32_t index;  // its place in the group
@@ -214,6 +355,7 @@ uint32_t g_weapons_text[2] = {};
 // copy: player 1 against an endless line of opponents, one at a time, until
 // pinned (see "Slobber Knocker" below).
 constexpr uint32_t kSlobberLabel = 0x0FA0B102, kSlobberText = 0x0FA0B103;
+using svr2011::hctp::kAnywhereLabel, svr2011::hctp::kAnywhereText, svr2011::hctp::kAnywhereOtherLabel, svr2011::hctp::kAnywhereOtherText;
 constexpr uint32_t kGauntletRow = 0xA081, kHandicapGroup = 0x0B, kGauntlet = 0x52;
 constexpr int kSlobberPeople = 5;  // player 1, the opponent in the match, 3 waiting
 int g_slobber_row = -1;  // its place in the group
@@ -229,14 +371,18 @@ uint32_t g_slobber_text[2] = {};
 constexpr uint32_t kGeLabel = 0x0FA0B10C, kGeText = 0x0FA0B10D, kGeErLabel = 0x0FA0B10E, kGeErText = 0x0FA0B10F;
 constexpr int kGePeople = 6;
 int g_ge_row = -1, g_ge_er_row = -1;  // their places in the group
+int g_turmoil_row = -1;                // GAUNTLET TURMOIL's (match_tools.h; the same match without its timer)
+bool g_pending_turmoil = false;
 bool g_pending_ge = false;
 bool g_ge = false;  // the match set up is a Gauntlet Eliminator
+std::atomic<bool> g_no_allies{false};  // ... one no ally runs into (NoAlliesMatch)
 // ONLINE: the session's port rules play another rule than the session's own
 // (GAUNTLET ELIMINATOR: 6-MAN 0x08 -> the gauntlet 0x52). The lobby's set-up
 // (sub_827374A0) sees it, but the match's live rules are built again from
 // the session's rule at its start (sub_828C48E8): there it's swapped too.
 uint32_t g_online_from = ~0u, g_online_to = ~0u;
 uint32_t g_setup_serial = 0;  // (match set-ups so far: the people builder's gauntlet line once per match)
+uint32_t g_lj_started_setup = ~0u;  // (the set-up whose LUMBERJACK match has started: later people builds are the menus')
 // The rule of the last match set-up (sub_828BD278's r4). Report 99ffde: from the menus the people are built
 // (sub_828BBEF0) while the live settings' rule (0x82E3DE00) still says 00 - it becomes the gauntlet 0x52 only as
 // the match loads - so SLOBBER KNOCKER's and GAUNTLET ELIMINATOR's fills, gated on the live rule, never ran
@@ -308,9 +454,10 @@ bool g_pending_stages = false;
 int g_pending_set = 0;
 uint32_t g_stages_set_text[2 * svr2011::kThreeStagesSets] = {};
 // A set's match in a mode (its normal one): the TLC one for sets 3 and 5, the
-// cell one for set 4.
+// cell one for set 4; PICK THE FALLS' three rings the same.
 uint32_t SetRule(uint32_t normal, int set) {
   constexpr uint32_t kNormals[] = {0x00, 0x03, 0x0D, 0x0E}, kTlc[] = {0x48, 0x49, 0x4A, 0x4B}, kCell[] = {0x31, 0x32, 0x33, 0x34};
+  if (set >= svr2011::kThreeStagesPick) set = set == svr2011::kThreeStagesPick ? 0 : set == svr2011::kThreeStagesPick + 1 ? 3 : 4;
   for (int i = 0; i < 4; ++i)
     if (normal == kNormals[i]) return set == 3 || set == 5 ? kTlc[i] : set == 4 ? kCell[i] : normal;
   return normal;
@@ -329,8 +476,9 @@ std::vector<int> SetsFor(uint32_t normal) {
                 "the match)");
   }
   std::vector<int> sets{0, 2};
-  if (SetRule(normal, 3) == normal) return sets;
-  if (svr2011::MatchTypeSwitchOn("three_stages_tables_ladders")) sets.push_back(5), sets.push_back(3);
+  const bool rings = SetRule(normal, 3) != normal, pick = svr2011::MatchTypeSwitchOn("three_stages_pick");
+  if (rings && svr2011::MatchTypeSwitchOn("three_stages_tables_ladders")) sets.push_back(5), sets.push_back(3);
+  for (int k = 0; pick && k < (rings ? svr2011::kThreeStagesPicks : 1); ++k) sets.push_back(svr2011::kThreeStagesPick + k);
   return sets;
 }
 
@@ -378,48 +526,38 @@ bool g_elimination = false;  // the match set up is an ELIMINATION one
 uint32_t g_elim_text[2] = {};
 // SPECIAL REFEREE (suggestions 5d18a6 / 24241f; the user, 15 Dec: a section of its own in PLAY): PLAY -> SPECIAL
 // REFEREE, where the cut CHAMPIONSHIP SCRAMBLE record stood (no rows hang from its node; its row there was hidden),
-// with a row per size and a YOU REFEREE one each. A match with one more person, the special referee: a match slot of
+// with a row per size. A match with one more person, the special referee: a match slot of
 // kind 1 (role +2624 1), and the game leaves the normal referee out when any slot is one (sub_828BAD18), whatever the
 // rule - ONE ON ONE is the game's own rule 0x53, the other sizes their own rule with the referee's slot added. The
 // game's referee code runs it: a CPU referee counts pins and count-outs, a player's counts with A; he can't be
 // pinned (+446 1). Picked on the select screen of the rule `like` (as many picks as people, the referee's slot a
-// wrestler's while it runs - ShapeRule - and kind 1 as the people are built - SgrPeople). YOU REFEREE: player 1 plays
-// the referee.
+// wrestler's while it runs - ShapeRule - and kind 1 as the people are built - SgrPeople). Whoever's
+// controller is on the referee's panel there referees: the YOU REFEREE rows of 2.2.8 did nothing else (out, 28 Dec).
 constexpr uint32_t kSgrLabel = 0x0FA0B130, kSgrText = 0x0FA0B131;
-constexpr uint32_t kSgrRowText = 0x0FA0B140;  // (+ 4 x mode: label, description, YOU REFEREE's label, its description)
+constexpr uint32_t kSgrRowText = 0x0FA0B140;  // (+ 2 x mode: label, description)
 constexpr uint32_t kSpecialRef = 0x53, kPlayGroup = 0x02, kPlayCutRow = 0xA038;
 struct SgrMode {
-  const char *label, *about, *you_label, *you_about;
+  const char *label, *about;
   uint32_t rule, like;                // the match played; the rule whose select screen has its picks
   uint32_t ref_slot;                  // the referee's slot (the wrestlers before it)
   uint8_t ref_place, ref_team;        // ... its start place and team in the rule's slots
-  bool ready, you_ready;              // offered (proven in a run); else only with SVR2011_TEST_SGR_ALL=1
+  bool ready, player_ready;           // offered, a player may referee (proven in a run); else only with SVR2011_TEST_SGR_ALL=1
 };
 const SgrMode kSgrModes[] = {
-    {"ONE ON ONE", "One on one with a Superstar of your choice as the referee: he counts the pins and the count-outs.",
-     "ONE ON ONE: YOU REFEREE", "Two Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
+    {"ONE ON ONE", "One on one with a Superstar as the referee. Pick on the REFEREE panel yourself to be the referee.",
      kSpecialRef, kTripleThreat, 2, 2, 2, true, true},
-    {"TAG TEAM", "Two on two with a Superstar of your choice as the referee.",
-     "TAG TEAM: YOU REFEREE", "Two teams wrestle and you are the referee: press A to count a pin or a count-out.",
+    {"TAG TEAM", "Two on two with a Superstar as the referee. Pick on the REFEREE panel yourself to be the referee.",
      0x03, 0x13, 4, 2, 2, true, true},
-    {"TORNADO TAG", "Two on two, all four in the ring, with a Superstar of your choice as the referee.",
-     "TORNADO TAG: YOU REFEREE", "Two teams wrestle, all in the ring, and you are the referee: press A to count.",
+    {"TORNADO TAG", "Two on two, all in the ring. Pick on the REFEREE panel yourself to be the referee.",
      0x04, 0x13, 4, 4, 2, true, true},
     {"TRIPLE THREAT", "Three Superstars, every one for himself, with a fourth as the referee.",
-     "TRIPLE THREAT: YOU REFEREE", "Three Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
      kTripleThreat, kFatal4Way, 3, 3, 3, false, false},
     {"FATAL-4-WAY", "Four Superstars, every one for himself, with a fifth as the referee.",
-     "FATAL-4-WAY: YOU REFEREE", "Four Superstars wrestle and you are the referee: press A to count a pin or a count-out.",
      kFatal4Way, 0x26, 4, 4, 4, false, false},
 };
-struct SgrRow {
-  int mode;
-  bool you;
-};
-std::vector<SgrRow> g_sgr_rows;    // the section's rows, in order
+std::vector<int> g_sgr_rows;       // the section's rows, in order: their modes
 uint32_t g_sgr_group = ~0u;        // its group
 int g_pending_sgr = -1, g_sgr = -1;  // the mode picked / the match set up is (-1: none)
-bool g_pending_sgr_you = false, g_sgr_you = false;  // player 1 the referee
 std::map<uint32_t, uint32_t> g_sgr_text;
 // Test aid: SVR2011_TEST_SGR_SELECT=native - the game's own select screen of rule 0x53 (its 1 on 1 select with a
 // third person) instead of TRIPLE THREAT's.
@@ -434,7 +572,24 @@ int g_test_rule = -1;
 // Test aid: SVR2011_TEST_MODE=<mode> - ONE ON ONE NORMAL (route match) plays
 // a mode only a runtime row gives: three_stages, elimination_tt,
 // elimination_f4w, weapons, slobber, lumberjack (as if its row was picked).
-enum class TestMode { kNone, kThreeStages, kElimTT, kElimF4W, kWeapons, kSlobber, kLumberjack, kGauntletElim, kGauntletElimEr, kMystery, kRoof };
+enum class TestMode { kNone, kThreeStages, kElimTT, kElimF4W, kWeapons, kSlobber, kLumberjack, kGauntletElim, kGauntletElimEr, kTurmoil, kMystery, kRoof, kClock, kIQuit, kKing, kTeam, kAnywhere, kSymAnywhere };
+// (mode team: SVR2011_TEST_TEAM=<row of kTeamRows>[,<row>...] - a list: one after the other, each time a match is set up from
+// the menus; after the last one ONE ON ONE NORMAL stays on it, or is the game's own again with SVR2011_TEST_MODE_ONCE=1)
+size_t g_test_team_at = 0;
+const std::vector<int>& TestTeams() {
+  static const std::vector<int> rows = [] {
+    std::vector<int> r;
+    const std::string v = svr2011::Env("SVR2011_TEST_TEAM");
+    for (size_t at = 0; at <= v.size();) {
+      const size_t end = std::min(v.find(',', at), v.size());
+      if (end > at || r.empty()) r.push_back(std::clamp(std::atoi(v.substr(at, end - at).c_str()), 0, int(std::size(kTeamRows)) - 1));
+      at = end + 1;
+    }
+    return r;
+  }();
+  return rows;
+}
+int TestTeam() { return TestTeams()[std::min(g_test_team_at, TestTeams().size() - 1)]; }
 TestMode g_test_mode = TestMode::kNone;
 
 // Node ids (+0x1C): the game finds a node by binary search over the table
@@ -445,15 +600,45 @@ TestMode g_test_mode = TestMode::kNone;
 // parent's group, the same for both); its own rows, at the table's end, get
 // new ids above all others. (A new top id in the middle left B doing nothing
 // in the submenu after backing out of character select.)
+// The finished table against the game's own look-ups, for the log. A row that opens a list finds it as the first group
+// of the row's depth + 1 (+0x16, the group's first row) whose rows hang from the row's node (+0x38: sub_82BAA050) - of
+// two such groups the second never opens (6-MAN -> BACKSTAGE, 2.1.6-2.2.9); nodes must not go down (sub_82BA9B48's
+// binary search); a list shows 14 rows. How many groups there are doesn't matter: the game sizes its index by the
+// highest one (sub_82BAA378).
+void CheckMenu(const uint8_t* table, uint32_t total) {
+  std::map<uint32_t, std::pair<uint32_t, uint32_t>> first;  // group -> its first row's parent, depth
+  std::map<uint32_t, uint32_t> rows;
+  uint32_t top_group = 0, top_node = 0;
+  for (uint32_t i = 0; i < total; ++i) {
+    const uint8_t* rec = table + kFirst + i * kRec;
+    const uint32_t group = Rd32(rec + 0x18), node = Rd32(rec + 0x1C);
+    first.emplace(group, std::make_pair(Rd32(rec + 0x38), uint32_t(rec[0x16])));
+    ++rows[group];
+    if (node < top_node) REXLOG_WARN("match types: menu row {} (label {:X}) has node {:X} after {:X}", i, Rd32(rec), node, top_node);
+    top_group = std::max(top_group, group), top_node = std::max(top_node, node);
+  }
+  std::map<std::pair<uint32_t, uint32_t>, uint32_t> lists;  // (parent, depth) -> the group that opens
+  for (const auto& [group, at] : first)
+    if (const auto [it, fresh] = lists.emplace(at, group); !fresh)
+      REXLOG_WARN("match types: menu groups {:02X} and {:02X} both hang from node {:X} - the second never opens", it->second,
+                  group, at.first);
+  for (const auto& [group, n] : rows)
+    if (n > 14) REXLOG_WARN("match types: menu group {:02X} has {} rows (a list shows 14)", group, n);
+  REXLOG_INFO("match types: the menus' highest group {:02X}, node {:X}, {} rows", top_group, top_node, total);
+}
+
 // The menu table with the rows added (empty if it isn't the main menus).
 std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   if (size < kFirst || Rd32(table) != 1) return {};
   g_weapons_rows.clear();
   g_roof_rows.clear();
   g_stages_rows.clear();
+  svr2011::MenuPanelRowsClear();
   g_elim_rows.clear();
   g_sgr_rows.clear();
   g_sgr_group = ~0u;
+  g_more_at.clear();
+  g_own_picks.clear();
   const uint32_t total = Rd32(table + 4), shown = Rd32(table + 8);
   if (total == 0 || total > 0x1000 || kFirst + total * kRec > size) return {};
   // Test aid: SVR2011_TEST_MENU_DUMP=<hex group> - that group's records and
@@ -470,13 +655,14 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   }
   // The rows the BACKSTAGE submenus copy, and free node / group ids.
   const uint8_t* submenu = nullptr;
-  std::vector<const uint8_t*> areas;
+  std::vector<const uint8_t*> areas, areas_one;  // (2 on 2, 1 on 1)
   uint32_t node = 0, group = 0;
   for (uint32_t i = 0; i < total; ++i) {
     const uint8_t* rec = table + kFirst + i * kRec;
     node = std::max(node, Rd32(rec + 0x1C) + 1);
     group = std::max(group, Rd32(rec + 0x18) + 1);
     if (Rd32(rec) == kBackstageSubmenu && Rd32(rec + 0x18) == kBackstageSubmenuGroup) submenu = rec;
+    if (Rd32(rec + 0x18) == kBackstage1v1Group && Rd32(rec + 0x54) == kScreenMatch) areas_one.push_back(rec);
     if (Rd32(rec + 0x18) == kBackstageAreasGroup && Rd32(rec + 0x54) == kScreenMatch) {
       areas.push_back(rec);
       const uint32_t r = Rd32(rec + 0x5C);
@@ -486,6 +672,43 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   std::vector<uint8_t> out(table, table + kFirst);
   std::vector<uint8_t> tail;  // the submenus' areas: new groups, at the end
   uint32_t added = 0;
+  // A family's submenu row, for the end of a BACKSTAGE list (+0x3C as a row that isn't the last) ...
+  const auto OwnMenuRow = [&](uint32_t label, uint32_t in_group, uint32_t id, uint32_t parent) {
+    std::vector<uint8_t> row(submenu, submenu + kRec);
+    Wr32(row.data() + 0x00, label);
+    Wr32(row.data() + 0x04, kNoText);  // (no description line)
+    Wr32(row.data() + 0x14, Rd32(submenu + 0x14) + 0x100);  // (one down from BACKSTAGE itself)
+    Wr32(row.data() + 0x18, in_group);
+    Wr32(row.data() + 0x1C, id);
+    Wr32(row.data() + 0x38, parent);
+    Wr32(row.data() + 0x40, 0);
+    Wr32(row.data() + 0x3C, Rd32(row.data() + 0x3C) & ~2u);
+    ++added;
+    return row;
+  };
+  // ... and its rooms: a new group with new nodes, at the table's end, copies of their area's row.
+  const auto AddRooms = [&](const std::vector<int>& rows, bool one, uint32_t parent, int six, int more) {
+    const auto& own = svr2011::BackstageRows();
+    const auto& from = one ? areas_one : areas;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const uint8_t* like = from[0];
+      for (const uint8_t* a : from)
+        if (Rd32(a + 0x5C) == (one ? kBackstage1v1FirstRule : kBackstageFirstRule) + uint32_t(own[size_t(rows[i])].area)) like = a;
+      std::vector<uint8_t> leaf(like, like + kRec);
+      Wr32(leaf.data() + 0x00, kOwnRowLabel + uint32_t(rows[i]));
+      Wr32(leaf.data() + 0x64, kNoText);
+      Wr32(leaf.data() + 0x14, Rd32(like + 0x14) + 0x100);
+      Wr32(leaf.data() + 0x18, group);
+      Wr32(leaf.data() + 0x1C, node++);
+      Wr32(leaf.data() + 0x38, parent);
+      Wr32(leaf.data() + 0x40, 0);
+      Wr32(leaf.data() + 0x3C, i + 1 == rows.size() ? Rd32(like + 0x3C) | 2u : Rd32(like + 0x3C) & ~2u);
+      tail.insert(tail.end(), leaf.begin(), leaf.end());
+      g_own_picks.push_back({group, uint32_t(i), rows[i], six, more});
+      ++added;
+    }
+    ++group;
+  };
   // (match type mods switched off: their rows aren't added)
   const bool elimination = svr2011::MatchTypeSwitchOn("elimination"), slobber = svr2011::MatchTypeSwitchOn("slobber_knocker");
   const bool mystery = svr2011::MatchTypeSwitchOn("mystery_opponent"), weapons = svr2011::MatchTypeSwitchOn("weapons_everywhere");
@@ -493,7 +716,15 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   bool structure_on[std::size(kStructures)];
   for (size_t s = 0; s < std::size(kStructures); ++s) structure_on[s] = svr2011::MatchTypeSwitchOn(kStructures[s].mod);
   const bool gauntlet_elim = svr2011::MatchTypeSwitchOn("gauntlet_eliminator");
+  const bool turmoil = svr2011::MatchTypeSwitchOn("gauntlet_turmoil");
   const bool special_ref = svr2011::MatchTypeSwitchOn("special_referee");
+  const bool teams = svr2011::MatchTypeSwitchOn("team_matches");
+  const auto more_in = [&](uint32_t list) {
+    bool any = false;
+    for (const MoreRow& m : kMoreRows) any = any || (m.in == list && svr2011::MatchTypeSwitchOn(m.mod));
+    for (const TeamRow& m : kTeamRows) any = any || (m.in == list && teams && TeamRowOn(m));
+    return any && submenu;
+  };
   const bool roof_start = svr2011::MatchTypeSwitchOn("hiac_roof_start");
   const bool more_backstage = svr2011::MatchTypeSwitchOn("backstage_more_people");
   const bool free_roam_on = svr2011::MatchTypeSwitchOn("free_roaming_backstage");
@@ -516,8 +747,10 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
     for (int row = 0; row < sets; ++row) {
       const int k = offered[size_t(row)];
       std::vector<uint8_t> leaf(like, like + kRec);
-      Wr32(leaf.data() + 0x00, kStagesSetLabel + uint32_t(2 * k));
-      Wr32(leaf.data() + 0x04, kStagesSetLabel + uint32_t(2 * k + 1));
+      const bool pick = k >= svr2011::kThreeStagesPick;
+      const uint32_t text = pick ? svr2011::kPickFallsLabel + uint32_t(2 * (k - svr2011::kThreeStagesPick)) : kStagesSetLabel + uint32_t(2 * k);
+      Wr32(leaf.data() + 0x00, text);
+      Wr32(leaf.data() + 0x04, text + 1);
       Wr32(leaf.data() + 0x14, s.depth);
       Wr32(leaf.data() + 0x18, in_group);
       Wr32(leaf.data() + 0x1C, first_node + uint32_t(row));
@@ -526,6 +759,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
       Wr32(leaf.data() + 0x3C, row + 1 == sets ? Rd32(like + 0x3C) | 2u : Rd32(like + 0x3C) & ~2u);
       Wr32(leaf.data() + 0x5C, SetRule(s.normal, k));
       g_stages_rows.push_back({in_group, uint32_t(row), k});
+      if (pick) svr2011::MenuPanelRowAdd(in_group, uint32_t(row), text);  // (its falls: menu_panel.h)
       tail.insert(tail.end(), leaf.begin(), leaf.end());
       ++added;
     }
@@ -565,9 +799,8 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
         if (Rd32(r + 0x18) == kFullGroup && Rd32(r + 0x54) == kScreenMatch && Rd32(r + 0x5C) == 0) like = r;
       }
       static const bool all = std::getenv("SVR2011_TEST_SGR_ALL") != nullptr;
-      for (int you = 0; you < 2; ++you)
-        for (int m = 0; m < int(std::size(kSgrModes)); ++m)
-          if (all || (you ? kSgrModes[m].you_ready : kSgrModes[m].ready)) g_sgr_rows.push_back({m, you != 0});
+      for (int m = 0; m < int(std::size(kSgrModes)); ++m)
+        if (all || kSgrModes[m].ready) g_sgr_rows.push_back(m);
       if (like && !g_sgr_rows.empty()) {
         uint8_t* row = out.data() + out.size() - kRec;
         const uint8_t* first = table + kFirst;  // (a PLAY row that opens a submenu: ONE ON ONE's)
@@ -584,7 +817,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
         Wr32(row + 0x40, 0);
         for (size_t k = 0; k < g_sgr_rows.size(); ++k) {
           std::vector<uint8_t> leaf(like, like + kRec);
-          const uint32_t text = kSgrRowText + uint32_t(g_sgr_rows[k].mode) * 4 + (g_sgr_rows[k].you ? 2 : 0);
+          const uint32_t text = kSgrRowText + uint32_t(g_sgr_rows[k]) * 2;
           Wr32(leaf.data() + 0x00, text);
           Wr32(leaf.data() + 0x04, text + 1);
           Wr32(leaf.data() + 0x18, group);
@@ -592,7 +825,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
           Wr32(leaf.data() + 0x38, Rd32(rec + 0x1C));
           Wr32(leaf.data() + 0x40, 0);
           Wr32(leaf.data() + 0x3C, k + 1 == g_sgr_rows.size() ? Rd32(like + 0x3C) | 2u : Rd32(like + 0x3C) & ~2u);
-          Wr32(leaf.data() + 0x5C, kSgrModes[g_sgr_rows[k].mode].rule);
+          Wr32(leaf.data() + 0x5C, kSgrModes[g_sgr_rows[k]].rule);
           tail.insert(tail.end(), leaf.begin(), leaf.end());
           ++added;
         }
@@ -615,9 +848,109 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
       ++added;
       continue;
     }
+    if (const uint32_t list = Rd32(rec + 0x18); Rd32(rec) == kMatchCreatorLabel && more_in(list)) {
+      const uint8_t* like = nullptr;  // (the list's first match: its normal one)
+      for (uint32_t j = 0; j < total && !like; ++j)
+        if (const uint8_t* r = table + kFirst + j * kRec; Rd32(r + 0x18) == list && Rd32(r + 0x54) == kScreenMatch) like = r;
+      if (!like) continue;
+      std::vector<std::vector<uint8_t>> leaves;
+      // (the teams' rows: a shape with more than one is a list of its own when the list has other shapes too - a list shows 14)
+      struct ShapeList {
+        size_t row;  // (its place among the leaves)
+        size_t shape;
+        std::vector<int> teams;
+      };
+      std::vector<ShapeList> shape_lists;
+      const auto add = [&](uint32_t label, uint32_t about, uint32_t rule) {
+        leaves.emplace_back(like, like + kRec);
+        Wr32(leaves.back().data() + 0x00, label);
+        Wr32(leaves.back().data() + 0x04, about);
+        Wr32(leaves.back().data() + 0x5C, rule);
+      };
+      for (const MoreRow& m : kMoreRows) {
+        if (m.in != list || !svr2011::MatchTypeSwitchOn(m.mod)) continue;
+        g_more_at.push_back({group, uint32_t(leaves.size()), m.what, -1});
+        svr2011::MenuPanelRowAdd(group, uint32_t(leaves.size()), m.label);  // (what it lets the player choose, if anything)
+        add(m.label, m.label + 1, m.rule);
+      }
+      std::vector<std::vector<int>> of_shape(std::size(svr2011::kTeamShapes));
+      for (size_t k = 0; k < std::size(kTeamRows) && teams; ++k)
+        if (kTeamRows[k].in == list && TeamRowOn(kTeamRows[k])) of_shape[size_t(kTeamRows[k].shape)].push_back(int(k));
+      const auto shapes = std::count_if(of_shape.begin(), of_shape.end(), [](const auto& of) { return !of.empty(); });
+      for (size_t s = 0; s < of_shape.size(); ++s) {
+        if (of_shape[s].size() > 1 && shapes > 1) {
+          shape_lists.push_back({leaves.size(), s, of_shape[s]});
+          leaves.emplace_back(submenu, submenu + kRec);
+          Wr32(leaves.back().data() + 0x00, svr2011::kTeamShapeText + uint32_t(2 * s));
+          Wr32(leaves.back().data() + 0x04, svr2011::kTeamShapeText + uint32_t(2 * s + 1));
+          continue;
+        }
+        for (const int k : of_shape[s]) {
+          g_more_at.push_back({group, uint32_t(leaves.size()), More::kTeam, k});
+          const uint32_t text = svr2011::TeamRowText(size_t(k));
+          add(text, text + 1, kTeamRows[size_t(k)].rule);
+        }
+      }
+      for (const Row& row : kRows)
+        if (row.label == kFcaLabel && list == kFullGroup && svr2011::MatchTypeSwitchOn(row.mod))
+          add(row.label, Rd32(like + 0x04), row.rule), Wr32(leaves.back().data() + 0x64, row.description);
+      leaves.emplace_back(rec, rec + kRec);
+      const uint32_t depth = Rd32(submenu + 0x14) + 0x100;
+      for (size_t k = 0; k < leaves.size(); ++k) {
+        uint8_t* leaf = leaves[k].data();
+        const bool last = k + 1 == leaves.size();
+        Wr32(leaf + 0x14, last ? Rd32(rec + 0x14) + 0x100 : depth);
+        Wr32(leaf + 0x18, group);
+        Wr32(leaf + 0x1C, node + uint32_t(k));
+        Wr32(leaf + 0x38, Rd32(rec + 0x1C));
+        Wr32(leaf + 0x3C, last ? Rd32(leaf + 0x3C) | 2u : Rd32(leaf + 0x3C) & ~2u);
+        Wr32(leaf + 0x40, 0);
+        tail.insert(tail.end(), leaves[k].begin(), leaves[k].end());
+      }
+      uint8_t* row = out.data() + out.size() - kRec;
+      std::memcpy(row, submenu, kRec);
+      Wr32(row + 0x00, svr2011::kMoreMatchesLabel);
+      Wr32(row + 0x04, svr2011::kMoreMatchesText);
+      Wr32(row + 0x14, Rd32(submenu + 0x14));
+      Wr32(row + 0x18, list);
+      Wr32(row + 0x1C, Rd32(rec + 0x1C));
+      Wr32(row + 0x38, Rd32(rec + 0x38));
+      Wr32(row + 0x3C, (Rd32(submenu + 0x3C) & ~2u) | (Rd32(rec + 0x3C) & 2u));
+      Wr32(row + 0x40, 0);
+      REXLOG_INFO("match types: MORE MATCHES in list {:02X}: {} rows, group {:02X}", list, leaves.size(), group);
+      const uint32_t first_node = node;
+      added += uint32_t(leaves.size());
+      node += uint32_t(leaves.size());
+      ++group;
+      for (const ShapeList& s : shape_lists) {
+        for (size_t k = 0; k < s.teams.size(); ++k) {
+          const TeamRow& m = kTeamRows[size_t(s.teams[k])];
+          const uint32_t text = svr2011::TeamRowText(size_t(s.teams[k]));
+          std::vector<uint8_t> leaf(like, like + kRec);
+          Wr32(leaf.data() + 0x00, text);
+          Wr32(leaf.data() + 0x04, text + 1);
+          Wr32(leaf.data() + 0x14, depth + 0x100);
+          Wr32(leaf.data() + 0x18, group);
+          Wr32(leaf.data() + 0x1C, node + uint32_t(k));
+          Wr32(leaf.data() + 0x38, first_node + uint32_t(s.row));
+          Wr32(leaf.data() + 0x3C, k + 1 == s.teams.size() ? Rd32(like + 0x3C) | 2u : Rd32(like + 0x3C) & ~2u);
+          Wr32(leaf.data() + 0x40, 0);
+          Wr32(leaf.data() + 0x5C, m.rule);
+          g_more_at.push_back({group, uint32_t(k), More::kTeam, s.teams[k]});
+          tail.insert(tail.end(), leaf.begin(), leaf.end());
+        }
+        REXLOG_INFO("match types: MORE MATCHES in list {:02X}, {}: {} rows, group {:02X}", list, svr2011::kTeamShapes[s.shape].name,
+                    s.teams.size(), group);
+        added += uint32_t(s.teams.size());
+        node += uint32_t(s.teams.size());
+        ++group;
+      }
+      continue;
+    }
     if (Rd32(rec + 0x54) != kScreenMatch) continue;
     for (const Row& row : kRows) {
       if (Rd32(rec) != row.anchor || Rd32(rec + 0x18) != row.group || !svr2011::MatchTypeSwitchOn(row.mod)) continue;
+      if (row.label == kFcaLabel && more_in(kFullGroup)) continue;  // (in MORE MATCHES)
       uint8_t* prev = out.data() + out.size() - kRec;
       std::vector<uint8_t> copy(prev, prev + kRec);
       Wr32(copy.data() + 0x00, row.label);
@@ -667,6 +1000,51 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
       ++added;
       REXLOG_INFO("match types: SLOBBER KNOCKER at group {:02X} row {}", kHandicapGroup, index);
     }
+    // (HCTP's, through its six backstage rooms: right after it, with HCTP's rooms and the tables in their package)
+    if (slobber && svr2011::hctp::AnywhereAvailable() && Rd32(rec) == kGauntletRow && Rd32(rec + 0x18) == kHandicapGroup) {
+      std::vector<uint8_t> copy(rec, rec + kRec);
+      Wr32(copy.data() + 0x00, kAnywhereLabel);
+      Wr32(copy.data() + 0x04, kAnywhereText);
+      Wr32(copy.data() + 0x40, 0);
+      Wr32(copy.data() + 0x5C, kBackstage1v1FirstRule);
+      uint8_t* prev = out.data() + out.size() - kRec;  // (the group's last row stays last)
+      const uint32_t flags = Rd32(prev + 0x3C);
+      Wr32(prev + 0x3C, flags & ~2u);
+      Wr32(copy.data() + 0x3C, (Rd32(copy.data() + 0x3C) & ~2u) | (flags & 2u));
+      int index = 0;
+      for (size_t at = kFirst; at < out.size(); at += kRec)
+        if (Rd32(out.data() + at + 0x18) == kHandicapGroup) ++index;
+      g_anywhere_row = index;
+      svr2011::MenuPanelRowAdd(kHandicapGroup, uint32_t(index), kAnywhereLabel);  // (the ten best times)
+      out.insert(out.end(), copy.begin(), copy.end());
+      ++added;
+      REXLOG_INFO("match types: SLOBBER KNOCKER: ANYWHERE at group {:02X} row {}", kHandicapGroup, index);
+    }
+    // (SYM's, through five of its rooms: after HCTP's)
+    if (static bool told = false; !std::exchange(told, true)) {
+      const auto* other = svr2011::hctp::AnywhereOtherCourse();
+      if (other) REXLOG_INFO("sym anywhere: in this build");
+      else REXLOG_WARN("sym anywhere: NOT in this build (src/sym/slobber_sym.cpp isn't linked)");
+    }
+    if (auto* other = svr2011::hctp::AnywhereOtherCourse(); slobber && other && other->Available() && Rd32(rec) == kGauntletRow && Rd32(rec + 0x18) == kHandicapGroup) {
+      int index = 0;
+      for (size_t at = kFirst; at < out.size(); at += kRec)
+        if (Rd32(out.data() + at + 0x18) == kHandicapGroup) ++index;
+      std::vector<uint8_t> copy(rec, rec + kRec);
+      Wr32(copy.data() + 0x00, kAnywhereOtherLabel);
+      Wr32(copy.data() + 0x04, kAnywhereOtherText);
+      Wr32(copy.data() + 0x40, 0);
+      Wr32(copy.data() + 0x5C, kBackstage1v1FirstRule);
+      uint8_t* prev = out.data() + out.size() - kRec;  // (the group's last row stays last)
+      const uint32_t flags = Rd32(prev + 0x3C);
+      Wr32(prev + 0x3C, flags & ~2u);
+      Wr32(copy.data() + 0x3C, (Rd32(copy.data() + 0x3C) & ~2u) | (flags & 2u));
+      g_other_anywhere_row = index;
+      svr2011::MenuPanelRowAdd(kHandicapGroup, uint32_t(index), kAnywhereOtherLabel);  // (its ten best times)
+      out.insert(out.end(), copy.begin(), copy.end());
+      ++added;
+      REXLOG_INFO("match types: SYM's SLOBBER KNOCKER: ANYWHERE at group {:02X} row {}", kHandicapGroup, index);
+    }
     if (gauntlet_elim && Rd32(rec) == kGauntletRow && Rd32(rec + 0x18) == kHandicapGroup) {
       for (int k = 0; k < 2; ++k) {  // (GAUNTLET ELIMINATOR, its EXTREME RULES one)
         std::vector<uint8_t> copy(rec, rec + kRec);
@@ -685,6 +1063,23 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
         ++added;
       }
       REXLOG_INFO("match types: GAUNTLET ELIMINATOR at group {:02X} rows {} and {}", kHandicapGroup, g_ge_row, g_ge_er_row);
+    }
+    if (turmoil && Rd32(rec) == kGauntletRow && Rd32(rec + 0x18) == kHandicapGroup) {
+      std::vector<uint8_t> copy(rec, rec + kRec);
+      Wr32(copy.data() + 0x00, svr2011::kTurmoilLabel);
+      Wr32(copy.data() + 0x04, svr2011::kTurmoilText);
+      Wr32(copy.data() + 0x40, 0);
+      uint8_t* prev = out.data() + out.size() - kRec;  // (the group's last row stays last)
+      const uint32_t flags = Rd32(prev + 0x3C);
+      Wr32(prev + 0x3C, flags & ~2u);
+      Wr32(copy.data() + 0x3C, (Rd32(copy.data() + 0x3C) & ~2u) | (flags & 2u));
+      int index = 0;
+      for (size_t at = kFirst; at < out.size(); at += kRec)
+        if (Rd32(out.data() + at + 0x18) == kHandicapGroup) ++index;
+      g_turmoil_row = index;
+      out.insert(out.end(), copy.begin(), copy.end());
+      ++added;
+      REXLOG_INFO("match types: GAUNTLET TURMOIL at group {:02X} row {}", kHandicapGroup, index);
     }
     if (mystery && Rd32(rec + 0x5C) == 0x00 && Rd32(rec + 0x18) == kFullGroup && submenu) {
       // NORMAL MATCH becomes a submenu (its own node) of NORMAL MATCH and
@@ -878,27 +1273,36 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
                     k == 0 ? "WEAPONS EVERYWHERE" : "THREE STAGES OF HELL", m.normal, m.group, index);
       }
     }
-    if (Rd32(rec + 0x18) == kBackstage1v1Group) {
-      // (after the room's row and the rows added after it)
-      const auto& own = svr2011::BackstageRows();
-      for (size_t k = 0; k < own.size() && k < 8; ++k) {
-        if (Rd32(rec + 0x5C) != kBackstage1v1FirstRule + uint32_t(own[k].area)) continue;
-        std::vector<uint8_t> copy(rec, rec + kRec);
-        Wr32(copy.data() + 0x00, kOwnRowLabel + uint32_t(k));
-        Wr32(copy.data() + 0x64, kNoText);
-        Wr32(copy.data() + 0x40, 0);
-        // (the group's last row stays last)
+    // (ONE ON ONE's and TWO ON TWO's BACKSTAGE: after the group's last row its submenus. A submenu is found by its node, so each
+    // needs one of its own, and nodes may not go down along the table: the areas before them share the lower ones (it takes a
+    // row's parent only, sub_8243FC18), the submenus get the group's last ones)
+    if (const uint32_t in = Rd32(rec + 0x18); (in == kBackstage1v1Group || in == kBackstageAreasGroup) && (Rd32(rec + 0x3C) & 2) && submenu && areas.size() == 7 &&
+                                              areas_one.size() == 7) {
+      const bool one = in == kBackstage1v1Group;
+      std::vector<OwnMenu> menus = OwnMenus(!one);
+      // (SYM's I QUIT: the same rooms in a submenu of their own)
+      const std::string iquit = "SYM I QUIT";
+      if (one && SymIQuitTest())
+        if (const auto sym = std::find_if(menus.begin(), menus.end(), [](const OwnMenu& m) { return m.name == "SYM"; }); sym != menus.end())
+          menus.push_back(OwnMenu{iquit, std::vector<int>(sym->rows)});
+      const uint32_t last = Rd32(rec + 0x1C);
+      // (never below the group's first node)
+      uint32_t low = last;
+      for (size_t at = kFirst; at < out.size(); at += kRec)
+        if (Rd32(out.data() + at + 0x18) == in) low = std::min(low, Rd32(out.data() + at + 0x1C));
+      for (; menus.size() > 4 && menus.size() > last - low; menus.pop_back())
+        REXLOG_WARN("match types: BACKSTAGE's submenu '{}' left out: the list has nodes {:X} to {:X}", menus.back().name, low, last);
+      const uint32_t n = uint32_t(menus.size());
+      for (size_t at = kFirst; n && at < out.size(); at += kRec)
+        if (Rd32(out.data() + at + 0x18) == in) Wr32(out.data() + at + 0x1C, std::min(Rd32(out.data() + at + 0x1C), last - n));
+      for (uint32_t m = 0; m < n; ++m) {
+        std::vector<uint8_t> row = OwnMenuRow(OwnMenuLabel(menus[m].name), in, last - n + 1 + m, Rd32(rec + 0x38));
         uint8_t* prev = out.data() + out.size() - kRec;
-        const uint32_t flags = Rd32(prev + 0x3C);
-        Wr32(prev + 0x3C, flags & ~2u);
-        Wr32(copy.data() + 0x3C, (Rd32(copy.data() + 0x3C) & ~2u) | (flags & 2u));
-        uint32_t index = 0;  // the row's place in its group
-        for (size_t at = kFirst; at < out.size(); at += kRec)
-          if (Rd32(out.data() + at + 0x18) == kBackstage1v1Group) ++index;
-        g_own_row_index[k] = int(index);
-        out.insert(out.end(), copy.begin(), copy.end());
-        ++added;
-        REXLOG_INFO("match types: backstage row '{}' at BACKSTAGE row {}", own[k].label, index);
+        Wr32(prev + 0x3C, Rd32(prev + 0x3C) & ~2u);
+        Wr32(row.data() + 0x3C, Rd32(row.data() + 0x3C) | 2u);
+        out.insert(out.end(), row.begin(), row.end());
+        AddRooms(menus[m].rows, one, last - n + 1 + m, menus[m].name == iquit ? kSymIQuit : kSixPlain, -1);
+        REXLOG_INFO("match types: {} BACKSTAGE -> {}: {} rooms, group {:02X}", one ? "ONE ON ONE" : "TWO ON TWO", menus[m].name, menus[m].rows.size(), group - 1);
       }
     }
     for (Backstage& b : g_backstage) {
@@ -934,8 +1338,49 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
         tail.insert(tail.end(), leaf.begin(), leaf.end());
         ++added;
       }
-      node += count;
-      ++group;
+      // (then the families' submenus and, for six, HCTP's two other match types with HCTP's own rooms: the last of them the group's last)
+      std::vector<OwnMenu> menus = OwnMenus(true);
+      // (six: a full list loses the last family without match types of its own, here only)
+      const auto rows_of = [&] {
+        size_t n = count + menus.size();
+        for (const OwnMenu& m : menus) n += b.people == 6 && HasSix(m) ? 2 : 0;
+        return n;
+      };
+      while (rows_of() > kListRows) {
+        const auto extra = std::find_if(menus.rbegin(), menus.rend(), [](const OwnMenu& m) { return !HasSix(m); });
+        if (extra == menus.rend()) break;
+        REXLOG_WARN("match types: BACKSTAGE for {} people: the submenu '{}' left out, a list has {} rows", b.people, extra->name, kListRows);
+        menus.erase(std::next(extra).base());
+      }
+      const uint32_t in_group = group++, parent = Rd32(rec + 0x1C), first = node + count;
+      const int which = int(&b - g_backstage);
+      node = first;
+      std::vector<const OwnMenu*> six;
+      for (const OwnMenu& m : menus) {
+        if (b.people == 6 && HasSix(m)) six.push_back(&m);
+        const std::vector<uint8_t> row = OwnMenuRow(OwnMenuLabel(m.name), in_group, node++, parent);
+        tail.insert(tail.end(), row.begin(), row.end());
+      }
+      const uint32_t first_six = node;
+      for (size_t k = 0; k < 2 * six.size(); ++k) {
+        const std::vector<uint8_t> row = OwnMenuRow(OwnMenuLabel(six[k / 2]->name + kSixName[k % 2]), in_group, node++, parent);
+        tail.insert(tail.end(), row.begin(), row.end());
+      }
+      if (node != first) {
+        uint8_t* end = tail.data() + tail.size() - kRec;
+        Wr32(end + 0x3C, Rd32(end + 0x3C) | 2u);
+        uint8_t* area = end - (node - first) * kRec;
+        Wr32(area + 0x3C, Rd32(area + 0x3C) & ~2u);
+      }
+      for (size_t m = 0; m < menus.size(); ++m) {
+        AddRooms(menus[m].rows, false, first + uint32_t(m), kSixPlain, which);
+        REXLOG_INFO("match types: BACKSTAGE for {} people -> {}: {} rooms, group {:02X}", b.people, menus[m].name, menus[m].rows.size(), group - 1);
+      }
+      for (size_t k = 0; k < 2 * six.size(); ++k) {
+        const OwnMenu& m = *six[k / 2];
+        AddRooms(m.rows, false, first_six + uint32_t(k), k % 2 ? kSixTime : kSixTeams, which);
+        REXLOG_INFO("match types: BACKSTAGE for 6 people -> {}{}: {} rooms, group {:02X}", m.name, kSixName[k % 2], m.rows.size(), group - 1);
+      }
     }
   }
   if (!added) return {};
@@ -944,6 +1389,7 @@ std::vector<uint8_t> WithRows(const uint8_t* table, uint32_t size) {
   Wr32(out.data() + 4, total + added);
   Wr32(out.data() + 8, shown + added);
   REXLOG_INFO("match types: {} rows added to the match menus", added);
+  CheckMenu(out.data(), total + added);
   return out;
 }
 
@@ -988,6 +1434,7 @@ constexpr Span kSelect[] = {{24, 4}, {36, 4}, {44, 4}, {52, 4}, {64, 1}};
 // (pending_like ~0: none).
 uint32_t g_pending_rule_lo = 0, g_pending_rule_hi = 0, g_pending_like = ~0u;
 bool g_pending_select_only = false;
+uint64_t g_shape_session = 0;  // (the online session whose PORT RULES asked for that shape; 0: a row of the menus)
 bool g_lumberjacks_chosen = false;  // (people 2-5 of this Lumberjack match filled)
 struct Saved {
   uint32_t rule = 0;
@@ -1012,6 +1459,8 @@ void RestoreRule(uint8_t* base) {
 // there, with g_free_roam: every room shown, a fight box around the whole
 // backstage, the backstage camera.
 constexpr uint32_t kStoryContext = 0x82E3C1F4;
+// (HCTP's ten minutes are being played)
+bool SixTime(const uint8_t* base) { return g_six == kSixTime && base[0x82E3DE00 + 60] == 1 && svr2011::HctpInRoomMatch(); }
 bool g_in_match_setup = false;  // (sub_827374A0 running: the Royal Rumble arena below)
 
 void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, int keep_own = 0) {
@@ -1088,9 +1537,81 @@ void ShapeRule(uint8_t* base, uint32_t rule, uint32_t like, bool select_only, in
   REXLOG_INFO("match types: rule {:02X} set up like rule {:02X}{}", rule, like, select_only ? " (select screen)" : "");
 }
 
+std::string TeamRowName(int row) {
+  const uint32_t text = svr2011::TeamRowText(size_t(row));
+  const char* first = svr2011::MatchToolsName(text);
+  return first ? first : svr2011::TeamMatchText(text);
+}
+
+// A team or handicap match (kTeamRows): its people, their teams, its options.
+void ShapeTeams(uint8_t* base, int row) {
+  const uint32_t rules = Rd32(base + kRules);
+  if (!rules) return;
+  const TeamRow& m = kTeamRows[row];
+  uint8_t* rec = base + rules + m.rule * kRuleSize;
+  uint8_t* rec2 = base + rules + kRule2 + m.rule * kRule2Size;
+  if (g_saved.rule != m.rule) {
+    g_saved.rule = m.rule;
+    std::memcpy(g_saved.rec, rec, kRuleSize);
+    std::memcpy(g_saved.rec2, rec2, kRule2Size);
+  }
+  if (m.select) {
+    const uint8_t* from = base + rules + m.select * kRuleSize;
+    std::memcpy(rec + 20, from + 20, 4);
+    for (const Span& span : kSelect) std::memcpy(rec + span.at, from + span.at, span.size);
+  }
+  rec[0] = 0, rec[1] = m.people;  // (a big-endian u16)
+  rec2[kRule2People] = m.people;
+  std::string teams;
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint8_t* slot = rec + 2 + i * 3;  // (place, team, kind: 0 in the ring at the bell)
+    const bool in = i < m.people;
+    slot[0] = in ? uint8_t(i) : 0, slot[1] = in ? m.team[i] : 0, slot[2] = 0;
+    if (in) teams += (i ? " " : "") + std::to_string(m.team[i]);
+  }
+  if (m.rules_of >= 0) {
+    // (+11 and +31 stay the match's own: they are the select screen's CONTROL PARTNER)
+    const uint8_t* from = base + rules + kRule2 + uint32_t(m.rules_of) * kRule2Size;
+    for (uint32_t k = 1; k <= 32; ++k)
+      if (k != 11 && k != 31) rec2[k] = from[k];
+  }
+  if (m.tornado) rec2[14] = 0, rec2[58] = 0, rec2[36] = 1;
+  if (m.kind >= 0) {  // (the rows made of a shape and a kind)
+    struct Option {
+      uint8_t at, value;  // (80 off and locked, 81 on and locked)
+    };
+    const auto set = [&](std::initializer_list<Option> options) {
+      for (const Option& o : options) rec2[o.at] = o.value;
+    };
+    // (the options in which the game's own 2 on 2 matches differ from their fatal-4-way ones)
+    const bool in_teams = svr2011::TeamCount(m) < int(m.people);
+    if (m.kind != svr2011::kTeamChamber) {  // (the chamber's two records have their own)
+      if (in_teams) set({{kRule2FreeForAll, 0}, {36, 1}});
+      else set({{kRule2FreeForAll, 1}, {36, 0}});
+    }
+    if (in_teams && m.kind == svr2011::kTeamCage) set({{28, 1}});
+    // (CONTROL PARTNER, YES in the game's team chamber: on the triple threat's or fatal-4-way's select screen, which hasn't
+    // got it, the screen would wait for a partner's pick with no cursor. A team out still ends the match: +36)
+    if (in_teams && m.kind == svr2011::kTeamChamber && m.people <= 4) set({{11, 0}, {31, 0}});
+    switch (m.kind) {  // (what the game's one on one match of that kind has over its normal one: 43, 3B, 51, 4D)
+      case svr2011::kTeamSubmission: set({{1, 0}, {2, 0x80}, {5, 0x80}, {7, 0x81}}); break;
+      case svr2011::kTeamLastMan:
+        set({{1, 0x80}, {2, 0x80}, {3, 0x80}, {4, 0x80}, {5, 0x80}, {7, 0x80}, {8, 0x80}, {13, 0x80}, {26, 1}, {27, 0}, {62, 0x80}});
+        break;
+      case svr2011::kTeamInferno:
+        set({{1, 0x80}, {2, 0x80}, {3, 0x80}, {4, 0x81}, {5, 0x80}, {7, 0x80}, {8, 0x80}, {10, 0}, {13, 0x80}, {27, 0x80}, {32, 0x80}, {33, 0x80}, {42, 0}, {59, 3}});
+        break;
+      case svr2011::kTeamNoDq: set({{3, 0x80}, {4, 0x80}, {5, 0x80}, {27, 0x80}}); break;
+      default: break;
+    }
+  }
+  REXLOG_INFO("match types: {} (rule {:02X}, row {}): {} people, teams {}", TeamRowName(row), m.rule, row, m.people, teams);
+}
+
 }  // namespace
 
 namespace svr2011 {
+int HctpTitleHolder(const uint8_t* base) { return SixTime(base) ? int(base[0x82E3DE00 + 9990]) - 1 : -1; }
 uint32_t BackstageAreaLabel(uint32_t rule) {
   return rule >= kBackstageFirstRule && rule <= kBackstageLastRule ? g_area_label[rule - kBackstageFirstRule].load() : 0;
 }
@@ -1103,8 +1624,8 @@ const std::map<std::string, bool>& MatchTypeSwitches() {
     for (const char* k : {"falls_count_anywhere", "championship_scramble", "royal_rumble_15_25", "lumberjack",
                           "free_roaming_backstage", "backstage_more_people", "weapons_everywhere", "slobber_knocker",
                           "three_stages_of_hell", "elimination", "mystery_opponent", "hiac_tables_ladders", "hiac_roof_start",
-                          "three_stages_tables_ladders",
-                          "gauntlet_eliminator", "cage_weapons", "inferno_weapons", "online_first_blood",
+                          "three_stages_tables_ladders", "three_stages_pick", "defeat_clock", "i_quit", "king_of_the_ring", "team_matches",
+                          "gauntlet_eliminator", "gauntlet_turmoil", "cage_weapons", "inferno_weapons", "online_first_blood",
                           "special_referee"}) {
       // (Start Without Mods: none - they count as mods for online, online_files.h ActiveMatchMods)
       m[k] = !NoMods() && !std::filesystem::exists(dir / k / "disabled", ec);
@@ -1130,6 +1651,7 @@ bool MatchTypeOn(const char* id) { return MatchTypeSwitchOn(id) || svr2011::P2PM
 
 void InstallMatchTypes(rex::memory::Memory* memory) {
   g_memory = memory;
+  svr2011::InstallMatchSounds(memory);
   if (const char* v = std::getenv("SVR2011_TEST_MODE"); v && *v) {
     const std::string m = v;
     struct Mode {
@@ -1145,8 +1667,15 @@ void InstallMatchTypes(rex::memory::Memory* memory) {
                                {"cage_weapons", TestMode::kWeapons, 0x3C},
                                {"inferno_weapons", TestMode::kWeapons, 0x51},
                                {"slobber", TestMode::kSlobber, int(kGauntlet)},
+                               {"anywhere", TestMode::kAnywhere, int(kBackstage1v1FirstRule)},
+                               {"sym_anywhere", TestMode::kSymAnywhere, int(kBackstage1v1FirstRule)},
+                               {"defeat_clock", TestMode::kClock, 0x00},
+                               {"iquit", TestMode::kIQuit, int(svr2011::kIQuitRule)},
+                               {"king", TestMode::kKing, 0x00},
+                               {"team", TestMode::kTeam, int(kTeamRows[0].rule)},
                                {"gauntlet_eliminator", TestMode::kGauntletElim, int(kGauntlet)},
                                {"gauntlet_eliminator_er", TestMode::kGauntletElimEr, int(kGauntlet)},
+                               {"gauntlet_turmoil", TestMode::kTurmoil, int(kGauntlet)},
                                {"lumberjack", TestMode::kLumberjack, int(kLumberjack)},
                                {"mystery", TestMode::kMystery, 0},
                                {"roof", TestMode::kRoof, int(kCellFirst)}};
@@ -1154,6 +1683,7 @@ void InstallMatchTypes(rex::memory::Memory* memory) {
       if (m == k.name) {
         g_test_mode = k.mode;
         if (k.rule) g_test_rule = k.rule;
+        if (k.mode == TestMode::kTeam) g_test_rule = int(kTeamRows[TestTeam()].rule);
         REXLOG_INFO("match types: ONE ON ONE NORMAL plays {} (SVR2011_TEST_MODE, rule {:02X})", k.name, k.rule);
       }
     if (g_test_mode == TestMode::kNone) REXLOG_WARN("match types: unknown SVR2011_TEST_MODE '{}'", m);
@@ -1339,11 +1869,20 @@ REX_HOOK_RAW(sub_8243FCC8) {
   __imp__sub_8243FCC8(ctx, base);
   const int32_t result = ctx.r3.s32;
   if (result < 2000 || result >= 2119) return;
-  g_pending_like = ~0u;
+  g_pending_like = ~0u, g_shape_session = 0;
   g_pending_own_row = -1;
+  g_pending_six = kSixPlain;
+  g_pending_anywhere = group == kHandicapGroup && g_anywhere_row >= 0 && ctx_row == uint32_t(g_anywhere_row);
+  if (g_pending_anywhere) g_pending_own_row = svr2011::hctp::AnywhereFirstRow();  // (chosen as a one on one in its first room)
+  auto* const other_course = svr2011::hctp::AnywhereOtherCourse();
+  g_pending_other_anywhere = other_course && group == kHandicapGroup && g_other_anywhere_row >= 0 && ctx_row == uint32_t(g_other_anywhere_row);
+  if (g_pending_other_anywhere) g_pending_own_row = other_course->FirstRow();
+  g_pending_sym_iquit = false;
   g_pending_slobber = group == kHandicapGroup && g_slobber_row >= 0 && ctx_row == uint32_t(g_slobber_row);
   g_pending_ge = group == kHandicapGroup && ((g_ge_row >= 0 && ctx_row == uint32_t(g_ge_row)) ||
                                              (g_ge_er_row >= 0 && ctx_row == uint32_t(g_ge_er_row)));
+  g_pending_turmoil = group == kHandicapGroup && g_turmoil_row >= 0 && ctx_row == uint32_t(g_turmoil_row);
+  if (g_pending_turmoil) g_pending_ge = true;  // (the same six, set up the same way)
   const bool ge_er = g_pending_ge && g_ge_er_row >= 0 && ctx_row == uint32_t(g_ge_er_row);
   if (g_pending_slobber || g_pending_ge) {  // (the 1 on 1 select screen: player 1 and the first opponent)
     g_pending_rule_lo = g_pending_rule_hi = kGauntlet;
@@ -1354,6 +1893,9 @@ REX_HOOK_RAW(sub_8243FCC8) {
   for (const StagesRow& w : g_stages_rows)
     if (group == w.group && ctx_row == w.index) g_pending_stages = true, g_pending_set = w.set;
   g_pending_mystery = group == g_mystery_row.group && ctx_row == g_mystery_row.index;
+  g_pending_more = More::kNone, g_pending_team = -1;
+  for (const MoreAt& m : g_more_at)
+    if (group == m.group && ctx_row == m.row) g_pending_more = m.what, g_pending_team = m.team;
   g_pending_elimination = false;
   for (const WeaponsRow& w : g_elim_rows)
     if (group == w.group && ctx_row == w.index) g_pending_elimination = true;
@@ -1363,14 +1905,14 @@ REX_HOOK_RAW(sub_8243FCC8) {
   g_pending_roof = false;
   for (const WeaponsRow& w : g_roof_rows)
     if (group == w.group && ctx_row == w.index) g_pending_roof = true;
-  for (int k = 0; k < 8; ++k)
-    if (group == kBackstage1v1Group && g_own_row_index[k] >= 0 && ctx_row == uint32_t(g_own_row_index[k]))
-      g_pending_own_row = k;
+  int more = -1;
+  for (const OwnPick& p : g_own_picks)
+    if (group == p.group && ctx_row == p.row) g_pending_own_row = p.own, g_pending_sym_iquit = p.six == kSymIQuit, g_pending_six = g_pending_sym_iquit ? int(kSixPlain) : p.six, more = p.more;
   if (std::getenv("SVR2011_TEST_ROW_LOG"))
     REXLOG_INFO("match types: row picked: group {:02X} row {} -> rule {:02X} (own row {})", group, ctx_row,
                 result - 2000, g_pending_own_row);
   for (const Backstage& b : g_backstage) {
-    if (b.menu_group && group == b.menu_group) {
+    if (b.menu_group && (group == b.menu_group || more == int(&b - g_backstage))) {
       g_pending_rule_lo = kBackstageFirstRule;
       g_pending_rule_hi = kBackstageLastRule;
       g_pending_like = b.like;
@@ -1382,9 +1924,9 @@ REX_HOOK_RAW(sub_8243FCC8) {
     g_pending_like = kLumberjackLike;
     g_pending_select_only = true;
   }
-  g_pending_sgr = -1, g_pending_sgr_you = false;
+  g_pending_sgr = -1;
   if (group == g_sgr_group && ctx_row < g_sgr_rows.size()) {
-    g_pending_sgr = g_sgr_rows[ctx_row].mode, g_pending_sgr_you = g_sgr_rows[ctx_row].you;
+    g_pending_sgr = g_sgr_rows[ctx_row];
     const SgrMode& m = kSgrModes[g_pending_sgr];
     if (m.rule != kSpecialRef || !SgrNativeSelect()) {  // (the select screen with a pick for the referee)
       g_pending_rule_lo = g_pending_rule_hi = m.rule;
@@ -1395,7 +1937,7 @@ REX_HOOK_RAW(sub_8243FCC8) {
   // (test aid SVR2011_TEST_MODE: ONE ON ONE NORMAL as the mode's row)
   if (g_test_mode != TestMode::kNone && result == 2000) {
     switch (g_test_mode) {
-      case TestMode::kThreeStages: {  // (SVR2011_TEST_3S_SET=<0-5>: the set; its match is SVR2011_TEST_RULE's)
+      case TestMode::kThreeStages: {  // (SVR2011_TEST_3S_SET=<0-8>: the set; its match is SVR2011_TEST_RULE's)
         g_pending_stages = true;
         const char* s = std::getenv("SVR2011_TEST_3S_SET");
         g_pending_set = s ? std::atoi(s) : 0;
@@ -1405,15 +1947,25 @@ REX_HOOK_RAW(sub_8243FCC8) {
       case TestMode::kElimF4W: g_pending_elimination = true; break;
       case TestMode::kWeapons: g_pending_weapons = true; break;
       case TestMode::kMystery: g_pending_mystery = true; break;
+      case TestMode::kClock: g_pending_more = More::kClock; break;
+      case TestMode::kIQuit: g_pending_more = More::kIQuit; break;
+      case TestMode::kKing: g_pending_more = More::kKing; break;
+      case TestMode::kTeam: g_pending_more = More::kTeam, g_pending_team = TestTeam(); break;
       case TestMode::kRoof: g_pending_roof = true; break;
       case TestMode::kGauntletElim:
       case TestMode::kGauntletElimEr:
+      case TestMode::kTurmoil:
         g_pending_ge = true;
+        g_pending_turmoil = g_test_mode == TestMode::kTurmoil;
         g_pending_weapons = g_test_mode == TestMode::kGauntletElimEr;
         g_pending_rule_lo = g_pending_rule_hi = kGauntlet;
         g_pending_like = kLumberjackLike;
         g_pending_select_only = true;
         break;
+      case TestMode::kSymAnywhere:
+        if (other_course) g_pending_other_anywhere = true, g_pending_own_row = other_course->FirstRow();
+        break;
+      case TestMode::kAnywhere: g_pending_anywhere = true, g_pending_own_row = svr2011::hctp::AnywhereFirstRow(); break;
       case TestMode::kSlobber:
         g_pending_slobber = true;
         g_pending_rule_lo = g_pending_rule_hi = kGauntlet;
@@ -1430,10 +1982,62 @@ REX_HOOK_RAW(sub_8243FCC8) {
   }
 }
 
+// The damage of a blow: sub_82220BC8(who hits, who is hit). Test aid SVR2011_TEST_TEAM_ROWS=1: the blows that hurt a
+// partner in the log, and now and then how many hurt an opponent (the team and handicap rows, kTeamRows).
+REX_EXTERN(__imp__sub_82220BC8);
+REX_HOOK_RAW(sub_82220BC8) {
+  static const bool log = svr2011::EnvFlag("SVR2011_TEST_TEAM_ROWS");
+  if (log) {
+    constexpr uint32_t kPeople = 0x82E3CC50, kTeamOf = 1800;
+    static std::atomic<int> partners{0}, opponents{0};
+    int by = -1, to = -1;
+    for (int i = 0; i < 6; ++i)
+      if (const uint32_t c = Rd32(base + kPeople + uint32_t(i) * 4)) by = c == ctx.r3.u32 ? i : by, to = c == ctx.r4.u32 ? i : to;
+    if (by >= 0 && to >= 0 && by != to) {
+      const uint32_t a = Rd32(base + ctx.r3.u32 + kTeamOf), b = Rd32(base + ctx.r4.u32 + kTeamOf);
+      const int n = a == b ? ++partners : ++opponents;
+      if (a == b ? n <= 40 : n % 10 == 1)
+        REXLOG_INFO("team rows: person {} hurts {} {} (teams {}, {}) - partners {} times, opponents {}", by,
+                    a == b ? "PARTNER" : "opponent", to, a, b, partners.load(), opponents.load());
+    }
+  }
+  __imp__sub_82220BC8(ctx, base);
+}
+
+// In an online session a row picked in the offline menus counts for nothing: the other players know nothing of it, so it would change one side's match.
+// What the session itself asked for stays. That is only the shape: a rematch's set-up can come with the rule it was played as, which PORT RULES doesn't
+// know, and is shaped as the match before; all else is used up by each set-up and told anew by PORT RULES. (A row's own shape outlives its match too:
+// after an offline SPECIAL REFEREE tag team this player's next online two on two could be shaped like it.) Test aids (SVR2011_TEST_MODE) stay.
+static void ForgetOfflineRow(uint32_t rule) {
+  const svr2011::P2PLobby lobby = svr2011::P2PMatchLobby();
+  if (!lobby.in || g_test_mode != TestMode::kNone) return;
+  std::string what;
+  const auto clear = [&](auto& now, auto none, const char* name) {
+    if (now != none) what += fmt::format(" {}", name);
+    now = none;
+  };
+  clear(g_pending_own_row, -1, "backstage-row");
+  clear(g_pending_six, int(kSixPlain), "six");
+  clear(g_pending_sym_iquit, false, "sym-iquit"), clear(g_pending_other_anywhere, false, "sym-anywhere"), clear(g_pending_anywhere, false, "anywhere");
+  clear(g_pending_more, More::kNone, "more"), g_pending_team = -1;
+  clear(g_pending_roof, false, "roof");
+  clear(g_pending_weapons, false, "weapons");
+  clear(g_pending_slobber, false, "slobber");
+  clear(g_pending_turmoil, false, "turmoil");
+  clear(g_pending_ge, false, "gauntlet-eliminator");
+  clear(g_pending_stages, false, "stages"), g_pending_set = 0;
+  clear(g_pending_mystery, false, "mystery");
+  clear(g_pending_elimination, false, "elimination");
+  clear(g_pending_sgr, -1, "special-referee");
+  if (g_shape_session != lobby.session) clear(g_pending_like, ~0u, "shape");
+  if (!what.empty()) REXLOG_INFO("match types: online set-up (rule {:02X}) - left from an offline row, not played:{}", rule, what);
+}
+
 // A match is set up: sub_827374A0(match, rule, ...).
 REX_EXTERN(__imp__sub_827374A0);
 REX_HOOK_RAW(sub_827374A0) {
   uint32_t rule = ctx.r4.u32;
+  ForgetOfflineRow(rule);
   // ONLINE: the session's PORT RULES (online_rules.h) - the same modes as the
   // offline rows, on both sides, before the match is set up.
   const svr2011::OnlineRulesSetup online = svr2011::OnlineRulesFor(rule);
@@ -1445,6 +2049,8 @@ REX_HOOK_RAW(sub_827374A0) {
     rule = online.rule;
     ctx.r4.u64 = rule;
     g_pending_weapons = online.weapons;
+    g_pending_turmoil = false;
+    g_pending_more = More::kNone;
     g_pending_stages = online.stages;
     if (online.roof) g_pending_roof = true;
     if (online.slobber) {  // (as the SLOBBER KNOCKER row, for six: the players a team against the CPUs)
@@ -1466,11 +2072,13 @@ REX_HOOK_RAW(sub_827374A0) {
     if (online.backstage >= 0) {
       g_pending_rule_lo = kBackstageFirstRule;
       g_pending_rule_hi = kBackstageLastRule;
-      g_pending_like = online.like;
+      g_pending_like = online.like;  // (~0, ONE ON ONE: the area's own rule as it is - and what an offline match before it asked for is gone)
       g_pending_select_only = false;
-      REXLOG_INFO("match types: online BACKSTAGE - rule {:02X} shaped like {:02X}", rule, online.like);
+      if (online.like == ~0u) REXLOG_INFO("match types: online BACKSTAGE - rule {:02X}, one on one", rule);
+      else REXLOG_INFO("match types: online BACKSTAGE - rule {:02X} shaped like {:02X}", rule, online.like);
     }
     g_pending_set = online.set;
+    if (online.slobber || online.ge || online.backstage >= 0) g_shape_session = svr2011::P2PMatchLobby().session;
   }
   // Test aid: SVR2011_TEST_SETUP_TRACE=1 - each match set-up with its caller
   // and the story context (a guest stack walk read unmapped pages: left out).
@@ -1513,13 +2121,49 @@ REX_HOOK_RAW(sub_827374A0) {
     if (const char* v = std::getenv("SVR2011_TEST_BACKSTAGE_ROW"); k < 0 && v && *v)
       for (size_t i = 0; i < own.size(); ++i)
         if (own[i].label == v) k = int(i);
-    const bool use = k >= 0 && size_t(k) < own.size() && !Rd32(base + kStoryContext) &&
-                     rule == kBackstage1v1FirstRule + uint32_t(own[size_t(k)].area);
+    const bool use = k >= 0 && size_t(k) < own.size() && !Rd32(base + kStoryContext) && !svr2011::BackstageRowsOffNow() &&
+                     OwnRowRule(own[size_t(k)], rule);
     if (use) REXLOG_INFO("match types: backstage area '{}'", own[size_t(k)].label);
-    svr2011::UseBackstageRow(use ? k : -1);
+    // (online, k is never a room's own: once the match has started in the room both sides agreed on, no later set-up takes it away)
+    if (!use && svr2011::OnlineRoomStands())
+      REXLOG_WARN("match types: a set-up (rule {:02X}, lr {:08X}) after the online match's start - the agreed room '{}' stays", rule, uint32_t(ctx.lr),
+                  svr2011::g_active_row >= 0 ? own[size_t(svr2011::g_active_row)].label : "none");
+    else
+      svr2011::UseBackstageRow(use ? k : -1);
     g_pending_own_row = -1;
+    // (test aid SVR2011_TEST_HCTP_SIX=1|2: 6-MAN's plain HCTP row as 2-2-2 or 10 minutes)
+    if (const char* v = std::getenv("SVR2011_TEST_HCTP_SIX"); v && g_pending_like == g_backstage[2].like) g_pending_six = std::clamp(std::atoi(v), 0, 2);
+    g_sym_iquit = use && own[size_t(k)].hctp >= 100 && own[size_t(k)].hctp < 200 && rule >= kBackstage1v1FirstRule && rule < kBackstage1v1FirstRule + 7 && !online.on &&
+                  !svr2011::P2PMatchLobby().in && (g_pending_sym_iquit || (SymIQuitTest() == 2 && !g_pending_other_anywhere));
+    g_pending_sym_iquit = false;
+    if (g_sym_iquit) REXLOG_INFO("match types: SYM's I QUIT");
+    g_six = use && own[size_t(k)].hctp > 0 ? g_pending_six : int(kSixPlain);
+    g_pending_six = kSixPlain;
+    // (Online too, once a lobby offers a room for six: shaped like 0x23 as here. Test aid SVR2011_TEST_HCTP_SIX_FFA=1: each for himself, as up to build 36)
+    static const bool each = std::getenv("SVR2011_TEST_HCTP_SIX_FFA") != nullptr;
+    if (use && own[size_t(k)].hctp > 0 && g_six == kSixPlain && !each && g_pending_like == g_backstage[2].like) g_six = kSixSides;
+    // (online: 6-MAN in a room, or in the area it falls back to, as PORT RULES has it - three against three, 2-2-2 or the ten minutes. A rematch's set-up can
+    // come with the area's own rule, which PORT RULES doesn't know: the shape the session asked for tells it - ForgetOfflineRow leaves no other)
+    static int session_six = kSixSides;
+    if (online.on && online.six) session_six = online.six, g_session_sym = online.six_sym;
+    if (rule >= kBackstageFirstRule && rule <= kBackstageLastRule && g_pending_like == g_backstage[2].like && (online.on || svr2011::P2PMatchLobby().in)) g_six = session_six;
+    if (g_six) REXLOG_INFO("match types: HCTP's {}", g_six == kSixTeams ? "three teams of two" : g_six == kSixSides ? "three against three" : "ten minutes with a holder");
   }
+  svr2011::hctp::AnywhereWanted(g_pending_anywhere && rule == kBackstage1v1FirstRule && !Rd32(base + kStoryContext) && !online.on && !svr2011::P2PMatchLobby().in);
+  g_course_match = (g_pending_anywhere || g_pending_other_anywhere) && !online.on && !svr2011::P2PMatchLobby().in;  // (online a room keeps its time limit on every game)
+  g_pending_anywhere = false;
+  if (auto* const other = svr2011::hctp::AnywhereOtherCourse())
+    other->Wanted(g_pending_other_anywhere && rule == kBackstage1v1FirstRule && !Rd32(base + kStoryContext) && !online.on && !svr2011::P2PMatchLobby().in);
+  g_pending_other_anywhere = false;
   g_setup_rule = rule;
+  // (the types based on Chanakya's match tools: offline, and not in a story. Their rows are in the offline menus only, and
+  // their choices are this player's own - in an online session a row still chosen from before plays as its plain match)
+  const bool tools = !Rd32(base + kStoryContext) && !online.on && !svr2011::P2PMatchLobby().in;
+  if (!tools) {
+    if (g_pending_turmoil) g_pending_ge = false;
+    if (g_pending_set >= svr2011::kThreeStagesPick) g_pending_stages = false;
+    g_pending_turmoil = false, g_pending_more = More::kNone;
+  }
   g_slobber = g_pending_slobber && rule == kGauntlet && !Rd32(base + kStoryContext);
   g_pending_slobber = false;
   g_roof = g_pending_roof && rule >= kCellFirst && rule <= kCellLast && !Rd32(base + kStoryContext);
@@ -1527,26 +2171,56 @@ REX_HOOK_RAW(sub_827374A0) {
   if (g_roof) REXLOG_INFO("match types: HELL IN A CELL - START ON THE ROOF (rule {:02X})", rule);
   g_ge = g_pending_ge && rule == kGauntlet && !Rd32(base + kStoryContext);
   g_pending_ge = false;
+  bool tools_match = g_ge && g_pending_turmoil;
   if (g_ge) {
-    REXLOG_INFO("match types: GAUNTLET ELIMINATOR");
-    svr2011::GauntletEliminatorStart();
+    REXLOG_INFO("match types: {}", g_pending_turmoil ? "GAUNTLET TURMOIL" : "GAUNTLET ELIMINATOR");
+    svr2011::GauntletEliminatorStart(g_pending_turmoil);
   }
+  g_pending_turmoil = false;
   if (g_slobber) {
     REXLOG_INFO("match types: SLOBBER KNOCKER");
     svr2011::SlobberKnockerStart();
   }
   svr2011::ThreeStagesSetup(g_pending_stages && StagesRule(rule) && !Rd32(base + kStoryContext), g_pending_set);
+  const bool king = g_pending_more == More::kKing && rule == 0x00;
+  tools_match = tools_match || king || (svr2011::ThreeStagesMatch() && g_pending_set >= svr2011::kThreeStagesPick);
   g_pending_stages = false;
-  svr2011::MysteryOpponentSetup(base, g_pending_mystery && rule == 0x00 && !Rd32(base + kStoryContext));
+  {  // (MORE MATCHES)
+    const bool clock = g_pending_more == More::kClock && rule == 0x00;
+    const bool iquit = g_pending_more == More::kIQuit && rule == svr2011::kIQuitRule;
+    // (offline only: a row picked before going online must not change one side's match)
+    const bool team = g_pending_more == More::kTeam && g_pending_team >= 0 && !svr2011::P2PMatchLobby().in && rule == kTeamRows[g_pending_team].rule;
+    svr2011::DefeatClockSetup(clock);
+    svr2011::IQuitSetup(iquit);
+    // (the team rows too: an ally was a person more than a match of four has room for - 1 ON 3 EXTREME RULES, Fold, 30 Dec: sub_822F5AD8 wrote
+    // to a record that wasn't there)
+    g_no_allies = king || clock || iquit || team || (svr2011::ThreeStagesMatch() && g_pending_set >= svr2011::kThreeStagesPick);
+    g_team = team ? g_pending_team : -1;
+    if (team) ShapeTeams(base, g_pending_team);
+    // (test aid SVR2011_TEST_MODE_ONCE=1: the match after this one is ONE ON ONE NORMAL again)
+    if (team && g_test_mode == TestMode::kTeam && g_test_team_at + 1 < TestTeams().size()) {
+      ++g_test_team_at;
+      g_test_rule = int(kTeamRows[TestTeam()].rule);
+      REXLOG_INFO("match types: test - the next ONE ON ONE NORMAL plays team row {} (rule {:02X}), {} of {}", TestTeam(), g_test_rule,
+                  g_test_team_at + 1, TestTeams().size());
+    } else if (team && svr2011::EnvFlag("SVR2011_TEST_MODE_ONCE")) {
+      g_test_mode = TestMode::kNone, g_test_rule = -1;
+      REXLOG_INFO("match types: the next ONE ON ONE NORMAL is the game's own (SVR2011_TEST_MODE_ONCE)");
+    }
+    svr2011::SetMatchToolsMatch(ctx.r3.u32, tools_match || clock || iquit || team);
+    g_pending_more = More::kNone, g_pending_team = -1;
+  }
+  svr2011::KingOfTheRingSetup(king);
+  svr2011::MysteryOpponentSetup(base, king || (g_pending_mystery && rule == 0x00 && !Rd32(base + kStoryContext)),
+                                king ? svr2011::KingOfTheRingOpponent : nullptr);
   g_pending_mystery = false;
   g_elimination = g_pending_elimination && (rule == kTripleThreat || rule == kFatal4Way) && !Rd32(base + kStoryContext);
   g_pending_elimination = false;
   if (g_elimination) REXLOG_INFO("match types: ELIMINATION (rule {:02X})", rule);
   g_sgr = g_pending_sgr >= 0 && rule == kSgrModes[g_pending_sgr].rule && !Rd32(base + kStoryContext) ? g_pending_sgr : -1;
-  g_sgr_you = g_sgr >= 0 && g_pending_sgr_you;
-  g_pending_sgr = -1, g_pending_sgr_you = false;
+  g_pending_sgr = -1;
   if (g_sgr >= 0)
-    REXLOG_INFO("match types: SPECIAL REFEREE {} (rule {:02X})", g_sgr_you ? kSgrModes[g_sgr].you_label : kSgrModes[g_sgr].label, rule);
+    REXLOG_INFO("match types: SPECIAL REFEREE {} (rule {:02X})", kSgrModes[g_sgr].label, rule);
   g_weapons = g_pending_weapons && WeaponsRule(rule) && !Rd32(base + kStoryContext);
   g_pending_weapons = false;
   if (g_weapons) REXLOG_INFO("match types: WEAPONS EVERYWHERE (rule {:02X})", rule);
@@ -1555,6 +2229,19 @@ REX_HOOK_RAW(sub_827374A0) {
   if (g_pending_like != ~0u && ((rule >= g_pending_rule_lo && rule <= g_pending_rule_hi) ||
                          (!g_pending_select_only && rule == kWholeBackstage2)))
     ShapeRule(base, played, g_pending_like, g_pending_select_only);
+  if ((g_six == kSixTeams || g_six == kSixSides) && Rd32(base + kRules)) {  // (the battle royal's record has six teams, each for himself)
+    uint8_t* rec = base + Rd32(base + kRules) + played * kRuleSize;
+    const int own = svr2011::g_active_row;
+    // (online as PORT RULES has it from the host's room, never by this game's row: that is still the one of its match before)
+    const bool on_line = g_online_backstage || svr2011::P2PMatchLobby().in;
+    const uint8_t* team = on_line ? SixTeams(g_session_sym ? 100 : 0) : SixTeams(own >= 0 && size_t(own) < svr2011::BackstageRows().size() ? svr2011::BackstageRows()[size_t(own)].hctp : 0);
+    // (online the teams are the ones the lobby shows: its match's own, 6-MAN TAG's)
+    const uint8_t* lobby = g_six == kSixSides && on_line ? base + Rd32(base + kRules) + kSixManTag * kRuleSize : nullptr;
+    std::string said;
+    for (int i = 0; i < 6; ++i) rec[2 + i * 3 + 1] = lobby ? lobby[2 + i * 3 + 1] : team[i], said += fmt::format(" {}", rec[2 + i * 3 + 1]);
+    if (on_line) REXLOG_INFO("match types: online BACKSTAGE for six - {} teams{}", lobby ? "the lobby's" : "2-2-2, its own", said);
+    base[Rd32(base + kRules) + kRule2 + played * kRule2Size + kRule2FreeForAll] = 0;
+  }
   // 6-MAN WEAPONS EVERYWHERE: a free-for-all - all six in the ring, each for
   // himself. Its rule is 6-MAN's normal one, the 6-man tag 0x08 (two of each
   // team on the apron). B11 set only the record's +8 (2, "everyone legal"),
@@ -1770,8 +2457,10 @@ REX_HOOK_RAW(sub_825EEA80) {
 
 REX_EXTERN(__imp__sub_82225D68);
 REX_HOOK_RAW(sub_82225D68) {
+  const uint32_t man = ctx.r3.u32;
   MarkLumberjacks(ctx, base);
   __imp__sub_82225D68(ctx, base);
+  if (!ctx.r3.u32 && svr2011::HctpShotCounts(man)) ctx.r3.u64 = 1;  // (hctp/camera.cpp: SYM's train trips)
 }
 
 // The lumberjacks: as the match's people are built (sub_828BBEF0(match):
@@ -1809,8 +2498,8 @@ void FillLumberjackSlots(uint8_t* base, uint32_t match) {
 // wrestler's (ShapeRule) - and who plays whom. A match slot: its first word the kind (0 wrestler, 1 the special
 // referee; sub_828B9D70 sets it), +4 1 when an AI runs him, +5 the team, slot -4's low bits who plays him (the
 // character's +1152: a player 0-3, 6 the CPU), slot -8 the select screen's own flag. Who referees is what the select
-// screen shows: whoever's controller is on the panel marked REFEREE (YOU REFEREE starts player 1's there -
-// SgrPlacePlayer), the CPU without one. A size no player can referee in (you_ready) gives a player there a CPU
+// screen shows: whoever's controller is on the panel marked REFEREE, the CPU without
+// one. A size no player can referee in (player_ready) gives a player there a CPU
 // wrestler's place instead, once per match set-up
 // (a REMATCH may build them again from the same, changed slots).
 uint32_t g_sgr_swapped_setup = ~0u;
@@ -1862,7 +2551,7 @@ void SgrPeople(uint8_t* base, uint32_t match) {
     g_sgr_swapped_setup = g_setup_serial;
     uint8_t* with = nullptr;
     static const bool all_sizes = std::getenv("SVR2011_TEST_SGR_ALL") != nullptr;
-    if (!m.you_ready && !all_sizes && player(ref)) {
+    if (!m.player_ready && !all_sizes && player(ref)) {
       for (uint32_t i = 0; i < m.ref_slot && !with; ++i)
         if (!player(slot[i])) with = slot[i];
     }
@@ -1985,8 +2674,9 @@ REX_HOOK_RAW(sub_82760E40) {
 
 REX_EXTERN(__imp__sub_828BBEF0);
 REX_HOOK_RAW(sub_828BBEF0) {
-  // (ONLINE BACKSTAGE: the backstage's arena - the match's arena at +244 goes to the live rules' +64 here)
-  if (g_online_backstage && ctx.r3.u32 && svr2011::P2POnlineMode() && Rd32(base + ctx.r3.u32 + 244) != kBackstageArena) {
+  // (ONLINE BACKSTAGE: the backstage's arena - the match's arena at +244 goes to the live rules' +64 here. In the match's session only:
+  // P2POnlineMode() lasts 30 s longer, into the match behind the main menu)
+  if (g_online_backstage && ctx.r3.u32 && svr2011::P2PMatchLobby().in && Rd32(base + ctx.r3.u32 + 244) != kBackstageArena) {
     REXLOG_INFO("match types: online BACKSTAGE - arena {} -> {} (the backstage's)", Rd32(base + ctx.r3.u32 + 244), kBackstageArena);
     Wr32(base + ctx.r3.u32 + 244, kBackstageArena);
   }
@@ -2000,7 +2690,8 @@ REX_HOOK_RAW(sub_828BBEF0) {
   }
   // (test aid SVR2011_TEST_LIVE_RULE_00=1: the live rule reads 00 here, as the players' did in report 99ffde - the
   // game sets it again as the match loads)
-  if (static const bool zero = std::getenv("SVR2011_TEST_LIVE_RULE_00") != nullptr; zero && base[0x82E3DE00] == kGauntlet)
+  if (static const bool zero = std::getenv("SVR2011_TEST_LIVE_RULE_00") != nullptr;
+      zero && (base[0x82E3DE00] == kGauntlet || base[0x82E3DE00] == kLumberjack))
     base[0x82E3DE00] = 0;
   // (report 99ffde: the live rule 00 here, with a SLOBBER KNOCKER / GAUNTLET ELIMINATOR set-up - the gauntlet 0x52
   // again, as on the menus' usual way, so our fill AND the game's own people builder (run below) build the waiting
@@ -2010,6 +2701,17 @@ REX_HOOK_RAW(sub_828BBEF0) {
     REXLOG_INFO("match types: the live rule was {:02X} as the people are built - set to the gauntlet {:02X} (report 99ffde)",
                 base[0x82E3DE00], kGauntlet);
     base[0x82E3DE00] = uint8_t(kGauntlet);
+  }
+  // (report 7c294c: LUMBERJACK from the menus with only its two wrestlers - the same as 99ffde above: the live rule
+  // still 00 as the people are built (a VS screen's SELECT ARENA among the ways there), so the fill, gated on it,
+  // never ran. The set-up's rule decides, and the live rule is set to it as the gauntlet's is - until that match has
+  // started: the menus' people built after it keep their own live rule.)
+  if (g_setup_rule == kLumberjack && base[0x82E3DE00] != kLumberjack && !Rd32(base + kStoryContext) && ctx.r3.u32 &&
+      g_online_to != kLumberjack && g_lj_started_setup != g_setup_serial &&
+      !std::getenv("SVR2011_TEST_LJ_LIVE_OFF")) {  // (test aid: =1 leaves it as before - the report's 2 people)
+    REXLOG_INFO("match types: the live rule was {:02X} as the people are built - set to LUMBERJACK {:02X} (report 7c294c)",
+                base[0x82E3DE00], kLumberjack);
+    base[0x82E3DE00] = uint8_t(kLumberjack);
   }
   if (base[0x82E3DE00] == kLumberjack && !Rd32(base + kStoryContext) && ctx.r3.u32) {
     FillLumberjackSlots(base, ctx.r3.u32);
@@ -2054,8 +2756,54 @@ REX_HOOK_RAW(sub_828BBEF0) {
 // Test aid (a LAN test, tools/dev/svrtest_lan.ps1): online, SVR2011_TEST_RULE plays where the session's ONE ON
 // ONE NORMAL would - the online set-up gives the rule to sub_828BD278(match, rule, options) itself (not
 // sub_827374A0) - alike on both games (with SVR2011_TEST_BACKSTAGE_ROW, a backstage mod's row for its area).
+// A backstage mod's row left chosen by an offline match ends here: online nothing chooses one (only the test aid), and it
+// would keep area 78 redirected and give every match the backstage's VS screen (arena_mods.cpp SetDecodeSwaps).
+void EndRowOnline() {
+  // (in a match session only: P2POnlineMode() lasts 30 s past the ONLINE menu, where the next offline match is chosen)
+  if (svr2011::g_active_row < 0 || !svr2011::BackstageRowsOffNow()) return;
+  REXLOG_INFO("match types: online - the backstage row of the last offline match is no longer chosen");
+  svr2011::UseBackstageRow(-1);
+}
+// The Player Match lobby's screen being made (sub_8251C288, both of its kinds' constructors): it sets up its match at once - with nobody in
+// it yet. So a backstage mod's room is only made this match's when the lobby starts it (sub_824F6D58, on every machine; its first
+// call is the set-up sub_828BD278): online_rooms.h.
+REX_EXTERN(__imp__sub_8251C288);
+REX_HOOK_RAW(sub_8251C288) {
+  svr2011::OnlineRoomLobbyMade();
+  __imp__sub_8251C288(ctx, base);
+}
+REX_EXTERN(__imp__sub_824F6D58);
+REX_HOOK_RAW(sub_824F6D58) {
+  svr2011::OnlineRoomMatchStart();
+  __imp__sub_824F6D58(ctx, base);
+}
+// (the VS screen being made: before it picks its theme, whatever order the online set-up comes in)
+REX_EXTERN(__imp__sub_8271D868);
+REX_HOOK_RAW(sub_8271D868) {
+  EndRowOnline();
+  __imp__sub_8271D868(ctx, base);
+}
+
+// The heading of the screen before a match (sub_82475A10 of its object: the string id at +56 of the rule's record, the rule
+// at *(+764)): an HCTP backstage row is played as the parking lot's rule and read PARKING LOT in every room. The row's own
+// name, lent to the record while the heading is written.
+REX_EXTERN(__imp__sub_82475A10);
+REX_HOOK_RAW(sub_82475A10) {
+  const auto& own = svr2011::BackstageRows();
+  const int row = svr2011::g_active_row;
+  const uint32_t at = Rd32(base + ctx.r3.u32 + 764), rules = Rd32(base + kRules);
+  const uint32_t rule = at ? Rd32(base + at) : 0;
+  if (row < 0 || size_t(row) >= own.size() || own[size_t(row)].hctp <= 0 || !rules || rule >= 119)
+    return __imp__sub_82475A10(ctx, base);
+  uint8_t* id = base + rules + rule * 100 + 56;
+  const uint32_t was = Rd32(id);
+  Wr32(id, kOwnRowLabel + uint32_t(row));
+  __imp__sub_82475A10(ctx, base);
+  Wr32(id, was);
+}
 REX_EXTERN(__imp__sub_828BD278);
 REX_HOOK_RAW(sub_828BD278) {
+  EndRowOnline();
   if (g_test_rule >= 0 && ctx.r4.u32 == 0 && svr2011::P2POnlineMode() && !Rd32(base + kStoryContext)) {
     ctx.r4.u64 = uint32_t(g_test_rule);
     static int told = 0;
@@ -2065,7 +2813,7 @@ REX_HOOK_RAW(sub_828BD278) {
     if (const char* v = std::getenv("SVR2011_TEST_BACKSTAGE_ROW"); v && *v) {
       const auto& own = svr2011::BackstageRows();
       for (size_t i = 0; i < own.size(); ++i)
-        if (own[i].label == v && uint32_t(g_test_rule) == kBackstage1v1FirstRule + uint32_t(own[i].area)) {
+        if (own[i].label == v && OwnRowRule(own[i], uint32_t(g_test_rule))) {
           svr2011::UseBackstageRow(int(i));
           REXLOG_INFO("match types: online backstage area '{}' (SVR2011_TEST_BACKSTAGE_ROW)", own[i].label);
         }
@@ -2077,6 +2825,22 @@ REX_HOOK_RAW(sub_828BD278) {
 namespace svr2011 {
 void RtwmBrawlPad(PPCContext& ctx);  // (rtwm_streak.cpp: a walk's brawl - the Streak's mod gets the player's pad)
 }
+// (6-MAN in a room: the slots' teams are the lobby's two sides, whatever the rule's record says. The ten minutes are each for himself, 2-2-2 has its own
+// three teams: written over them as the lobby fills the slots and as the live rules are built, like GAUNTLET ELIMINATOR's)
+static void SixOnlineTeams(uint8_t* base, uint32_t match) {
+  if (!match || !g_online_backstage || !svr2011::P2PMatchLobby().in || g_online_to < kBackstageFirstRule || g_online_to > kBackstageLastRule) return;
+  if (g_six != kSixTime && g_six != kSixTeams) return;
+  const uint8_t* team = SixTeams(g_session_sym ? 100 : 0);
+  std::string said;
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint8_t& to = base[match + kSlots + i * kSlotSize + 5];
+    said += fmt::format(" {}>", to);
+    to = g_six == kSixTime ? uint8_t(i) : team[i];
+    said += std::to_string(to);
+  }
+  REXLOG_INFO("match types: online BACKSTAGE for six - {}, the slots' teams{}", g_six == kSixTime ? "each for himself" : "2-2-2", said);
+}
+
 REX_EXTERN(__imp__sub_828BB290);
 REX_HOOK_RAW(sub_828BB290) {
   svr2011::RtwmBrawlPad(ctx);
@@ -2100,6 +2864,7 @@ REX_HOOK_RAW(sub_828BB290) {
     }
     REXLOG_INFO("match types: online SLOBBER KNOCKER - the players a team against the CPUs, 3 waiting");
   }
+  SixOnlineTeams(base, match);
 }
 
 // -- The whole backstage ---------------------------------------------------
@@ -2170,7 +2935,7 @@ REX_HOOK_RAW(sub_82313D98) {
 
 REX_EXTERN(__imp__sub_821852E0);
 REX_HOOK_RAW(sub_821852E0) {
-  if (WholeBackstage(base) && !Rd32(base + 0x82E3C1F4)) {
+  if ((WholeBackstage(base) && !Rd32(base + 0x82E3C1F4)) || svr2011::BackstageAccessYes(uint32_t(ctx.lr))) {
     ctx.r3.u64 = 1;
     return;
   }
@@ -2221,7 +2986,10 @@ bool g_camera_offset_set = false;
 REX_EXTERN(__imp__sub_822F2A38);
 REX_HOOK_RAW(sub_822F2A38) {
   g_camera_frame = ctx.r3.u32;
-  __imp__sub_822F2A38(ctx, base);
+  {
+    const svr2011::HctpShotSeen seen(base);  // (hctp/camera.cpp: SYM's train trips)
+    __imp__sub_822F2A38(ctx, base);
+  }
   g_camera_frame = 0;
 }
 REX_EXTERN(__imp__sub_82227150);
@@ -2256,10 +3024,19 @@ REX_HOOK_RAW(sub_82227150) {
     const float tx = RdF(base + sp + 128), tz = RdF(base + sp + 136);
     if (g_camera_snap > 0 && g_camera_offset_set) {
       --g_camera_snap;
+      // (the offset as the follow camera keeps it - out on the +z side of what it frames, looking toward -z - at the
+      // distance it had: the last frame's eye - target can be anything after a door scene's shot (b10_doorsA, gate
+      // 205: (-78, +80), the eye left 110 off in the room behind for 40 updates, nobody in the picture); and the look
+      // direction aimed at the target with it - its own easing turned it over 40 updates)
+      const float dist = std::clamp(std::hypot(g_camera_offset[0], g_camera_offset[1]), 60.0f, 110.0f);
+      const float ex = tx, ez = tz + dist;
       for (uint32_t at : {96u, 304u}) {
-        WrF(base + cam + at, tx + g_camera_offset[0]);
-        WrF(base + cam + at + 8, tz + g_camera_offset[1]);
+        WrF(base + cam + at, ex);
+        WrF(base + cam + at + 8, ez);
       }
+      const float ty = RdF(base + sp + 132), ey = RdF(base + cam + 308);
+      const float dx = tx - ex, dy = ty - ey, dz = tz - ez, len = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (len > 1e-3f) WrF(base + cam + 288, dx / len), WrF(base + cam + 292, dy / len), WrF(base + cam + 296, dz / len);
     } else {
       g_camera_offset[0] = RdF(base + cam + 304) - tx, g_camera_offset[1] = RdF(base + cam + 312) - tz;
       g_camera_offset_set = true;
@@ -2303,6 +3080,25 @@ REX_HOOK_RAW(sub_82227150) {
       for (uint32_t k = 0; k < 3; ++k) WrF(base + eye + 4 * k, kept[k]), WrF(base + dir + 4 * k, kept[3 + k]);
     }
   }
+  // Test aid: SVR2011_TEST_CAM_PRIZE=<s>,<x>,<y>,<z> - from that second of the match the scene looks at what hangs over
+  // the ring (the prize manager's object, weapons_page.cpp) from that far beside it (+y is down: from below)
+  if (static const char* prize = std::getenv("SVR2011_TEST_CAM_PRIZE"); prize && view == 0x82E3CC00 && eye && dir) {
+    static float at = 0, d[3];
+    static const bool ok = std::sscanf(prize, "%f,%f,%f,%f", &at, &d[0], &d[1], &d[2]) == 4;
+    const uint32_t manager = Rd32(base + 0x82E3BC30), object = manager ? Rd32(base + manager + 52) : 0;
+    const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (ok && object && len > 0.1f && Rd32(base + 0x82E3CD0C) / 60.0f >= at) {
+      float p[3];
+      for (uint32_t k = 0; k < 3; ++k) {
+        p[k] = RdF(base + object + 288 + 4 * k);
+        WrF(base + eye + 4 * k, p[k] + d[k]), WrF(base + dir + 4 * k, -d[k] / len);
+      }
+      if (static bool said = false; !said) {
+        said = true;
+        REXLOG_INFO("[svr2011] test: the camera looks at the prize at {:.2f} {:.2f} {:.2f}", p[0], p[1], p[2]);
+      }
+    }
+  }
   // (the black box notes who built the scene's view and the match camera object, the builder's r31: report ec87bf -
   // on the Switch r31 is a local of the recompiled caller with no hand-over at this call, so no camera object there)
   if (view == 0x82E3CC00 && eye) {
@@ -2314,7 +3110,25 @@ REX_HOOK_RAW(sub_82227150) {
     svr2011::MatchBoxCameraView(uint32_t(ctx.lr), camera_object, RdF(base + eye), RdF(base + eye + 4), RdF(base + eye + 8));
   }
   svr2011::MatchCameraBefore(base, uint32_t(ctx.lr), view, eye, dir);  // (MATCH CAMERA: free_cam.h)
+  // An HCTP door scene's shot (hctp/doorscene.cpp): the scene's view from its eye and direction, then scaled to its
+  // field of view (the built view's x / y columns, as the free camera zooms). SnapMatchCamera gives the camera back.
+  float door_zoom = 1.0f;
+  bool door_view = false;
+  if (view == 0x82E3CC00 && eye && dir) {
+    float e[3], d[3];
+    if (svr2011::HctpDoorView(e, d, &door_zoom)) {
+      for (uint32_t k = 0; k < 3; ++k) WrF(base + eye + 4 * k, e[k]), WrF(base + dir + 4 * k, d[k]);
+      door_view = true;
+    }
+  }
+  if (view == 0x82E3CC00 && eye && dir && !door_view) svr2011::HctpCamera(base, uint32_t(ctx.lr), eye, dir, g_camera_frame != 0);  // (HCTP rooms only - returns at once otherwise)
+  if (view == 0x82E3CC00 && !door_view) svr2011::BackstageAccessCamera(base, uint32_t(ctx.lr), eye, dir);  // (backstage from a ring match: backstage_access.h)
+  if (view == 0x82E3CC00 && eye) svr2011::WeaponSoundEar(RdF(base + eye), RdF(base + eye + 4), RdF(base + eye + 8));  // (weapon_sounds.h)
   __imp__sub_82227150(ctx, base);
+  if (door_view && door_zoom != 1.0f)
+    for (uint32_t i = 0; i < 4; ++i)
+      for (uint32_t j = 0; j < 2; ++j) WrF(base + view + 16 * i + 4 * j, RdF(base + view + 16 * i + 4 * j) * door_zoom);
+  if (view == 0x82E3CC00 && eye && dir) svr2011::HctpCameraLog(base, eye, dir, door_zoom, door_view);  // (test aid)
   svr2011::MatchCameraAfter(base);
   svr2011::FreeCamSceneView(base, view, eye, dir);  // (the free camera's, F6: free_cam.h)
 }
@@ -2464,7 +3278,7 @@ REX_HOOK_RAW(sub_8224EF28) {
 void LogMatch(PPCContext& ctx, uint8_t* base, uint32_t rule) {
   constexpr uint32_t kLive = 0x82E3DE00, kChars = 0x82E3CC50, kRoster = 0x82EDEA88;
   const auto saved = ctx;
-  std::string people, setup;  // (setup: person : superstar id - online_chat.h OnlineMatchSetup)
+  std::string people, setup, teams;  // (setup: person : superstar id - online_chat.h OnlineMatchSetup)
   svr2011::ClearMatchPeople();  // (a frozen match's report: match_diag.h)
   for (uint32_t i = 0; i < 10; ++i) {
     const uint32_t ch = Rd32(base + kChars + i * 4);
@@ -2492,16 +3306,22 @@ void LogMatch(PPCContext& ctx, uint8_t* base, uint32_t rule) {
     sub_82573EC8(ctx, base);
     const uint32_t info = ctx.r3.u32;
     svr2011::NoteMatchPerson(i, superstar, name.empty() ? "?" : name);
-    setup += fmt::format(" {}:{}", id, superstar);
+    setup += fmt::format(" {}:{}", id, svr2011::OnlineSuperstarName(superstar));
+    teams += fmt::format(" {}", info ? base[info + 13] : 255);
     people += fmt::format("{}{} (person {}, team {})", people.empty() ? "" : ", ", name.empty() ? "?" : name, id,
                           info ? base[info + 13] : 255);
   }
   ctx = saved;
   std::string line = fmt::format("rule {:02X}, arena {} - {}", rule, Rd32(base + kLive + 64), people);
   svr2011::g_match_rule = rule, svr2011::g_match_arena = Rd32(base + kLive + 64);
-  static std::string last;  // (placed three times as a match loads: logged once)
-  if (line == last) return;
-  last = line;
+  // (placed three times as a match loads: logged once. Online the same people in the same arena again can be the next match: it's logged, and both
+  // games compare its set-up - PF2 on m35 went without)
+  static std::string last;
+  static std::pair<uint64_t, uint32_t> last_match{};
+  const auto lobby = svr2011::P2PMatchLobby();
+  const std::pair<uint64_t, uint32_t> match = lobby.in ? std::pair{lobby.session, lobby.match} : std::pair<uint64_t, uint32_t>{};
+  if (line == last && match == last_match) return;
+  last = line, last_match = match;
   REXLOG_INFO("[svr2011] match: {}", line);
   // (a ROYAL RUMBLE: only the first two are placed here - the entrants' list as the host sent it, 30 of 16 bytes:
   // kind (7 the CPU), lobby slot, superstar, taken)
@@ -2510,10 +3330,14 @@ void LogMatch(PPCContext& ctx, uint8_t* base, uint32_t rule) {
       setup += ", entrants";
       for (uint32_t k = 0; k < 30; ++k) {
         const uint8_t* e = base + lobby + 0x2D49C + 16 * k;
-        if (const uint32_t who = Rd32(e + 8); Rd32(e) && who < 512) setup += fmt::format(" {}:{}", Rd32(e), who);
+        if (const uint32_t who = Rd32(e + 8); Rd32(e) && who < 512) setup += fmt::format(" {}:{}", Rd32(e), svr2011::OnlineSuperstarName(who));
       }
     }
-  svr2011::OnlineMatchSetup(fmt::format("rule {:02X}, arena {},{}", rule, Rd32(base + kLive + 64), setup));
+  // (in a room with more people: the teams, the time limit and the ten minutes' holder have to be the same too)
+  const std::string room = svr2011::OnlineRoomSetup();
+  if (!room.empty() && !teams.empty())
+    setup += fmt::format(", teams{}, limit {}, holder {}, people {}", teams, base[kLive + 8], base[kLive + 60], base[kLive + kRule2People]);
+  svr2011::OnlineMatchSetup(fmt::format("rule {:02X}, arena {}{},{}", rule, Rd32(base + kLive + 64), room, setup));
 }
 
 REX_EXTERN(__imp__sub_822AD738);
@@ -2524,6 +3348,8 @@ REX_HOOK_RAW(sub_822AD738) {
   svr2011::g_match_placements.fetch_add(1);
   svr2011::CommBanksMatchPlaced(base);  // (the commentary banks as the match is placed: superstar_mods.cpp)
   LogMatch(ctx, base, ctx.r4.u32);
+  svr2011::NoteStageHeap("the match is placed");  // (ring_rules.h: a log line; "match starts" never comes with entrances)
+  svr2011::BackstageAccessPlaced(ctx, base);  // (backstage_access.h)
   // Research aid (Hell in a Cell roof): SVR2011_TEST_CELL_START=<y tenths> -
   // in a cell match people 0 and 1 start at that height (x -150 / +150, z 0).
   if (static const char* cy = std::getenv("SVR2011_TEST_CELL_START");
@@ -2552,9 +3378,123 @@ REX_HOOK_RAW(sub_822AD738) {
     static int checks = 0;
     if (checks++ < 6)
       REXLOG_INFO("match types: start places? rule {:02X} area {} starts {}", rule, row.area, row.starts.size());
-    if (!row.starts.empty() && rule == kBackstage1v1FirstRule + uint32_t(row.area)) {
+    if (!row.starts.empty() && OwnRowRule(row, rule)) {
       uint8_t* people = base + Rd32(base + placer + 4) + rule * 88 + 4;
-      const size_t n = std::min<size_t>(row.starts.size(), 7);
+      // (an HCTP row's 15 places: 2 for ONE ON ONE, then 3, 4 and 6 for the other BACKSTAGE submenus)
+      size_t first = 0, n = std::min<size_t>(row.starts.size(), 7);
+      if (row.hctp > 0 && row.starts.size() == kHctpStarts) {
+        n = 2;
+        if (rule != kBackstage1v1FirstRule + uint32_t(row.area))
+          for (const Backstage& b : g_backstage)
+            if (g_pending_like == b.like) n = b.people, first = b.people == 3 ? 2 : b.people == 4 ? 5 : 9;
+      }
+      // (TWO ON TWO: each side's first man on a ONE ON ONE place, his partner 5 behind and 10 beside him, both partners toward the
+      // same side of the line between the two [C HCTP, re_play_rules.md 12.2]. The game gives the n-th place to the n-th
+      // wrestler, sub_822AD060; his team as LogMatch reads it)
+      svr2011::BackstageRow::Start spot[6] = {};
+      const auto team_of = [&](uint32_t i) {
+        int team = int(i & 1);
+        const uint32_t ch = Rd32(base + 0x82E3CC50 + i * 4);
+        if (!ch) return team;
+        const auto was = ctx;
+        ctx.r3.u64 = Rd32(base + ch + 1156);
+        sub_8257C190(ctx, base);
+        sub_82573EC8(ctx, base);
+        if (const uint32_t info = ctx.r3.u32) team = base[info + 13];
+        ctx = was;
+        return team;
+      };
+      // (six people offline: the teams as they were set for this match, by slot - never waiting for what the men themselves have by now)
+      const bool on_line = g_online_backstage || svr2011::P2PMatchLobby().in;
+      const auto six_team = [&](uint32_t i) {
+        const int own = team_of(i);
+        if (on_line) return own;
+        const int set = SixTeams(row.hctp)[i];
+        static int told = 0;
+        if (own != set && told < 6) {
+          ++told;
+          REXLOG_INFO("match types: wrestler {} has team {} as the start places are given out, the match's is {}", i, own, set);
+        }
+        return set;
+      };
+      const bool two = row.hctp > 0 && row.starts.size() == kHctpStarts && rule == kBackstageFirstRule + uint32_t(row.area) && n == 2;
+      if (two) {
+        n = 4;
+        int side_of[2] = {-1, -1}, taken[2] = {0, 0};
+        std::string teams;
+        for (uint32_t i = 0; i < 4; ++i) {
+          const int team = team_of(i);
+          int side = side_of[0] < 0 || side_of[0] == team ? 0 : 1;
+          if (side_of[side] < 0) side_of[side] = team;
+          if (taken[side] >= 2) side ^= 1;  // (never more than two on a side)
+          const auto &mine = row.starts[size_t(side)], &other = row.starts[size_t(side ^ 1)];
+          spot[i] = mine;
+          if (row.hctp >= 32 && row.hctp <= 34) {  // (these three have a place for each slot, whatever his team: the four-man ones)
+            spot[i] = row.starts[5 + i];
+          } else if (taken[side]++) {
+            const float dx = mine.x - other.x, dz = mine.z - other.z, d = std::max(1.0f, std::hypot(dx, dz));
+            const float across = side ? 10.0f : -10.0f;  // (HCTP's z +10: our rooms are turned half round)
+            spot[i].x += (dx * 5.0f - dz * across) / d, spot[i].z += (dz * 5.0f + dx * across) / d;
+          }
+          teams += fmt::format(" {}:({:.0f}, {:.0f})", team, spot[i].x, spot[i].z);
+        }
+        static std::string told;
+        if (teams != told) {
+          told = teams;
+          REXLOG_INFO("match types: '{}' two on two - each wrestler's team:start place{}", row.label, teams);
+        }
+      }
+      // (three teams: the first men on THREE people's places, each partner 1.4 beside his [C, 12.2]; rooms 32 to 34 by slot)
+      const bool teams = g_six == kSixTeams && n == 6 && row.hctp > 0;
+      if (teams) {
+        uint8_t of[6] = {};  // (each man's own team, numbered as they come: offline SixTeams)
+        int seen[3] = {-1, -1, -1};
+        for (uint32_t i = 0; i < 6; ++i) {
+          const int team = six_team(i);
+          while (of[i] < 2 && seen[of[i]] >= 0 && seen[of[i]] != team) ++of[i];
+          seen[of[i]] = team;
+        }
+        for (size_t i = 0; i < 6; ++i) {
+          static constexpr float kBeside[3][2] = {{1, 1}, {-1, 1}, {1, -1}};
+          const size_t team = of[i];
+          const bool partner = std::find(of, of + i, of[i]) != of + i;
+          spot[i] = row.hctp >= 32 && row.hctp <= 34 ? row.starts[9 + i] : row.starts[2 + team];
+          if (partner && !(row.hctp >= 32 && row.hctp <= 34)) spot[i].x += kBeside[team][0], spot[i].z += kBeside[team][1];
+        }
+      }
+      // (three against three in rooms 30, 31, 35 and all of SYM's: the first men on ONE ON ONE's places, his partners 5 behind him, 10 to the one side and to the
+      // other [C, 12.2; SYM 0x17d660, the same numbers]; the other rooms have six places by slot)
+      const bool sides = g_six == kSixSides && n == 6 && row.hctp > 0;
+      if (sides) {
+        const bool pairs = row.hctp == 30 || row.hctp == 31 || row.hctp == 35 || (row.hctp >= 100 && row.hctp < 200);
+        // (by each man's own team: offline 0 1 0 1 0 1, online as the lobby has them)
+        int first_team = -1, taken[2] = {0, 0};
+        std::string said;
+        for (uint32_t i = 0; i < 6; ++i) {
+          const int team = six_team(i);
+          if (first_team < 0) first_team = team;
+          int side = team == first_team ? 0 : 1;
+          if (taken[side] >= 3) side ^= 1;
+          const int nth = taken[side]++;
+          const auto &mine = row.starts[size_t(side)], &other = row.starts[size_t(side ^ 1)];
+          spot[i] = pairs ? mine : row.starts[first + size_t(nth * 2 + side)];
+          if (pairs && nth) {
+            const float dx = mine.x - other.x, dz = mine.z - other.z, d = std::max(1.0f, std::hypot(dx, dz));
+            const float across = (side ? 10.0f : -10.0f) * (nth == 1 ? 1.0f : -1.0f);
+            spot[i].x += (dx * 5.0f - dz * across) / d, spot[i].z += (dz * 5.0f + dx * across) / d;
+          }
+          said += fmt::format(" {}:({:.0f}, {:.0f})", team, spot[i].x, spot[i].z);
+        }
+        static std::string told;
+        if (said != told) {
+          told = said;
+          REXLOG_INFO("match types: '{}' three against three - each wrestler's team:start place{}", row.label, said);
+        }
+      }
+      // (a Slobber Knocker ANYWHERE: each room's own places - hctp/slobber_anywhere.cpp)
+      const bool anywhere = svr2011::hctp::AnywhereMatch() && n == 6;
+      for (int i = 0; anywhere && i < 6; ++i)
+        if (auto& s = spot[i]; !svr2011::hctp::AnywhereStart(i, &s.x, &s.y, &s.z, &s.facing)) s = row.starts[first + size_t(i)];
       uint8_t saved[7 * 12];
       std::memcpy(saved, people, n * 12);
       for (size_t i = 0; i < n; ++i) {
@@ -2563,17 +3503,54 @@ REX_HOOK_RAW(sub_822AD738) {
           const int16_t t = int16_t(std::lround(v * 10.0f));
           p[at] = uint8_t(uint16_t(t) >> 8), p[at + 1] = uint8_t(t & 0xFF);
         };
-        put(4, row.starts[i].x), put(6, row.starts[i].y), put(8, row.starts[i].z), put(10, row.starts[i].facing);
+        // (the 2 on 2 rule's table names a man for its first four places only: the fifth and sixth stayed at their ring places,
+        // which every wrestler gets first (sub_822AD468), far from the room - kind 1, the next wrestler, sub_822AD060 [C])
+        if (row.hctp > 0 && !p[0]) p[0] = 1, p[2] = people[2], p[3] = people[3];
+        const auto& at = two || teams || sides || anywhere ? spot[i] : row.starts[first + i];
+        put(4, at.x), put(6, at.y), put(8, at.z), put(10, at.facing);
       }
       static int logged = -1;
-      if (logged != svr2011::g_active_row) {
-        logged = svr2011::g_active_row;
-        REXLOG_INFO("match types: '{}' starts at ({:.0f}, {:.0f})...", row.label, row.starts[0].x, row.starts[0].z);
+      static size_t logged_n = 0;
+      if (logged != svr2011::g_active_row || logged_n != n) {
+        logged = svr2011::g_active_row, logged_n = n;
+        REXLOG_INFO("match types: '{}' {} start places from ({:.0f}, {:.0f})...", row.label, n, row.starts[first].x, row.starts[first].z);
       }
       __imp__sub_822AD738(ctx, base);
       std::memcpy(people, saved, n * 12);
       return;
     }
+  }
+  // The team and more-people matches: a match's table has a place for as many wrestlers as its own people, the others
+  // stay where they were made. For five and six in a tag, table, TLC or cage match: the battle royal's six in the ring,
+  // and the match's own place for the referee (kind 5: sub_822AD060).
+  if (placer && !Rd32(base + kStoryContext) && g_team >= 0 && kTeamRows[size_t(g_team)].rule == ctx.r4.u32 && kTeamRows[size_t(g_team)].people > 4 &&
+      (ctx.r4.u32 == 0x08 || ctx.r4.u32 == 0x13 || ctx.r4.u32 == 0x3F || ctx.r4.u32 == 0x47 || ctx.r4.u32 == 0x4B)) {
+    constexpr uint32_t kEntry = 88, kPeopleAt = 4, kPlace = 12, kPlaces = 7, kSixInRing = 0x23;
+    constexpr uint8_t kNobody = 0, kWrestler = 1, kReferee = 5;
+    uint8_t* table = base + Rd32(base + placer + 4);
+    uint8_t* own = table + ctx.r4.u32 * kEntry + kPeopleAt;
+    uint8_t saved[kPlaces * kPlace], now[kPlaces * kPlace];
+    std::memcpy(saved, own, sizeof saved);
+    std::memcpy(now, table + kSixInRing * kEntry + kPeopleAt, sizeof now);
+    const auto find = [&](const uint8_t* places, uint8_t kind) {
+      for (uint32_t i = 0; i < kPlaces; ++i)
+        if (places[i * kPlace] == kind) return int(i);
+      return -1;
+    };
+    if (const int from = find(saved, kReferee), to = find(now, kNobody); find(now, kReferee) < 0 && from >= 0 && to >= 0)
+      std::memcpy(now + to * kPlace, saved + from * kPlace, kPlace);
+    static int logged = -1;
+    if (logged != g_team) {
+      logged = g_team;
+      std::string kinds;
+      for (uint32_t i = 0; i < kPlaces; ++i) kinds += fmt::format(" {}>{}", saved[i * kPlace], now[i * kPlace]);
+      REXLOG_INFO("match types: {} - the battle royal's start places (kinds{}, {} for wrestlers)", TeamRowName(g_team), kinds,
+                  [&] { int n = 0; for (uint32_t i = 0; i < kPlaces; ++i) n += now[i * kPlace] == kWrestler; return n; }());
+    }
+    std::memcpy(own, now, sizeof now);
+    __imp__sub_822AD738(ctx, base);
+    std::memcpy(own, saved, sizeof saved);
+    return;
   }
   if (ctx.r4.u32 != kLumberjack || !placer || Rd32(base + kStoryContext)) {
     __imp__sub_822AD738(ctx, base);
@@ -2588,10 +3565,101 @@ REX_HOOK_RAW(sub_822AD738) {
   std::memcpy(person2, saved, 12);
 }
 
+// -- The Elimination Chamber with other people (kTeamRows) -----------------
+//
+// sub_828BB4C8(match) gives everybody an entry number (a person slot's +60: 6 not chosen, 0 and 1 start, 2-5 a pod's) and
+// puts the six slots in that order. It deals all six numbers, so in a chamber of four somebody could get a pod whose
+// person isn't there: the empty slots take the last numbers here, and the game deals the others. With teams the two who
+// start are opponents. The game's team chamber (0x28) counts on the stack for two teams of three only: ours go the way of
+// the other one (0x27; match +8 is the rule, only while it runs).
+constexpr uint32_t kLiveRules = 0x82E3DE00;
+// (the row played now if it is a chamber, else nullptr)
+const TeamRow* TeamChamber(const uint8_t* base) {
+  if (g_team < 0 || Rd32(base + kStoryContext)) return nullptr;
+  const TeamRow& m = kTeamRows[size_t(g_team)];
+  return m.kind == svr2011::kTeamChamber && base[kLiveRules] == m.rule ? &m : nullptr;
+}
+REX_EXTERN(__imp__sub_828BB4C8);
+REX_HOOK_RAW(sub_828BB4C8) {
+  const uint32_t match = ctx.r3.u32;
+  const uint32_t rule = match ? Rd32(base + match + 8) : 0;
+  if (g_team < 0 || kTeamRows[size_t(g_team)].kind != svr2011::kTeamChamber || kTeamRows[size_t(g_team)].rule != rule ||
+      Rd32(base + kStoryContext)) {
+    __imp__sub_828BB4C8(ctx, base);
+    return;
+  }
+  constexpr uint32_t kSlots = 432, kSlotSize = 2116, kSlotTeam = 5, kSlotPick = 8, kSlotEntry = 60, kNotChosen = 6;
+  const uint32_t people = kTeamRows[size_t(g_team)].people;
+  const auto slot = [&](uint32_t i) { return base + match + kSlots + i * kSlotSize; };
+  for (uint32_t i = 0; i < 6; ++i)
+    if (i >= people)
+      Wr32(slot(i) + kSlotEntry, i);
+    else if (Rd32(slot(i) + kSlotEntry) >= people)
+      Wr32(slot(i) + kSlotEntry, kNotChosen);
+  if (rule == 0x28) {
+    // (the game's own random numbers, as the rest of the order below: a replay and an online match draw the same)
+    const auto draw = [&](size_t of) {
+      const auto saved = ctx;
+      sub_826AB848(ctx, base);
+      const uint32_t n = ctx.r3.u32;
+      ctx = saved;
+      return size_t(n) % of;
+    };
+    int starts[2] = {-1, -1};
+    for (uint32_t i = 0; i < people; ++i)
+      if (const uint32_t n = Rd32(slot(i) + kSlotEntry); n < 2) starts[n] = int(i);
+    for (uint32_t n = 0; n < 2; ++n) {
+      if (starts[n] >= 0) continue;
+      const int other = starts[n ^ 1];
+      std::vector<int> free;  // (without a number, and not of the other one's team)
+      for (uint32_t i = 0; i < people; ++i)
+        if (Rd32(slot(i) + kSlotEntry) == kNotChosen && (other < 0 || slot(i)[kSlotTeam] != slot(uint32_t(other))[kSlotTeam])) free.push_back(int(i));
+      if (free.empty()) continue;
+      starts[n] = free[draw(free.size())];
+      Wr32(slot(uint32_t(starts[n])) + kSlotEntry, n);
+    }
+    Wr32(base + match + 8, 0x27);
+  }
+  __imp__sub_828BB4C8(ctx, base);
+  Wr32(base + match + 8, rule);
+  std::string order;
+  for (uint32_t i = 0; i < people; ++i) order += fmt::format(" {} (team {})", Rd32(slot(i) + kSlotPick) / 100, slot(i)[kSlotTeam]);
+  REXLOG_INFO("match types: {} - superstars in the order they come in:{}", TeamRowName(g_team), order);
+}
+
+// The pods' clock: sub_822D4D70(pods) each update (+48 how many have opened, +68 its step). Four opened: it stops - here
+// as soon as the next pod has nobody in it.
+REX_EXTERN(__imp__sub_822D4D70);
+REX_HOOK_RAW(sub_822D4D70) {
+  const uint32_t pods = ctx.r3.u32;
+  if (const TeamRow* m = TeamChamber(base); m && Rd32(base + pods + 68) == 0)
+    if (const uint32_t opened = Rd32(base + pods + 48); opened < 4 && opened + 2 >= m->people) Wr32(base + pods + 48, 4);
+  __imp__sub_822D4D70(ctx, base);
+}
+
+namespace svr2011 {
+// Around the falls judge (sub_82245618, hooked in slobber_knocker.cpp). In the game's team chamber the match is over when
+// a team is out (live +11, +36), as it has two teams. With three only when one is left.
+bool TeamChamberBeforeJudge(uint8_t* base) {
+  const TeamRow* m = TeamChamber(base);
+  if (!m || m->rule != 0x28 || TeamCount(*m) < 3) return false;
+  constexpr uint32_t kPeople = 0x82E3CC50, kState = 446, kLost = 447, kTeamAt = 1800;
+  std::set<uint32_t> left;
+  for (uint32_t i = 0; i < 6; ++i)
+    if (const uint32_t ch = Rd32(base + kPeople + i * 4); ch && !base[ch + kState] && !base[ch + kLost]) left.insert(Rd32(base + ch + kTeamAt));
+  if (left.size() <= 1) return false;
+  base[kLiveRules + 11] = base[kLiveRules + 36] = 0;
+  return true;
+}
+void TeamChamberAfterJudge(uint8_t* base) { base[kLiveRules + 11] = base[kLiveRules + 36] = 1; }
+}  // namespace svr2011
+
 // Test aid: SVR2011_TEST_PEOPLE=1 - logs sub_828B5E28 (a person record
 // built: people, index, ...) with its caller, for the Lumberjack picks work.
 REX_EXTERN(__imp__sub_828B5E28);
+namespace svr2011 { void ExhibScenesPersonBlock(PPCContext& ctx); }  // (exhib_scenes.cpp: a created superstar of its story - his own data)
 REX_HOOK_RAW(sub_828B5E28) {
+  svr2011::ExhibScenesPersonBlock(ctx);
   static const bool on = std::getenv("SVR2011_TEST_PEOPLE") != nullptr;
   if (on)
     REXLOG_INFO("[svr2011] people: sub_828B5E28(r3 {:08X} r4 {} r5 {:08X} r6 {:08X}) from {:08X}", ctx.r3.u32, ctx.r4.u32,
@@ -2656,6 +3724,7 @@ REX_HOOK_RAW(sub_822F6018) {
   REXLOG_INFO("match types: run-in - person {}{}", Rd32(base + one + 16),
               Rd32(base + two) != 512 ? fmt::format(" and person {}", Rd32(base + two + 16)) : std::string());
 }
+REX_EXTERN(sub_8221D320);  // (his input object's update: what is newly pressed, for how long)
 REX_EXTERN(__imp__sub_82216C58);
 REX_HOOK_RAW(sub_82216C58) {
   const uint32_t control = ctx.r3.u32, fighter = Rd32(base + control + 32), input = Rd32(base + control + 36);
@@ -2664,6 +3733,16 @@ REX_HOOK_RAW(sub_82216C58) {
       c.fighter = fighter, c.input = input;
       break;
     }
+  // (left at the ring by the others: he begins nothing. His buttons are followed all the same, so one held down meanwhile isn't a new press later.)
+  // (the two of an I QUIT question the same)
+  if (svr2011::BackstageAccessHolds(base, fighter) || svr2011::IQuitHolds(fighter) || svr2011::hctp::AnywhereHolds(base, fighter)) {
+    for (Attack& k : g_attacks)  // (a lumberjack's grab asked for just before: not on a man who has gone)
+      if (k.fighter == fighter) k.wrestler = 0;
+    ctx.r3.u64 = input;
+    if (input) sub_8221D320(ctx, base);
+    return;
+  }
+  svr2011::SpecialRefereeControl(ctx, base, fighter, input);  // (a player referee's calls: their button isn't the game's)
   __imp__sub_82216C58(ctx, base);
   // Research aid: SVR2011_TEST_AI_INPUT=1 - once a second, people 0 and 1: the control, its input object (+36) and the
   // input's first 64 bytes, and the motion (the CPU stall: does a standing CPU's input still change?)
@@ -2679,6 +3758,21 @@ REX_HOOK_RAW(sub_82216C58) {
         }
       REXLOG_INFO("ai input: person {} frame {} control {:08X} input {:08X} motion {} {}", who, frames, control, input,
                   Rd32(base + fighter + 212), hex);
+    }
+  }
+  // Test aid: SVR2011_TEST_PAD_WORD_LOG=1 - each fighter's input words (+48 / +52 / +72) when they change, with the
+  // person and the port (+1152) - the LB / RB bits of the wheel's pages (weapons_page.cpp)
+  if (static const bool pw = std::getenv("SVR2011_TEST_PAD_WORD_LOG") != nullptr; pw && fighter && input &&
+                                                                                 input < 0xF0000000u) {
+    static uint32_t last[8][3] = {};
+    static int logged = 0;
+    const uint32_t who = Rd32(base + fighter + 1156);
+    const uint32_t w[3] = {Rd32(base + input + 48), Rd32(base + input + 52), Rd32(base + input + 72)};
+    if (who < 8 && logged < 4000 && (w[0] != last[who][0] || w[1] != last[who][1] || w[2] != last[who][2])) {
+      ++logged;
+      std::memcpy(last[who], w, sizeof(w));
+      REXLOG_INFO("fighter word: person {} port {:X} input {:08X} +48 {:08X} +52 {:08X} +72 {:08X}", who,
+                  Rd32(base + fighter + 1152), input, w[0], w[1], w[2]);
     }
   }
   // A fighter on the floor outside (+444 area 1, base y near 0) never stands under the ring, yet a paired move started
@@ -2771,17 +3865,60 @@ REX_HOOK_RAW(sub_82216C58) {
       ++since[person];
     }
   }
-  // Test aid: SVR2011_TEST_LOSE=<person>,<s> - at <s> seconds of the match clock the person loses (to person 0).
-  static const std::pair<int, int> lose = [] {
+  // Test aid: SVR2011_TEST_LOSE=<person>,<s>[,<winner>] - at <s> seconds of the match clock the person loses (to person 0, or the winner named).
+  // Or a list, one man after the other (eliminations, whole teams): <person>:<s>[:<winner>[:<how>]],... - the winner -1 or left out: the first
+  // man of another team who is still in; how he is beaten, the game's own number (+447): 3 a pin (left out), 2 a submission, 1 as the first
+  // form's. A man who isn't in the match at that second (waiting in his chamber, +446 not 0) loses once he is; who is out already is left alone.
+  // Only the mark is set: the judge (sub_82245B60, sub_82245618 ...) does the rest.
+  struct Loss { int person = -1, at = 0, to = 0, how = 1; bool list = false, done = false; };
+  static std::vector<Loss> losses = [] {
+    std::vector<Loss> l;
     const char* v = std::getenv("SVR2011_TEST_LOSE");
-    int p = -1, s = 0;
-    if (v && std::sscanf(v, "%d,%d", &p, &s) != 2) p = -1;
-    return std::make_pair(p, s);
+    if (!v) return l;
+    if (!std::strchr(v, ':')) {
+      Loss a;
+      if (std::sscanf(v, "%d,%d,%d", &a.person, &a.at, &a.to) >= 2 && a.person >= 0) a.to = std::clamp(a.to, 0, 5), l.push_back(a);
+      return l;
+    }
+    for (const char* q = v; q; q = std::strchr(q, ','), q = q ? q + 1 : q) {
+      Loss a{-1, 0, -1, 3, true, false};
+      if (std::sscanf(q, "%d:%d:%d:%d", &a.person, &a.at, &a.to, &a.how) >= 2 && a.person >= 0 && a.person < 6 && a.to < 6 && a.how > 0 && a.how < 20) l.push_back(a);
+      else REXLOG_WARN("match types: test - SVR2011_TEST_LOSE: \"{}\" not understood", q);
+    }
+    return l;
   }();
-  if (lose.first >= 0 && fighter && int(Rd32(base + fighter + 1156)) == lose.first &&
-      Rd32(base + 0x82E3CD0C) == uint32_t(lose.second * 60) && !base[fighter + 447]) {
-    base[fighter + 447] = 1, base[fighter + 448] = 0;
-    REXLOG_INFO("match types: test - person {} loses", lose.first);
+  if (!losses.empty() && fighter) {
+    const uint32_t clock = Rd32(base + 0x82E3CD0C), who = Rd32(base + fighter + 1156);
+    static uint32_t last_clock = 0;
+    if (clock < last_clock)  // (another match: the list again)
+      for (Loss& l : losses) l.done = false;
+    last_clock = clock;
+    for (Loss& l : losses) {
+      if (uint32_t(l.person) != who || base[fighter + 447]) continue;
+      if (!l.list) {
+        if (clock != uint32_t(l.at * 60)) continue;
+        base[fighter + 447] = 1, base[fighter + 448] = uint8_t(l.to);
+        REXLOG_INFO("match types: test - person {} loses", l.person);
+        continue;
+      }
+      if (l.done || !clock || clock < uint32_t(l.at * 60)) continue;
+      if (base[fighter + 446]) {
+        if (base[fighter + 446] == 4 || base[fighter + 446] == 5) l.done = true;  // (out already)
+        continue;
+      }
+      const auto can_win = [&](int i) {
+        const uint32_t c = i >= 0 && i < 6 ? Rd32(base + 0x82E3CC50 + uint32_t(i) * 4) : 0;
+        return c && c != fighter && !base[c + 446] && !base[c + 447] && Rd32(base + c + 1800) != Rd32(base + fighter + 1800);
+      };
+      int to = can_win(l.to) ? l.to : -1;
+      for (int i = 0; to < 0 && i < 6; ++i)
+        if (can_win(i)) to = i;
+      if (to < 0) continue;  // (nobody of another team left in: the match is decided, or the next one isn't in yet)
+      l.done = true;
+      base[fighter + 447] = uint8_t(l.how), base[fighter + 448] = uint8_t(to);
+      REXLOG_INFO("match types: test - person {} loses to person {} (how {}), clock {}", l.person, to, l.how, clock);
+      break;
+    }
   }
   for (Attack& a : g_attacks)
     if (a.fighter == fighter && a.wrestler) {
@@ -2856,6 +3993,25 @@ REX_HOOK_RAW(sub_82216C58) {
         ctx = saved;
       }
     }
+  }
+  // Test aid: SVR2011_TEST_HURT=<person>[,<match frame>] - from that frame on (300) nothing is left of the person's four
+  // body parts (stats *(+2572): +56..+62, what they had at the bell +64..). He gives up in a hold only then: the hold's
+  // start rolls for it when his worst part is low (sub_822E2350, +449 of who holds him), sub_82218368 asks how bad the
+  // part is. For tap tests; a fresh man never gives up.
+  static const std::pair<int, uint32_t> hurt = [] {
+    int who = -1;
+    unsigned at = 300;
+    if (const char* e = std::getenv("SVR2011_TEST_HURT")) std::sscanf(e, "%d,%u", &who, &at);
+    return std::pair<int, uint32_t>{who, at};
+  }();
+  if (hurt.first >= 0 && hurt.first < 6 && Rd32(base + 0x82E3CD0C) >= hurt.second) {
+    static bool told = false;
+    if (const uint32_t c = Rd32(base + 0x82E3CC50 + uint32_t(hurt.first) * 4); c && c == fighter)
+      if (const uint32_t stats = Rd32(base + c + 2572)) {
+        std::memset(base + stats + 56, 0, 8);
+        if (!told) REXLOG_INFO("match types: test - person {} is badly hurt from frame {}", hurt.first, hurt.second);
+        told = true;
+      }
   }
   // Test aid: SVR2011_TEST_FORCE_MOVE=<attacker person>,<target person>,<every s>,<motion>[,<motion>...]
   // - in a match, every <s> seconds the attacker starts the next motion (a
@@ -3058,6 +4214,7 @@ void LumberjackController(uint8_t* base) {
   const uint32_t frames = Rd32(base + kMatchFrames);
   const bool running = frames != last_frames && frames > 60;
   if (running && last_frames <= 60) {  // (once a match: its live rules - byte 5 the count out, 0x80 none)
+    g_lj_started_setup = g_setup_serial;
     std::string live;
     for (uint32_t i = 0; i < 16; ++i) live += fmt::format(" {:02X}", base[0x82E3DE00 + i]);
     REXLOG_INFO("match types: Lumberjack live rules{}", live);
@@ -3117,7 +4274,25 @@ void LumberjackController(uint8_t* base) {
 namespace svr2011 {
 
 bool SlobberKnockerMatch() { return g_slobber; }
+bool SymIQuitMatch(const uint8_t* base) { return g_sym_iquit && g_active_row >= 0 && size_t(g_active_row) < BackstageRows().size() && !Rd32(base + kStoryContext); }
+
+// (hctp/slobber_anywhere.cpp: each room is set up as six people's, less one: one against the four others, who are a team)
+void hctp::AnywhereShapeRule(uint8_t* base, uint32_t rule, uint32_t people) {
+  const uint32_t rules = Rd32(base + kRules);
+  if (!rules) return;
+  constexpr uint32_t kSix = 0x23;
+  if (g_saved.rule && g_saved.rule != rule) RestoreRule(base);
+  ShapeRule(base, rule, kSix, false);
+  g_pending_like = kSix;  // (the start places go by it)
+  uint8_t* rec = base + rules + rule * kRuleSize;
+  uint8_t* rec2 = base + rules + kRule2 + rule * kRule2Size;
+  rec[0] = 0, rec[1] = uint8_t(people);
+  for (uint32_t i = 0; i < people; ++i) rec[2 + i * 3 + 1] = i ? 1 : 0;
+  rec2[kRule2People] = uint8_t(people), rec2[kRule2FreeForAll] = 0;
+}
 bool GauntletEliminatorMatch() { return g_ge; }
+uint32_t TeamRowPeople() { return g_team >= 0 ? kTeamRows[size_t(g_team)].people : 0; }
+bool NoAlliesMatch() { return g_no_allies || hctp::AnywhereMatch(); }
 
 // A lumberjack (a manager, team 3) who hits a wrestler gets the lost byte
 // (+447) 7 - disqualified for interference - and the judge then ends the
@@ -3183,10 +4358,12 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
   OnlineFirstBlood(base);
   constexpr uint32_t kChars = 0x82E3CC50;
   MatchHudTick(base);  // (match_hud.h: the HUD shows while the match's clock runs)
+  svr2011::BackstageNormalUpdate(ctx, base);  // (a room's walls after a pair move: backstage_normal.h)
+  svr2011::BackstageAccessUpdate(ctx, base);  // (a room loaded with a ring arena stays hidden: backstage_access.h)
   svr2011::CrowdHandoffUpdate(ctx, base);  // (a fan hands a weapon over the barricade: crowd_fight.h)
   svr2011::MatchBoxUpdate(ctx, base);      // (the match's black box: match_box.h)
   svr2011::MatchRecordUpdate(ctx, base);   // (match recordings: match_record.h)
-  if (g_sgr >= 0 && base[0x82E3DE00] == kSgrModes[g_sgr].rule) svr2011::SpecialRefereeUpdate(base);  // (the player referee's prompt)
+  if (g_sgr >= 0 && base[0x82E3DE00] == kSgrModes[g_sgr].rule) svr2011::SpecialRefereeUpdate(ctx, base);  // (the player referee's calls)
   // Test aid: SVR2011_TEST_ALLIES=1 - from 10 s into a match the game is asked each second whether an ally runs in for
   // a wrestler (sub_82242A00, its own question with its own conditions), instead of at its own moments.
   if (static const bool allies = std::getenv("SVR2011_TEST_ALLIES") != nullptr; allies)
@@ -3231,6 +4408,35 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
                         (frames + 1 - since[i]) / 60, i, Rd32(base + ch[i] + 212), j, Rd32(base + ch[j] + 212));
           since[i] = since[j] = frames + 1;
         }
+    // Any other pair held together (report d67769: a ROYAL RUMBLE's two CPUs in motion 7140 at the corner post for
+    // 4 minutes, the game running): two people in the same motion - not standing, lying or 0 - with neither place
+    // nor motion changing for 20 s while the clock runs get one log line (each time a new pair or motion is held),
+    // so a report names the motion. Logged only: what ends an unknown pair motion isn't known (a blind reset crashed).
+    static uint32_t place_of[6][2] = {}, still_since[6] = {};
+    static uint32_t told[6][6] = {};  // (each pair's motion last told: one for all wrote a line a frame with three men held - a chamber's pods)
+    for (uint32_t i = 0; i < 6; ++i) {
+      const uint32_t x = ch[i] ? Rd32(base + ch[i] + 288) : 0, z = ch[i] ? Rd32(base + ch[i] + 296) : 0;
+      if (x != place_of[i][0] || z != place_of[i][1] || since[i] == frames + 1 || frames + 1 < still_since[i])
+        place_of[i][0] = x, place_of[i][1] = z, still_since[i] = frames + 1;
+    }
+    for (uint32_t i = 0; i < 6; ++i)
+      for (uint32_t j = i + 1; j < 6; ++j) {
+        const uint32_t m = motion_of[i];
+        // (4454: waiting in a chamber's pod, no pair)
+        if (!ch[i] || !ch[j] || m != motion_of[j] || m == 0 || m == kLockUp || m == 20500 || m == 20400 || m == 4454 ||
+            frames + 1 - still_since[i] < 20 * 60 || frames + 1 - still_since[j] < 20 * 60) {
+          told[i][j] = 0;  // (told again the next time)
+          continue;
+        }
+        if (told[i][j] == m) continue;
+        told[i][j] = m;
+        REXLOG_WARN("pair stall: persons {} and {} held in motion {} for {} s at ({:.1f}, {:.1f}) / ({:.1f}, {:.1f}); cpu {} / {}, "
+                    "state {} {} / {} {}, looking at {:08X} / {:08X} (they are {:08X} / {:08X}); rule {:02X}",
+                    i, j, m, (frames + 1 - std::max(still_since[i], still_since[j])) / 60, RdF(base + ch[i] + 288),
+                    RdF(base + ch[i] + 296), RdF(base + ch[j] + 288), RdF(base + ch[j] + 296), int(cpu(i)), int(cpu(j)),
+                    base[ch[i] + 446], base[ch[i] + 447], base[ch[j] + 446], base[ch[j] + 447], svr2011::AiTargetOf(ch[i]),
+                    svr2011::AiTargetOf(ch[j]), ch[i], ch[j], base[0x82E3DE00]);
+      }
   }
   // A wrestler in a motion no bank has (report b6f4f0, 2.2.4 online: Triple H's 7551, cut short by a run-in, went on to
   // 1852 - in none of the game's pacs - and he stood in it for the rest of the match; 7017d6's jump to 23231 the same
@@ -3249,14 +4455,39 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
     constexpr uint32_t kDown = 446, kHold = 60;
     static uint32_t motion_of[6] = {}, missing_for[6] = {};
     const uint32_t frames = Rd32(base + 0x82E3CD0C);
+    // (online - lockstep - once a match frame: a frame that waits for the other game's pad is drawn again with the
+    // match frame unchanged, and those extra calls differ between the games - counted by calls the second ran out on
+    // different frames there; offline as before. A new match (the frame count going down) starts afresh.)
+    static uint32_t guard_frame = ~0u;
+    if (guard_frame != ~0u && frames < guard_frame) guard_frame = ~0u;
+    const bool same_frame = svr2011::Lockstep() && frames == guard_frame;
+    guard_frame = frames;
+    if (!same_frame) {
+    // (with MISSING_JUMP the person is also held in 1852 - put back on it when the game moves him on, before the count
+    // below reads him, so the count runs on - until the guard starts 446 or 10 s pass: a wrestler who stays in a missing
+    // motion, as in the reports; the game alone leaves 1852 within half a second now)
+    static uint32_t held_until = 0;
+    if (frames < jump.second) held_until = 0;
+    const auto start = [&](uint32_t c, uint32_t motion) {
+      PPCContext k = ctx;
+      k.r3.u64 = c, k.r4.u64 = motion, k.r5.u64 = 0, k.r6.u64 = 0;
+      k.f1.f64 = 0.0;
+      sub_82396E80(k, base);
+    };
     if (jump.first >= 0 && jump.first < 6 && frames == jump.second)
       if (const uint32_t c = Rd32(base + kChars + uint32_t(jump.first) * 4)) {
-        PPCContext k = ctx;
-        k.r3.u64 = c, k.r4.u64 = 1852, k.r5.u64 = 0, k.r6.u64 = 0;
-        k.f1.f64 = 0.0;
-        sub_82396E80(k, base);
-        REXLOG_INFO("match types: test - person {} starts motion 1852 (state {})", jump.first, Rd32(base + c + 212));
+        start(c, 1852);
+        held_until = frames + 600;
+        REXLOG_INFO("match types: test - person {} starts motion 1852 (state {}), held in it", jump.first,
+                    Rd32(base + c + 212));
       }
+    if (held_until && frames > jump.second && frames < held_until)
+      if (const uint32_t c = Rd32(base + kChars + uint32_t(jump.first) * 4); c && (Rd32(base + c + 212) & 0x7FFF) != 1852)
+        start(c, 1852);
+    if (held_until && frames >= held_until) {
+      REXLOG_INFO("match types: test - person {} let go of 1852 after 10 s (the guard didn't start 446)", jump.first);
+      held_until = 0;
+    }
     uint32_t ch[6] = {};
     for (uint32_t i = 0; i < 6; ++i) {
       ch[i] = Rd32(base + kChars + i * 4);
@@ -3282,10 +4513,12 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
       k.r3.u64 = ch[i], k.r4.u64 = kDown, k.r5.u64 = 0, k.r6.u64 = 0;
       k.f1.f64 = 0.0;
       sub_82396E80(k, base);
+      if (int(i) == jump.first) held_until = 0;  // (the test hold ends: he goes on from 446)
       if (logged++ < 40)
-        REXLOG_WARN("match types: person {} in motion {}, which no bank has, for 1 s - started on {} (state {})", i,
-                    motion_of[i], kDown, Rd32(base + ch[i] + 212));
+        REXLOG_WARN("match types: person {} in motion {}, which no bank has, for 1 s - started on {} (state {}, match "
+                    "frame {})", i, motion_of[i], kDown, Rd32(base + ch[i] + 212), frames);
     }
+    }  // (once a match frame online)
   }
   // Research aid (stuck wrestlers, B11/B12): SVR2011_TEST_STUCK_CHARS=1 - each
   // second, people 0-5 whose place and motion (+212) haven't changed for 10 s
@@ -3565,6 +4798,21 @@ void MatchTypesUpdate(PPCContext& ctx, uint8_t* base) {
   if (g_slobber && base[0x82E3DE00] == kGauntlet) SlobberKnockerUpdate(ctx, base);
   if (g_ge && base[0x82E3DE00] == kGauntlet) svr2011::GauntletEliminatorUpdate(ctx, base);
   if (ThreeStagesMatch()) ThreeStagesUpdate(base);
+  DefeatClockUpdate(base);
+  IQuitUpdate(ctx, base);
+  KingOfTheRingUpdate(base);
+  MatchSoundsUpdate(ctx, base);
+  if (::g_announce_table_seats) ::g_announce_table_seats(base);
+  // (HCTP's ten minutes: the first holder is slot 0 [C, re_play_rules.md 15.3], the game's own match starts without one)
+  if (SixTime(base)) {
+    static int told = -1;
+    uint8_t* holder = base + 0x82E3DE00 + 9990;
+    if (!holder[0] || holder[0] > 6) holder[0] = 1, holder[1] = 2, told = -1;
+    if (told != holder[0]) {
+      told = holder[0];
+      REXLOG_INFO("match types: ten minutes - person {} is the holder", told - 1);
+    }
+  }
   if (base[0x82E3DE00] != kLumberjack || Rd32(base + kStoryContext) || !MatchTypeOn("lumberjack")) return;
   LumberjackController(base);
   static const bool probe = std::getenv("SVR2011_TEST_PEOPLE") != nullptr;
@@ -3717,7 +4965,7 @@ bool ApplyRowWeapons(uint8_t* base, uint32_t rule) {
       Rd32(base + kStoryContext))
     return false;
   const auto& row = svr2011::BackstageRows()[size_t(svr2011::g_active_row)];
-  if ((row.weapons.empty() && !row.no_weapons) || rule != kBackstage1v1FirstRule + uint32_t(row.area)) return false;
+  if ((row.weapons.empty() && !row.no_weapons) || !OwnRowRule(row, rule)) return false;
   const uint32_t entry = WeaponEntry(base, rule);
   if (!entry) return false;
   const uint32_t n = uint32_t(std::min<size_t>(row.weapons.size(), 32));
@@ -3729,7 +4977,9 @@ bool ApplyRowWeapons(uint8_t* base, uint32_t rule) {
       const auto& w = row.weapons[i];
       WrF(r, w.x), WrF(r + 4, w.y), WrF(r + 8, w.z);
       WrF(r + 12, 0.f), WrF(r + 16, w.yaw), WrF(r + 20, 0.f);
-      r[24] = uint8_t(15010 >> 8), r[25] = uint8_t(15010 & 0xFF);  // (motion: lying)
+      // (an HCTP row: 15000, flat, as HCTP puts them down - 15010 stands a chair on its legs, a can on its bottom)
+      const uint32_t motion = row.hctp > 0 ? 15000 : 15010;
+      r[24] = uint8_t(motion >> 8), r[25] = uint8_t(motion & 0xFF);
       r[26] = 1;                                                    // (on the floor)
       r[27] = uint8_t(w.model);
     }
@@ -3843,7 +5093,13 @@ REX_HOOK_RAW(sub_82325E78) {
   constexpr uint32_t kLiveRules = 0x82E3DE00;
   const uint8_t* live = base + kLiveRules;
   const uint32_t bits = (live[19] || live[24] || live[56] ? 1u << 6 : 0) | (live[18] || live[24] || live[51] || live[56] ? 1u << 7 : 0);
-  if (loading || std::strcmp(g_rule_motions, "/MOT/RUHI") || !bits || !g_memory) return;
+  // (a ring match whose backstage rooms have a table - backstage_access.h: the tables' motions, which backstage's own group RUBS has as the same file. Not when
+  // the match's rule has just asked for them itself)
+  const bool cell = !std::strcmp(g_rule_motions, "/MOT/RUHI");
+  const bool room = !cell && svr2011::BackstageAccessRow(base) >= 0 && svr2011::BackstageAccessWantsTable() &&
+                    !(!std::strcmp(g_rule_motions, "/MOT/RUWM") && (bits & 1u << 7));
+  if (loading || !(cell ? bits != 0 : room) || !g_memory) return;
+  const uint32_t want = cell ? bits : 1u << 7;
   static uint32_t path = 0;  // (guest: "/MOT/RUWM")
   if (!path && (path = g_memory->SystemHeapAlloc(16))) std::memcpy(base + path, "/MOT/RUWM", 10);
   if (!path) return;
@@ -3861,11 +5117,15 @@ REX_HOOK_RAW(sub_82325E78) {
   ctx.r3.u64 = 64;
   sub_82150000(ctx, base);  // (the loader object)
   if (const uint32_t loader = ctx.r3.u32) {
-    ctx.r3.u64 = loader, ctx.r4.u64 = path, ctx.r5.u64 = bits, ctx.r6.u64 = heap;
+    ctx.r3.u64 = loader, ctx.r4.u64 = path, ctx.r5.u64 = want, ctx.r6.u64 = heap;
     g_extra_read = true;
     sub_82325C58(ctx, base);
-    REXLOG_INFO("match types: HELL IN A CELL with weapons - Extreme Rules' ladder / table motions (MOT/RUWM bits {:X}) "
-                "loaded after the cell's", bits);
+    if (cell)
+      REXLOG_INFO("match types: HELL IN A CELL with weapons - Extreme Rules' ladder / table motions (MOT/RUWM bits {:X}) "
+                  "loaded after the cell's", want);
+    else
+      REXLOG_INFO("backstage access: the table's motions (MOT/RUWM bits {:X}) asked for after the match's own ({}); {} MB of memory free", want,
+                  g_rule_motions, svr2011::ConsoleMemoryFree());
   }
   ctx.r3.u64 = was;
   sub_8269AC60(ctx, base);
@@ -3922,6 +5182,574 @@ void AddCrowdWeapons(uint8_t* base) {
   REXLOG_INFO("match types: the crowd area's weapons - {} more on the floor behind the barricade (rule {:02X})", k, rule);
 }
 
+// An arena mod's announce tables. The game puts the two desks (model 6) and their lids (model 7) out from the
+// ringside set (WPON 45010, keys 1000-1002: the first desk at x -26, the second at x 26, both at z -76) - the set is
+// found by sub_8227B2F0(table, key), by sub_8227B938 as the match loads and by sub_825C4D20 (which looks for the
+// belt in it). An arena mod's manifest moves, turns or leaves out each desk with its lid:
+//   announce_table1=<x>,<z>,<turn in degrees>   or   announce_table1=off     (announce_table2 likewise)
+//   announce_table_model=own    its own desk: the file announce_table.pac beside its arena.pac
+//   announce_lid_model=own      its own cover with the monitors (announce_lid.pac), or  =off: no covers
+// (An own desk is still the game's weapon 6 and its cover weapon 7 - the game breaks, uncovers and sounds them by
+// those numbers, in 20 functions and more [hctp-core's reading, 27 Dec 2026] - with other bytes for the match:
+// svr2011::SetMatchDesk in weapon_mods.cpp hands the file to the loader. ArenaDeskFiles below tells it at every
+// match's load list. A file that is missing, unreadable or without the game's bones: the game's own desk.)
+// The set is answered with a copy of ours for that arena; the game's own stays as it is. No such key: nothing is
+// read or changed. (What else the game does at a desk by fixed numbers - the commentators, their chairs, the moves: from
+// "The desks as the match has them" on.)
+struct DeskPlace {
+  bool set = false, off = false;
+  float x = 0, z = 0, turn = 0;
+};
+struct Desks {
+  std::string manifest;
+  DeskPlace d[2];
+  bool own[2] = {false, false};  // the desk / the cover from the arena mod's own file
+  bool no_lids = false;
+  bool any = false;
+};
+std::string DeskKey(const std::string& m, const std::string& key) {
+  size_t at = 0;
+  while ((at = m.find(key, at)) != std::string::npos && at && m[at - 1] != '\n') at += key.size();
+  if (at == std::string::npos) return "";
+  std::string v = m.substr(at + key.size(), m.find_first_of("\r\n", at) - at - key.size());
+  while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+  return v;
+}
+Desks ArenaDesks() {  // (a copy: the match's loader asks too, on its own thread)
+  static std::mutex mutex;
+  const std::lock_guard<std::mutex> lock(mutex);
+  static Desks desks;
+  const std::string m = svr2011::ArenaModManifest();
+  if (m == desks.manifest) return desks;
+  desks = {};
+  desks.manifest = m;
+  for (int i = 0; i < 2; ++i) {
+    const std::string v = DeskKey(m, "announce_table" + std::to_string(i + 1) + "=");
+    if (v.empty()) continue;
+    DeskPlace& p = desks.d[i];
+    float x = 0, z = 0, turn = 0;
+    if (v == "off") {
+      p.off = true;
+    } else if (std::sscanf(v.c_str(), "%f,%f,%f", &x, &z, &turn) == 3 && std::isfinite(x) && std::isfinite(z) && std::isfinite(turn) &&
+               std::fabs(x) <= 370 && z <= 400 && z >= -138) {  // (not past x 370: a room of a match with backstage access stands beside the arena from x 380 - kAccessRoomSide, SYM's Plaza B - and the commentators sit up to 8 to the side; not behind z -138: the commentators sit 12 behind desk 1, and past z -157 the backstage rooms stand - kAccessRoomLine)
+      p.set = true, p.x = x, p.z = z, p.turn = turn;
+    } else {
+      REXLOG_WARN("match types: the arena mod's announce_table{}= '{}' can't be read - the desk stays where the game puts it", i + 1, v);
+      continue;
+    }
+    desks.any = true;
+  }
+  for (int part = 0; part < 2; ++part) {
+    const std::string v = DeskKey(m, part ? "announce_lid_model=" : "announce_table_model=");
+    if (v.empty()) continue;
+    if (part && v == "off") {
+      desks.no_lids = desks.any = true;
+      continue;
+    }
+    if (v == "own") {
+      desks.own[part] = desks.any = true;
+    } else {
+      // (26 Dec's first form named a weapon mod's folder here: such a desk could not be broken - not offered, not read)
+      REXLOG_WARN("match types: the arena mod's announce_{}_model= '{}' isn't 'own'{} - the game's is used", part ? "lid" : "table", v, part ? " or 'off'" : "");
+    }
+  }
+  return desks;
+}
+// Has an own desk / cover file the game's bones - the same names in the same order under the root? The break moves
+// them by number (the Mod Maker checks the same and more: svrfmt DeskPackOk).
+bool DeskBonesOk(const std::filesystem::path& file, int part) {
+  static const char* const kBones[2][5] = {{"root", "bone01", "bone02", "bone03", "bone04"}, {"root", "bone01", "bone02", "bone03", nullptr}};
+  svrfmt::Bytes data;
+  std::vector<svrfmt::PachEntry> kids;
+  if (!svrfmt::ReadFile(file.string(), data) || !svrfmt::PachRead(svrfmt::Unpack(data), kids)) return false;
+  for (const auto& k : kids) {
+    if (k.id != 0) continue;
+    svrfmt::Model model;
+    if (!svrfmt::JboyRead(svrfmt::Unpack(k.data), model)) return false;
+    const size_t want = part ? 4 : 5;
+    if (model.nodes.size() != want) return false;
+    for (size_t i = 0; i < want; ++i)
+      if (model.nodes[i].name != kBones[part][i] || model.nodes[i].parent != (i ? 0 : -1)) return false;
+    return true;
+  }
+  return false;
+}
+// The desks as the match has them, for everything the game does at a desk by fixed numbers. [Read in the game's code,
+// 30 Dec 2026 - "potential" until played.] What the game knows of a desk's place besides the ringside set:
+//   - the commentators' seats: two tables of two places (0x82007410 + index * 16 through sub_822A4D08, the turns at
+//     0x82007450 through sub_822A4D20; 0x82007630 read by sub_822AD200 as the people are placed). sub_82268C00 writes
+//     seat and turn into each commentator EVERY update: a place written into the man never holds. So the answer of the
+//     two readers is changed, and sub_822AD200's men are put after it.
+//   - a man of the match at desk 1 (x -40..-10, z -85..-55, sub_82268C00): the commentators get up and step back.
+//   - which desk is meant: the sign of x (sub_8218CC48: 1 = desk 1, 0 = desk 2; sub_8218E370, sub_8228AE30 look for
+//     the weapon that way). The state bytes 0x82E3CCE0 + that number: 0 covered, 1 uncovered, 2 broken.
+//   - a man on or at a desk: z <= -67 and |x| <= 50 (sub_821BB410 / sub_821BB4A0), z <= -60 (sub_821CEEF8, the cover),
+//     12 to each side of x -26 / 26 (sub_82306110, off the side or not).
+//   - the special through a desk (sub_82200708, moves 6290 / 6291) is drawn in the arena's own coordinates.
+//   - the four chairs are no weapons but one model of the arena (ji_chair), two at each desk: MoveArenaChairs.
+// Nothing here acts without announce_table1= / announce_table2= in the picked arena mod's manifest. All of it comes from
+// that manifest alone, which both sides of an online match have compared, and in plain sums (DeskSinCos: no library
+// sine, whose last digit may differ between PC, Android and Switch).
+constexpr float kDeskX = 26.0f, kDeskZ = -76.0f;      // (the game's: desk 1 at -26, desk 2 at 26, turn 0, in all three sets)
+constexpr float kDeskAway = 300.0f, kDeskFar = 350.0f;  // (y points down: under the floor; x: far outside)
+struct DeskAt { float x = 0, z = 0, turn = 0, s = 0, c = 1; bool off = false, changed = false; };  // (turn in radians)
+DeskAt g_desk_at[2];             // (0 desk 1, 1 desk 2)
+bool g_desks_changed = false;    // (this match has a ringside set and its arena mod moves or leaves out a desk)
+void DeskSinCos(float degrees, float* s, float* c) {
+  double a = degrees;
+  while (a > 180) a -= 360;
+  while (a < -180) a += 360;
+  a *= 3.14159265358979323846 / 180.0;
+  double sum[2] = {a, 1}, term[2] = {a, 1};
+  for (int k = 1; k <= 14; ++k) {
+    term[0] *= -a * a / double((2 * k) * (2 * k + 1)), sum[0] += term[0];
+    term[1] *= -a * a / double((2 * k - 1) * (2 * k)), sum[1] += term[1];
+  }
+  *s = float(sum[0]), *c = float(sum[1]);
+}
+DeskAt DeskAtOf(const Desks& desks, int i) {
+  const DeskPlace& d = desks.d[i];
+  const float stock_x = i ? kDeskX : -kDeskX;
+  DeskAt a;
+  a.x = d.off ? (i ? kDeskFar : -kDeskFar) : d.set ? d.x : stock_x;
+  a.z = d.set && !d.off ? d.z : kDeskZ;
+  a.off = d.off, a.changed = d.off || d.set;
+  if (d.set && !d.off) {
+    float deg = d.turn;
+    if (!(std::fabs(deg) <= 3600)) deg = 0;
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    a.turn = deg * (3.14159265f / 180.0f);
+    DeskSinCos(deg, &a.s, &a.c);
+  }
+  return a;
+}
+// A place at the game's own desk i -> the same place at the desk as it stands, and back.
+void ToDesk(const DeskAt& a, int i, float x, float z, float* nx, float* nz) {
+  const float dx = x - (i ? kDeskX : -kDeskX), dz = z - kDeskZ;
+  *nx = a.x + dx * a.c + dz * a.s, *nz = a.z - dx * a.s + dz * a.c;
+}
+void FromDesk(const DeskAt& a, int i, float x, float z, float* nx, float* nz) {
+  const float dx = x - a.x, dz = z - a.z;
+  *nx = (i ? kDeskX : -kDeskX) + dx * a.c - dz * a.s, *nz = kDeskZ + dx * a.s + dz * a.c;
+}
+float DeskWrap(float yaw) { return yaw > 3.14159265f ? yaw - 6.2831853f : yaw < -3.14159265f ? yaw + 6.2831853f : yaw; }
+int NearDesk(float x, float z) {  // (0 desk 1, 1 desk 2)
+  float d[2];
+  for (int i = 0; i < 2; ++i) d[i] = (x - g_desk_at[i].x) * (x - g_desk_at[i].x) + (z - g_desk_at[i].z) * (z - g_desk_at[i].z);
+  return d[0] < d[1] ? 0 : 1;
+}
+// Told as the ringside set is handed out (the match loads); forgotten at every match's load list.
+void DesksForMatch(const Desks& desks) {
+  for (int i = 0; i < 2; ++i) g_desk_at[i] = DeskAtOf(desks, i);
+  g_desks_changed = g_desk_at[0].changed || g_desk_at[1].changed;
+}
+
+// Every match's load list (sub_82301148): which bytes the loader gets for the desk (6) and its cover (7) - the picked
+// arena mod's own files, or the game's own (an empty path). Both parts every time: a part not told would keep the last
+// arena's. A cover that is switched off lies far out of sight as the game's own.
+void ArenaDeskFiles() {
+  g_desks_changed = false;  // (until this match's ringside set is handed out)
+  const Desks desks = ArenaDesks();
+  const std::filesystem::path folder = svr2011::ArenaModFolder();
+  for (int part = 0; part < 2; ++part) {
+    std::filesystem::path file;
+    if (desks.own[part] && !(part && desks.no_lids) && !folder.empty()) {
+      file = folder / (part ? "announce_lid.pac" : "announce_table.pac");
+      std::error_code ec;
+      const char* why = !std::filesystem::exists(file, ec) ? "the file isn't in the mod" : !DeskBonesOk(file, part) ? "its model can't be read or lacks the game's bones" : nullptr;
+      if (why) {
+        REXLOG_WARN("match types: the arena mod's own announce table {} ({}) is left out - {}: the game's own is used", part ? "cover" : "desk",
+                    file.filename().string(), why);
+        file.clear();
+      }
+    }
+    if (!svr2011::SetMatchDesk(part, file) && !file.empty()) svr2011::SetMatchDesk(part, {});  // (refused: the game's own, said in its log)
+  }
+}
+// One record of the ringside set as the arena mod wants it: w, a copy of r, changed. -> the object is left out.
+// seen: desks and covers so far (the n-th cover lies on the n-th desk).
+// (a desk or cover left out is NOT taken off the list: the game finds the covers by their place in the match's
+// weapons - slots 2 and 3, sub_821CEEF8, hctp-core's reading of 27 Dec 2026 - so with one gone the other's cover
+// would not be found. It stays in its slot and lies far outside the arena AND 30 m under the floor: whether the
+// game's "a man near a table" checks count the height is not read, so it is out of reach across the floor too
+// (Main, 27 Dec) - 35 m out on its own side, past any barricade. Its z stays its own, on the ring's side: behind
+// z -157 the backstage rooms stand in a ring match with backstage access (kAccessRoomLine), and a weapon or a
+// man past that line counts as the room's.)
+bool DeskRecord(const Desks& desks, const uint8_t* r, uint8_t* w, int seen[2]) {
+  const int part = r[27] == 6 ? 0 : r[27] == 7 ? 1 : -1;
+  const int which = part >= 0 ? seen[part]++ : -1;
+  if ((which >= 0 && which < 2 && desks.d[which].off) || (part == 1 && desks.no_lids)) {
+    WrF(w, RdF(r) < 0 ? -kDeskFar : kDeskFar), WrF(w + 4, kDeskAway);  // (z stays the desk's own: as said above)
+    return true;
+  }
+  if (which >= 0 && which < 2 && desks.d[which].set)
+    WrF(w, desks.d[which].x), WrF(w + 8, desks.d[which].z), WrF(w + 16, DeskAtOf(desks, which).turn);
+  // (radians: the file has degrees, the game turns them as it unpacks the table, sub_8227B538 - this is after that)
+  return false;
+}
+
+// The same set as the game reads it a SECOND time: sub_8227D130 puts every weapon in its place as the match starts and
+// finds the set by itself in the table, not through sub_8227B2F0. Seen on exe_m32, 29 Dec 2026: desks moved or left
+// out through the copy below alone stood at the game's own places again once the match began. So for that call the
+// table's own records are changed in place (DesksIntoTable) and put back after it (DesksOutOfTable): the table is the
+// game's for every arena, the change must not outlive the call.
+struct RingsideSet { uint32_t set = 0, records = 0, n = 0; int32_t key = 0; };
+RingsideSet g_ringside;                  // the set last handed out (guest addresses of the game's own)
+uint8_t g_ringside_kept[16 * 28];
+bool g_ringside_changed = false;
+void DesksIntoTable(uint8_t* base) {
+  g_ringside_changed = false;
+  const Desks desks = ArenaDesks();
+  const RingsideSet& s = g_ringside;
+  if (!desks.any || !s.set || !s.n || s.n > 16) return;
+  if (Rd32(base + s.set) != s.n || Rd32(base + s.set + 4) != s.records) {  // (not the set that was handed out any more)
+    REXLOG_WARN("match types: the arena mod's announce tables - the ringside set changed since the match loaded: the desks are put where the game puts them");
+    return;
+  }
+  std::memcpy(g_ringside_kept, base + s.records, s.n * 28);
+  int seen[2] = {0, 0};
+  uint32_t away = 0;
+  for (uint32_t i = 0; i < s.n; ++i) away += DeskRecord(desks, g_ringside_kept + i * 28, base + s.records + i * 28, seen);
+  g_ringside_changed = true;
+  REXLOG_INFO("match types: the arena mod's announce tables - put in place at the match's start (set {}, {} objects, {} left out)", s.key, s.n, away);
+}
+void DesksOutOfTable(uint8_t* base) {
+  if (g_ringside_changed) std::memcpy(base + g_ringside.records, g_ringside_kept, g_ringside.n * 28);
+  g_ringside_changed = false;
+}
+
+REX_EXTERN(__imp__sub_8227B2F0);
+REX_HOOK_RAW(sub_8227B2F0) {
+  const int32_t key = ctx.r4.s32;
+  __imp__sub_8227B2F0(ctx, base);
+  if (key < 1000 || !ctx.r3.u32 || !g_memory) return;
+  const Desks desks = ArenaDesks();
+  if (!desks.any) return;
+  constexpr uint32_t kMost = 16;
+  const uint32_t n = Rd32(base + ctx.r3.u32), records = Rd32(base + ctx.r3.u32 + 4);
+  if (!records || !n || n > kMost) return;
+  g_ringside = {ctx.r3.u32, records, n, key};
+  static uint32_t mine = 0;  // guest: {count, records} and the records
+  if (!mine) mine = g_memory->SystemHeapAlloc(8 + kMost * 28);
+  if (!mine) return;
+  uint32_t out = 0, away = 0;
+  DesksForMatch(desks);
+  int seen[2] = {0, 0};
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint8_t* r = base + records + i * 28;
+    uint8_t* w = base + mine + 8 + out++ * 28;
+    std::memcpy(w, r, 28);
+    away += DeskRecord(desks, r, w, seen);
+  }
+  Wr32(base + mine, out);
+  Wr32(base + mine + 4, mine + 8);
+  static int32_t said = -1;
+  if (said != key) {
+    REXLOG_INFO("match types: the arena mod's announce tables - ringside set {}: {} objects, {} of them left out (far outside, under the floor)", key, out, away);
+    said = key;
+  }
+  ctx.r3.u64 = mine;
+}
+
+// The chairs: the arena's model ji_chair as the stage loader has just unpacked it (JBOY, all pointers from byte 8). The
+// vertices of each half (x below 0: desk 1) go where their desk goes, normals with it; of a desk left out all lie in
+// one point, which draws nothing. Then the balls the game leaves models out by (each mesh's and the first node's).
+void MoveArenaChairs(uint8_t* m) {
+  if (std::memcmp(m, "JBOY", 4)) return;
+  const uint32_t len = Rd32(m + 4);
+  if (len < 0x60 || len > 0x1000000) return;
+  uint8_t* const b = m + 8;
+  const auto in = [&](uint32_t at, uint64_t size) { return at <= len && size <= len - at; };
+  const uint32_t meshes = Rd32(m + 0x18), mesh_at = Rd32(m + 0x1C), nodes = Rd32(m + 0x20), node_at = Rd32(m + 0x28), name_at = Rd32(m + 0x30);
+  if (!in(name_at, 16) || std::memcmp(b + name_at, "ji_chair", 8)) return;
+  const Desks desks = ArenaDesks();
+  const DeskAt at[2] = {DeskAtOf(desks, 0), DeskAtOf(desks, 1)};
+  if (!at[0].changed && !at[1].changed) return;
+  if (!meshes || meshes > 64 || !in(mesh_at, uint64_t(meshes) * 0xB4) || !nodes || !in(node_at, uint64_t(nodes) * 80)) return;
+  float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+  uint32_t moved = 0, gone = 0;
+  for (uint32_t k = 0; k < meshes; ++k) {
+    uint8_t* mesh = b + mesh_at + k * 0xB4;
+    const uint32_t n = Rd32(mesh), pp = Rd32(mesh + 0x68);
+    if (!in(pp, 4)) return;
+    const uint32_t v_at = Rd32(b + pp);
+    if (!in(v_at, uint64_t(n) * 28)) return;
+    for (uint32_t v = 0; v < n; ++v) {
+      uint8_t* p = b + v_at + v * 28;
+      const float x = RdF(p), z = RdF(p + 8);
+      const int i = x < 0 ? 0 : 1;
+      const DeskAt& a = at[i];
+      if (a.off) {
+        WrF(p, i ? kDeskX : -kDeskX), WrF(p + 4, 0), WrF(p + 8, -88.0f), ++gone;
+      } else if (a.changed) {
+        float nx, nz;
+        ToDesk(a, i, x, z, &nx, &nz);
+        const float ax = RdF(p + 12), az = RdF(p + 20);
+        WrF(p, nx), WrF(p + 8, nz), WrF(p + 12, ax * a.c + az * a.s), WrF(p + 20, -ax * a.s + az * a.c), ++moved;
+      }
+      for (int c = 0; c < 3; ++c) lo[c] = std::min(lo[c], RdF(p + c * 4)), hi[c] = std::max(hi[c], RdF(p + c * 4));
+    }
+  }
+  if (hi[0] < lo[0]) return;
+  const float hx = (hi[0] - lo[0]) * 0.5f, hy = (hi[1] - lo[1]) * 0.5f, hz = (hi[2] - lo[2]) * 0.5f, r = std::sqrt(hx * hx + hy * hy + hz * hz) + 1.0f;
+  const auto ball = [&](uint8_t* s) { WrF(s, lo[0] + hx), WrF(s + 4, lo[1] + hy), WrF(s + 8, lo[2] + hz), WrF(s + 12, r); };
+  for (uint32_t k = 0; k < meshes; ++k) ball(b + mesh_at + k * 0xB4 + 0xA4);
+  ball(b + node_at + 64);
+  REXLOG_INFO("match types: the arena mod's announce tables - the commentators' chairs (the arena's ji_chair): {} points moved with their desk, {} left out",
+              moved, gone);
+}
+
+// Each match update: where everything really is, said once a match (two seconds in).
+void AnnounceTableSeats(uint8_t* base) {
+  constexpr uint32_t kChars = 0x82E3CC50, kMatchFrames = 0x82E3CD0C;
+  static uint32_t last = 0;
+  static bool said = false;
+  const uint32_t frames = Rd32(base + kMatchFrames);
+  if (frames < last) said = false;
+  last = frames;
+  if (!g_desks_changed || said || frames < 120) return;
+  said = true;
+  for (uint32_t i = 0; i < 4; ++i) {  // (slots 0, 1 the desks, 2, 3 their covers)
+    const uint32_t w = Rd32(base + 0x82DE0220u + i * 4);
+    if (w < 0x40000000u || (w & 3)) continue;
+    REXLOG_INFO("match types: the arena mod's announce tables - {} {} stands at ({:.1f}, {:.1f}, {:.1f}), turn {:.0f}, model {}, act {}, wanted ({:.1f}, {:.1f}){}",
+                i < 2 ? "desk" : "cover", (i & 1) + 1, RdF(base + w + 288), RdF(base + w + 292), RdF(base + w + 296), RdF(base + w + 276) * 57.29578f,
+                Rd32(base + w + 80), Rd32(base + w + 212), g_desk_at[i & 1].x, g_desk_at[i & 1].z, g_desk_at[i & 1].off ? " - left out" : "");
+  }
+  for (uint32_t i = 7; i < 9; ++i) {
+    const uint32_t f = Rd32(base + kChars + i * 4);
+    if (f < 0x40000000u || (f & 3)) continue;
+    REXLOG_INFO("match types: the arena mod's announce tables - person {} (role {}) is at ({:.1f}, {:.1f}, {:.1f}), turn {:.0f}, act {}", i, Rd32(base + f + 2624),
+                RdF(base + f + 288), RdF(base + f + 292), RdF(base + f + 296), RdF(base + f + 276) * 57.29578f, Rd32(base + f + 212));
+  }
+}
+[[maybe_unused]] const bool g_announce_table_seats_set = (::g_announce_table_seats = &AnnounceTableSeats, true);
+
+// The stage loader's unpacking of one model (its call in sub_82187FB8 returns to 0x8218821C; the call has some fifty
+// other users): the chairs.
+REX_EXTERN(__imp__sub_826A1318);
+REX_HOOK_RAW(sub_826A1318) {
+  const bool stage = uint32_t(ctx.lr) == 0x8218821Cu;
+  const uint32_t to = ctx.r4.u32;
+  __imp__sub_826A1318(ctx, base);
+  if (stage && to) MoveArenaChairs(base + to);
+}
+
+// The commentators' seats: sub_822A4D08(set, index) -> the place, sub_822A4D20 -> the turn (four floats each).
+uint32_t DeskSeat(uint8_t* base, uint32_t stock, uint32_t index, bool turn) {
+  if (!g_desks_changed || !g_desk_at[0].changed || index > 1 || !stock || !g_memory) return stock;
+  static const uint32_t mine = g_memory->SystemHeapAlloc(4 * 16);
+  if (!mine) return stock;
+  const uint32_t at = mine + (turn ? 32 : 0) + index * 16;
+  const DeskAt& a = g_desk_at[0];
+  std::memcpy(base + at, base + stock, 16);
+  if (turn) {
+    WrF(base + at + 4, DeskWrap(RdF(base + stock + 4) + a.turn));
+  } else {
+    float x, z;
+    ToDesk(a, 0, RdF(base + stock), RdF(base + stock + 8), &x, &z);
+    WrF(base + at, x), WrF(base + at + 8, z);
+    if (a.off) WrF(base + at + 4, kDeskAway);
+  }
+  return at;
+}
+REX_EXTERN(__imp__sub_822A4D08);
+REX_HOOK_RAW(sub_822A4D08) {
+  const uint32_t index = ctx.r4.u32;
+  __imp__sub_822A4D08(ctx, base);
+  ctx.r3.u64 = DeskSeat(base, ctx.r3.u32, index, false);
+}
+REX_EXTERN(__imp__sub_822A4D20);
+REX_HOOK_RAW(sub_822A4D20) {
+  const uint32_t index = ctx.r4.u32;
+  __imp__sub_822A4D20(ctx, base);
+  ctx.r3.u64 = DeskSeat(base, ctx.r3.u32, index, true);
+}
+// The people as they are placed: the commentators (role 4) in the order of the table, on the same two seats.
+REX_EXTERN(sub_8218CEA0);
+REX_EXTERN(__imp__sub_822AD200);
+REX_HOOK_RAW(sub_822AD200) {
+  __imp__sub_822AD200(ctx, base);
+  if (!g_desks_changed || !g_desk_at[0].changed) return;
+  uint32_t index = 0;
+  for (uint32_t i = 0; i < 9 && index < 2; ++i) {
+    const uint32_t f = Rd32(base + 0x82E3CC50u + i * 4);
+    if (!f || Rd32(base + f + 2624) != 4) continue;
+    const uint32_t seat = DeskSeat(base, 0x82007410u + index * 16, index, false), turn = DeskSeat(base, 0x82007450u + index * 16, index, true);
+    ++index;
+    std::memcpy(base + f + 288, base + seat, 12);
+    if (const uint32_t body = Rd32(base + f + 304)) std::memcpy(base + body, base + seat, 4), std::memcpy(base + body + 8, base + seat + 8, 4);
+    const auto saved = ctx;
+    ctx.r3.u64 = f, ctx.f1.f64 = RdF(base + turn + 4);
+    sub_8218CEA0(ctx, base);
+    ctx = saved;
+  }
+}
+
+// A commentator's update: is a man of the match at desk 1? Asked at the desk as it stands. Where the answer differs from
+// the game's own, the game is given ours for the call: "desk 1 is broken" stands for yes, a man who isn't in play for no.
+REX_EXTERN(__imp__sub_82268C00);
+REX_HOOK_RAW(sub_82268C00) {
+  if (!g_desks_changed || !g_desk_at[0].changed) return __imp__sub_82268C00(ctx, base);
+  constexpr uint32_t kDesk1State = 0x82E3CCE1u;
+  const auto at_desk = [](float x, float z) { return x > -40 && x < -10 && z > -85 && z < -55; };
+  bool near_ours = false;
+  uint32_t near_stock[7], n = 0;
+  for (uint32_t i = 0; i < 7; ++i) {
+    const uint32_t f = Rd32(base + 0x82E3CC50u + i * 4);
+    if (!f || Rd32(base + f + 2624) == 4 || base[f + 444] != 1) continue;
+    const uint32_t body = Rd32(base + f + 304);
+    if (!body) continue;
+    const float x = RdF(base + body), z = RdF(base + body + 8);
+    float dx, dz;
+    FromDesk(g_desk_at[0], 0, x, z, &dx, &dz);
+    near_ours |= !g_desk_at[0].off && at_desk(dx, dz);
+    if (at_desk(x, z)) near_stock[n++] = f;
+  }
+  const uint8_t state = base[kDesk1State];
+  if (near_ours && !n) base[kDesk1State] = 2;
+  if (!near_ours) for (uint32_t i = 0; i < n; ++i) base[near_stock[i] + 444] = 0;
+  __imp__sub_82268C00(ctx, base);
+  if (near_ours && !n) base[kDesk1State] = state;
+  if (!near_ours) for (uint32_t i = 0; i < n; ++i) base[near_stock[i] + 444] = 1;
+}
+
+// Which desk a place belongs to: the nearer one (1 desk 1, 0 desk 2), and its weapon.
+REX_EXTERN(__imp__sub_8218CC48);
+REX_HOOK_RAW(sub_8218CC48) {
+  if (!g_desks_changed) return __imp__sub_8218CC48(ctx, base);
+  ctx.r3.u64 = 1 - NearDesk(RdF(base + ctx.r3.u32), RdF(base + ctx.r3.u32 + 8));
+}
+REX_EXTERN(__imp__sub_8218E370);
+REX_HOOK_RAW(sub_8218E370) {
+  if (!g_desks_changed) return __imp__sub_8218E370(ctx, base);
+  const int desk = NearDesk(RdF(base + ctx.r3.u32), RdF(base + ctx.r3.u32 + 8));
+  ctx.r3.u64 = 0;
+  for (uint32_t i = 0; i < 72; ++i) {
+    const uint32_t w = Rd32(base + 0x82DE0220u + i * 4);
+    if (!w || !Rd32(base + w + 476) || !Rd32(base + w + 492) || Rd32(base + w + 80) != 6) continue;
+    if (NearDesk(RdF(base + w + 288), RdF(base + w + 296)) != desk) continue;
+    ctx.r3.u64 = w;
+    return;
+  }
+}
+// The desk or cover (r3 the model, r4 which) that breaks under a dive: looked for by the sign of x. For the call the
+// desks and covers have the sign of their number.
+REX_EXTERN(__imp__sub_8228AE30);
+REX_HOOK_RAW(sub_8228AE30) {
+  uint32_t at[4], n = 0;
+  float x[4];
+  if (g_desks_changed) {
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t w = Rd32(base + 0x82DE0220u + i * 4);
+      if (!w || (Rd32(base + w + 80) != 6 && Rd32(base + w + 80) != 7)) continue;
+      const float now = RdF(base + w + 288);
+      const int desk = NearDesk(now, RdF(base + w + 296));
+      if (desk ? now > 0 : now < 0) continue;
+      at[n] = w, x[n++] = now;
+      WrF(base + w + 288, desk ? kDeskX : -kDeskX);
+    }
+  }
+  __imp__sub_8228AE30(ctx, base);
+  for (uint32_t i = 0; i < n; ++i) WrF(base + at[i] + 288, x[i]);
+}
+// On an uncovered desk (-> 1 or 0, -1 none): at least 5 up, in the desk's own half of the strip z <= -67, |x| <= 50.
+int32_t OnOpenDesk(const uint8_t* base, float x, float y, float z) {
+  if (!(y <= -5.0f)) return -1;
+  const int desk = NearDesk(x, z);
+  if (g_desk_at[desk].off) return -1;
+  FromDesk(g_desk_at[desk], desk, x, z, &x, &z);
+  if (!(z <= -67.0f) || !(std::fabs(x) <= 50.0f) || (desk ? x < 0 : x >= 0)) return -1;
+  return base[0x82E3CCE0u + 1 - desk] == 1 ? 1 - desk : -1;
+}
+REX_EXTERN(__imp__sub_821BB410);
+REX_HOOK_RAW(sub_821BB410) {  // (by the man's place)
+  if (!g_desks_changed) return __imp__sub_821BB410(ctx, base);
+  const uint8_t* f = base + ctx.r3.u32;
+  ctx.r3.s64 = OnOpenDesk(base, RdF(f + 288), RdF(f + 292), RdF(f + 296));
+}
+REX_EXTERN(__imp__sub_821BB4A0);
+REX_HOOK_RAW(sub_821BB4A0) {  // (by his body's)
+  if (!g_desks_changed) return __imp__sub_821BB4A0(ctx, base);
+  const uint8_t* f = base + ctx.r3.u32;
+  const uint8_t* body = base + Rd32(f + 304);
+  ctx.r3.s64 = OnOpenDesk(base, RdF(body), RdF(f + 292), RdF(body + 8));
+}
+// A cover in reach of a man (-> its desk, -1 none): the game asks z <= -60 first. For the call he stands there, if he
+// is that deep at his desk; the distance to the cover is asked after it at the real place.
+REX_EXTERN(__imp__sub_821CEEF8);
+REX_EXTERN(sub_8269EBD8);
+REX_HOOK_RAW(sub_821CEEF8) {
+  if (!g_desks_changed) return __imp__sub_821CEEF8(ctx, base);
+  const uint32_t f = ctx.r3.u32;
+  ctx.r3.s64 = -1;
+  if (base[f + 444] != 1) return;
+  const float x = RdF(base + f + 288), z = RdF(base + f + 296);
+  const int desk = NearDesk(x, z);
+  float dx, dz;
+  FromDesk(g_desk_at[desk], desk, x, z, &dx, &dz);
+  if (g_desk_at[desk].off || dz > -60.0f || base[0x82E3CCE0u + 1 - desk] != 0) return;
+  const uint32_t w = Rd32(base + 0x82DE0220u + (2 + desk) * 4);  // (slots 2, 3)
+  if (!w || Rd32(base + w + 80) != 7 || Rd32(base + w + 212) != 15000) return;
+  const auto saved = ctx;
+  ctx.r3.u64 = w + 288, ctx.r4.u64 = f + 288;
+  sub_8269EBD8(ctx, base);
+  const double far_off = ctx.f1.f64;
+  ctx = saved;
+  if (far_off <= 20.0) ctx.r3.s64 = 1 - desk;
+}
+// A man let go on a desk (sub_82306110): within 12 of x -26 / 26 he stays on it, else he goes off its side. Its test
+// comes right after its call of sub_8220E080 (returns to 0x82306300): from there his x is the one at the game's desk;
+// after the whole call it is his own again, unless the game has put him elsewhere.
+thread_local uint32_t t_desk_man = 0;
+thread_local float t_desk_x[2];  // (his own, the game's)
+REX_EXTERN(__imp__sub_8220E080);
+REX_HOOK_RAW(sub_8220E080) {
+  const bool side_test = g_desks_changed && t_desk_man && uint32_t(ctx.lr) == 0x82306300u;
+  __imp__sub_8220E080(ctx, base);
+  if (!side_test) return;
+  uint8_t* f = base + t_desk_man;
+  const float x = RdF(f + 288), z = RdF(f + 296);
+  const int desk = NearDesk(x, z);
+  float dx, dz;
+  FromDesk(g_desk_at[desk], desk, x, z, &dx, &dz);
+  t_desk_x[0] = x, t_desk_x[1] = dx;
+  WrF(f + 288, dx);
+}
+REX_EXTERN(__imp__sub_82306110);
+REX_HOOK_RAW(sub_82306110) {
+  if (!g_desks_changed) return __imp__sub_82306110(ctx, base);
+  const uint32_t f = ctx.r3.u32;
+  t_desk_man = f, t_desk_x[0] = t_desk_x[1] = 0;
+  __imp__sub_82306110(ctx, base);
+  t_desk_man = 0;
+  if (t_desk_x[0] != t_desk_x[1] && RdF(base + f + 288) == t_desk_x[1]) WrF(base + f + 288, t_desk_x[0]);
+}
+// The special through a desk: both men and the desk are put at the arena's middle, turn 0, and the move carries them to
+// where the game's desk stands. So with a moved desk they start from the same shift and turn as the desk.
+REX_EXTERN(__imp__sub_82200708);
+REX_HOOK_RAW(sub_82200708) {
+  const uint32_t f = ctx.r3.u32, other = f && g_desks_changed ? Rd32(base + f + 2224) : 0;
+  const int desk = other ? NearDesk(RdF(base + other + 288), RdF(base + other + 296)) : 0;
+  __imp__sub_82200708(ctx, base);
+  if (!other || !ctx.r3.u32 || !g_desk_at[desk].changed || g_desk_at[desk].off) return;
+  const DeskAt& a = g_desk_at[desk];
+  const uint32_t slot = Rd32(base + f + 1828);
+  const uint32_t all[3] = {f, other, slot < 72 ? Rd32(base + 0x82DE0220u + slot * 4) : 0};
+  float x, z;
+  ToDesk(a, desk, 0, 0, &x, &z);
+  const auto saved = ctx;
+  for (uint32_t p : all) {
+    if (!p) continue;
+    WrF(base + p + 288, x), WrF(base + p + 296, z);
+    ctx.r3.u64 = p, ctx.f1.f64 = a.turn;
+    sub_8218CEA0(ctx, base);
+  }
+  ctx = saved;
+  REXLOG_INFO("match types: the arena mod's announce tables - a special through desk {}: it plays from ({:.1f}, {:.1f}), turn {:.0f}", desk + 1, x, z, a.turn * 57.29578f);
+}
+
 // The match's weapons are made (as it loads): sub_8227B938.
 REX_EXTERN(__imp__sub_8227B938);
 REX_HOOK_RAW(sub_8227B938) {
@@ -3947,6 +5775,26 @@ REX_HOOK_RAW(sub_828B4BD8) {
       return;
     }
   }
+  // (BACKSTAGE MATCHES, normal moves and pins: the momentum meter's update takes a room for a ring - backstage_normal.h)
+  // (... and in every HCTP room: HCTP's special meter fills backstage as in the arena, re_play_rules.md 17.20)
+  if (uint32_t(ctx.lr) == 0x821F617C && (svr2011::BackstageNormalActive(base) || svr2011::HctpInRoomMatch())) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  // (a grapple from behind, sub_822E35E8: in a backstage match its move - a back finisher too - becomes 7400; not where the own moves play)
+  if (uint32_t(ctx.lr) == 0x822E6D64 && svr2011::BackstageOwnFromBehind(base)) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  // (an HCTP room: the submission button on a man who is down - in a backstage match the game makes nothing of it, sub_8220D7F0)
+  if (uint32_t(ctx.lr) == 0x8220D920 && svr2011::HctpHoldChosen(base)) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  if (svr2011::BackstageAccessYes(uint32_t(ctx.lr))) {  // (a ring match's man in a room)
+    ctx.r3.u64 = 1;
+    return;
+  }
   __imp__sub_828B4BD8(ctx, base);
 }
 
@@ -3955,6 +5803,7 @@ REX_HOOK_RAW(sub_828B4BD8) {
 // the timekeeper's bell (model 3 at -51, -74), picked up as any other. Its model joins the match's weapon load list
 // through the game's own appender (sub_823010F0, as a backstage row's weapons do): one more model (13). Offline only
 // (online both games leave it out). Test aid SVR2011_TEST_BELT_WEAPON=1: every match counts as a title match.
+REXCVAR_DEFINE_INT32(sym_time_limit, 10, "Gameplay", "Minutes of a match in the HCTP and SYM rooms: 10, 15, 20, 30 or 0 (no limit) - chosen on the match card");
 REXCVAR_DEFINE_BOOL(title_belt_weapon, true, "Gameplay",
                     "Title matches: a title belt lies by the ringside bell - a weapon to pick up (offline matches)");
 namespace {
@@ -3979,7 +5828,16 @@ REX_EXTERN(__imp__sub_8227D130);
 REX_HOOK_RAW(sub_8227D130) {
   ApplyWeapons(base);
   AddCrowdWeapons(base);
-  __imp__sub_8227D130(ctx, base);
+  {
+    // (an arena mod's announce tables: this call reads the table by itself. The table's records are put back on every
+    // way out of the call; with no changed desk in the arena nothing is written at all)
+    struct DesksInTable {
+      uint8_t* base;
+      explicit DesksInTable(uint8_t* b) : base(b) { DesksIntoTable(base); }
+      ~DesksInTable() { DesksOutOfTable(base); }
+    } desks_in_table(base);
+    __imp__sub_8227D130(ctx, base);
+  }
   if (g_belt_loaded && TitleMatchNow(base)) {  // (the title belt by the bell)
     const uint32_t made = svr2011::SpawnWeapon(ctx, base, kBeltModel, -40.0f, -77.0f, false);
     REXLOG_INFO("match types: title match - the title belt (model {}) by the bell: {}", kBeltModel,
@@ -3995,7 +5853,7 @@ REX_HOOK_RAW(sub_8227D130) {
 // position): 157 "a usable weapon lies somewhere" (sub_8280DFB0 any) leads to
 // its "go get a weapon" actions (300 any, 301-304 / 329 a kind: sub_82837C30
 // finds the nearest), 158 "one can come from under the ring" (the stock list
-// at *0x82E3C06C not empty, fewer than 4 out) to the search under it (actions
+// at *0x82E3C06C not empty, fewer than 4 out - 15 now: WeaponsOut, weapons_page.cpp) to the search under it (actions
 // 140 / 141, sub_82828490: to the apron, motions 15480 / 15481) - and it
 // mostly searched, some of it without asking 158: in WEAPONS EVERYWHERE the
 // CPU walked past the placed weapons to the apron. Now, while a usable weapon
@@ -4067,6 +5925,7 @@ static void EventAnswer(uint32_t id, PPCContext& ctx);
 REX_EXTERN(__imp__sub_828578E8);
 REX_HOOK_RAW(sub_828578E8) {
   const uint32_t cond = ctx.r4.u32;
+  svr2011::ExtremeWeaponsAiCondition(base, ctx);  // (the wheel under the ring: a page with weapons left - weapons_page.h)
   // (the event scripts' conditions 100-199: a missing character - see CharacterMissing below)
   if (CondCharacterMissing1xx(base, ctx.r3.u32, cond)) {
     ctx.r3.u64 = 0;
@@ -4076,6 +5935,11 @@ REX_HOOK_RAW(sub_828578E8) {
   static const bool no_cooldown = std::getenv("SVR2011_TEST_WE_NO_COOLDOWN") != nullptr;
   if (ctx.r4.u32 == 157 && ctx.r3.u32 && g_weapons && !no_cooldown && WeaponsRule(base[0x82E3DE00]) &&
       WeaponCooling(base, Rd32(base + ctx.r3.u32))) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  // (... nor is there one under the ring for a man in the room of a ring match: backstage_access.h)
+  if (ctx.r4.u32 == 158 && svr2011::BackstageAccessThinks()) {
     ctx.r3.u64 = 0;
     return;
   }
@@ -4239,6 +6103,7 @@ REX_HOOK_RAW(sub_82301148) {
   __imp__sub_82301148(ctx, base);
   // (the Extreme Rules option on: its weapons as chosen on MY WWE -> OPTIONS -> WEAPONS - weapons_page.h)
   if (list && base[0x82E3DE00 + 56]) svr2011::ChooseExtremeWeapons(base, list);
+  ArenaDeskFiles();  // (an arena mod's own announce table: the loader's bytes for weapons 6 and 7, told at every match)
   // Test aid: SVR2011_TEST_EXTRA_WEAPONS=<model>,... - more entries in the load list (how much room the weapons'
   // memory has: with SVR2011_TEST_HEAP_LOG the failing heap); <model>=<model> swaps an entry instead (a weapon
   // mod in a stock weapon's place, the list as long as it was).
@@ -4276,6 +6141,35 @@ REX_HOOK_RAW(sub_82301148) {
   }
   // (for reports: each load's list - a longer one than the game's crashed loads)
   if (list) REXLOG_INFO("match types: the weapon load list has {} models (rule {:02X})", Rd32(base + list), base[0x82E3DE00]);
+  // (a ring match with a backstage room loaded: the rooms' weapons come after everything else, in the places left - backstage_access.h)
+  if (const int access = list ? svr2011::BackstageAccessRow(base) : -1; access >= 0) {
+    const auto& row = svr2011::BackstageRows()[size_t(access)];
+    std::vector<int> models;
+    // (by use: those that lie in the first room, those that lie in the others - hctp.txt's 'spawn' lines -, then what comes out of broken things.
+    // One without a place here is never made: the game's maker, sub_821CF178, makes no weapon whose model isn't loaded)
+    for (const auto& w : row.weapons) models.push_back(w.model);
+    std::ifstream rooms(std::filesystem::path(row.dir) / "hctp.txt");
+    for (std::string line; std::getline(rooms, line);) {
+      std::istringstream words(line);
+      std::string what, weapon;
+      if (words >> what >> weapon && what == "spawn")
+        if (const int id = std::isdigit(uint8_t(weapon[0])) ? std::atoi(weapon.c_str()) : svr2011::RoomWeaponId(weapon, row.dir); id > 0) models.push_back(id);
+    }
+    models.insert(models.end(), row.load_weapons.begin(), row.load_weapons.end());
+    const uint32_t before = Rd32(base + list);
+    std::string left_out;
+    for (const int m : models) {
+      bool in = false;
+      const uint32_t n = Rd32(base + list);
+      for (uint32_t i = 0; i < n && i < 72 && !in; ++i) in = Rd32(base + list + 4 + 4 * i) == uint32_t(m);
+      if (in) continue;
+      if (n < 47) Wr32(base + list + 4 + 4 * n, uint32_t(m)), Wr32(base + list, n + 1);  // (48 loaded-model slots)
+      else left_out += fmt::format(" {}", m);
+    }
+    REXLOG_INFO("backstage access: {} weapon models of the rooms load with the match ({} + them = {}){}", Rd32(base + list) - before, before,
+                Rd32(base + list), left_out.empty() ? std::string() : " - no room for" + left_out);
+    return;
+  }
   const int r = svr2011::g_active_row;
   if (!list || r < 0 || size_t(r) >= svr2011::BackstageRows().size() || Rd32(base + kStoryContext)) return;
   // (the backstage arena's own load only: g_active_row stays set after its match, so the after-match load - rule 00,
@@ -4284,6 +6178,8 @@ REX_HOOK_RAW(sub_82301148) {
   const auto& row = svr2011::BackstageRows()[size_t(r)];
   std::vector<int> models = row.load_weapons;
   for (const auto& w : row.weapons) models.push_back(w.model);
+  if (const int m = svr2011::hctp::AnywhereWeapon(); m > 0) models.push_back(m);  // (brought along from the last room)
+  if (svr2011::SymIQuitMatch(base)) models.push_back(142);  // (its microphone: sym/)
   if (models.empty()) return;
   const auto saved = ctx;
   for (int m : models) {
@@ -4307,6 +6203,7 @@ uint32_t FighterInput(uint32_t fighter) {
 // Menu text of the rows added here (menu_hooks.cpp's string lookup), else 0.
 uint32_t MatchTypeString(uint32_t id) {
   if (const uint32_t t = MysteryOpponentString(id, g_memory)) return t;
+  if (const uint32_t t = MatchToolsString(id, g_memory)) return t;
   if ((id == kRoofLabel || id == kRoofText) && g_memory) {
     static uint32_t text[2] = {};
     const uint32_t k = id == kRoofText;
@@ -4366,12 +6263,11 @@ uint32_t MatchTypeString(uint32_t id) {
     }
     return g_stages_text[k];
   }
-  if ((id == kSgrLabel || id == kSgrText || (id >= kSgrRowText && id < kSgrRowText + 4 * std::size(kSgrModes))) && g_memory) {
+  if ((id == kSgrLabel || id == kSgrText || (id >= kSgrRowText && id < kSgrRowText + 2 * std::size(kSgrModes))) && g_memory) {
     const char* t = id == kSgrLabel ? "SPECIAL REFEREE" : "A Superstar - or you - as the referee.";
     if (id >= kSgrRowText) {
-      const SgrMode& m = kSgrModes[(id - kSgrRowText) / 4];
-      const char* const of[] = {m.label, m.about, m.you_label, m.you_about};
-      t = of[(id - kSgrRowText) % 4];
+      const SgrMode& m = kSgrModes[(id - kSgrRowText) / 2];
+      t = (id - kSgrRowText) % 2 ? m.about : m.label;
     }
     uint32_t& at = g_sgr_text[id];
     if (!at) {
@@ -4408,6 +6304,34 @@ uint32_t MatchTypeString(uint32_t id) {
     }
     return g_ge_text[k];
   }
+  if ((id == kAnywhereOtherLabel || id == kAnywhereOtherText) && g_memory) {
+    static const char* const kText[] = {
+        svr2011::hctp::kAnywhereOtherName,
+        "You against pairs of opponents through five of SYM's backstage rooms. Beat both and the way to the next room opens. "
+        "Ten minutes for all of them."};
+    static uint32_t text[2] = {};
+    const uint32_t k = id - kAnywhereOtherLabel;
+    if (!text[k]) {
+      const uint32_t n = uint32_t(std::strlen(kText[k]) + 1);
+      text[k] = g_memory->SystemHeapAlloc(n);
+      std::memcpy(g_memory->TranslateVirtual<char*>(text[k]), kText[k], n);
+    }
+    return text[k];
+  }
+  if ((id == kAnywhereLabel || id == kAnywhereText) && g_memory) {
+    static const char* const kText[] = {
+        svr2011::hctp::kAnywhereName,
+        "You against 24 men through six backstage rooms: four in each, one after the other. Beat all four and the way to "
+        "the next room opens. How fast can you do it?"};
+    static uint32_t text[2] = {};
+    const uint32_t k = id - kAnywhereLabel;
+    if (!text[k]) {
+      const uint32_t n = uint32_t(std::strlen(kText[k]) + 1);
+      text[k] = g_memory->SystemHeapAlloc(n);
+      std::memcpy(g_memory->TranslateVirtual<char*>(text[k]), kText[k], n);
+    }
+    return text[k];
+  }
   if ((id == kSlobberLabel || id == kSlobberText) && g_memory) {
     static const char* const kText[] = {
         "SLOBBER KNOCKER",
@@ -4434,7 +6358,19 @@ uint32_t MatchTypeString(uint32_t id) {
     }
     return g_weapons_text[k];
   }
-  if (id < kOwnRowLabel || id >= kOwnRowLabel + 8 || !g_memory) return 0;
+  if (id >= kOwnMenuLabel && id < kOwnMenuLabel + g_own_menu_names.size() && g_memory) {
+    static std::vector<uint32_t> text;
+    text.resize(std::max(text.size(), g_own_menu_names.size()), 0);
+    uint32_t& at = text[id - kOwnMenuLabel];
+    if (!at) {
+      std::string words = g_own_menu_names[id - kOwnMenuLabel];
+      for (char& c : words) c = char(std::toupper(static_cast<unsigned char>(c)));
+      at = g_memory->SystemHeapAlloc(uint32_t(words.size() + 1));
+      std::memcpy(g_memory->TranslateVirtual<char*>(at), words.c_str(), words.size() + 1);
+    }
+    return at;
+  }
+  if (id < kOwnRowLabel || id >= kOwnRowLabel + kMaxBackstageRows || !g_memory) return 0;
   const auto& own = BackstageRows();
   const size_t k = id - kOwnRowLabel;
   if (k >= own.size()) return 0;
@@ -4625,16 +6561,55 @@ REX_HOOK_RAW(sub_82490558) {
 // sets up its elimination as MATCH CREATOR's own does (only the live +37 byte
 // was not enough: the first fall ended the match) - and is put back after,
 // so the player's MATCH CREATOR settings stay as they were.
+namespace svr2011 {
+namespace {
+constexpr int kSymTimes[] = {10, 15, 20, 30, 0};  // (0: no limit; not with a holder [sym-rules: IronManMatchCheck 0x20dd90]. HCTP's list is the
+                                                  // same, 10 its default too [C ConvertWindowParam 0x1859e0, SetDefOptState 0x181f50])
+const char* TimeGame() {
+  const int row = g_active_row;
+  return row >= 0 && size_t(row) < BackstageRows().size() && BackstageRows()[size_t(row)].hctp >= 100 ? "SYM" : "HCTP";
+}
+}
+bool SymTimeOffered() {
+  const int row = g_active_row;
+  if (row < 0 || size_t(row) >= BackstageRows().size() || !g_memory || P2POnlineMode() || P2PMatchLobby().in) return false;
+  const int room = BackstageRows()[size_t(row)].hctp;
+  if (g_course_match) return false;  // (SYM locks its course at ten minutes over all five rooms: its own clock, slobber_sym.cpp)
+  if (room < 1 || room > 199 || Rd32(g_memory->TranslateVirtual<uint8_t*>(kStoryContext))) return false;
+  if (room < 100 && g_six == kSixTime) return false;  // (HCTP locks the ten minutes with a holder [C its rule 0x16, byte 8 = 0x8A])
+  return g_pending_like == ~0u || g_pending_like == kTagTornado || g_six != kSixPlain;  // (three or four each for himself: both games lock it at none)
+}
+int SymTimeMinutes() {
+  const int want = REXCVAR_GET(sym_time_limit);
+  const bool known = std::find(std::begin(kSymTimes), std::end(kSymTimes), want) != std::end(kSymTimes);
+  return !known || (want == 0 && g_six == kSixTime) ? 10 : want;
+}
+void SymTimeStep(int step) {
+  const int n = int(std::size(kSymTimes)) - (g_six == kSixTime ? 1 : 0);
+  const int at = int(std::find(std::begin(kSymTimes), std::end(kSymTimes), SymTimeMinutes()) - std::begin(kSymTimes));
+  const std::string to = std::to_string(kSymTimes[(at + step + n) % n]);
+  rex::cvar::SetFlagByName("sym_time_limit", to);
+  SaveConfigSetting("sym_time_limit", to);
+  REXLOG_INFO("match types: {}'s time limit: {} minutes chosen on the match card (0: none)", TimeGame(), to);
+}
+}  // namespace svr2011
+
 REX_EXTERN(__imp__sub_828C48E8);
 REX_HOOK_RAW(sub_828C48E8) {
   constexpr uint32_t kSavedElimination = 18;
-  if (g_online_from != ~0u && ctx.r3.u32 == g_online_from) {
+  // (in the match's session only: once it was left, the main menu's own match behind the menu - rule 00, ring 29 - is built here too. After an online
+  // BACKSTAGE match it became rule 1B in the ring's arena, and the game crashed leaving ONLINE: lr 826A0FC0 reading guest 0, 29 Dec 2026. The
+  // other port rules - gauntlets, weapons, Rumble sizes - stay as they were: their rules go with a ring)
+  if (g_online_from != ~0u && ctx.r3.u32 == g_online_from && g_online_backstage && !svr2011::P2PMatchLobby().in) {
+    REXLOG_INFO("match types: the live rules of rule {:02X} built as they are (the online match with rule {:02X} is over)", g_online_from, g_online_to);
+  } else if (g_online_from != ~0u && ctx.r3.u32 == g_online_from) {
     REXLOG_INFO("match types: online - the live rules of rule {:02X} built as {:02X} (port rules)", g_online_from, g_online_to);
     ctx.r3.u64 = g_online_to;
     // GAUNTLET ELIMINATOR: each his own team (the lobby's are the 6-man's 3 on 3)
     if (g_online_to == kGauntlet && g_ge)
       if (const uint32_t match = Rd32(base + 0x82EDEB48))
         for (uint32_t i = 0; i < uint32_t(kGePeople); ++i) base[match + kSlots + i * kSlotSize + 5] = uint8_t(i);
+    SixOnlineTeams(base, Rd32(base + 0x82EDEB48));
   }
   const uint32_t rule = ctx.r3.u32, live = ctx.r4.u32, saved = ctx.r5.u32;
   [[maybe_unused]] const uint32_t lr = uint32_t(ctx.lr);
@@ -4709,6 +6684,47 @@ REX_HOOK_RAW(sub_828C48E8) {
     if (rule == kSixManRule) l[5] = 0;                                   // (6-MAN: no count-outs; out of the ring is fine, as in Extreme Rules)
     REXLOG_INFO("match types: WEAPONS EVERYWHERE - rule {:02X} with the Extreme Rules options", rule);
   }
+  if (rule == svr2011::kIQuitRule && live) svr2011::IQuitLive(base + live);  // (iquit.h)
+  // (a room's pins: backstage_normal.h; an HCTP row's triple threat, fatal 4-way and 6-man: pins, with the rooms' moves)
+  const int own_row = svr2011::g_active_row;
+  const bool hctp_more = own_row >= 0 && size_t(own_row) < svr2011::BackstageRows().size() &&
+                         svr2011::BackstageRows()[size_t(own_row)].hctp > 0 && g_pending_like != ~0u &&
+                         g_pending_like != kTagTornado && g_pending_like != kOneOnTwo;  // (online two sides have a shape of their own; 1 ON 2 is no match of HCTP's or SYM's: our choice)
+  svr2011::BackstageNormalRules(base, rule, live, hctp_more);
+  // (SYM's I QUIT: no pins, and a hold can't win [sym-rules: rule 40's bytes 0 and 5]. The falls' judge sub_82245618 looks at neither: whoever is
+  // marked as beaten, +447 and +448, has lost)
+  if (live && own_row >= 0 && svr2011::SymIQuitMatch(base) && OwnRowRule(svr2011::BackstageRows()[size_t(own_row)], rule)) {
+    base[live + 1] = 0, base[live + 7] = 0;
+    REXLOG_INFO("match types: SYM's I QUIT - no pins, no giving up to a hold (record {:08X})", live);
+  }
+  // (HCTP's time limit: 10 minutes in ONE ON ONE, TWO ON TWO, 3-3 and 2-2-2, none for three and four [C re_play_rules.md 15.3], SYM's the same. It is
+  // the default, free to change: on the match card (SymTimeOffered, below), offline. Online always this one: each game's own record could differ. This asked for a
+  // locked row before, and 2011 locks +8 in none of the rooms' rules: it never acted [Online, both games' memory, 30 Dec])
+  const bool room_time = live && own_row >= 0 && size_t(own_row) < svr2011::BackstageRows().size() && svr2011::BackstageRows()[size_t(own_row)].hctp > 0 &&
+                         !Rd32(base + kStoryContext) && Rd32(base + kRules) && OwnRowRule(svr2011::BackstageRows()[size_t(own_row)], rule);
+  const uint8_t own_time = room_time ? base[live + 8] : 0;
+  if (room_time && (!own_time || svr2011::P2PMatchLobby().in))
+    base[live + 8] = !hctp_more || g_six == kSixTeams || g_six == kSixSides ? 10 : 0, base[live + 57] = 0;
+  // (a Slobber Knocker ANYWHERE: HCTP's has no limit at all [C 12.1c], SYM's its own over all rooms; the match's would begin anew in each)
+  if (g_course_match && live && own_row >= 0 && OwnRowRule(svr2011::BackstageRows()[size_t(own_row)], rule)) base[live + 8] = 0;
+  // (+48 = 2: his health starts at 60 %, 72 a part, as in HCTP's and SYM's TIME LIMIT [C CCharHp 0x1f4180 / 0x22ffd0]; 2011's own switch for it, sub_821F45E8)
+  if (hctp_more && live && g_six == kSixTime) base[live + 8] = 10, base[live + 57] = 0, base[live + 60] = 1, base[live + 48] = 2;
+  if (live && own_row >= 0 && OwnRowRule(svr2011::BackstageRows()[size_t(own_row)], rule) && svr2011::SymTimeOffered()) {
+    base[live + 8] = uint8_t(svr2011::SymTimeMinutes()), base[live + 57] = 0;
+    REXLOG_INFO("match types: {}'s time limit: this match has {} minutes (0: none)", svr2011::TimeGame(), base[live + 8]);
+  }
+  // Test aid: SVR2011_TEST_ROOM_MINUTES=<1-60> - a room match's limit, where it has one: its end without waiting for ten minutes
+  if (static const char* const v = std::getenv("SVR2011_TEST_ROOM_MINUTES"); v && room_time && base[live + 8])
+    base[live + 8] = uint8_t(std::clamp(std::atoi(v), 1, 60)), base[live + 57] = 0;
+  if (room_time) {  // (what stands in the end, after all of the above)
+    const int room = svr2011::BackstageRows()[size_t(own_row)].hctp;
+    const uint32_t like = g_pending_like;
+    const char* kind = g_course_match ? "a course" : g_six == kSixTeams ? "2-2-2" : g_six == kSixSides ? "three against three" : g_six == kSixTime ? "ten minutes with a holder"
+                       : like == kOneOnTwo ? "1 on 2" : like == kTagTornado ? "two on two" : like == g_backstage[0].like ? "three" : like == g_backstage[1].like ? "four"
+                       : like != ~0u ? "six" : rule >= kBackstageFirstRule ? "two on two" : "one on one";
+    REXLOG_INFO("match types: a room's time limit: {} minutes (0: none) - {}, {} room, {}, rule {:02X}; the match's own record said {}", base[live + 8], kind,
+                room >= 100 && room < 200 ? "SYM" : "HCTP", svr2011::P2PMatchLobby().in ? "online" : "offline", rule, own_time);
+  }
   svr2011::MysteryOpponentLive(base, live);  // (entrances on: mystery_opponent.h)
   // Test aid: SVR2011_TEST_LIVE_DUMP=1 - the live rules' first 64 bytes as built (+4 ring out: no exiting, +5
   // count-out, +27 DQ - docs/MATCH_TYPES_RESEARCH.md "Live rule bytes")
@@ -4728,6 +6744,22 @@ REX_HOOK_RAW(sub_828C48E8) {
     base[live + 38] = uint8_t(*v == '1');
     REXLOG_INFO("match types: test - entrances {} (live rules {:08X})", *v == '1' ? "on" : "off", live);
   }
+}
+
+// The match's set-up gets the time limit the select screens chose, sub_828B8FD0(set-up, minutes): exhibition's start (sub_82736020) and the online one
+// (sub_822FE280) call it after the live rules are built above, so a room's own limit was gone again and its match never ended by time [exe_m39, 30 Dec: 10
+// built, 0 in the match, on past 13:20]. The rooms offer theirs on the match card (or have a fixed one): it stays as built. Every other match as ever. (Online
+// this line has not been seen in any run, and the limit holds all the same: 30 Dec, two on two, 7200 of 7200 steps.)
+REX_EXTERN(__imp__sub_828B8FD0);
+REX_HOOK_RAW(sub_828B8FD0) {
+  const uint32_t setup = ctx.r3.u32, rule = setup ? Rd32(base + setup + 8) : 0;
+  const int row = svr2011::g_active_row;
+  if (setup && row >= 0 && size_t(row) < svr2011::BackstageRows().size() && svr2011::BackstageRows()[size_t(row)].hctp > 0 && !Rd32(base + kStoryContext) &&
+      Rd32(base + kRules) && OwnRowRule(svr2011::BackstageRows()[size_t(row)], rule)) {
+    REXLOG_INFO("match types: a room's time limit stays {} minutes in the set-up (the select screens' was {})", base[setup + 20], ctx.r4.u8);
+    return;
+  }
+  __imp__sub_828B8FD0(ctx, base);
 }
 
 // Research aid (online match types): SVR2011_TEST_ONLINE_TRACE=1 - the
@@ -4809,10 +6841,11 @@ REX_HOOK_RAW(sub_82856B00) {
     const uint32_t ch = Rd32(base + ctx.r3.u32);
     // (ids 30, 31 and 97 hand the character's +4 to sub_82804EC8 / sub_82804FD0 / sub_82809A38, which read its +1768
     // at once: a CPU's check at a match's start - clock 13, the people still on the stage with entrances off - found
-    // +4 empty, an access violation in sub_82804EC8, 2 of 10 test matches on 3 Nov)
+    // +4 empty, an access violation in sub_82804EC8, 2 of 10 test matches on 3 Nov. 51 reads its +1768 itself: 2 VS 2
+    // CHAMBER, A51, 30 Dec, a CPU with nobody to look at - a read of 0x6E8)
     static const bool plus4_off = std::getenv("SVR2011_TEST_COND_GUARD_OFF") != nullptr;  // (test: the crash)
     if (!ch || (id == 32 && !Rd32(base + ch + 20)) ||
-        (!plus4_off && (id == 30 || id == 31 || id == 97) && !Rd32(base + ch + 4))) {
+        (!plus4_off && (id == 30 || id == 31 || id == 51 || id == 97) && !Rd32(base + ch + 4))) {
       static int logged = 0;
       if (logged++ < 3)
         REXLOG_INFO("[svr2011] event condition {} with no character to check - false (as on the console)", id);
@@ -4964,29 +6997,31 @@ void SetFightBox(uint8_t* base, float cx, float cz, float hx, float hz) {
   }
 }
 
+namespace {
+struct KeptBox {
+  uint32_t box = 0;  // (0: none kept)
+  float at[2] = {}, half[4] = {}, live[4] = {};
+} g_kept_box;
+}  // namespace
+void KeepFightBox(const uint8_t* base) {
+  KeptBox k;
+  k.box = g_fight_box;
+  if (!k.box) return void(g_kept_box = {});
+  k.at[0] = RdF(base + k.box + 32), k.at[1] = RdF(base + k.box + 40);
+  for (uint32_t i = 0; i < 4; ++i) k.half[i] = RdF(base + k.box + 64 + i * 4), k.live[i] = RdF(base + 0x82D9E9D4 + i * 4);
+  g_kept_box = k;
+}
+void PutBackFightBox(uint8_t* base) {
+  const KeptBox k = std::exchange(g_kept_box, {});
+  if (!k.box || k.box != g_fight_box) return;  // (the game has made another one since)
+  WrF(base + k.box + 32, k.at[0]), WrF(base + k.box + 40, k.at[1]);
+  for (uint32_t i = 0; i < 4; ++i) WrF(base + k.box + 64 + i * 4, k.half[i]), WrF(base + 0x82D9E9D4 + i * 4, k.live[i]);
+}
+
 void SnapMatchCamera() { g_camera_snap = kSnapFrames; }
+void ForgetMatchCameraSnap() { g_camera_snap = 0, g_camera_offset_set = false; }
 
 }  // namespace svr2011
-
-// SPECIAL REFEREE's character select (15 Dec): its constructor sub_82451EF8 puts player 1's controller on panel 0 (the
-// record's +56, SlotPort in pad_icons.cpp); YOU REFEREE starts it on the referee's panel, so the superstar player 1
-// picks there is the one he plays.
-REX_EXTERN(__imp__sub_82451EF8);
-REX_HOOK_RAW(sub_82451EF8) {
-  __imp__sub_82451EF8(ctx, base);
-  const int slot = svr2011::SpecialRefereeSelectSlot(base);
-  if (slot <= 0 || !g_sgr_you) return;
-  const uint32_t mgr = Rd32(base + 0x82EDE630);
-  const uint32_t mode = mgr ? Rd32(base + mgr + 13520) : ~0u;
-  if (mode > 8) return;
-  uint8_t* rec = base + mgr + 120 + mode * 1352;
-  uint8_t* first = rec + 56;
-  uint8_t* ref = rec + uint32_t(slot) * 204 + 56;
-  const uint32_t port = Rd32(first);
-  if (port >= 4 || Rd32(ref) < 4) return;
-  Wr32(ref, port), Wr32(first, ~0u);
-  REXLOG_INFO("match types: SPECIAL REFEREE - player {} starts on the referee's panel ({})", port + 1, slot);
-}
 
 namespace svr2011 {
 bool SpecialRefereeMatch() { return g_sgr >= 0; }
@@ -5013,3 +7048,33 @@ int SpecialRefereeSelectSlot(uint8_t* base) {
   return int(kSgrModes[g_sgr].ref_slot);
 }
 }  // namespace svr2011
+
+// "Can this man's cover (r3) of that one (r4) count": in HCTP's ten minutes only the holder can be beaten (the game itself lets
+// anybody but the holder beat anybody).
+REX_EXTERN(__imp__sub_82243E38);
+REX_HOOK_RAW(sub_82243E38) {
+  const uint32_t down = ctx.r4.u32;
+  __imp__sub_82243E38(ctx, base);
+  if (ctx.r3.u32 && down && SixTime(base) && Rd32(base + down + 1156) + 1 != base[0x82E3DE00 + 9990]) ctx.r3.u64 = 0;
+}
+
+// ... and only he gives up. "Does this man (r4) give up in the hold" is asked at all but one of the game's ways to a submission
+// (sub_82219830, sub_82220BC8, sub_82320988): no = the hold goes on. The last one (sub_822BA578) goes straight to "he gave up to
+// that one" (r3 the man, r4 the other's slot).
+REX_EXTERN(__imp__sub_821F24A8);
+REX_HOOK_RAW(sub_821F24A8) {
+  const uint32_t man = ctx.r4.u32;
+  if (svr2011::SpecialRefereeForcedTap(man)) {
+    ctx.r3.u64 = 1;
+    return;
+  }
+  __imp__sub_821F24A8(ctx, base);
+  if (ctx.r3.u32 && svr2011::HctpHoldUndecided(base, man)) ctx.r3.u64 = 0;  // (an HCTP room: hctp/hold.cpp)
+  if (ctx.r3.u32 && man && SixTime(base) && Rd32(base + man + 1156) + 1 != base[0x82E3DE00 + 9990]) ctx.r3.u64 = 0;
+}
+REX_EXTERN(__imp__sub_822127E8);
+REX_HOOK_RAW(sub_822127E8) {
+  if (const uint32_t man = ctx.r3.u32; man && SixTime(base) && Rd32(base + man + 1156) + 1 != base[0x82E3DE00 + 9990]) return;
+  if (svr2011::SpecialRefereeTap(ctx, base, ctx.r3.u32, ctx.r4.u32)) return;  // (a player referee calls it, or not)
+  __imp__sub_822127E8(ctx, base);
+}

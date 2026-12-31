@@ -1,0 +1,236 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "SvR 2011 PC Port",
+  "repo": "KaikoClanworth1/wwe-svr2011-pc",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your Xbox 360 disc image of WWE SmackDown vs. Raw 2011 (.iso)",
+      "help": "The US / Europe release. The Japanese disc and the PS3, PS2, PSP and Wii versions won't work.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "ids": ["5451085D"] }
+    }
+  ],
+  "start": { "program": ["svr2011.exe"] },
+  "prepare": {
+    "program": ["SvR2011 Launcher.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "The game's files from your disc, and the mods that come with the port",
+    "done": ["{install}/default.xex", "{install}/prepared.txt"],
+    "keeps_copy": true
+  },
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{install}/svr2011.toml" }] }
+  ],
+  "saves": ["{install}/Saves"],
+  "folders": {
+    "game": [{ "path": "{install}/pac" }],
+    "saves": [{ "path": "{install}/Saves" }],
+    "logs": [{ "path": "{install}/logs" }],
+    "mods": [{ "path": "{install}/Mods" }],
+    "dlc": [{ "path": "{install}/DLC" }],
+    "tools": [{ "path": "{install}" }]
+  },
+  "exit_codes": {
+    "3": "Some of the game's files are missing, or they're from another release of the game. Set it up again from your US / Europe Xbox 360 disc image.",
+    "4": "The game couldn't read one of its files. If you added DLC, take out the last pack; otherwise set the game up again from your disc image."
+  },
+  "handles_discord_presence": true,
+  "settings": [
+    {
+      "id": "window", "label": "Window", "group": "Display",
+      "help": "Fullscreen lets you switch apps quickly. Exclusive gives the game the screen to itself. Windowed uses Window size.",
+      "choices": [
+        { "label": "Windowed", "set": { "fullscreen": "false", "fullscreen_exclusive": "false" } },
+        { "label": "Fullscreen", "set": { "fullscreen": "true", "fullscreen_exclusive": "false" } },
+        { "label": "Exclusive", "set": { "fullscreen": "true", "fullscreen_exclusive": "true" } }
+      ],
+      "defaults": { "fullscreen": "false", "fullscreen_exclusive": "false" }
+    },
+    {
+      "id": "window_size", "label": "Window size", "group": "Display",
+      "help": "The size of the game's window in Windowed mode.",
+      "choices": [
+        { "label": "1280 x 720", "set": { "window_width": "1280", "window_height": "720" } },
+        { "label": "1600 x 900", "set": { "window_width": "1600", "window_height": "900" } },
+        { "label": "1920 x 1080", "set": { "window_width": "1920", "window_height": "1080" } },
+        { "label": "2560 x 1440", "set": { "window_width": "2560", "window_height": "1440" } },
+        { "label": "3840 x 2160", "set": { "window_width": "3840", "window_height": "2160" } }
+      ],
+      "defaults": { "window_width": "1280", "window_height": "720", "fullscreen": "false" },
+      "when": { "fullscreen": "false" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "What the game draws at. Auto follows the window. 720p is the Xbox 360's own; the lower ones are for weak graphics cards.",
+      "choices": [
+        { "label": "Auto", "set": { "native_max_scale": "8", "native_render_scale": "1.0", "native_scene_height": "0" } },
+        { "label": "360p", "set": { "native_max_scale": "1", "native_render_scale": "0.5", "native_scene_height": "0" } },
+        { "label": "480p", "set": { "native_max_scale": "1", "native_render_scale": "0.6667", "native_scene_height": "0" } },
+        { "label": "720p", "set": { "native_max_scale": "1", "native_render_scale": "1.0", "native_scene_height": "0" } },
+        { "label": "900p", "set": { "native_max_scale": "2", "native_render_scale": "1.0", "native_scene_height": "900" } },
+        { "label": "1080p", "set": { "native_max_scale": "2", "native_render_scale": "1.0", "native_scene_height": "1080" } },
+        { "label": "1440p", "set": { "native_max_scale": "2", "native_render_scale": "1.0", "native_scene_height": "0" } },
+        { "label": "4K", "set": { "native_max_scale": "3", "native_render_scale": "1.0", "native_scene_height": "0" } }
+      ],
+      "defaults": { "native_max_scale": "8", "native_render_scale": "1.0", "native_scene_height": "0" }
+    },
+    {
+      "id": "frame_rate", "label": "Frame rate", "group": "Display",
+      "help": "30 is lighter on a weak PC.",
+      "choices": [
+        { "label": "60 FPS", "set": { "frame_rate": "60" } },
+        { "label": "30 FPS", "set": { "frame_rate": "30" } }
+      ],
+      "defaults": { "frame_rate": "60" }
+    },
+    {
+      "id": "vsync", "label": "VSync", "group": "Display",
+      "help": "Stops the picture from tearing.",
+      "choices": [
+        { "label": "On", "set": { "vsync": "true" } },
+        { "label": "Off", "set": { "vsync": "false" } }
+      ],
+      "defaults": { "vsync": "true" }
+    },
+    {
+      "id": "aa", "label": "Anti-aliasing", "group": "Graphics",
+      "help": "Smooths edges by drawing the picture larger. Higher is heavier on the graphics card.",
+      "choices": [
+        { "label": "Off", "set": { "native_aa": "1", "native_2x_msaa": "false" } },
+        { "label": "2x", "set": { "native_aa": "2", "native_2x_msaa": "true" } },
+        { "label": "3x", "set": { "native_aa": "3", "native_2x_msaa": "true" } },
+        { "label": "4x", "set": { "native_aa": "4", "native_2x_msaa": "true" } }
+      ],
+      "defaults": { "native_aa": "2", "native_2x_msaa": "true" }
+    },
+    {
+      "id": "upscaler", "label": "Upscaling", "group": "Graphics",
+      "help": "Draws the game smaller and sharpens it up to the window, for more frames. FSR 1 works on any card. FSR 2 and DLSS are experimental; DLSS needs an NVIDIA RTX card and Direct3D 12.",
+      "choices": [
+        { "label": "Off", "set": { "native_upscale": "\"off\"" } },
+        { "label": "FSR 1", "set": { "native_upscale": "\"fsr1\"" } },
+        { "label": "FSR 2", "set": { "native_upscale": "\"fsr2\"" } },
+        { "label": "DLSS", "set": { "native_upscale": "\"dlss\"" } }
+      ],
+      "defaults": { "native_upscale": "\"off\"" }
+    },
+    {
+      "id": "upscaler_quality", "label": "Upscaling quality", "group": "Graphics", "advanced": true,
+      "help": "How large the game is drawn before it's scaled up. Only used with Upscaling on.",
+      "choices": [
+        { "label": "Ultra Quality", "set": { "native_upscale_quality": "0" } },
+        { "label": "Quality", "set": { "native_upscale_quality": "1" } },
+        { "label": "Balanced", "set": { "native_upscale_quality": "2" } },
+        { "label": "Performance", "set": { "native_upscale_quality": "3" } }
+      ],
+      "defaults": { "native_upscale_quality": "1" }
+    },
+    {
+      "id": "textures", "label": "Textures", "group": "Graphics",
+      "help": "Lower uses less graphics memory.",
+      "choices": [
+        { "label": "High", "set": { "native_texture_quality": "\"high\"" } },
+        { "label": "Medium", "set": { "native_texture_quality": "\"medium\"" } },
+        { "label": "Low", "set": { "native_texture_quality": "\"low\"" } }
+      ],
+      "defaults": { "native_texture_quality": "\"high\"" }
+    },
+    {
+      "id": "crowd", "label": "Crowd", "group": "Graphics",
+      "help": "How many people sit in the arena. Fewer is faster.",
+      "choices": [
+        { "label": "Auto", "set": { "arena_crowd": "\"auto\"" } },
+        { "label": "Full", "set": { "arena_crowd": "\"on\"" } },
+        { "label": "Half", "set": { "arena_crowd": "\"medium\"" } },
+        { "label": "Quarter", "set": { "arena_crowd": "\"quarter\"" } },
+        { "label": "None", "set": { "arena_crowd": "\"off\"" } }
+      ],
+      "defaults": { "arena_crowd": "\"auto\"" }
+    },
+    {
+      "id": "backend", "label": "Graphics API", "group": "Graphics", "advanced": true,
+      "help": "Automatic picks Direct3D 12, then Vulkan, then Direct3D 11 for older cards.",
+      "choices": [
+        { "label": "Automatic", "set": { "gpu_backend": "\"any\"" } },
+        { "label": "Vulkan", "set": { "gpu_backend": "\"vulkan\"" } },
+        { "label": "Direct3D 11", "set": { "gpu_backend": "\"d3d11\"" } }
+      ],
+      "defaults": { "gpu_backend": "\"any\"" }
+    },
+    {
+      "id": "overlay", "label": "Performance overlay", "group": "Graphics",
+      "help": "F2 changes it in the game too.",
+      "choices": [
+        { "label": "Off", "set": { "perf_overlay": "0", "show_fps": "false" } },
+        { "label": "Frame rate", "set": { "perf_overlay": "1", "show_fps": "true" } },
+        { "label": "Everything", "set": { "perf_overlay": "2", "show_fps": "true" } }
+      ],
+      "defaults": { "perf_overlay": "1", "show_fps": "true" }
+    },
+    {
+      "id": "language", "label": "Language", "group": "Game",
+      "help": "The game's text. The voices are English.",
+      "choices": [
+        { "label": "English", "set": { "user_language": "1" } },
+        { "label": "Français", "set": { "user_language": "4" } },
+        { "label": "Deutsch", "set": { "user_language": "3" } },
+        { "label": "Español", "set": { "user_language": "5" } },
+        { "label": "Italiano", "set": { "user_language": "6" } }
+      ],
+      "defaults": { "user_language": "1" }
+    },
+    {
+      "id": "unlock", "label": "Everything unlocked", "group": "Game",
+      "help": "Every locked superstar, arena and item from the start. Off: you unlock them by playing.",
+      "choices": [
+        { "label": "On", "set": { "unlock_everything": "true" } },
+        { "label": "Off", "set": { "unlock_everything": "false" } }
+      ],
+      "defaults": { "unlock_everything": "true" }
+    },
+    {
+      "id": "skip_intros", "label": "Skip intro movies", "group": "Game",
+      "help": "Skips the logos and the opening movie.",
+      "choices": [
+        { "label": "Off", "set": { "skip_intros": "false" } },
+        { "label": "On", "set": { "skip_intros": "true" } }
+      ],
+      "defaults": { "skip_intros": "false" }
+    },
+    {
+      "id": "skip_training", "label": "Skip the practice ring", "group": "Game",
+      "help": "Goes straight from the Start Screen to the main menu.",
+      "choices": [
+        { "label": "Off", "set": { "skip_training": "false" } },
+        { "label": "On", "set": { "skip_training": "true" } }
+      ],
+      "defaults": { "skip_training": "false" }
+    },
+    {
+      "id": "vibration", "label": "Controller vibration", "group": "Game",
+      "choices": [
+        { "label": "On", "set": { "vibration": "true" } },
+        { "label": "Off", "set": { "vibration": "false" } }
+      ],
+      "defaults": { "vibration": "true" }
+    }
+  ],
+  "looks": { "graphics_key": "gpu_backend", "in": "main" },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "Your installed mods, one folder each.", "open": "mods" },
+    { "id": "tools", "label": "Open Game Folder", "help": "SvR2011 Launcher.exe here installs and shares mods, and SvR2011 Mod Maker.exe makes them.", "open": "tools" },
+    { "id": "dlc", "label": "Open DLC Folder", "help": "Put DLC packages you own for the Xbox 360 game here. The game installs them when it starts.", "open": "dlc" },
+    { "id": "saves", "label": "Open Saves", "help": "Your saves as plain files.", "open": "saves" }
+  ],
+  "system": {
+    "windows": { "version": "8.1" },
+    "minimum": {
+      "os": "Windows 8.1 or newer, 64-bit",
+      "gpu": "A graphics card with Direct3D 12 or Vulkan. Older cards can try Direct3D 11.",
+      "storage": "About 6 GB, and more for mods"
+    }
+  }
+}

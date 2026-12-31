@@ -47,6 +47,7 @@
 #include "online.h"
 #include "online_net.h"
 #include "graphics_page.h"
+#include "menu_hooks.h"
 #include "p2p.h"
 #include "mod_transfer.h"
 #include "online_mods.h"
@@ -236,6 +237,9 @@ void Poll() {
   Json j;
   // (2.1.6 servers: an account without its re-activation code / a confirmed email is refused - 403 and why)
   if (r && r->status == 403 && JsonReader{r->body}.Value(j) && j["error"]) SetOnlineAccountBlock(j.Str("error"));
+  // (a token the server no longer takes - expired, or signed out on another device: entering ONLINE says to sign in
+  // again, not the game's "server is not available")
+  if (r && (r->status == 401 || r->status == 200)) SetOnlineSignInRefused(r->status == 401);
   if (r && r->status == 200 && JsonReader{r->body}.Value(j) && j["friends"]) {
     s.answered = true;
     SetOnlineAccountBlock("");
@@ -1616,7 +1620,7 @@ void WalkTick() {
       // (after an online match the game comes back to its PLAYER MATCH menu without a menu select: the menu
       // object keeps the group it had before - an online menu's row looked up since the last lobby says the
       // player is in the online menus)
-      const bool after_match = !at_menu && InMatch() && newest > g_lobby_bar_at.load() && !LobbyBar(bar) &&
+      const bool after_match = !at_menu && (InMatch() || BackFromOnlineMatch()) && newest > g_lobby_bar_at.load() && !LobbyBar(bar) &&
                                bar != kBarJoining;
       const bool drivable = at_menu || after_match;
       if (!drivable) {

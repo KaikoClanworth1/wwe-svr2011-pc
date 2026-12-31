@@ -6,6 +6,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,14 @@ void MakeEmpty(Arena& a, const EmptyOptions& opt, EmptyReport& rep);
 // The crowd (the people in the nested packs 0x4E20 and 0x4E2A, high and low detail) left out: no one in the
 // seats. Returns the number of crowd models emptied.
 int HideCrowd(Arena& a);
+// The far crowd's seating areas. The game seats the far crowd itself when the arena loads, from four-cornered areas
+// written as text in the crowd packs (0x4E20, 0x4E2A): children 21201 + 21202 (the second one's lines are also
+// mirrored), and 21203 + 21204 for some match set-ups. A pair takes at most kMaxFarAreas lines, both texts together,
+// a mirrored line counted once - a seat keeps its line's number in 7 bits (Limit Breaking, read from the code, 28 Dec
+// 2026; stock has 8 + 94). Over it the game leaves the rest out from 2.3.0 (branch crowd-areas); older versions can
+// crash at the load from 134 lines on. -> the most lines a pair of this arena has.
+constexpr int kMaxFarAreas = 128;
+int FarCrowdAreas(const Arena& a);
 
 // The crowd's parts (suggestion 3dcea6: an outdoor arena's far stands floated in the sky). The crowd packs' seat
 // files (0x4E20 high detail, 0x4E2A low) list the seat rows by stand - "; <stand>" then "A (x, z, step, w); seats"
@@ -64,6 +73,30 @@ std::vector<int> LibraryModels(const Arena& src);
 // `host_model` (rigged parts stand in their bind pose). Its textures come
 // along (renamed when `dst` has a different texture of the same name).
 // Returns the first new mesh index on the host (-1 on failure).
-int CopyModelInto(Arena& dst, int host_model, const Arena& src, int src_model, std::string* error = nullptr);
+int CopyModelInto(Arena& dst, int host_model, const Arena& src, int src_model, std::string* error = nullptr,
+                  int only_mesh = -1);  // (only_mesh: that one part of the model)
+
+// ---- an arena's lights as values (entry 0x7530, a bank of light sets; the format: editor.cpp "stage lights")
+// A set's look: two fill lights (channel 0 shines from below, 1 from above: the "ground" and "sky" colours) and up to
+// four directional lights (channels 10-13). Sets 10-14 light the wrestlers and the ring in a match, 200-202 the same
+// on the stage and ramp (set 10 plus the coloured key light in channel 12), 100 every arena model without l(n).
+struct LightLook {
+  bool fill_on[2] = {}, dir_on[4] = {};  // the set has the channel
+  float fill[2][3] = {};                 // colours (1 = full; the game takes up to about 16)
+  float dir[4][3] = {};                  // unit vectors from the centre to the light (game space: y down)
+  float col[4][3] = {};
+};
+// The set's first keys. false: the bank has no such set.
+bool ReadLightLook(const Bytes& bank, int set, LightLook& out);
+// The look written into EVERY key of the set's channels (a look that changed over time then stands still); a channel
+// the set lacks is skipped, the bank's size never changes. A light's distance stays, only its direction turns.
+// keep_key: channel 12 is left as it is (the entrance sets' coloured key light). -> channels written.
+// done: key streams already written (sets may share one): a stream in it is skipped, the ones written are added.
+int WriteLightLook(Bytes& bank, int set, const LightLook& look, bool keep_key = false, std::set<size_t>* done = nullptr);
+// Every fill and directional colour of the set times rgb. -> channels written.
+int ScaleLightSet(Bytes& bank, int set, const float rgb[3], std::set<size_t>* done = nullptr);
+// One channel's colour (channel: 0, 1, 10-13) in every key. -> written.
+bool SetLightColor(Bytes& bank, int set, int channel, const float rgb[3]);
+std::vector<int> LightSetIds(const Bytes& bank);
 
 }  // namespace svrfmt

@@ -15,11 +15,13 @@ class Player {
     paused_ = paused;
     wake_.notify_one();
   }
+  void SetPitch(float rate) { pitch_ = std::clamp(rate, 0.5f, 2.0f); }
   void SetVolume(float volume) {
     std::lock_guard lock(mutex_);
     volume_ = std::clamp(volume, 0.0f, 1.0f);
   }
   bool Active() const { return active_; }
+  int64_t Origin() const { return level_.Origin(); }  // (known with SVR2011_TEST_SOUND_LEVELS=1 only)
 
   void Run() {
     svr2011::nx::MediaThreadStart();
@@ -39,16 +41,21 @@ class Player {
       }
       if (asked) {
         Close();
-        if (!song_.empty() && !Open()) Finished();
+        if (!song_.empty() && !Open(once)) Finished();
       }
       if (!reader_) continue;
       SetGain(volume);
       if (paused != stream_paused_) {
         paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_);
         stream_paused_ = paused;
+        level_.Paused();
       }
-      if (paused) continue;
+      if (paused) {
+        if (once) Feed(once);  // (ready to sound the moment it is let go)
+        continue;
+      }
       Feed(once);
+      if (LevelMeter::On()) level_.Step(SDL_GetAudioStreamQueued(stream_), bytes_per_second_);
       if (ended_ && SDL_GetAudioStreamQueued(stream_) <= bytes_per_second_ / 50) {
         Close();
         Finished();
@@ -73,7 +80,7 @@ class Player {
     if (!asked_) active_ = false;
   }
 
-  bool Open() {
+  bool Open(bool once) {
     const float own = gain_ > 0.0f ? gain_ : SongGain(song_);
     song_gain_ = own;
     auto reader = std::make_unique<svr2011::nx::AudioReader>();
@@ -92,16 +99,19 @@ class Player {
     }
     reader_ = std::move(reader);
     rate_ = channels_ = 0;
+    pitch_ = pitch_set_ = 1.0f, pitched_ = false;
     ended_ = false;
     stream_paused_ = true;  // (the loop starts it, unless paused)
     set_gain_ = -1.0f;
     cpu_from_ = svr2011::nx::MediaThreadSeconds();
     decoded_ = 0;
+    level_.Begin(song_, once);
     REXLOG_INFO("user music: {}: {} Hz, {} channel(s), {:.1f} s", song_.filename().string(), reader_->rate(),
                 reader_->channels(), reader_->seconds());
     return true;
   }
   void Close() {
+    if (stream_ && LevelMeter::On()) level_.End(SDL_GetAudioStreamQueued(stream_), bytes_per_second_, ended_, stream_paused_);
     if (reader_ && decoded_ > 0)
       REXLOG_INFO("user music: {}: {:.1f} s decoded, {:.2f} ms of processor time a second", song_.filename().string(),
                   decoded_, (svr2011::nx::MediaThreadSeconds() - cpu_from_) * 1000.0 / decoded_);
@@ -110,6 +120,7 @@ class Player {
     stream_paused_ = true;
   }
   void SetGain(float volume) {
+    level_.Volume(volume * song_gain_);
     const bool muted = rex::cvar::GetFlagByName("audio_mute") == "true";
     const float v = muted ? 0.0f : volume * song_gain_;
     if (v == set_gain_) return;
@@ -122,7 +133,9 @@ class Player {
   // Keeps half a second decoded. A song that isn't played once goes on from its start with no gap.
   void Feed(bool once) {
     bool again = false;
-    while (!ended_ && SDL_GetAudioStreamQueued(stream_) <= bytes_per_second_ / 2) {
+    // (its pitch: the stream takes what is put in from now on at another rate; what waits before it plays as it was, so less waits)
+    if (const float p = pitch_; p != pitch_set_ && rate_) pitch_set_ = p, pitched_ = true, SetFormat();
+    while (!ended_ && SDL_GetAudioStreamQueued(stream_) <= bytes_per_second_ / (pitched_ ? 10 : 2)) {
       if (!reader_->Read(&samples_)) {
         std::string error;
         auto next = std::make_unique<svr2011::nx::AudioReader>();
@@ -137,16 +150,23 @@ class Player {
       again = false;
       if (reader_->rate() != rate_ || reader_->channels() != channels_) {
         rate_ = reader_->rate(), channels_ = reader_->channels();
-        const SDL_AudioSpec spec = {SDL_AUDIO_S16LE, channels_, rate_};
-        SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
-        bytes_per_second_ = rate_ * channels_ * 2;
+        SetFormat();
       }
       decoded_ += double(samples_.size()) / (double(rate_) * channels_);
       SDL_PutAudioStreamData(stream_, samples_.data(), int(samples_.size() * 2));
+      level_.Fed(samples_.data(), samples_.size() * 2, bytes_per_second_);
     }
   }
 
+  void SetFormat() {
+    const int rate = int(float(rate_) * pitch_set_);
+    const SDL_AudioSpec spec = {SDL_AUDIO_S16LE, channels_, rate};
+    SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
+    bytes_per_second_ = rate * channels_ * 2;
+  }
+
   std::atomic<bool> active_{false}, log_volume_{false};
+  std::atomic<float> pitch_{1.0f};
   std::mutex mutex_;  // (the requests', any thread)
   std::condition_variable wake_;
   std::filesystem::path request_;
@@ -158,8 +178,11 @@ class Player {
   std::unique_ptr<svr2011::nx::AudioReader> reader_;
   SDL_AudioStream* stream_ = nullptr;
   std::vector<int16_t> samples_;
+  LevelMeter level_;  // (music.cpp)
   float gain_ = 0.0f, song_gain_ = 1.0f, set_gain_ = -1.0f;
   int rate_ = 0, channels_ = 0, bytes_per_second_ = 1;
+  float pitch_set_ = 1.0f;
+  bool pitched_ = false;  // (its pitch has been set: a short queue, to hear the next change soon)
   bool ended_ = false, stream_paused_ = true;
   double cpu_from_ = 0, decoded_ = 0;
 };

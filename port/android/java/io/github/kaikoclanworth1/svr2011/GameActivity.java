@@ -246,7 +246,78 @@ public class GameActivity extends SDLActivity {
     // alone left the Fold's cover screen at 120 Hz).
     @Override
     protected org.libsdl.app.SDLSurface createSDLSurface(android.content.Context context) {
-        org.libsdl.app.SDLSurface surface = super.createSDLSurface(context);
+        // Setting android_surface_lines (the launcher's Display -> Screen resolution; Mali mode picks 720): the game's
+        // surface that many lines tall, the screen's shape kept, and stretched over the whole screen by the phone's
+        // compositor (its display hardware, not the GPU). The game's last two full-screen passes - its picture
+        // scaled to the output, the output painted to the screen - then cover that many pixels instead of the
+        // screen's own: on a Galaxy A51 (2400 x 1080, Mali-G72) they cost the GPU about 6 ms a frame, with a scene
+        // of 640 x 360 in front of them. 0 or at least the screen's own lines: the screen's own, as before.
+        // A surface view of a fixed size measures itself at that size, so it is told to fill its parent; touches
+        // come in the view's pixels and are scaled to the surface's, which is what SDL divides them by.
+        // (tests: --es SVR2011_TEST_SURFACE_LINES <lines>)
+        int lines = 0;
+        try {
+            String test = Os.getenv("SVR2011_TEST_SURFACE_LINES");
+            lines = test != null ? Integer.parseInt(test.trim())
+                                 : new GameSettings(InstallActivity.gameFolder()).getInt("android_surface_lines", 0);
+        } catch (Exception e) {
+            lines = 0;
+        }
+        final int fillLines = lines >= 240 ? lines : 0;
+        org.libsdl.app.SDLSurface surface = fillLines == 0 ? super.createSDLSurface(context) : new org.libsdl.app.SDLSurface(context) {
+            private boolean sized_;
+            private int surfaceW_;
+            @Override protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+                if (lp != null) {
+                    lp.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                    setLayoutParams(lp);
+                }
+            }
+            @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                super.onSizeChanged(w, h, ow, oh);
+                // (landscape: the lines are the view's height. Again whenever the view's shape changes - it is
+                // first laid out with the system bars' room, 2168 x 1008 on a 2400 x 1080 screen, then without)
+                if (w <= 0 || h <= fillLines) return;
+                int sw = Math.round((float) w * fillLines / h) & ~1;
+                if (sized_ && sw == surfaceW_) return;
+                sized_ = true;
+                surfaceW_ = sw;
+                getHolder().setFixedSize(sw, fillLines);
+                Log.i("SvR2011", "display: surface " + sw + "x" + fillLines + " stretched over " + w + "x" + h);
+            }
+            @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {
+                super.surfaceChanged(holder, format, width, height);
+                // SDL tells the game the screen's density, and the game's overlay (touch buttons, fps text, menus
+                // of ours) is laid out in units of it. With fewer pixels on the same screen those came out bigger
+                // by screen lines / surface lines (fps box over MENU / EDIT at 720 on a 1080-line screen): the
+                // density is told again, less by that much, so the overlay covers the screen as at full size.
+                // (SDL reads it when its video starts, after this first call)
+                if (SDLActivity.mSingleton == null || mDisplay == null) return;
+                try {
+                    android.util.DisplayMetrics real = new android.util.DisplayMetrics();
+                    mDisplay.getRealMetrics(real);
+                    int screenLines = Math.min(real.widthPixels, real.heightPixels);
+                    if (height <= 0 || height >= screenLines) return;
+                    float density = real.densityDpi / 160.0f * height / screenLines;
+                    SDLActivity.nativeSetScreenResolution(width, height, real.widthPixels, real.heightPixels, density, mDisplay.getRefreshRate());
+                    Log.i("SvR2011", "display: density " + density + " for " + height + " of " + screenLines + " lines");
+                } catch (Exception ignored) {
+                }
+            }
+            @Override public boolean onTouch(android.view.View v, android.view.MotionEvent event) {
+                if (!sized_ || v.getWidth() <= 0 || v.getHeight() <= 0 || mWidth <= 1 || mHeight <= 1) return super.onTouch(v, event);
+                android.view.MotionEvent scaled = android.view.MotionEvent.obtain(event);
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.setScale(mWidth / v.getWidth(), mHeight / v.getHeight());
+                scaled.transform(m);
+                boolean handled = super.onTouch(v, scaled);
+                scaled.recycle();
+                return handled;
+            }
+        };
         // (test aid: SVR2011_TEST_SURFACE=480x216 - a surface smaller than the screen, as a phone's game downscaling
         // makes it: report e69c2e)
         String fixed = Os.getenv("SVR2011_TEST_SURFACE");

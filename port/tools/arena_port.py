@@ -199,9 +199,16 @@ MAX_ARENA = 9_400_000  # bytes: the smaller 2011 hosts (until 2.1.6 a bigger fil
 # detail than 2011's own (STOCK_VERTS; src/ring_rules.cpp): such an arena says needs=model_budget.NEEDS_VERSION, older
 # games crash loading it.
 ARENA_FILE_MAX = 21 << 20
+# Since 2.3.0 these are no stops: they are what every device plays. An arena over them says needs=NEEDS_BIG and gets big_warning();
+# the game measures it on the device it runs on (src/arena_room.cpp) and plays its own arena where there is no room. Nothing is made
+# smaller by itself up to ARENA_FILE_ANY (the Arena page has "Make its pictures smaller"). modmaker/svrfmt/arena.h is the same.
+ARENA_FILE_ANY = 1 << 30
+NEEDS_BIG = '2.3.0'
+MAX_VERTS = 350000
+PC_VERTS, PC_MESHES, PC_FILE = 1150000, 4000, 62 << 20   # (what a PC takes: docs/ARENA_LIMITS.md)
 STOCK_VERTS = 65450
 # Meshes (the stage's drawn pieces): the game's own arenas have up to STOCK_MESHES (bg01). Each is drawn with its own
-# render commands every frame; past MAX_MESHES the match's command queue runs full in a 6-man and the game crashes
+# render commands every frame; past MAX_MESHES the match's command queue ran full in a 6-man and the game crashed until 2.3.0
 # (27 Oct: 1,770 meshes crashed with stock wrestlers; 1,062 held 5 minutes with six 1,489-page superstars) - the same
 # numbers as the Mod Maker's (modmaker/svrfmt/arena.h kMaxArenaMeshes / kMaxArenaMeshesNew).
 STOCK_MESHES = 446
@@ -241,15 +248,59 @@ def crowd_area_line(data):
     return 'crowd_area=%s\n' % area if area else ''
 
 
-def needs_line(data, host_size):
+def stage_line_of(arena_pac, notes):
+    """the manifest's stage= line for a converted arena, measured from its own floor as the Mod Maker's Arena page does
+    on saving (tools/stage_line.py = svrfmt ArenaStageLine; the game reads it for everybody from 2.3.0): flat, raised,
+    or <height> <ramp start> <ramp end>. '' - no line, and a note why - where the measure isn't sure: no stage floor
+    along the aisle, a height under 1 or at the game's limit of 40, or a floor over 3 off the fitted ramp. The game then
+    reads the arena's collision, as before. (Main, 30 Dec: a freshly converted arena is right without a visit to the
+    Arena page.)"""
+    try:
+        import stage_line
+        line, off = stage_line.stage_line(open(arena_pac, 'rb').read())
+    except Exception as e:  # noqa: BLE001  (the measure only: the arena is converted either way)
+        notes.append('entrance stage: not measured (%s): no stage= line' % str(e)[:80])
+        return ''
+    if not line:
+        notes.append('entrance stage: no stage floor found along the aisle: no stage= line (the game reads the collision)')
+        return ''
+    if line in ('flat', 'raised'):
+        notes.append('entrance stage: %s' % line)
+        return 'stage=%s\n' % line
+    h = float(line.split()[0])
+    if h < 1 or h >= 40 or off > 3.0:
+        notes.append('entrance stage: the measure is not sure (%s, the floor up to %.1f off it): no stage= line' % (line, off))
+        return ''
+    notes.append('entrance stage: its own height and ramp, stage=%s (the floor at most %.1f off it)' % (line, off))
+    return 'stage=%s\n' % line
+
+
+def big_warning(verts, meshes, size):
+    """the creator's warning for an arena over what every device plays ('' when it isn't): svrfmt ArenaBigWarning's words"""
+    kinds = ((verts, MAX_VERTS, PC_VERTS, ' points'), (meshes, MAX_MESHES, PC_MESHES, ' pieces'),
+             (size >> 20, ARENA_FILE_MAX >> 20, PC_FILE >> 20, ' MB'))
+    for n, _, pc, what in kinds:
+        if n > pc:
+            return ('Bigger than {:,}{} (it has {:,}): the game has no room for it on any device and plays its own arena '
+                    'instead.').format(pc, what, n)
+    for n, every, _, what in kinds:
+        if n > every:
+            return ('Bigger than {:,}{} (it has {:,}): it may run slowly or not load on phones, the Switch and older '
+                    'PCs.').format(every, what, n)
+    return ''
+
+
+def needs_line(data, host_size, notes=None):
     """the manifest's needs= line for an arena bigger than its slot's file or with more 3D detail ('' when neither);
-    BadInput for more meshes than the game can draw (MAX_MESHES)"""
+    over what every device plays big_warning() goes into notes"""
     import model_budget
     meshes = [0]
     verts = stage_vertices(data, meshes)
-    if meshes[0] > MAX_MESHES:
-        raise BadInput('the arena has %d separate meshes; SvR 2011 can draw up to %d in a match (more crash a 6-man): '
-                       'leave some objects out or join small ones' % (meshes[0], MAX_MESHES))
+    big = big_warning(verts, meshes[0], len(data))
+    if big and notes is not None:
+        notes.append('WARNING: ' + big)
+    if big or len(data) > max(ARENA_FILE_MAX, host_size):
+        return 'needs=%s\n' % NEEDS_BIG
     if len(data) > host_size or verts > STOCK_VERTS or meshes[0] > STOCK_MESHES:
         return 'needs=%s\n' % model_budget.NEEDS_VERSION
     return ''
@@ -492,8 +543,9 @@ def svr2010_convert(disc, key, out, base=None, name=None, pac11=None, year='2010
 
     with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
         f.write('type=arena\nid=%s\nname=%s\nauthor=SvR %s arena %s, ported by port tools\nversion=1.0\nbase=%s\n'
-                % (mod_id, name, year, 'bg%02d' % n, BASE_NAMES[base]) + needs_line(arena, host_size)
-                + ('vs_theme=%s\n' % vs_theme if vs_theme else '') + crowd_area_line(arena) + crowd_lines())
+                % (mod_id, name, year, 'bg%02d' % n, BASE_NAMES[base]) + needs_line(arena, host_size, notes)
+                + ('vs_theme=%s\n' % vs_theme if vs_theme else '') + crowd_area_line(arena) + crowd_lines()
+                + stage_line_of(os.path.join(mod, 'arena.pac'), notes))
     progress(80, 'packing')
     import wwe13_pack
     svrmod = os.path.join(out, mod_id + '.svrmod')
@@ -775,7 +827,7 @@ def svr2008_convert(disc, key, out, pac11, base=None, name=None, game='svr2008')
 
     # (bigger than the host - needs= in the manifest - only when the stage is the pac's last entry: the game reads
     # every entry at the place the host had it, so only the file's end may move)
-    budget = max(len(host), ARENA_FILE_MAX) if len(gb) == 1 else len(host)
+    budget = max(len(host), ARENA_FILE_ANY) if len(gb) == 1 else len(host)
     progress(16, 'fitting the textures into the %s file' % BASE_NAMES[base])
     data = build(ents[0x190])
     raw = svrfmt.bpe_decode(ents[0x190])
@@ -862,8 +914,9 @@ def svr2008_convert(disc, key, out, pac11, base=None, name=None, game='svr2008')
         os.rmdir(os.path.join(mod, 'vs'))
     with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
         f.write('type=arena\nid=%s\nname=%s\nauthor=%s arena bg%02d, ported by port tools\nversion=1.0\nbase=%s\n'
-                % (mod_id, name, label, n, BASE_NAMES[base]) + needs_line(data, len(host))
-                + (crowd_area_line(data) if game == 'svr2008' else '') + crowd_lines())
+                % (mod_id, name, label, n, BASE_NAMES[base]) + needs_line(data, len(host), notes)
+                + (crowd_area_line(data) if game == 'svr2008' else '') + crowd_lines()
+                + stage_line_of(os.path.join(mod, 'arena.pac'), notes))
     progress(92, 'packing the mod')
     import wwe13_pack
     svrmod = os.path.join(out, mod_id + '.svrmod')

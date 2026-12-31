@@ -4,10 +4,10 @@ A title mod replaces one of the game's championships: its name, its belt's textu
 in the menus. It changes no ids, so saves, Universe holders and online play are untouched (title
 mods are cosmetic: they don't count as mods for online matches).
 
-## New titles (in progress)
+## New titles (2.3.0)
 
-Not available to players yet: the game ignores `new=1` mods (one log line) unless `SVR2011_TEST_NEW_TITLES_ON` is set,
-and the doctor says so. The gate comes out when new titles ship.
+From 2.3.0 (the mod says `needs=2.3.0`; an older game's launcher says so). Test aid `SVR2011_TEST_NEW_TITLES_OFF=1`: the
+game leaves `new=1` mods out, as before 2.3.0 (one log line each).
 
 A mod with `new=1` adds a title beyond the game's own instead of replacing one: `type=title`, `new=1`,
 `name=`, `champion=`, `belt=<key>` (the game's belt model the holder carries: default IC, a tag title WWE_TAG), `short=` (the entrance's banner, where the game adds "CHAMPION" after it; without it the
@@ -15,6 +15,29 @@ holder's form less that word) and `kind=tag` for a tag title. Up to 32.
 
 **Works so far:** Championship Scramble's title list and a match on the title; the holder's banner in an entrance;
 holders kept beside the save.
+
+**Its own belt in a match: a borrowed id (2.3.0).** An own belt is a copy of a belt under new SOBJ ids (`belt_band=` /
+`belt_ids=`, below), but the game's scenes treat a belt by its id: under its own ids a copy hangs flat
+(`docs/OWN_BELT_STRAP.md`). So during a match it borrows a game title's ids (`title_new.cpp`, `BeltLend*`):
+- The lender is a title nobody in the match holds or fights for. The match setup's slots hold id x 100 + attire, plus
+  the title at stake, and the holders come from the title table. The belt the copy was made from goes first. The World
+  Heavyweight belt (5009 is the entrances' placeholder) and WCW are never lenders. Two own belts in one match borrow
+  from two titles.
+- Every belt getter answers the lender's id for the own title. `sub_826B87B0` reads `/SOBJ/<lender id>` as the own
+  copy's entry.
+- The loans are chosen at the match's first own-title getter call: `sub_823EEB98` arms it, the menus end it. They are
+  never online, and the table is published whole.
+- If a lender's real title is asked for during a loan (a run-in or a manager), its aliases end at once when the own
+  title isn't in the scene now loading, else when the next scene loads. From then on the own title shows the game's
+  belt.
+- No free lender (a match with very many champions): the game's belt for that match, logged.
+
+Test aids: `SVR2011_TEST_BELT_LOG=1` logs the getters, the lenders and the holders; `SVR2011_TEST_BELT_LEND_HELD=1`
+lends a title held in the match; `SVR2011_TEST_BELT_MAP_OFF=1` answers the copy's own id, as before.
+
+The copier (`svrfmt/belt_copy.h`, also used by `svrmod belt-copy` and by `title_port --new --belt-from`) renames
+every texture without regard to case, as a whole name, in every part. `tools/dev/test_belt_copy.cpp` checks it over
+every title belt of 2011, 2008, 2009 and 2010.
 
 **Online:** new titles aren't offered: `sub_8244C9B0`'s hook leaves them off the list while `P2POnlineMode()`. A new title's
 index is its place in this game's folders, so two games can't agree on one, and the other may not have the mod.
@@ -25,6 +48,28 @@ title changes hands after the match.
 
 **Not yet:** other screens' lists (title select), a belt or art of its own (the holder carries a stock belt model; screens show the
 `belt=` title's picture or none), a tag title's own two-face rankings row and page layout, a Mod Maker page.
+
+**Its picture (2.3.0, in progress):** `picture.dds` in the mod's folder (or `picture=<file>`), a whole 256 x 256 DXT5 DDS
+as a superstar's small render, the
+whole picture stretched to it; `picture_aspect=<w>:<h>` its real shape (none: 1:1). A screen draws it in the largest
+rect of that shape inside its art box (Scramble: its right 85%, clear of the heading; against the right edge,
+centred top to bottom) (the art widget's place and size while our picture is on it, put back
+after), so it keeps its shape. A wide belt picture on a see-through background looks best (the DDS keeps the PNG's
+alpha: DXT5). At start the port packs the pictures into `Mods\SuperstarOverlay\titlepics.pac`
+(group `TTLA`, entry `<n>` for new title n, BPE-packed as the game's renders) and mounts it with the superstar overlay.
+A screen asks the game's render manager (one a screen: `*(*0x82EDE620 + 128)`, +20 slots, +24 the slots of 56 B,
+key `{id, 2, 10, 0, 0, 0}`, `sub_8273A900` asks, `sub_82739808` gives the handle or the default at +40) for render
+id 10001 + n; the manager asks the files for `SSFC/<id>` and the vfs hook answers `TTLA/<n>` (`TitleArtAlias`).
+Superstar renders are 4-digit names (attire * 1000 + id), so 5 digits are never theirs. The handle goes on the art
+widget through a picture object of our own (+220: it wins over the screen's index +0x4C, seen 22 Dec).
+- Championship Scramble: the cursor's row, a new title with a picture, shows it once the slot has it (the last
+  slot the screen leaves empty at open); every other new-title row is hidden with its own +220 - never another title's
+  art, never a picture left from before. No picture, a picture that isn't a whole 256 x 256 DXT5, or no free slot:
+  no art.
+- Test aids: `SVR2011_TEST_TITLE_ART=<id>` (Scramble's first art widget gets that render from slot 2; logs the
+  widgets, the manager's slots, the rankings' art and the Universe match screen's list), `SVR2011_TEST_TITLE_ART_ASK2=<id>`
+  (a second id into slot 1, with `SVR2011_TEST_VFS_LOG` the name asked), `SVR2011_TEST_TITLE_ART_DUMP=<folder>` (each
+  screen's layout once, a second after it opens - up to 24 - to find title select's picture). Scramble is PLAY > FATAL-4-WAY > CHAMPIONSHIP SCRAMBLE.
 
 ## Title matches outside Universe (`src/title_exhibition.cpp`)
 
@@ -158,6 +203,29 @@ Mod Maker's Championship titles page has it as "Belt model", using the disc set 
 (another model format) come later.
 
 A new title can have its own belt (2.2.7, behind the new-titles gate): `make --new ... --belt-from <game> --belt-src <disc> --belt-title <KEY>` copies that belt's entries under new SOBJ ids in a free band (hundreds 7-9 of each thousand - not 6: the game's placeholder ids reach 2605-2607; the band from the mod id), with `belt_band=` and `belt_ids=` (every new id) in the manifest. The game asks for a belt through four getters, picked by the placeholder id a scene carries (sub_82754A18: 827540D8, 82753F10, 82753C78, 82753E40 - the 5000s, which an entrance asks for). For a new title (`title_new.cpp`, `BeltGetter`) each asks for its `belt=` title's entry and gives the band's copy of it when the port has one, else that title's own: 2010's IC belt has no 5000s entry, so an entrance shows 2011's IC belt. Two new titles on one band: the later keeps its `belt=` title's belt. `SVR2011_TEST_BELT_LOG=1` logs each getter's (title, pose) -> id.
+
+### A belt of your own shape (2.3.0)
+
+The Championship titles page's "The belt's shape" writes the belt out for Blender: one FBX for each of its 7-9 models
+(bones and weights in it) and the textures as PNG. Importing the folder puts the changed models in the mod: `belt/<id>.bin`
+with `pack.txt` lines for one of the game's titles, the belt's band for a new one. Code: `svrfmt/belt_fbx.cpp`,
+`modmaker/belt_model.cpp`.
+
+- A changed stretched belt (the 2000s) is carried to the shapes whose own FBX wasn't changed: the shapes share their
+  texture layout, so each of its points is found on them by its place in the picture, its part and its neighbours. A
+  shape where too little is found keeps the game's model, with a note. **The Hardcore belt's folded shape** finds only
+  56 of 100 points: gaps can show in it, so change that shape's own FBX. A part away from the game's surface (an enlarged
+  plate, a new part) goes there with its whole surroundings.
+- Points without weights get those of the game's belt there. A new part takes the shader of the part it is joined to or
+  named after, and can have a PNG of its own (up to 256 x 256).
+- No entry gets more than 64 KB bigger than the game's biggest of its kind, unpacked (2004: 1,194,814 bytes; in entrances
+  5004: 1,366,130) and as stored (2005: 681,984; 5005: 837,120). The 64 KB: a model written here packs a fifth worse than
+  the game's. Not seen in the game yet at that size.
+- The belt picked up in a match is another model (`bgEtc.pac` STG/WPON pack 14, one child for each of the 14 titles by its
+  index, a small folded copy). The mod gets one made from its folded shape, `belt/pickup.bin`; the game side is
+  `src/weapon_mods.cpp` PickupForLoad (branch belt-pickup, off until it has been seen).
+- `svrmod belt-export | belt-import | belt-test <evtobj.pac> <ids> ...` do the same without the page; in a
+  `--title-test` file `belt_export=<folder>` and `belt_import=<folder>`.
 
 ## How the game does it
 

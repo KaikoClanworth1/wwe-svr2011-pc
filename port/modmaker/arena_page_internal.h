@@ -68,6 +68,8 @@ void LoadInBackground(const std::string& pac, std::function<void(svrfmt::Arena&)
                       const std::string& fbx = "");
 // A new arena from nothing on `slot` (the ring, the floor, the ringside parts).
 void NewArena(int slot, bool to_editor = true);
+// Edit in Blender (the Blender link): the project's arena as it is now goes to Blender; Send back there returns it.
+void EditInBlender(int tile);
 std::string ModId();
 void SaveMod();
 // The mod (and its crowd signs, <id>_signs.svrmod beside it) written to `file` in the background; done(ok) after.

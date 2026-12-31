@@ -9,7 +9,9 @@
 
 #include <shellapi.h>
 #include <shlobj.h>
+#ifdef _WIN32
 #include <tlhelp32.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -18,13 +20,16 @@
 #include <chrono>
 #include <mutex>
 #include <set>
+#include <atomic>
 #include <thread>
 
 #include "char_preview.h"
 #include "disc_list.h"
 #include "audio_out.h"
 #include <future>
+#ifdef _WIN32
 #include <restartmanager.h>
+#endif
 #include "simple_port.h"
 #include "simple_steps.h"
 #include "model_materials.h"
@@ -32,15 +37,21 @@
 #include "hair_sim.h"
 #include "editor.h"
 #include "full_preview.h"
+#include "room_preview.h"
+#include "../src/backstage_switch.h"
 #include "tool_run.h"
 #include "json.h"
 #include "session_log.h"
+#include "blender_link.h"
 extern "C" {
 #include "../launcher/move_warning.h"
 #include "../launcher/movie_maker.h"
 }
+#ifdef _WIN32
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+#endif
+#include "imgui_internal.h"  // (TestUi: a test picture's scroll places and opened sections)
 #include "svrfmt/disc.h"
 #include "rig_map.h"
 #include "svrfmt/char_fbx.h"
@@ -52,6 +63,36 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 
 namespace mm {
 
+// Test aid for pictures of a page's lower parts (env SVR2011_TEST_UI): "<window name part>|open|<section label>" opens a
+// collapsing section, "<window name part>|scroll|<pixels or max>" scrolls that window; several with ';'. From the 30th
+// frame on, every frame, so the picture taken later has them. Nothing without the variable.
+static void TestUi() {
+  static const char* env = std::getenv("SVR2011_TEST_UI");
+  if (!env || ImGui::GetFrameCount() < 30) return;
+  static std::vector<std::array<std::string, 3>> acts;
+  static bool parsed = false;
+  if (!parsed) {
+    parsed = true;
+    const std::string all = env;
+    for (size_t at = 0; at < all.size();) {
+      size_t e = all.find(';', at);
+      if (e == std::string::npos) e = all.size();
+      const std::string one = all.substr(at, e - at);
+      at = e + 1;
+      const size_t a = one.find('|'), b = a == std::string::npos ? a : one.find('|', a + 1);
+      if (b != std::string::npos) acts.push_back({one.substr(0, a), one.substr(a + 1, b - a - 1), one.substr(b + 1)});
+    }
+  }
+  for (ImGuiWindow* w : GImGui->Windows) {
+    if (!w->WasActive) continue;
+    for (const auto& act : acts) {
+      if (!std::strstr(w->Name, act[0].c_str())) continue;
+      if (act[1] == "open") w->StateStorage.SetInt(w->GetID(act[2].c_str()), 1);
+      else if (act[1] == "scroll") w->Scroll.y = act[2] == "max" ? w->ScrollMax.y : std::min(w->ScrollMax.y, float(std::atof(act[2].c_str())));
+    }
+  }
+}
+
 using namespace svrfmt;
 
 ID3D11Device* g_dev = nullptr;
@@ -59,6 +100,7 @@ ID3D11DeviceContext* g_ctx = nullptr;
 HWND g_wnd = nullptr;
 std::wstring g_game;
 float g_scale = 1;
+float g_status_keep = 0, g_status_text_end = 0;
 bool g_behind = false;
 
 void ShellOpen(const std::wstring& what) {
@@ -76,6 +118,7 @@ Settings g_settings;
 
 namespace {
 
+#ifdef _WIN32
 IDXGISwapChain* g_swap = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 
@@ -129,6 +172,7 @@ void DrainD3DMessages() {
   }
   q->ClearStoredMessages();
 }
+#endif
 
 // ---------------------------------------------------------------- log / work
 
@@ -165,6 +209,7 @@ void ReleaseAfterFrame(IUnknown* v) {
   ReleaseQueue().push_back(v);
 }
 
+#ifdef _WIN32
 ID3D11ShaderResourceView* MakeTexture(const Image& img) {
   if (img.rgba.empty() || !g_dev) return nullptr;
   // (the driver reads w x h pixels from the picture: never more than it has)
@@ -187,6 +232,7 @@ ID3D11ShaderResourceView* MakeTexture(const Image& img) {
   }
   return srv;
 }
+#endif
 
 void Picture::Draw(float w, float h) {
   if (Empty()) {
@@ -291,6 +337,7 @@ std::wstring BehindPick(const char* what, const wchar_t* title, const std::wstri
   return std::exchange(g_test_pick, std::wstring());
 }
 
+#ifdef _WIN32
 // The dialog opens at `start`: a folder (a folder picker: in its parent, the folder picked) or a file's folder.
 void StartAt(IFileDialog* dlg, const std::wstring& start, bool folder_picker) {
   std::error_code ec;
@@ -305,6 +352,7 @@ void StartAt(IFileDialog* dlg, const std::wstring& start, bool folder_picker) {
   }
   if (dir && folder_picker) dlg->SetFileName(fs::path(start).filename().c_str());
 }
+#endif
 }  // namespace
 
 void TestPick(const std::wstring& path) { g_test_pick = path; }
@@ -338,6 +386,7 @@ void OtherGamePicked(const std::wstring& path, const std::string& game) {
   SaveSettings();
 }
 
+#ifdef _WIN32
 std::wstring PickFile(bool save, const wchar_t* title, const COMDLG_FILTERSPEC* spec, UINT nspec,
                       const wchar_t* def_ext, const wchar_t* def_name, const std::wstring& start) {
   IFileDialog* dlg = nullptr;
@@ -412,6 +461,7 @@ std::wstring PickFolder(const wchar_t* title, const std::wstring& start) {
   dlg->Release();
   return out;
 }
+#endif
 
 bool LoadPicture(const std::wstring& file, Image& out) {
   if (Lower(FileName(file)).ends_with(".dds")) {
@@ -441,7 +491,17 @@ void WriteLogTo(const std::wstring& file) {
   }
 }
 
-void Status(const std::string& s) {
+void Status(const std::string& s0) {
+#ifdef _WIN32
+  const std::string& s = s0;
+#else
+  // (the pages' "Saved ..." lines name the Windows launcher's Mods tab: on a phone, the game's own words)
+  std::string s = s0;
+  static const std::string kWin[2] = {"add it in the launcher's Mods tab with +", "add them in the launcher's Mods tab with +"};
+  static const std::string kPhone[2] = {"add it in the game's launcher: Mods, then +", "add them in the game's launcher: Mods, then +"};
+  for (int i = 0; i < 2; ++i)
+    if (const size_t at = s.find(kWin[i]); at != std::string::npos) s.replace(at, kWin[i].size(), kPhone[i]);
+#endif
   Log(s);
   std::lock_guard lock(g_log_mutex);
   g_status = s;
@@ -500,6 +560,7 @@ int ErrorCount(const std::vector<Problem>& p) {
 
 // ---- installing a mod's files
 
+#ifdef _WIN32
 std::string WhoHolds(const fs::path& dir) {
   std::vector<std::wstring> files;
   std::error_code ec;
@@ -525,8 +586,10 @@ std::string WhoHolds(const fs::path& dir) {
   RmEndSession(session);
   return who;
 }
+#endif
 
 namespace {
+#ifdef _WIN32
 // A Windows error on `path`, in plain words.
 std::string Explain(DWORD err, const fs::path& path, const fs::path& dir) {
   const std::string p = PathStr(path);
@@ -574,6 +637,10 @@ bool WriteOne(const fs::path& path, const Bytes& data, DWORD& err) {
   CloseHandle(h);
   return ok && done == data.size();
 }
+#else
+std::string Explain(DWORD err, const fs::path& path, const fs::path& dir);  // (android/app_android.inc)
+bool WriteOne(const fs::path& path, const Bytes& data, DWORD& err);
+#endif
 
 // The Mod Maker's own open files (a song playing, the Full preview's video), let go on the UI thread.
 void ReleaseOwnFiles() {
@@ -601,7 +668,7 @@ bool InstallModFiles(const fs::path& dir, const std::vector<ZipEntry>& files, st
     if (moves) {
       const fs::path game = dir.parent_path().parent_path().parent_path();  // (<game>\Mods\<type>\<folder>)
       Log("install: " + name + " has custom moves (experimental, most likely broken)");
-      if (!move_warning_ask(g_wnd, game.c_str(), Wide(name).c_str(), g_behind)) {
+      if (!move_warning_ask(g_wnd, game.wstring().c_str(), Wide(name).c_str(), g_behind)) {
         if (why) *why = "it has custom moves (you chose not to install it).";
         Log("install: " + name + " not installed (custom moves: No)");
         return false;
@@ -855,6 +922,52 @@ std::string ArenaPath(int i) {
   char b[32];
   std::snprintf(b, sizeof b, "bg%02d.pac", g_arenas[i].number);
   return PathStr(fs::path(g_game) / L"pac" / L"bg" / b);
+}
+
+std::wstring PreviewArenaPac() {
+  std::error_code ec;
+  if (!g_settings.preview_arena.empty() && fs::is_regular_file(g_settings.preview_arena, ec)) return g_settings.preview_arena;
+  return (fs::path(g_game) / L"pac" / L"bg" / L"bg29.pac").wstring();
+}
+
+// The arena box's deed (and the Settings test aid's): the practice arena is kept as "none picked".
+void SetPreviewArena(const std::wstring& pac) {
+  const std::wstring practice = (fs::path(g_game) / L"pac" / L"bg" / L"bg29.pac").wstring();
+  g_settings.preview_arena = pac == practice ? std::wstring() : pac;
+  SaveSettings();
+}
+
+bool PreviewArenaCombo(const char* label, float width) {
+  const std::wstring now = PreviewArenaPac();
+  const std::wstring practice = (fs::path(g_game) / L"pac" / L"bg" / L"bg29.pac").wstring();
+  std::string shown = now == practice ? "Practice arena (normal)" : Utf8(fs::path(now).parent_path().filename().wstring());
+  for (int i = 0; i < 20; ++i)
+    if (Wide(ArenaPath(i)) == now) shown = g_arenas[i].name;
+  bool changed = false;
+  const auto pick = [&](const std::string& name, const std::wstring& pac) {
+    if (ImGui::Selectable(name.c_str(), pac == now) && pac != now) SetPreviewArena(pac), changed = true;
+  };
+  ImGui::SetNextItemWidth(width);
+  if (ImGui::BeginCombo(label, shown.c_str())) {
+    pick("Practice arena (normal)", practice);
+    ImGui::SeparatorText("The game's arenas");
+    for (int i = 0; i < 20; ++i)
+      if (g_arenas[i].name && Wide(ArenaPath(i)) != practice) pick(std::string(g_arenas[i].name) + "##game" + std::to_string(i), Wide(ArenaPath(i)));
+    std::error_code ec;
+    bool head = false;
+    for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Arenas", ec)) {
+      const fs::path pac = e.path() / L"arena.pac";
+      if (!fs::is_regular_file(pac, ec)) continue;
+      if (!head) ImGui::SeparatorText("Your arena mods"), head = true;
+      Bytes man;
+      std::string name;
+      if (svrfmt::ReadFile(PathStr(e.path() / L"manifest.txt"), man)) name = Value(std::string(man.begin(), man.end()), "name");
+      if (name.empty()) name = Utf8(e.path().filename().wstring());
+      pick(name + "##mod" + Utf8(e.path().filename().wstring()), pac.wstring());
+    }
+    ImGui::EndCombo();
+  }
+  return changed;
 }
 
 int ArenaTileOf(int number) {
@@ -1304,6 +1417,20 @@ std::string EvpName(const Bytes& stored) {
   while (!n.empty() && n.back() == ' ') n.pop_back();
   return n;
 }
+// The prop models a stored entrance script names (its objects of type 00000100 0; full_preview.cpp reads the same table).
+std::set<int> ScriptProps(const Bytes& stored) {
+  std::set<int> out;
+  const Bytes d = svrfmt::Unpack(stored);
+  if (d.size() < 0x4C || std::memcmp(d.data(), "0FOP", 4)) return out;
+  auto be32 = [&](size_t o) { return uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | uint32_t(d[o + 3]); };
+  const uint32_t n = be32(0x40) & 0xFFFF;
+  const size_t at = size_t(be32(0x48)) + 8;
+  for (uint32_t i = 0; i < n && at + 32 * (size_t(i) + 1) <= d.size(); ++i) {
+    const size_t q = at + 32 * size_t(i);
+    if (be32(q + 8) == 0x100 && be32(q + 12) == 0 && be32(q + 4)) out.insert(int(be32(q + 4)));
+  }
+  return out;
+}
 }  // namespace
 
 std::vector<EntranceInfo> PackEntrances(const fs::path& pack) {
@@ -1350,28 +1477,40 @@ bool TakeEntrance(const fs::path& pack, int number, const fs::path& to) {
   if (number <= 0 || number >= 10000 || !ReadFile(PathStr(pack / L"pack.txt"), t)) return false;
   std::string lines;
   bool script = false;
-  std::istringstream in(std::string(t.begin(), t.end()));
-  for (std::string line; std::getline(in, line);) {
-    char pac[260], group[16], name[64], file[260];
-    if (std::sscanf(line.c_str(), "pacentry %259s %15s %63s %259[^\r\n]", pac, group, name, file) != 4) continue;
-    if (!*name || std::strspn(name, "0123456789") != std::strlen(name)) continue;
-    const std::string g = group;
-    const int n = std::atoi(name);
-    const bool evt = g.rfind("EVP", 0) == 0 || g.rfind("EVT", 0) == 0, pyro = g == "PCE6" || g == "LPE6";
-    if (!(evt && (n >= 10000 ? n % 1000 : n) == number) && !(pyro && n == number)) continue;
-    // (named by its entry, not as the pack had it: no other file of the mod's own pack is written over)
-    const std::string as = (evt ? "entrance/" : "pyro/") + g + "_" + name + ".bin";
-    std::string from = file;
-    while (!from.empty() && std::isspace(uint8_t(from.back()))) from.pop_back();
-    Bytes f;
-    std::error_code ec;
-    fs::create_directories((to / fs::u8path(as)).parent_path(), ec);
-    if (!ReadFile(PathStr(pack / Wide(from)), f) || !WriteFile(PathStr(to / fs::u8path(as)), f)) {
-      Log("entrance " + std::to_string(number) + " of " + PathStr(pack) + ": " + from + " couldn't be copied");
-      return false;
+  // the props the script carries that the pack itself adds (entrance_props.py: `pacentry evt\evtobj.pac SOBJ <id>` and
+  // its `propfallback <id> <game prop>`): left behind, the entrance came without them (a ported one's bag, car, goblet)
+  std::set<int> props;
+  for (int pass = 0; pass < 2; ++pass) {  // (0: the script, its tracks and pyro; 1: the props those scripts name)
+    std::istringstream in(std::string(t.begin(), t.end()));
+    for (std::string line; std::getline(in, line);) {
+      char pac[260], group[16], name[64], file[260];
+      if (int id = 0, game_id = 0; pass == 1 && std::sscanf(line.c_str(), "propfallback %d %d", &id, &game_id) == 2) {
+        if (props.count(id)) lines += "propfallback " + std::to_string(id) + " " + std::to_string(game_id) + "\n";
+        continue;
+      }
+      if (std::sscanf(line.c_str(), "pacentry %259s %15s %63s %259[^\r\n]", pac, group, name, file) != 4) continue;
+      if (!*name || std::strspn(name, "0123456789") != std::strlen(name)) continue;
+      const std::string g = group;
+      const int n = std::atoi(name);
+      const bool evt = g.rfind("EVP", 0) == 0 || g.rfind("EVT", 0) == 0, pyro = g == "PCE6" || g == "LPE6" || g == "GMEV";
+      const bool prop = g == "SOBJ" && props.count(n);
+      if (pass == 1 ? !prop : !(evt && (n >= 10000 ? n % 1000 : n) == number) && !(pyro && n == number)) continue;
+      // (named by its entry, not as the pack had it: no other file of the mod's own pack is written over)
+      const std::string as = (prop ? "props/" : evt ? "entrance/" : "pyro/") + g + "_" + name + ".bin";
+      std::string from = file;
+      while (!from.empty() && std::isspace(uint8_t(from.back()))) from.pop_back();
+      Bytes f;
+      std::error_code ec;
+      fs::create_directories((to / fs::u8path(as)).parent_path(), ec);
+      if (!ReadFile(PathStr(pack / Wide(from)), f) || !WriteFile(PathStr(to / fs::u8path(as)), f)) {
+        Log("entrance " + std::to_string(number) + " of " + PathStr(pack) + ": " + from + " couldn't be copied");
+        return false;
+      }
+      lines += std::string("pacentry ") + pac + " " + g + " " + name + " " + as + "\n";
+      script |= n == number && g.rfind("EVP", 0) == 0;
+      if (g.rfind("EVP", 0) == 0)
+        for (int id : ScriptProps(f)) props.insert(id);
     }
-    lines += std::string("pacentry ") + pac + " " + g + " " + name + " " + as + "\n";
-    script |= n == number && g.rfind("EVP", 0) == 0;
   }
   return script && WriteFile(PathStr(to / L"pack.txt"), Bytes(lines.begin(), lines.end()));
 }
@@ -1520,6 +1659,7 @@ const std::string& MoveName(int id) {
   return it == m.end() ? none : it->second;
 }
 
+#ifdef _WIN32
 // A game running from this game folder (another copy's test game doesn't count).
 bool GameRunning() {
   if (g_game.empty()) return false;
@@ -1583,6 +1723,7 @@ void StartGame(const std::wstring& extra_env) {
   }
   for (const auto& n : set) SetEnvironmentVariableW(n.c_str(), nullptr);
 }
+#endif
 
 // ---------------------------------------------------------------- widgets
 
@@ -1624,11 +1765,64 @@ void Hint(const char* text) {
   }
 }
 
+namespace {
+struct PaneCtx {
+  std::string key;
+  float sign = 0, shown = 0;
+};
+std::vector<PaneCtx> g_pane_stack;
+}  // namespace
+
+bool BeginPane(const char* id, const ImVec2& size_in, int child_flags, int window_flags) {
+  ImVec2 size = size_in;
+  PaneCtx c;
+  c.key = std::string(PageName(g_page)) + "/" + id;
+  c.sign = size.x < 0 ? -1.0f : size.x > 0 ? 1.0f : 0.0f;
+  if (c.sign != 0) {
+    const float avail = ImGui::GetContentRegionAvail().x, lo = 120 * g_scale, hi = std::max(lo, avail - 160 * g_scale);
+    float v = std::fabs(size.x);
+    if (const auto it = g_settings.panes.find(c.key); it != g_settings.panes.end()) v = it->second * g_scale;
+    c.shown = std::clamp(v, lo, hi);
+    size.x = c.sign * c.shown;
+  }
+  g_pane_stack.push_back(c);
+  return ImGui::BeginChild(id, size, child_flags, window_flags);
+}
+
+void EndPane() {
+  ImGui::EndChild();
+  if (g_pane_stack.empty()) return;
+  const PaneCtx c = g_pane_stack.back();
+  g_pane_stack.pop_back();
+  if (c.sign == 0) return;
+  const float h = std::max(1.0f, ImGui::GetItemRectSize().y), grip = 6 * g_scale;
+  ImGui::SameLine(0, 0);
+  ImGui::PushID(c.key.c_str());
+  ImGui::InvisibleButton("##pane_grip", ImVec2(grip, h));
+  const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+  if (hot) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x + grip * 0.33f, a.y), ImVec2(b.x - grip * 0.33f, b.y),
+                                              ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered));
+    if (!ImGui::IsItemActive()) ImGui::SetTooltip("Drag to resize. Double-click: the normal size.");
+  }
+  if (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.x != 0)
+    g_settings.panes[c.key] = std::max(60.0f, (c.shown + c.sign * ImGui::GetIO().MouseDelta.x) / g_scale);
+  if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) g_settings.panes.erase(c.key), SaveSettings();
+  else if (ImGui::IsItemDeactivated()) SaveSettings();
+  ImGui::PopID();
+}
+
 void Heading(const char* title, const char* about) {
   ImGui::PushFont(nullptr, ImGui::GetFontSize() * 1.35f);
   ImGui::TextUnformatted(title);
   ImGui::PopFont();
-  if (about) ImGui::TextDisabled("%s", about);
+  if (about) {  // (wrapped when the page is narrower than the line - a phone; one line while it fits)
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("%s", about);
+    ImGui::PopTextWrapPos();
+  }
   ImGui::Spacing();
 }
 
@@ -1753,11 +1947,13 @@ const std::vector<ModelPages>& ModelBudget(const std::wstring& pac) {
         if (en.name.empty() || (en.name.back() != '2' && en.name.back() != '4')) continue;  // (kind 2: the wrestler's model; 4: entrance gear)
         std::vector<PachEntry> kids;
         if (!PachRead(Unpack(en.data), kids)) continue;
-        int pages = 0, blood = 0;
+        int pages = 0, blood = 0, body = -1, parts = 0;
         for (const auto& k : kids) {
           const Bytes raw = Unpack(k.data);
           Model m;
           if (!IsJboy(raw) || !JboyRead(raw, m)) continue;
+          if (body < 0) body = int(m.nodes.size());  // (the first model: the body)
+          else if (k.id < 0x7530 || k.id > 0x7532) parts += int(m.nodes.size());
           int mp = 0;
           for (const auto& s : m.meshes) {
             const uint32_t blocks = s.raw.size() >= 0x60 ? Be32(&s.raw[0x5C]) : 1;
@@ -1768,7 +1964,7 @@ const std::vector<ModelPages>& ModelBudget(const std::wstring& pac) {
           pages += mp;
           if (k.id >= 0x7530 && k.id <= 0x7532) blood += mp;
         }
-        (en.name.back() == '4' ? c.gear : c.pages).push_back({en.name, pages, blood});
+        (en.name.back() == '4' ? c.gear : c.pages).push_back({en.name, pages, blood, std::max(body, 0) * 3 + parts});
       }
     }
   std::string line = "model budget: " + Utf8(fs::path(pac).filename().wstring());
@@ -2002,7 +2198,7 @@ fs::path Mp4Path(const std::wstring& bik) {
   const auto size = fs::file_size(bik, ec);
   const auto when = fs::last_write_time(bik, ec).time_since_epoch().count();
   uint32_t h = 2166136261u;
-  for (wchar_t c : Lower(Utf8(bik)) + "|" + std::to_string(size) + "|" + std::to_string(when)) h = (h ^ uint32_t(uint8_t(c))) * 16777619u;
+  for (wchar_t c : Lower(Utf8(bik)) + "|" + std::to_string(size) + "|" + std::to_string(int64_t(when))) h = (h ^ uint32_t(uint8_t(c))) * 16777619u;
   char hex[16];
   std::snprintf(hex, sizeof hex, "%08x", h);
   return fs::path(g_game) / L"Mods" / L".convert" / L"movies" / (fs::path(bik).stem().wstring() + L"_" + Wide(hex) + L".mp4");
@@ -2148,7 +2344,7 @@ void ViewFooter() {
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hair and body jiggle as the game moves them (the model's own settings).");
   next_fits("Ring");
   bool ring = char_preview::Ring();
-  if (ImGui::Checkbox("Ring", &ring)) char_preview::SetRing(ring, Utf8((fs::path(g_game) / L"pac" / L"bg" / L"bg29.pac").wstring()));
+  if (ImGui::Checkbox("Ring", &ring)) char_preview::SetRing(ring, Utf8(PreviewArenaPac()));
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("The practice arena's ring round the superstar (posts, ropes, turnbuckles, aprons), its canvas under their feet.");
   if (char_preview::HasGear() || char_preview::Gear()) {
     next_fits("Entrance gear");
@@ -2405,6 +2601,12 @@ void LoadSettings() {
   g_settings.maximized = Value(t, "maximized") == "1";
   g_settings.log_open = Value(t, "log_open") == "1";
   if (!Value(t, "font").empty()) g_settings.font = std::clamp(std::atoi(Value(t, "font").c_str()), 12, 28);
+  g_settings.font_set = Value(t, "font_set") == "1";
+  g_settings.preview_arena = Wide(Value(t, "preview_arena"));
+  for (const auto& d : Values(t, "pane")) {  // <page/id>|<px at scale 1>
+    const size_t a = d.rfind('|');
+    if (a != std::string::npos && std::atof(d.c_str() + a + 1) > 0) g_settings.panes[d.substr(0, a)] = float(std::atof(d.c_str() + a + 1));
+  }
   for (const auto& f : Values(t, "disc_folder")) g_settings.disc_folders.push_back(Wide(f));
   g_settings.bink2_tool = Wide(Value(t, "bink2_tool"));
   for (const auto& d : Values(t, "my_disc")) {  // <game key>|<disc id>|<path>
@@ -2421,6 +2623,9 @@ void LoadSettings() {
   g_settings.discs_seeded = Value(t, "discs_seeded") == "1";
   g_settings.keep_bik = Value(t, "keep_bik") == "1";
   g_settings.moves_warning_off = Value(t, "moves_warning_off") == "1";
+  g_settings.fast_songs = Value(t, "fast_songs") == "1";
+  g_settings.blender_link = Value(t, "blender_link") == "1";
+  g_settings.blender_exe = Wide(Value(t, "blender_exe"));
   for (const auto& d : Values(t, "other_game")) {  // <game key or "">|<path>
     const size_t a = d.find('|');
     if (a != std::string::npos) g_settings.other_game.push_back({d.substr(0, a), Wide(d.substr(a + 1))});
@@ -2436,6 +2641,9 @@ void SaveSettings() {
        "\nwin_w=" + std::to_string(g_settings.win_w) + "\nwin_h=" + std::to_string(g_settings.win_h) +
        "\nmaximized=" + (g_settings.maximized ? "1" : "0") + "\nlog_open=" + (g_settings.log_open ? "1" : "0") +
        "\nfont=" + std::to_string(g_settings.font) + "\n";
+  if (g_settings.font_set) t += "font_set=1\n";
+  if (!g_settings.preview_arena.empty()) t += "preview_arena=" + Utf8(g_settings.preview_arena) + "\n";
+  for (const auto& [k, v] : g_settings.panes) t += "pane=" + k + "|" + std::to_string(int(v + 0.5f)) + "\n";
   for (const auto& f : g_settings.disc_folders) t += "disc_folder=" + Utf8(f) + "\n";
   if (!g_settings.bink2_tool.empty()) t += "bink2_tool=" + Utf8(g_settings.bink2_tool) + "\n";
   for (const auto& d : g_settings.my_discs) {
@@ -2445,6 +2653,9 @@ void SaveSettings() {
   if (g_settings.discs_seeded) t += "discs_seeded=1\n";
   if (g_settings.keep_bik) t += "keep_bik=1\n";
   if (g_settings.moves_warning_off) t += "moves_warning_off=1\n";
+  if (g_settings.fast_songs) t += "fast_songs=1\n";
+  if (g_settings.blender_link) t += "blender_link=1\n";
+  if (!g_settings.blender_exe.empty()) t += "blender_exe=" + Utf8(g_settings.blender_exe) + "\n";
   for (const auto& [k, p] : g_settings.other_game) t += "other_game=" + k + "|" + Utf8(p) + "\n";
   WriteFile(PathStr(SettingsDir() / L"settings.txt"), Bytes(t.begin(), t.end()));
 }
@@ -2594,26 +2805,38 @@ void FromAnotherGame(const char* what, unsigned kinds, unsigned other, const cha
   other_page::DrawTabs(other);
 }
 
+// The tab "Rooms from your discs" (backstage_discs.cpp) is shown only with backstage mods switched on in the game
+// (src/backstage_switch.h; Main, 29 Dec 2026: hidden until the last commit of 2.3.0). The page itself is always
+// built in: --page-name room-discs and --rooms-test reach it for tests.
+#if SVR2011_BACKSTAGE_MODS_ON
+#define ROOM_DISCS_TAB {"Rooms from your discs", PageId::kRoomDiscs},
+#else
+#define ROOM_DISCS_TAB
+#endif
 // Every page (its project hooks, its draw). The sidebar shows the groups (kGroups) and their tabs.
 const PageDesc kPages[] = {
     {PageId::kArena, "Arena", "Make", &arena_page::hooks, nullptr},
     {PageId::kEditor, "3D editor", "", nullptr, DrawEditor},
     {PageId::kBackstage, "Backstage", "", &backstage_page::hooks, nullptr},
+    {PageId::kRooms, "Room Maker", "", &room_page::hooks, nullptr},
+    {PageId::kRoomDiscs, "Rooms from your discs", "", nullptr, backstage_discs::Draw},
     {PageId::kStar, "Superstar", "", &star_page::hooks, nullptr},
     {PageId::kAttire, "Attires", "", &attire_page::hooks, nullptr},
     {PageId::kThreads, "Threads parts", "", nullptr, star_page::ThreadsDraw},
     {PageId::kMoves, "Move pack", "", &moves_page::hooks, nullptr},
     {PageId::kSigns, "Crowd signs", "", &signs_page::hooks, nullptr},
     {PageId::kBackgrounds, "Menu backgrounds", "", &backgrounds_page::hooks, nullptr},
+    {PageId::kWeapon, "Weapon", "", &weapon_page::hooks, nullptr},
     {PageId::kTitle, "Championship titles", "", &title_page::hooks, nullptr},
     {PageId::kStaff, "Staff", "", &staff_page::hooks, nullptr},
     {PageId::kShow, "Universe show", "", &show_page::hooks, nullptr},
     {PageId::kCutscenes, "Cutscenes", "", &cutscenes_page::hooks, nullptr},
-    {PageId::kCawPart, "CAW glasses", "", &caw_part_page::hooks, nullptr},
+    {PageId::kCawPart, "CAW Mode", "", &caw_part_page::hooks, nullptr},
     {PageId::kMedia, "Media", "", &media_page::hooks, nullptr},
     {PageId::kMatch, "Match types", "", &match_page::hooks, nullptr},
     {PageId::kPort, "Port from a disc", "", nullptr, port_page::Draw},
     {PageId::kDiscs, "My game discs", "", nullptr, disc_list::Draw},
+    {PageId::kNewer, "Newer 2K games", "", nullptr, newer_page::Draw},
     {PageId::kPortEntrance, "Port an entrance", "", nullptr, [] { simple_port::Draw(simple_port::kEntrance); }},
     {PageId::kPortMoves, "Port moves", "", nullptr, [] { simple_port::Draw(simple_port::kMoves); }},
     {PageId::kPortTaunts, "Port taunts", "", nullptr, [] { simple_port::Draw(simple_port::kTaunts); }},
@@ -2635,9 +2858,9 @@ const PageDesc kPages[] = {
      }},
     {PageId::kArenaPort, "Arena from another game", "", nullptr,
      [] {
-       FromAnotherGame("An arena, a backstage room or the VS screens from your other WWE games: pick the disc or one "
-                       "arena file; an arena opens on the Arena tab to finish.",
-                       port_page::kArenas | port_page::kBackstageKind | port_page::kVsScreens,
+       FromAnotherGame("An arena or the VS screens from your other WWE games: pick the disc or one "
+                       "arena file; an arena opens on the Arena tab to finish, a backstage in the Room Maker.",
+                       port_page::kArenas | port_page::kVsScreens | port_page::kBackstages,
                        other_page::kW13Arena | other_page::kSvr08,
                        "an arena pac (pac\\bg\\bgNN.pac)");
      }},
@@ -2648,8 +2871,11 @@ const PageDesc kPages[] = {
                        port_page::kMovesKind | port_page::kEntrances | port_page::kTeamEntrances, other_page::kSvr10Moves,
                        "an entrance pac (Nyujyo0.pac, Entrance01.pac ...)");
      }},
-    {PageId::kBelts, "Belts & weapons", "", nullptr,
+    {PageId::kBelts, "Belt & weapon textures", "", nullptr,
      [] {
+       ImGui::TextDisabled("To make a new weapon, or give one your own pictures:");
+       ImGui::SameLine();
+       if (ImGui::SmallButton("Weapons")) GoTo(PageId::kWeapon);
        FromAnotherGame("Title belts' and weapons' looks from another game, as a texture pack.",
                        port_page::kBelts | port_page::kWeapons, 0);
      }},
@@ -2669,15 +2895,19 @@ struct Group {
 const Group kGroups[] = {
     {"Superstar", "Make", {{"Superstar", PageId::kStar}, {"Attires", PageId::kAttire}, {"Threads parts", PageId::kThreads},
                            {"From another game", PageId::kStarPort}}},
-    {"Arena", "", {{"Arena", PageId::kArena}, {"Backstage", PageId::kBackstage}, {"3D editor", PageId::kEditor},
+    {"Arena", "", {{"Arena", PageId::kArena}, {"Backstage", PageId::kBackstage}, {"Room Maker", PageId::kRooms}, ROOM_DISCS_TAB {"3D editor", PageId::kEditor},
                    {"Staff", PageId::kStaff}, {"From another game", PageId::kArenaPort}}},
     {"Moves & entrances", "", {{"Moves", PageId::kPortMoves}, {"Taunts", PageId::kPortTaunts}, {"Entrance", PageId::kPortEntrance},
                                {"Move pack", PageId::kMoves}, {"Cutscenes", PageId::kCutscenes}, {"From another game", PageId::kMovesPort}}},
     {"Media", "", {{"Crowd signs", PageId::kSigns}, {"Menu backgrounds", PageId::kBackgrounds},
                    {"Titantron videos", PageId::kMedia, 0}, {"Menus & renders", PageId::kMedia, 1}, {"Audio", PageId::kMedia, 2},
-                   {"Belts & weapons", PageId::kBelts}, {"Titles", PageId::kTitle}, {"CAW glasses", PageId::kCawPart}, {"Universe shows", PageId::kShow}}},
+                   {"Titles", PageId::kTitle}, {"Universe shows", PageId::kShow}}},
+    // (the user's 29 Dec: weapons out of Media into an entry of their own under Make, CAW glasses -> CAW Mode there too)
+    {"Weapons", "", {{"Weapons", PageId::kWeapon}, {"Belt & weapon textures", PageId::kBelts}}},
+    {"CAW Mode", "", {{"CAW Mode", PageId::kCawPart}}},
     {"Match types", "", {{"Match types", PageId::kMatch}}},
     {"My game discs", "Porting", {{"My game discs", PageId::kDiscs}}},
+    {"Newer 2K games", "", {{"Newer 2K games", PageId::kNewer}}},
     {"CAW pictures", "Saves", {{"CAW pictures", PageId::kCaw}}},
     {"Game assets", "Look", {{"Game assets", PageId::kAssets}}},
     {"Animations", "", {{"Animations", PageId::kAnims}}},
@@ -2822,7 +3052,8 @@ bool PageByName(const std::wstring& name, PageId& page) {
       {L"port-taunts", PageId::kPortTaunts, -1}, {L"taunts", PageId::kPortTaunts, -1},
       {L"superstar-port", PageId::kStarPort, -1}, {L"arena-port", PageId::kArenaPort, -1},
       {L"moves-port", PageId::kMovesPort, -1}, {L"belts", PageId::kBelts, -1}, {L"threads", PageId::kThreads, -1},
-      {L"titles", PageId::kTitle, -1}, {L"forfun", PageId::kForFun, -1}, {L"caw-glasses", PageId::kCawPart, -1}, {L"staff", PageId::kStaff, -1}, {L"show", PageId::kShow, -1}, {L"cutscenes", PageId::kCutscenes, -1}};
+      {L"titles", PageId::kTitle, -1}, {L"forfun", PageId::kForFun, -1}, {L"caw-glasses", PageId::kCawPart, -1}, {L"staff", PageId::kStaff, -1}, {L"show", PageId::kShow, -1}, {L"cutscenes", PageId::kCutscenes, -1},
+      {L"weapons", PageId::kWeapon, -1}, {L"rooms", PageId::kRooms, -1}, {L"newer", PageId::kNewer, -1}, {L"room-discs", PageId::kRoomDiscs, -1}};
   for (const auto& n : kNames)
     if (name == n.name) {
       page = n.page;
@@ -2832,9 +3063,38 @@ bool PageByName(const std::wstring& name, PageId& page) {
   return false;
 }
 
-bool ProjectDirty() {
-  return g_saved_state.count(g_project_page) && (CurrentState(g_project_page) != g_saved_state[g_project_page] ||
-                                                 g_touches[g_project_page] != g_saved_touches[g_project_page]);
+namespace {
+bool PageDirty(PageId p) {
+  return g_saved_state.count(p) && (CurrentState(p) != g_saved_state[p] || g_touches[p] != g_saved_touches[p]);
+}
+}  // namespace
+bool ProjectDirty() { return PageDirty(g_project_page); }
+
+// Asks "Save / Don't save / Cancel"; 0 save, 1 don't, 2 cancel.
+#ifdef _WIN32
+int AskSaveFirst(const std::string& what) {
+  if (!g_wnd || !IsWindowVisible(g_wnd)) return 1;  // (a hidden test run: nobody to ask, as WM_CLOSE has it)
+  const int r = MessageBoxW(g_wnd, Wide(what).c_str(), L"SvR2011 Mod Maker", MB_YESNOCANCEL | MB_ICONQUESTION);
+  return r == IDYES ? 0 : r == IDNO ? 1 : 2;
+}
+#else
+int AskSaveFirst(const std::string& what);  // (android/app_android.inc: the phone's own question)
+#endif
+
+// "New" and "Open" empty a page: unsaved work on it never goes silently (seen 31 Dec 2026: "New" right after "Save as
+// mod" - which saves the mod, not the project - dropped a project whose Save button showed its star). False: the
+// player cancelled, or the save did not happen; the page is left as it is.
+bool MayDropProject(PageId page) {
+  PageId dirty = page;
+  if (!PageDirty(dirty) && (page == PageId::kArena || page == PageId::kBackstage))  // (ProjectNew resets both)
+    dirty = page == PageId::kArena ? PageId::kBackstage : PageId::kArena;
+  if (!PageDirty(dirty)) return true;
+  const int r = AskSaveFirst(std::string("Your ") + PageName(dirty) + " project has changes that are not saved as a project. Save it first?");
+  if (r == 2) return false;
+  if (r == 1) return true;
+  g_page = dirty;  // (Save saves the project of the page shown)
+  FollowPage();
+  return ProjectSave(false);
 }
 
 void ProjectReset() {
@@ -2965,6 +3225,13 @@ bool ProjectSave(bool ask_name) {
 
 bool ProjectOpenIn(ProjectIn& in, bool mod, const std::wstring& file);
 
+void ProjectUnname() {
+  std::erase(g_settings.recent, g_project_file);
+  g_project_file.clear();
+  g_project_files[g_project_page].clear();
+  SaveSettings();
+}
+
 bool ProjectOpen(const std::wstring& file) {
   Bytes zip;
   ProjectIn in;
@@ -2979,7 +3246,7 @@ bool ProjectOpen(const std::wstring& file) {
 
 // Test aid --ui-script <txt>: ImGui events played into the (hidden) window at given times, inside the app - never
 // real input. One event a line, "<seconds> <what>": "move x y", "click x y" (left down + up, a frame apart),
-// "rclick x y", "wheel n", "type <text>", "key <Escape|Enter|Tab|Backspace|Down|Up|A-Z>". x / y in the window's pixels
+// "down x y", "up x y" (a drag: down, move ..., up), "ctrl <A-Z>", "rclick x y", "wheel n", "type <text>", "key <Escape|Enter|Tab|Backspace|Down|Up|A-Z>". x / y in the window's pixels
 // (as in a --shot picture). Lines starting with # are skipped.
 void UiScript(const std::wstring& file) {
   struct Ev {
@@ -3023,6 +3290,12 @@ void UiScript(const std::wstring& file) {
       io.AddMouseButtonEvent(e.what == "click" ? 0 : 1, true);
       if (e.what == "click") up_frame = 2;
       else io.AddMouseButtonEvent(1, false);
+    } else if (e.what == "down" || e.what == "up") {
+      io.AddMousePosEvent(x, y);
+      io.AddMouseButtonEvent(0, e.what == "down");
+    } else if (e.what == "ctrl" && !e.arg.empty() && e.arg[0] >= 'A' && e.arg[0] <= 'Z') {
+      const ImGuiKey k = ImGuiKey(ImGuiKey_A + (e.arg[0] - 'A'));
+      io.AddKeyEvent(ImGuiMod_Ctrl, true), io.AddKeyEvent(k, true), io.AddKeyEvent(k, false), io.AddKeyEvent(ImGuiMod_Ctrl, false);
     } else if (e.what == "wheel") io.AddMouseWheelEvent(0, x);
     else if (e.what == "drop") {  // drop <x> <y> <file>: as if dropped from Explorer
       int used = 0;
@@ -3034,7 +3307,7 @@ void UiScript(const std::wstring& file) {
     else if (e.what == "key") {
       const ImGuiKey k = e.arg.size() == 1 && e.arg[0] >= 'A' && e.arg[0] <= 'Z' ? ImGuiKey(ImGuiKey_A + (e.arg[0] - 'A'))
                          : e.arg == "Escape" ? ImGuiKey_Escape : e.arg == "Enter" ? ImGuiKey_Enter : e.arg == "Tab" ? ImGuiKey_Tab
-                         : e.arg == "Backspace" ? ImGuiKey_Backspace : e.arg == "Down" ? ImGuiKey_DownArrow : ImGuiKey_UpArrow;
+                         : e.arg == "Delete" ? ImGuiKey_Delete : e.arg == "Backspace" ? ImGuiKey_Backspace : e.arg == "Down" ? ImGuiKey_DownArrow : ImGuiKey_UpArrow;
       io.AddKeyEvent(k, true);
       io.AddKeyEvent(k, false);
     }
@@ -3135,7 +3408,8 @@ bool ProjectOpenIn(ProjectIn& in, bool mod, const std::wstring& file) {
         if (Value(in.text, line.substr(0, eq).c_str()).empty()) in.text += line + "\n";
       }
     }
-  const std::string type = Value(in.text, "type");
+  std::string type = Value(in.text, "type");
+  if (mod && type == "backstage" && room_page::IsRoomMod(in.files)) type = room_page::hooks.type;
   const PageDesc* page = nullptr;
   for (const auto& d : kPages)
     if (d.hooks && d.hooks->type && type == d.hooks->type) page = &d;
@@ -3143,6 +3417,7 @@ bool ProjectOpenIn(ProjectIn& in, bool mod, const std::wstring& file) {
     Status("The Mod Maker doesn't know the mod type \"" + type + "\".");
     return false;
   }
+  if (!MayDropProject(page->id)) return false;
   ProjectNew(page->id);
   const auto& fn = mod ? page->hooks->read_mod : page->hooks->read;
   if (!fn || !fn(in)) {
@@ -3191,6 +3466,16 @@ void Style() {
   c[ImGuiCol_SliderGrab] = ImVec4(0.78f, 0.06f, 0.18f, 1);
   c[ImGuiCol_SliderGrabActive] = ImVec4(1, 0.2f, 0.35f, 1);
   c[ImGuiCol_Separator] = ImVec4(0.25f, 0.26f, 0.3f, 1);
+  // (the title bars of the windows that open over a page - Settings, the entrance viewer, the room preview, the warnings: they
+  // were ImGui's own blue, the only blue in the program - Main, 29 Dec)
+  c[ImGuiCol_TitleBg] = ImVec4(0.14f, 0.15f, 0.18f, 1);
+  c[ImGuiCol_TitleBgActive] = ImVec4(0.50f, 0.06f, 0.14f, 1);
+  c[ImGuiCol_TitleBgCollapsed] = ImVec4(0.14f, 0.15f, 0.18f, 1);
+  c[ImGuiCol_ResizeGrip] = ImVec4(0.78f, 0.06f, 0.18f, 0.25f);
+  c[ImGuiCol_ResizeGripHovered] = ImVec4(0.78f, 0.06f, 0.18f, 0.7f);
+  c[ImGuiCol_ResizeGripActive] = ImVec4(1, 0.2f, 0.35f, 1);
+  c[ImGuiCol_NavCursor] = ImVec4(1, 0.3f, 0.4f, 1);
+  c[ImGuiCol_TextSelectedBg] = ImVec4(0.78f, 0.06f, 0.18f, 0.45f);
 }
 
 bool g_show_problems = false;
@@ -3218,9 +3503,151 @@ void NewMenu() {
   if (ImGui::BeginPopup("new_menu")) {
     ImGui::TextDisabled("A new mod:");
     for (const auto& d : kPages)
-      if (d.hooks && ImGui::MenuItem(PageName(d.id))) ProjectNew(d.id);
+      if (d.hooks && ImGui::MenuItem(PageName(d.id)) && MayDropProject(d.id)) ProjectNew(d.id);
     ImGui::EndPopup();
   }
+}
+
+// ---- Settings (the user's list, 29 Dec: "a settings menu refresh, adding performance hacks to get things loaded quicker";
+// the arena and ring for entrances "in the settings"). One window for what was spread over the top bar and the pages.
+namespace {
+struct CacheSize {
+  std::atomic<long long> bytes{-1};  // -1 not measured, -2 measuring
+};
+CacheSize g_cache_lists, g_cache_songs, g_cache_w13;
+std::filesystem::path CacheDir(int which) {
+  namespace fs = std::filesystem;
+  if (which == 2) {
+    wchar_t tmp[MAX_PATH + 1] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    return fs::path(tmp) / L"svr_wwe13_xdec";
+  }
+  return fs::path(g_game) / L"Mods" / L".convert" / (which == 0 ? L"list_cache" : L"full_preview");
+}
+void MeasureCache(CacheSize& c, int which) {
+  if (c.bytes.load() == -2) return;
+  c.bytes = -2;
+  const std::filesystem::path dir = CacheDir(which);
+  std::thread([&c, dir] {
+    namespace fs = std::filesystem;
+    long long n = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+      if (it->is_regular_file(ec)) n += (long long)it->file_size(ec);
+    c.bytes = n;
+  }).detach();
+}
+// The Clear button's deed (and the test aid's): that one folder and what is in it, nothing beside it.
+void ClearCache(const char* name, CacheSize& c, int which) {
+  std::error_code ec;
+  const std::filesystem::path dir = CacheDir(which);
+  std::filesystem::remove_all(dir, ec);
+  Log(std::string("settings: cleared ") + name + " (" + PathStr(dir) + ")" + (ec ? " - not all of it: " + ec.message() : ""));
+  MeasureCache(c, which);
+}
+void SetTextSize(int px) {  // (0: fit my screen)
+  g_settings.font_set = px != 0, g_settings.font = px ? px : 17;
+  SaveSettings();
+  Status("Text size saved: it applies the next time the Mod Maker starts.");
+}
+void CacheRow(const char* name, const char* about, CacheSize& c, int which) {
+  ImGui::PushID(which);
+  const long long b = c.bytes.load();
+  ImGui::BulletText("%s: %s", name, b == -2 ? "measuring ..." : b < 0 ? "?" : b == 0 ? "empty" : Human(size_t(b)).c_str());
+  ImGui::SameLine();
+  ImGui::BeginDisabled(b <= 0 || Busy());
+  if (ImGui::SmallButton("Clear")) ClearCache(name, c, which);
+  ImGui::EndDisabled();
+  ImGui::PushTextWrapPos(0);
+  ImGui::TextDisabled("%s", about);
+  ImGui::PopTextWrapPos();
+  ImGui::PopID();
+}
+}  // namespace
+
+void SettingsButton() {
+  static const bool test_open = std::getenv("SVR2011_TEST_SETTINGS") != nullptr;  // (a picture of the window)
+  static bool opened_once = false;
+  if (ImGui::Button("Settings") || (test_open && !opened_once && ImGui::GetFrameCount() > 20)) {
+    opened_once = true;
+    ImGui::OpenPopup("Settings##window");
+    MeasureCache(g_cache_lists, 0), MeasureCache(g_cache_songs, 1), MeasureCache(g_cache_w13, 2);
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Text size, the arena shown in previews, what is kept to load things quicker.");
+  ImGui::SetNextWindowSize(ImVec2(640 * g_scale, 0), ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal("Settings##window", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+  ImGui::PushTextWrapPos(620 * g_scale);
+  ImGui::SeparatorText("Look");
+  {
+    const int sizes[] = {0, 14, 15, 17, 19, 22, 26};
+    char now[32];
+    if (g_settings.font_set) std::snprintf(now, sizeof now, "%d px", g_settings.font);
+    else std::snprintf(now, sizeof now, "Fit my screen");
+    ImGui::SetNextItemWidth(200 * g_scale);
+    if (ImGui::BeginCombo("Text size", now)) {
+      for (int sz : sizes) {
+        char label[32];
+        if (sz) std::snprintf(label, sizeof label, "%d px%s", sz, sz == 17 ? "  (normal)" : "");
+        else std::snprintf(label, sizeof label, "Fit my screen");
+        if (ImGui::Selectable(label, sz ? g_settings.font_set && g_settings.font == sz : !g_settings.font_set)) SetTextSize(sz);
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(applies at the next start)");
+    ImGui::BeginDisabled(g_settings.panes.empty());
+    if (ImGui::Button("Panels back to their normal sizes")) g_settings.panes.clear(), SaveSettings();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d panel%s resized by dragging", int(g_settings.panes.size()), g_settings.panes.size() == 1 ? "" : "s");
+  }
+  ImGui::SeparatorText("Previews");
+  PreviewArenaCombo("Arena and ring for entrances and the Superstar page", 260 * g_scale);
+  ImGui::SeparatorText("Speed");
+  if (ImGui::Checkbox("Fast theme songs in the entrance viewer", &g_settings.fast_songs)) SaveSettings();
+  ImGui::TextDisabled("A superstar's theme is read from the game's sound files the first time and kept. Off: as an MP3 (about 9 MB a song, "
+                      "ready in a few seconds). On: as a WAV (about 55 MB a song, about twice as fast).");
+  ImGui::Spacing();
+  ImGui::TextUnformatted("Kept to load things quicker the next time:");
+  if (g_game.empty()) {
+    ImGui::TextDisabled("Set the game folder first: these are kept in its Mods folder.");
+  } else {
+    CacheRow("Lists read from your discs", "The superstars, moves, entrances and arenas of a disc, so its list opens at once. Read again by itself when the disc or the tools change.",
+             g_cache_lists, 0);
+    CacheRow("Theme songs for the entrance viewer", "One file a superstar whose entrance was played here.", g_cache_songs, 1);
+  }
+  CacheRow("Unpacked WWE '12 / '13 files", "Kept in your temporary folder while porting from those discs; never more than 1.5 GB.", g_cache_w13, 2);
+  ImGui::TextDisabled("The work files of ported superstars and discs have their own Clear: My game discs > From another game, Port work folder.");
+  // (test aid SVR2011_TEST_SETTINGS="clear;font=<px>;arena=<tile 0-19>": once the three sizes are known, does what the Clear
+  // buttons, the text size box and the arena box do - through the same functions - and says so in the log. "1": only opens)
+  if (static bool done = false; test_open && !done && g_cache_lists.bytes.load() >= 0 && g_cache_songs.bytes.load() >= 0 && g_cache_w13.bytes.load() >= 0) {  // (only with the variable: no test line in a player's log - Main)
+    done = true;
+    const char* env = std::getenv("SVR2011_TEST_SETTINGS");
+    const std::string spec = env ? env : "";
+    Log("test settings: kept before - lists " + std::to_string(g_cache_lists.bytes.load()) + " bytes, songs " + std::to_string(g_cache_songs.bytes.load()) +
+        " bytes, unpacked " + std::to_string(g_cache_w13.bytes.load()) + " bytes; text size " + (g_settings.font_set ? std::to_string(g_settings.font) + " px" : std::string("fit")) +
+        "; preview arena " + PathStr(std::filesystem::path(PreviewArenaPac()).filename()));
+    if (spec.find("clear") != std::string::npos) {
+      ClearCache("Lists read from your discs", g_cache_lists, 0);
+      ClearCache("Theme songs for the entrance viewer", g_cache_songs, 1);
+      ClearCache("Unpacked WWE '12 / '13 files", g_cache_w13, 2);
+    }
+    if (const size_t at = spec.find("font="); at != std::string::npos) SetTextSize(std::atoi(spec.c_str() + at + 5)), Log("test settings: text size set to " + std::to_string(g_settings.font) + " px");
+    if (const size_t at = spec.find("arena="); at != std::string::npos) {
+      const int tile = std::clamp(std::atoi(spec.c_str() + at + 6), 0, 19);
+      SetPreviewArena(Wide(ArenaPath(tile)));
+      Log(std::string("test settings: preview arena set to ") + g_arenas[tile].name);
+    }
+  }
+  ImGui::SeparatorText("Blender integration");
+  blender_link::SettingsSection();
+  ImGui::SeparatorText("Elsewhere");
+  ImGui::TextDisabled("The game folder: the button at the top right. Python, ffmpeg and the other tools: "
+                      "Mod Maker tools, on any page that needs them.");
+  ImGui::PopTextWrapPos();
+  ImGui::Spacing();
+  if (ImGui::Button("Close", ImVec2(120 * g_scale, 0)) || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
 }
 
 void TitleBar() {
@@ -3255,41 +3682,45 @@ void TitleBar() {
   if (ImGui::Button("Save as...")) ProjectSave(true);
   ImGui::EndDisabled();
   ImGui::SameLine(0, 24 * g_scale);
-  {
-    PageHooks* h = Hooks(g_project_page);
-    const std::string name = h && h->state ? Value(h->state(), "name") : "";
-    ImGui::TextDisabled("%s project:", PageName(g_project_page));
-    ImGui::SameLine();
-    ImGui::TextUnformatted(g_project_file.empty() ? (name.empty() ? "(unsaved)" : name.c_str())
-                                                  : FileName(g_project_file).c_str());
-    if (!g_project_file.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Utf8(g_project_file).c_str());
-  }
-  // right: the text size and the game folder
+  // right: the text size and the game folder (measured here: the project's name ends where they begin)
   const std::string game = g_game.empty() ? "No game folder" : Utf8(fs::path(g_game).filename().wstring());
   const float w = ImGui::CalcTextSize(game.c_str()).x + 40 * g_scale;
   const float rw = ImGui::CalcTextSize("Report a problem...").x + 24 * g_scale;
-  ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - w - rw - 60 * g_scale));
+  const float right_x = ImGui::GetWindowWidth() - w - rw - ImGui::CalcTextSize("Blender").x - ImGui::CalcTextSize("Settings").x - 66 * g_scale;
+  {
+    PageHooks* h = Hooks(g_project_page);
+    const std::string name = h && h->state ? Value(h->state(), "name") : "";
+    // (the "<page> project:" label only while there is room for it AND some of the name: on a Fold's inner screen
+    // the label alone ran under "Report a problem..." and the name was not seen at all - 31 Dec 2026)
+    const std::string label = std::string(PageName(g_project_page)) + " project:";
+    if (right_x - ImGui::GetCursorPosX() - ImGui::CalcTextSize(label.c_str()).x > 110 * g_scale) {
+      ImGui::TextDisabled("%s", label.c_str());
+      ImGui::SameLine();
+    }
+    // (cut with "..." where the buttons at the right begin: on a narrow window - a phone - a long name ran under
+    // "Report a problem...")
+    std::string shown = g_project_file.empty() ? (name.empty() ? "(unsaved)" : name) : FileName(g_project_file);
+    const float room = right_x - ImGui::GetCursorPosX() - 12 * g_scale;
+    if (ImGui::CalcTextSize(shown.c_str()).x > room) {
+      while (!shown.empty() && ImGui::CalcTextSize((shown + "...").c_str()).x > room) {
+        while (shown.size() > 1 && (static_cast<unsigned char>(shown.back()) & 0xC0) == 0x80) shown.pop_back();  // (whole UTF-8 characters)
+        shown.pop_back();
+      }
+      shown += "...";
+    }
+    ImGui::TextUnformatted(shown.c_str());
+    if (!g_project_file.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Utf8(g_project_file).c_str());
+  }
+  ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - w - rw - ImGui::CalcTextSize("Blender").x - ImGui::CalcTextSize("Settings").x - 66 * g_scale));  // ("Settings" took the place of "Aa")
   if (ImGui::Button("Report a problem...")) {
     PageHooks* h = Hooks(g_project_page);
     session::OpenReport([h] { return h && h->state ? h->state() : std::string(); });
   }
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Something went wrong? Make a report (a zip with what the Mod Maker did) to post.");
   ImGui::SameLine();
-  if (ImGui::Button("Aa")) ImGui::OpenPopup("text_size");
-  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Text size (applies the next time the Mod Maker starts).");
-  if (ImGui::BeginPopup("text_size")) {
-    const int sizes[] = {14, 15, 17, 19, 22, 26};
-    for (int sz : sizes) {
-      char label[32];
-      std::snprintf(label, sizeof label, "%d px%s", sz, sz == 17 ? "  (normal)" : "");
-      if (ImGui::MenuItem(label, nullptr, g_settings.font == sz)) {
-        g_settings.font = sz;
-        SaveSettings();
-        Status("Text size saved: it applies the next time the Mod Maker starts.");
-      }
-    }
-    ImGui::EndPopup();
-  }
+  blender_link::TopBarButton();
+  ImGui::SameLine();
+  SettingsButton();
   ImGui::SameLine();
   if (g_game.empty()) ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
   if (ImGui::Button(game.c_str())) PickGameFolder();
@@ -3303,7 +3734,7 @@ void TitleBar() {
 }
 
 void Rail(float height) {
-  ImGui::BeginChild("rail", ImVec2(170 * g_scale, height), true);
+  BeginPane("rail", ImVec2(170 * g_scale, height), true);
   for (int g = 0; g < kGroupCount; ++g) {
     const Group& d = kGroups[g];
     if (d.section[0]) {
@@ -3325,7 +3756,42 @@ void Rail(float height) {
     }
     if (on) ImGui::PopStyleColor();
   }
-  ImGui::EndChild();
+  EndPane();
+}
+
+// What the Mod Maker is doing right now, where it can't be missed (the user, 30 Dec: "we really need some more
+// on-screen ... of what the maker is CURRENTLY doing"): a yellow box at the top middle while a job runs, with the
+// job's own words (Progress(), else the last status line) and how long it has run.
+void BusyBox() {
+  static double since = -1;
+  if (!Busy()) {
+    since = -1;
+    return;
+  }
+  if (since < 0) since = ImGui::GetTime();
+  const double ran = ImGui::GetTime() - since;
+  if (ran < 0.4) return;  // (a blink of work is not worth a box)
+  std::string text;
+  {
+    std::lock_guard lock(g_log_mutex);
+    text = g_progress.empty() ? g_status : g_progress;
+  }
+  if (text.empty()) text = "Working ...";
+  if (text.size() > 140) text = text.substr(0, 137) + "...";
+  // (drawn over everything, on the foreground list: a window of its own stayed behind the page)
+  const char spin[] = "|/-\\";
+  char line[220];
+  if (ran >= 3) std::snprintf(line, sizeof line, "%c  Working: %s  (%d s)", spin[int(ImGui::GetTime() * 8) & 3], text.c_str(), int(ran));
+  else std::snprintf(line, sizeof line, "%c  Working: %s", spin[int(ImGui::GetTime() * 8) & 3], text.c_str());
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 size = ImGui::CalcTextSize(line);
+  const float pad = 10 * g_scale;
+  const ImVec2 lo(vp->Pos.x + (vp->Size.x - size.x) / 2 - pad, vp->Pos.y + 46 * g_scale);
+  const ImVec2 hi(lo.x + size.x + 2 * pad, lo.y + size.y + 2 * pad);
+  ImDrawList* dl = ImGui::GetForegroundDrawList();
+  dl->AddRectFilled(lo, hi, IM_COL32(76, 60, 12, 245), 6 * g_scale);
+  dl->AddRect(lo, hi, IM_COL32(255, 200, 50, 255), 6 * g_scale, 0, 2 * g_scale);
+  dl->AddText(ImVec2(lo.x + pad, lo.y + pad), IM_COL32(255, 218, 80, 255), line);
 }
 
 void StatusBar() {
@@ -3335,13 +3801,7 @@ void StatusBar() {
     std::lock_guard lock(g_log_mutex);
     status = g_status, progress = g_progress;
   }
-  if (Busy()) {
-    const char spin[] = "|/-\\";
-    ImGui::TextColored(kWarn, "%c  %s", spin[int(ImGui::GetTime() * 8) & 3], progress.empty() ? "Working..." : progress.c_str());
-  } else {
-    ImGui::TextUnformatted(status.c_str());
-  }
-  // right: problems and the log
+  // right: problems and the log (measured first: the status text ends before them)
   // (a fresh, untouched project isn't counted: "no arena yet" is no problem before you start)
   const bool untouched = ProjectUntouched();
   if (untouched) g_problems.clear();
@@ -3351,6 +3811,18 @@ void StatusBar() {
   else std::snprintf(pb, sizeof pb, "%s%s%d error%s, %d warning%s", g_page != g_project_page ? PageName(g_project_page) : "",
                      g_page != g_project_page ? " project: " : "", errors, errors == 1 ? "" : "s", warnings, warnings == 1 ? "" : "s");
   const float w = ImGui::CalcTextSize(pb).x + ImGui::CalcTextSize("Log").x + 60 * g_scale;
+  // (a long line - "Saved <path> ..." on a phone - ran under the chips: it is cut where they, and what the phone
+  // keeps free before them, begin)
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  g_status_text_end = ImGui::GetWindowPos().x + std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - w - g_status_keep - 8 * g_scale);
+  ImGui::PushClipRect(at, ImVec2(g_status_text_end, at.y + ImGui::GetTextLineHeightWithSpacing()), true);
+  if (Busy()) {
+    const char spin[] = "|/-\\";
+    ImGui::TextColored(kWarn, "%c  %s", spin[int(ImGui::GetTime() * 8) & 3], progress.empty() ? "Working..." : progress.c_str());
+  } else {
+    ImGui::TextUnformatted(status.c_str());
+  }
+  ImGui::PopClipRect();
   ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - w));
   if (!g_problems.empty()) ImGui::PushStyleColor(ImGuiCol_Text, errors ? kBad : kWarn);
   if (ImGui::SmallButton(pb)) g_show_problems = !g_show_problems, g_settings.log_open = false;
@@ -3403,7 +3875,9 @@ void Draw() {
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
   TitleBar();
   const float status_h = 26 * g_scale;
-  const float log_h = (g_settings.log_open || g_show_problems) ? 140 * g_scale : 0;
+  const auto log_pane = g_settings.panes.find("log");
+  const float log_h = (g_settings.log_open || g_show_problems)
+                          ? std::clamp((log_pane == g_settings.panes.end() ? 140.0f : log_pane->second) * g_scale, 60 * g_scale, vp->Size.y * 0.6f) : 0;
   const float body_h = -(status_h + log_h + (log_h ? ImGui::GetStyle().ItemSpacing.y : 0));
   Rail(body_h);
   ImGui::SameLine();
@@ -3414,13 +3888,42 @@ void Draw() {
   if (d.draw) d.draw();
   else if (d.hooks && d.hooks->draw) d.hooks->draw();
   ImGui::EndChild();
-  if (log_h) LogPanel(log_h);
+  if (log_h) {  // (the log's own grip: dragged up it grows)
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float gh = ImGui::GetStyle().ItemSpacing.y;
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - gh));
+    ImGui::InvisibleButton("##log_grip", ImVec2(ImGui::GetContentRegionAvail().x, gh));
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+      ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_SeparatorHovered));
+    }
+    if (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.y != 0) g_settings.panes["log"] = std::max(60.0f, (log_h - ImGui::GetIO().MouseDelta.y) / g_scale);
+    if (ImGui::IsItemDeactivated()) SaveSettings();
+    ImGui::SetCursorScreenPos(at);
+    LogPanel(log_h);
+  }
   StatusBar();
+  BusyBox();
+  arena_page::AskBox();
   ImGui::End();
   if (!g_drop_files.empty() && ++g_drop_frames > 2) g_drop_files.clear();  // (dropped where nothing takes files)
   full_preview::Draw();  // (its own window, over the page)
+  room_preview::Draw();  // (the same, the Room Maker's)
   ToolsPanel();          // (the Mod Maker tools: found / missing, Install what's missing)
   MovesWarning();        // (before a move conversion: the experimental warning to accept)
+  blender_link::Tick();  // (the Blender link: what waits for Blender to connect)
+  {  // test aid SVR2011_TEST_BLENDER_SEND=weapon:<acts-like id> | arena:<tile> | star:template | star:edit: once a Blender has paired, the page's button
+    static bool sent = false;
+    // (with SVR2011_TEST_BLENDER_OPEN it does not wait for one: the button then starts Blender itself, or says the link is off)
+    static int frames = 0;
+    const bool open = std::getenv("SVR2011_TEST_BLENDER_OPEN") && ++frames > 120;
+    if (const char* t = sent || !(open || blender_link::Paired()) || Busy() ? nullptr : std::getenv("SVR2011_TEST_BLENDER_SEND")) {
+      sent = true;
+      if (!std::strncmp(t, "weapon:", 7)) weapon_page::LinkTest(std::atoi(t + 7));
+      else if (!std::strncmp(t, "arena:", 6)) arena_page::LinkTest(std::atoi(t + 6));
+      else if (!std::strncmp(t, "star:", 5)) star_page::LinkTest(!std::strcmp(t + 5, "edit"));  // (star:template | star:edit)
+    }
+  }
   session::Tick();       // (the session log file, page changes, the Report a problem window)
   // Ctrl+S saves the project
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S) && Hooks(g_project_page)) ProjectSave(false);
@@ -3432,6 +3935,7 @@ void Draw() {
 
 bool g_quit_asked = false;
 
+#ifdef _WIN32
 LRESULT CALLBACK WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   if (ImGui_ImplWin32_WndProcHandler(w, m, wp, lp)) return true;
   switch (m) {
@@ -3481,12 +3985,14 @@ LRESULT CALLBACK WndProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   }
   return DefWindowProcW(w, m, wp, lp);
 }
+#endif
 
 }  // namespace
 }  // namespace mm
 
 using namespace mm;
 
+#ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   session::InstallCrashHandler();  // (a crash leaves a file and a log line: session_log.h)
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -3551,7 +4057,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   std::string star_moveset, star_import_moveset;
   int star_entrance = 0;
   int star_victory = 0;
-  std::wstring title_spec, title_save, caw_part_spec, caw_part_save, staff_spec, staff_save, show_spec, show_save, cut_spec, cut_save;
+  std::wstring newer_spec, room_spec, room_save, weapon_spec, weapon_save, title_spec, title_save, caw_part_spec, caw_part_save, staff_spec, staff_save, show_spec, show_save, cut_spec, cut_save;
   std::wstring forfun_arena, forfun_star;
   std::wstring star_victory_song, media_victory;
   std::wstring star_model, star_song, star_movie, star_picture, star_voice, star_save, sign_save, media_save, media_video;
@@ -3653,6 +4159,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else if (!wcscmp(argv[i], L"--perf-tour") && more) perf_tour = argv[++i];
     else if (!wcscmp(argv[i], L"--port-fullpreview")) port_page::TestFullPreview();  // with --port-test on an entrance: its result in the Full preview
     else if (!wcscmp(argv[i], L"--port-test") && more) port_page::TestStart(Utf8(argv[++i])), g_page = PageId::kPort;
+    else if (!wcscmp(argv[i], L"--rooms-test") && more) backstage_discs::TestStart(Utf8(argv[++i])), g_page = PageId::kRoomDiscs;
     else if (!wcscmp(argv[i], L"--port-clear")) port_page::TestClear(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-clear-work")) port_page::TestClearWork(), g_page = PageId::kPort;
     else if (!wcscmp(argv[i], L"--port-trim")) port_page::TestTrim(), g_page = PageId::kPort;
@@ -3793,7 +4300,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       while (!g_game.empty() && !EntrancesReady()) Sleep(20);  // (read in the background: the entrance checks need them)
       put("(set)", CheckInstalledSet());
       std::error_code ec;
-      for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "CawParts", "Staff", "Shows", "Cutscenes"})
+      for (const char* kind : {"Superstars", "Attires", "Arenas", "Moves", "Backstage", "Signs", "Media", "Backgrounds", "MatchTypes", "CawParts", "Staff", "Shows", "Cutscenes", "Weapons"})
         for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / kind, ec))
           if (e.is_directory(ec) && e.path().filename().wstring()[0] != L'.') put(std::string(kind) + "/" + Utf8(e.path().filename().wstring()), CheckModFolder(kind, e.path()));
       WriteFile(Utf8(out), Bytes(text.begin(), text.end()));
@@ -3803,13 +4310,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       // buttons whose label holds <label> pressed (as a click does), the checks before and after, then quit (--game first)
       const std::wstring v = argv[++i];
       const size_t c = v.rfind(L',');
-      const std::string label = Utf8(v.substr(0, c));
+      std::string label = Utf8(v.substr(0, c)), kind = "Superstars";  // ("Arenas:<label>": the arena mods' instead)
+      if (label.rfind("Arenas:", 0) == 0) kind = "Arenas", label = label.substr(7);
       std::string text;
       std::error_code ec;
-      for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Superstars", ec)) {
+      while (!g_game.empty() && !EntrancesReady()) Sleep(20);  // (as --check-mods: the entrance checks and their fixes need them)
+      for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / fs::u8path(kind), ec)) {
         if (!e.is_directory(ec) || e.path().filename().wstring()[0] == L'.') continue;
-        const std::string who = "Superstars/" + Utf8(e.path().filename().wstring());
-        for (const auto& x : CheckModFolder("Superstars", e.path())) {
+        const std::string who = kind + "/" + Utf8(e.path().filename().wstring());
+        for (const auto& x : CheckModFolder(kind, e.path())) {
           text += who + " | before | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
           for (const auto& f : x.fixes)
             if (f.label.find(label) != std::string::npos) {
@@ -3817,7 +4326,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
               text += who + " | pressed | " + f.label + " | " + g_status + "\n";
             }
         }
-        for (const auto& x : CheckModFolder("Superstars", e.path()))
+        for (const auto& x : CheckModFolder(kind, e.path()))
           text += who + " | after | " + (x.error ? "MUST FIX | " : "check | ") + x.text + "\n";
       }
       if (c != std::wstring::npos) WriteFile(Utf8(v.substr(c + 1)), Bytes(text.begin(), text.end()));
@@ -4043,6 +4552,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else if (!wcscmp(argv[i], L"--test-sign-save") && more) sign_save = argv[++i];
     else if (!wcscmp(argv[i], L"--forfun-arena") && more) forfun_arena = argv[++i];
     else if (!wcscmp(argv[i], L"--forfun-star") && more) forfun_star = argv[++i];
+    else if (!wcscmp(argv[i], L"--newer-test") && more) newer_spec = argv[++i];
+    else if (!wcscmp(argv[i], L"--room-test") && more) room_spec = argv[++i];
+    else if (!wcscmp(argv[i], L"--test-room-save") && more) room_save = argv[++i];
+    else if (!wcscmp(argv[i], L"--room-preview") && more) room_preview::TestOpen(argv[++i]);  // <left id>,<right id>[,near|whole|above]
+    else if (!wcscmp(argv[i], L"--weapon-test") && more) weapon_spec = argv[++i];
+    else if (!wcscmp(argv[i], L"--test-weapon-save") && more) weapon_save = argv[++i];
     else if (!wcscmp(argv[i], L"--title-test") && more) title_spec = argv[++i];
     else if (!wcscmp(argv[i], L"--caw-part-test") && more) caw_part_spec = argv[++i];
     else if (!wcscmp(argv[i], L"--test-caw-part-save") && more) caw_part_save = argv[++i];
@@ -4071,7 +4586,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   WNDCLASSEXW wc = {sizeof wc, CS_CLASSDC, WndProc, 0, 0, inst, LoadIconW(inst, MAKEINTRESOURCEW(1)), nullptr,
                     nullptr, nullptr, L"SvR2011ModMaker", nullptr};
   RegisterClassExW(&wc);
-  const UINT dpi = GetDpiForSystem();
+  // (test aid SVR2011_TEST_DPI=<dpi>: page captures at another scale - 240 for 250%)
+  // (as the launcher reads it: below 96 is left out)
+  const int test_dpi = _wgetenv(L"SVR2011_TEST_DPI") ? _wtoi(_wgetenv(L"SVR2011_TEST_DPI")) : 0;
+  const UINT dpi = test_dpi >= 96 ? UINT(std::min(test_dpi, 480)) : GetDpiForSystem();
   int x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = MulDiv(1360, dpi, 96), h = MulDiv(860, dpi, 96);
   if (g_settings.win_w > 400 && g_settings.win_h > 300) {
     x = g_settings.win_x, y = g_settings.win_y, w = g_settings.win_w, h = g_settings.win_h;
@@ -4097,6 +4615,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ShowWindow(g_wnd, g_settings.maximized && show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
     UpdateWindow(g_wnd);
   }
+  // (no size picked by hand: the text follows the screen's height - 17 px on a 1080-line screen, about 20 on 1440,
+  // 27 on 2160 at 100%; Windows' own scaling is in dpi already. Hidden runs keep 17: their pictures stay the same)
+  if (!g_settings.font_set && !behind) {
+    MONITORINFO mi = {sizeof mi};
+    if (GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+      const float lines = float(mi.rcMonitor.bottom - mi.rcMonitor.top) * 96.0f / float(dpi);
+      g_settings.font = int(17.0f * std::clamp(1.0f + 0.6f * (lines / 1080.0f - 1.0f), 1.0f, 1.6f) + 0.5f);
+    }
+  }
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
@@ -4121,6 +4648,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (!g_game.empty() && LoadBanners()) Status("Game folder: " + Utf8(g_game));
   else if (!g_game.empty()) Status("The game folder's menu files could not be read: " + Utf8(g_game));
   else Status("No game folder: nothing can be read. Click the game folder button at the top right.");
+  blender_link::Init();  // (the Blender link: its listener only when the player has switched it on)
+  weapon_page::LinkInit();
+  star_page::LinkInit();
+  arena_page::LinkInit();
   StartupToolsCheck();  // (Python, numpy, Pillow, the scripts, svrmod.exe: the panel opens when one is missing)
   editor::Hooks hooks;
   hooks.log = [](const std::string& s) { Log(s); };
@@ -4128,13 +4659,44 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   hooks.pick_picture = [](const char* title) { return Utf8(PickFile(false, Wide(title).c_str(), kPictureFilter, 1)); };
   if (!g_game.empty())
     for (int i = 0; i < 20; ++i) hooks.library.push_back({g_arenas[i].name, ArenaPath(i)});
+  hooks.library_mods = [] {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::error_code ec;
+    if (g_game.empty()) return out;
+    for (const auto& e : fs::directory_iterator(fs::path(g_game) / L"Mods" / L"Arenas", ec)) {
+      const fs::path pac = e.path() / L"arena.pac";
+      std::error_code no;
+      if (!fs::is_regular_file(pac, no)) continue;
+      Bytes man;
+      std::string name;
+      if (svrfmt::ReadFile(PathStr(e.path() / L"manifest.txt"), man)) name = Value(std::string(man.begin(), man.end()), "name");
+      out.push_back({name.empty() ? Utf8(e.path().filename().wstring()) : name, PathStr(pac)});
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  // (lights from the maker's own disc: tools/light_looks.py; the discs the Discs page already knows come first)
+  hooks.discs = [] {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (DiscsReady())
+      for (const auto& d : Discs()) out.push_back({d.game + "  (" + Utf8(std::filesystem::path(d.path).filename().wstring()) + ")", Utf8(d.path)});
+    return out;
+  };
+  hooks.pick_disc = [] {
+    static const COMDLG_FILTERSPEC kDisc[1] = {{L"Disc images (*.iso)", L"*.iso"}};
+    return Utf8(PickFile(false, L"A game disc whose arena lights to read", kDisc, 1));
+  };
+  hooks.pick_game_folder = [] { return Utf8(PickFolder(L"WWE 2K24's game folder (the one with its .exe)", OtherGameStart("newer2k"))); };
+  hooks.light_looks = [](const std::string& path, std::function<void(bool, const std::string&)> done) {
+    return RunToolJson(L"light_looks.py", {Wide(path), L"--text"}, [done](int code, const std::string& out) { done(code == 0, out); });
+  };
   editor::Init(g_dev, g_ctx, hooks);
   char_preview::Init(g_dev, g_ctx);
   ProjectReset();
 
   // the test aids
   star_page::TestStart(star_id, star_model, star_name, star_picture, star_save);
-  if (ring_view) char_preview::SetRing(true, Utf8((fs::path(g_game) / L"pac" / L"bg" / L"bg29.pac").wstring()));
+  if (ring_view) char_preview::SetRing(true, Utf8(PreviewArenaPac()));
   if (star_call >= 0 || !star_song.empty() || !star_movie.empty() || !star_voice.empty())
     star_page::TestFiles(star_song, star_movie, star_voice, star_call);
   if (star_height > 0) star_page::TestHeight(star_height);
@@ -4147,6 +4709,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   signs_page::TestStart(sign_files, sign_save);
   backgrounds_page::TestStart(background_files, background_save);
   forfun_page::TestStart(forfun_arena, forfun_star);
+  room_page::TestStart(room_spec, room_save);
+  newer_page::TestStart(newer_spec);
+  weapon_page::TestStart(weapon_spec, weapon_save);
   title_page::TestStart(title_spec, title_save);
   staff_page::TestStart(staff_spec, staff_save);
   cutscenes_page::TestStart(cut_spec, cut_save);
@@ -4164,7 +4729,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (start_page >= 5 && start_page < 8) media_page::SetTab(start_page - 5);
   if (start_backstage >= 0 && start_backstage < 7) arena_page::StartBackstage(start_backstage);
   if (!start_mod.empty()) {
-    arena_page::OpenModFile(start_mod);
+    std::error_code open_ec;  // (--open <an installed mod's folder> too, as the Installed mods page opens one)
+    if (fs::is_directory(start_mod, open_ec)) ProjectOpenFolder(start_mod);
+    else arena_page::OpenModFile(start_mod);
     if (start_page >= 0 && start_page < 8) g_page = page_of[start_page];
   }
   if (!moves_pack.empty()) moves_page::TestOpen(moves_pack), g_page = PageId::kMoves;
@@ -4244,6 +4811,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         g_page = PageId(next);
       }
     }
+    TestUi();
     ImGui::Render();
     if (test_roundtrip_pending && !Busy() && ImGui::GetFrameCount() > 3) {
       test_roundtrip_pending = false;
@@ -4325,7 +4893,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       if (PageByName(page_at.front().second, g_page)) Log("test: page " + Utf8(page_at.front().second));
       page_at.erase(page_at.begin());
     }
-    if (!shot.empty() && ImGui::GetTime() >= shot_after && !Busy() && !disc_list::Scanning()) {  // the frame to a PNG, then quit
+    if (!shot.empty() && ImGui::GetTime() >= shot_after && (!Busy() || std::getenv("SVR2011_MM_SHOT_BUSY")) && !disc_list::Scanning()) {  // the frame to a PNG, then quit
       ID3D11Texture2D* back = nullptr;
       g_swap->GetBuffer(0, IID_PPV_ARGS(&back));
       D3D11_TEXTURE2D_DESC td;
@@ -4363,6 +4931,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   char_preview::Shutdown();
   ImGui_ImplDX11_Shutdown();
   ImGui_ImplWin32_Shutdown();
+  blender_link::Shutdown();
   ImGui::DestroyContext();
   return 0;
 }
+#else
+#include "android/app_android.inc"  // (the same program on a phone: its window, dialogs and main)
+#endif

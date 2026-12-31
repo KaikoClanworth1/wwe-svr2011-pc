@@ -22,6 +22,8 @@
 //   dbg_boot=<page>          straight to a menu page: caw, threads, paint, cae, options, options:<ROW>,
 //                            match_creator, universe ... or menu:<LABEL>LABEL>... (boot.cpp kPages)
 //   dbg_match="people=EDGE,KANE attires=1,1 arena=1 rule=0 cpu=all"   (names as the "match:" lines; rule hex)
+//   dbg_match ... pads=0,1    who plays each person: a pad (0-3) or -1 a CPU (default: person 1 pad 0, the rest CPUs)
+//   dbg_test=<file>;<file>   controlled tests in the booted match (ctest.cpp; tools/dev/ctest.ps1 runs them)
 //   dbg_entrances=true       a booted match plays its entrances (default: skipped, A on pad 1 while they run)
 // Each cue logs a "SVRDBG: ..." line (svrtest reads them).
 
@@ -32,6 +34,7 @@
 #endif
 
 #include <cstdint>
+#include <filesystem>
 
 struct PPCContext;
 
@@ -63,10 +66,26 @@ void OnWorldHeld();  // (frame_rate.cpp: a held world's update - a cinematic's: 
 // while one is wanted; frame_rate.cpp's world update (the game's thread) starts it once the main menu is up.
 void InstallBoot();
 bool BootWanted();
+bool BootedMatch();  // (dbg_boot=match has set its match)
 void BootFrame(PPCContext& ctx, uint8_t* base);
 // menu_hooks.cpp: the entrances start / end; frame_rate.cpp: pad 1's state as the game reads it (A while
 // a booted match's entrances run).
 void OnEntrances(bool on);
 void BootInput(uint8_t* base, uint32_t state);
+
+
+// Controlled tests (ctest.cpp: dbg_test=<file>[;<file>...] - docs/CONTROLLED_TESTS.md). InstallTests at start;
+// frame_rate.cpp's pad read: TestTick as pad 1 is read - once a world update, so fast-forward (dbg_speed) changes
+// nothing - and TestPad (true: the state is the tests' and the pad counts as connected); TestFrame once a frame
+// (the game's end after the last test).
+void InstallTests();
+bool TestActive();
+void TestTick(PPCContext& ctx, uint8_t* base);
+bool TestPad(uint32_t user, uint8_t* state);
+void TestFrame(uint8_t* base);
+// (debug_suite.cpp, for ctest.cpp: dbg_out, the next frame as shot_<number>.png, the game's end)
+const std::filesystem::path& OutFolder();
+void RequestShot(int number);
+[[noreturn]] void QuitNow(int code);
 
 }  // namespace svr2011::dbg

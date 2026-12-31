@@ -210,19 +210,53 @@ From the code (port/src and the recompiled gss netplay); a crash report from a
 - **The port tells the game nothing.** `p2p.cpp` never removes a peer: no
   "lost" detection, no socket error or QoS result handed to the game;
   XSessionLeave only updates member sets. The game only finds out through gss's
-  own transport timeout (set from `sub_829B3768`: +744 = 15000 ms in a match).
-- Lockstep waits for every peer's input: **everyone freezes ~15 s**. Then
-  gss's "member left" callback `sub_828AA458` runs:
+  own transport timeout (15 s in the game, `p2p_drop_seconds` = 8 s here).
+- Lockstep waits for every peer's input, so everyone stands still for that
+  time. Then gss's "member left" callback `sub_828AA458` runs:
   - a non-host: `sub_82892A48` ("%s has left and will be replaced by AI"),
-    then the per-frame `sub_828937E0` turns that character into a CPU
-    (`sub_828DB6B0(ch, 1)`). So a non-host leaving *can* survive - after the
-    freeze - **but each game times out on its own**, after a different number
-    of the leaver's inputs (gss has no frame numbers, each game has its own
-    input lead): the takeover happens on different frames, the games silently
-    **desync** (positions/results differ, later "connection" errors);
+    and the tail of the next frame that runs (`sub_828937E0`) turns that
+    character into a CPU (`sub_828DB6B0(ch, 1)`);
   - **the host** (gss session owner): `sub_828AA458` sets the "session lost"
     flag (`*(*0x82EDE930)+5500`) - **everyone is disconnected**. That's the
     original game's design: no host migration.
+- **When the CPU takes over (read again 25 Dec 2026; the text here before said
+  "each game times out on its own, on different frames, and they desync": that
+  was wrong, or at least not how the code reads).** gss does count: its
+  transport (0x82EE1650) numbers the turns (+68 / +70), one turn = one input of
+  every player, and it agrees on a lost player's last turn by itself:
+  1. A game whose timeout runs out asks for it (`sub_829B8E88`): state 7 step
+     16, and message 19 to everyone with its own last complete turn.
+  2. Everyone keeps the lowest and the highest turn named (`sub_829CADC8`,
+     +2940..+2952) and waits until every player still there has answered
+     (`sub_829CC430`).
+  3. `sub_829CC4D8`: who has the highest turn sends the lost player's missing
+     inputs on to those who are behind; those run on up to that turn; then the
+     highest turn is his last one everywhere (his peer record +28).
+  4. `sub_829B43C8` marks him "not connected" at turn last + 2 - the same turn
+     number on every game - and only from then on `sub_8288D468` answers 0 and
+     the tail makes him a CPU.
+  So not the first frame without him and not the moment the 8 s ran out, but a
+  fixed turn. It is the same *frame* everywhere if a turn is always one frame
+  (one `sub_829B43C8` a frame, a turn that isn't complete holds the match):
+  that is what has to be measured.
+- **A player who leaves properly** (gss leave: `sub_829A4380` -> `sub_829B3CE0`
+  -> `sub_829B2E38` -> `sub_829CC300`): message 13 to everyone with the turn he
+  would send next (+64; the inputs before it are out). Every other game keeps
+  the message until its own turn is exactly that one (`sub_829B7688`), then
+  takes him off, runs that turn without him, and the same frame's tail makes
+  him a CPU: the same frame everywhere, and nobody waits 8 s. By reading only;
+  that QUIT MATCH in the pause menu gets there is for the run to show.
+  - Closing the window or killing the game sends nothing: that is the silent
+    case above, with its 8 s.
+  - **A gap:** while a game is agreeing on a lost player (step 16) or its layer
+    has just failed (state -1), `sub_829B7688` takes a leaver off at once, at
+    whatever turn that game stands on. The others may stand on another one. It
+    needs one player lost and a second one quitting within the moment the
+    agreement takes, not within the 8 s before it (there the message is kept).
+- **To measure**: `SVR2011_TEST_DROP_LOG=1` (drop_log.cpp) writes all of this
+  with turn, frame and match clock; `SVR2011_TEST_HOLD_BACK=<name>,<clock>`
+  (net_sim.h) on the game that will drop keeps its last packets from one of the
+  others, so the two left really have a different last input.
 - **The 64-proxy cap** (fixed to 512 in 4e81721): proxies (one per peer port
   ever played with) are never freed; at 64 new peers' packets were dropped
   silently -> that peer looked frozen -> 15 s freeze -> "left" for everyone,
@@ -236,29 +270,61 @@ From the code (port/src and the recompiled gss netplay); a crash report from a
 Not found in the code: every per-slot array checked is sized 6 and indexed
 < 6 (online_cpu.cpp `g_vacant/g_stand_in/g_cards`, net_stats `kMaxEntries`,
 the sync-point hooks; the "left" message buffer fits 5 entries). Candidates:
-the post-drop desync above, the proxy cap (a "frozen" peer then a teardown),
+the drop itself (6.2: not measured yet), the proxy cap (a "frozen" peer then a teardown),
 a kDataV2 packet over 96 B (Rumble packets batch more messages; those go
 without repeats, so a lost packet freezes the game until gss resends). **Need:
 the report zip (logs + crash_*.txt) of every player of one crashed Rumble.**
 
-### 6.4 Proposed: a dropped player becomes a CPU on the same frame everywhere
+### 6.4 If the measurement shows a drift: the takeover on one agreed frame
 
-1. **Detect** (p2p.cpp, PingLoop): in a match, a peer silent (no game data, no
-   ping) for 3 s is *lost* (gss's own 15 s timeout stays as a backstop).
-2. **Agree** (new message kPeerLost: the lost peer's MAC + how many of its
-   inputs this game delivered to its own game): every survivor broadcasts it;
-   the agreed count = the highest. A survivor that has inputs the others lack
-   forwards them (each game keeps the last ~2 s of every peer's delivered
-   input packets in OnDataV2) - so every game can reach the same count.
-3. **Take over**: hook the gss input path (`sub_82893E18` / `sub_82895078`):
-   when that peer's delivered inputs reach the agreed count, call
-   `sub_82892A48(N, player)` ourselves and make `sub_8288D468` answer 0 for it,
-   so `sub_828937E0` makes it a CPU on the same input frame on every game.
-4. **Guard** `sub_82892A48` against a second call for the same entry (entry+32
-   set), for gss's own later timeout.
-5. AI determinism: the CPU uses the shared RNG (seed index 0 online,
-   `sub_821C6BE0`) - already the case for lobby CPUs (online_cpu.cpp), which
-   play in sync.
+**Written 29 Dec 2026, off (drop_log.cpp `kTakeoverSteps` = 0; not played):** a
+simpler way for case 2 below, without any message. Every game has the same
+inputs at the same steps of the match, so the CPU takes the player over a fixed
+number of steps after his last input; until then he stands. Test aid
+`SVR2011_TEST_DROP_STEPS=30` on all games. It covers every online match but the
+ROYAL RUMBLE, which has a lockstep and a takeover of its own (`sub_8289CBA8`,
+`sub_82896100`). Each game logs the takeover: the steps after his last input,
+how many inputs he gave, the sum of his last 32. Different sums = case 3, which
+the steps can't mend. It is switched on only if the run with three games shows a
+drift without it and none with it.
+
+**Open: the ROYAL RUMBLE's takeover was never measured.** By reading, it asks
+the same network layer (`sub_8288D468` from `sub_82896100`, in its own tick), so
+the turn is agreed there too; that the games take him over in the same step
+isn't shown by any run. `SVR2011_TEST_DROP_LOG` and the takeover's log line don't
+see it (they look at the other matches' lockstep); only the step check every 300
+clock frames (`sub_82899550`) would report games that ran apart.
+
+The longer plan, for what a run may still show. The game's own agreement (6.2)
+stays the base; the port only closes the gap the run shows.
+
+1. **The last input.** It is gss's highest named turn L, not a count of our
+   own. Each game says on the P2P channel, once gss has settled it (his record
+   +28, step back to 0): "player P ends at my frame F(L), and this is the hash
+   of his last 32 inputs". Equal on all: nothing else happens.
+2. **Different frames, same inputs** (a turn wasn't always a frame): the
+   takeover frame is the highest one named + 2. `sub_8288D468` answers
+   "connected" for P up to that frame and 0 from it on; his input in between is
+   the neutral word on every game.
+3. **Different inputs** (the passing-on in step 3 of 6.2 didn't bring them):
+   each game keeps the last 64 inputs of every player as it took them
+   (`sub_82893E18`). The one with the most sends them with the message of 1.;
+   the others hold (+2264) until they have them.
+4. **A second player drops or quits during it** (the gap in 6.2: a quit is then
+   taken at once, at different turns). The message names the players it waits
+   for. When gss marks another one as lost, he leaves that set, a new round
+   starts for both (the round's number is in the message, older rounds are
+   ignored), and values already named for the first one stay. If only one game
+   is left there is nobody to agree with: it runs on at once. If the owner is
+   the second one, the match ends as it does today.
+5. **No answer** within the drop time: the match ends with a message, for
+   everyone still there. Never a takeover on a guess: a silent difference is
+   worse than an end.
+6. **An older version never meets it**: only equal port versions share a
+   session (the lobby's version check), so there is no mixed match and no
+   fallback to write.
+7. A guard in `sub_82892A48` against a second call for an entry already marked.
+8. The CPU itself uses the shared random row, as the lobby's CPUs do.
 
 **Host leaving**: two levels.
 - **(a) Clean end with a message** (small): hook `sub_828AA458`; when the host
@@ -279,14 +345,14 @@ the report zip (logs + crash_*.txt) of every player of one crashed Rumble.**
 | Proxy cap 512 + log | done (4e81721) | none |
 | Ping only current peers + presence fixes | done (c9019c3), game test pending | low |
 | Free idle proxies (thread stop, socket close, reuse) | small | low |
-| Lost-peer detection + kPeerLost agreement + input forwarding | medium | medium |
-| Same-frame CPU takeover hooks + guard | large (incl. RE of the gss input queue) | medium-high |
+| Drop log + held-back packets (6.2) | done, runs pending | none (test only) |
+| One agreed takeover frame (6.4), only if a run shows a drift | medium | medium |
 | Host leaves: clean end with message (a) | small-medium | low-medium |
 | Host leaves: keep playing / host migration (b) | very large | high |
 | Test kit: 5-6 games (4 test games max at once on this PC: needs a second PC or the phone/tablet) | medium | - |
 
-Order: free idle proxies, then the crash report analysis, then detection +
-agreement + takeover (non-host), then (a). (b) only if players ask after (a).
+Order: free idle proxies, then the crash report analysis, then the drop runs
+(6.2) and, only if they drift, 6.4, then (a). (b) only if players ask after (a).
 
 ## 7. Risks
 

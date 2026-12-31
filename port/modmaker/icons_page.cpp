@@ -123,7 +123,7 @@ void LoadStarPics(int id) {
 
 void StarsTab() {
   const auto& stars = Stars();
-  ImGui::BeginChild("starlist", ImVec2(260 * g_scale, 0), true);
+  BeginPane("starlist", ImVec2(260 * g_scale, 0), true);
   ImGui::SetNextItemWidth(-1);
   ImGui::InputTextWithHint("##f", "find a superstar", g_find, sizeof g_find);
   const std::string f = Lower(g_find);
@@ -131,7 +131,7 @@ void StarsTab() {
     if (!f.empty() && Lower(stars[i].name).find(f) == std::string::npos) continue;
     if (ImGui::Selectable((stars[i].name + "##" + std::to_string(i)).c_str(), g_star == i)) g_star = i;
   }
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("starpics", ImVec2(0, 0), false);
   if (g_star < 0) {

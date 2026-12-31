@@ -50,3 +50,30 @@ registers = ["r30"]
 name = "NxCallerNv"
 address = 0x8252E580  # sub_8252E4A8 -> sub_828BB290 (rtwm_streak.cpp RtwmBrawlPad: the builder's player pad)
 registers = ["r26"]
+
+# Story Designer's own music (story_music.cpp): the page's id for the hook on sub_82768058, and "no track of the game's" back
+[[midasm_hook]]
+name = "NxCallerNv"
+address = 0x8276461C  # sub_82764570 -> sub_82768058: a page's sound
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "NxStoryTrack"
+address = 0x82764620  # after that call
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "NxCallerNv"
+address = 0x82764758  # sub_827646A8 -> sub_82768058: a page's music
+registers = ["r30"]
+
+[[midasm_hook]]
+name = "NxStoryTrack"
+address = 0x8276475C  # after that call
+registers = ["r30"]
+
+# Story Designer's arena mods (story_arenas.cpp): the row's entry in a scene's list of places
+[[midasm_hook]]
+name = "NxCallerNv"
+address = 0x82653C58  # sub_826539C8 -> sub_828B54E0: a row's name
+registers = ["r31"]

@@ -403,15 +403,16 @@ class Conv(HairTemplate):
         self.body = jboy.read(self.t[0])
         # (some templates have no hair model, ch139: p_hair then borrows a stock one - HairTemplate)
         self.hair = jboy.read(self.t[0x2710]) if 0x2710 in self.t else None
-        self.lash = jboy.read(self.t[0x4e20])
+        # (and none without eyelashes: a model the FBX import made, taken as the template for its own entrance gear)
+        self.lash = jboy.read(self.t[0x4e20]) if 0x4e20 in self.t else None
         self.tnodes = self.body.nodes           # jboy.py dicts (written back as read)
         self.tframe = read13_nodes(self.t[0])    # true frames (r at +32, parent at +48)
         self.tindex = {nd['name']: i for i, nd in enumerate(self.tnodes)}
         # parameter blocks by kind
         ms = self.body.meshes
         self.p_skin = skin_template(ms)
-        self.p_eye = next(s for s in ms if s.shader == 'yReflect')
-        self.p_lash = self.lash.meshes[0]
+        self.p_eye = next((s for s in ms if s.shader == 'yReflect'), None)   # (None: a made model without an eye part)
+        self.p_lash = self.lash.meshes[0] if self.lash else None
         self.ttex = dict(tex_bundle_read(self.t[0xa]))
 
     def world11(self, nodes):
@@ -457,11 +458,11 @@ class Conv(HairTemplate):
             L = float(np.mean([np.linalg.norm(P[k + 1] - P[k]) for k in range(len(P) - 1)]))
             Rw = _align_x(P[1] - P[0])
             Ra = Wn[ia][:3, :3]
-            j = add(m13['nodes'][chain[0]]['name'], Ra.T @ (P[0] - Wn[ia][:3, 3]), Ra.T @ Rw, ia)
+            j = add(root, Ra.T @ (P[0] - Wn[ia][:3, 3]), Ra.T @ Rw, ia)
             idx[chain[0]] = j
             for k in range(1, len(chain)):
                 Rk = _align_x(P[k + 1] - P[k]) if k + 1 < len(chain) else Rw
-                j = add(m13['nodes'][chain[k]]['name'], (L, 0.0, 0.0), Rw.T @ Rk, j)
+                j = add('%s_%02d' % (root, k - 1), (L, 0.0, 0.0), Rw.T @ Rk, j)   # (the source's names; a shortened chain's run on)
                 idx[chain[k]] = j
                 Rw = Rk
             idx[chain[-1]] = idx[chain[-2]]   # (the tip is only a target: its weights go to the node before)
@@ -596,22 +597,26 @@ class Conv(HairTemplate):
 
         def kind(s):
             if 'Reflect' in s['shader']:
-                return self.p_eye, EYE
+                return self.p_eye or self.p_skin, EYE   # (a template without an eye part: the skin's block)
             return self.p_skin, SKIN
         out = {}
         body = self.model(body13, self.body, nodes, nmap, origin, tex_body, kind)
         out[0] = jboy.write(body)
         self.last = (body, body13, nodes, nmap, origin, tex_body)   # (gear(): the pieces join this body)
         # hair / mustache (transA) and eyelash (transB): same skeleton, by name
-        for src, dst, tm, slots in ((0x2710, 0x2710, self.hair or self.body, {'texDiffuse': 'color', 'texNormal': 'normal', 'texOcclusion': 'mk', 'texTilingMap': 'noise'}),
-                                    (0x4e22, 0x4e20, self.lash, {'texDiffuse': 'color'})):
-            if src not in kids13 or kids13[src][:4] != b'JBOY':
-                continue
+        import bone_limits
+        whole = {}      # (the hair's chains as the source has them)
+
+        def part(src, dst, tm, slots, chains):
             m13 = read13(kids13[src])
             hnodes, chain_idx = nodes, {}
-            chains = hair_chains(m13) if src == 0x2710 and 0x3c in kids13 else {}
             if chains:   # (the hair moves: its chains, their 0x3C from WWE '13, the template's collision 0x3D)
                 hnodes, chain_idx = self.chain_nodes(nodes, m13, origin, chains)
+                for root, chain in whole.items():   # (a shortened chain: a joint that went moves with the kept one before it)
+                    kept = chains[root]
+                    for k, i in enumerate(chain):
+                        if i not in kept:
+                            chain_idx[i] = chain_idx[max((j for j in chain[:k] if j in kept), key=chain.index)]
                 self.hair_text = hair_text_11(kids13[0x3c], set(chains))
             sub_map = {}
             body_names = {b['name']: j for j, b in enumerate(body13['nodes'])}
@@ -642,8 +647,48 @@ class Conv(HairTemplate):
                 if hair and not is_trans(s):
                     return self.p_skin, SKIN
                 return t, sl
-            out[dst] = jboy.write(self.model(m13, tm, hnodes, sub_map, origin, tex_body if dst == 0x2710 else ['color'],
-                                             hkind))
+            pm = self.model(m13, tm, hnodes, sub_map, origin, tex_body if dst == 0x2710 else ['color'], hkind)
+            if chains:   # (the hair with chains as stock's is - ch117: the bones it uses, not the body's 102 and the
+                # chains on top. The game has room for 512 bones a wrestler: bone_limits)
+                pm.nodes = bone_limits.trim(hnodes, pm.meshes, len(nodes), True, True)
+            out[dst] = jboy.write(pm)
+
+        # hair / mustache (transA) and eyelash (transB): same skeleton, by name
+        HAIR = (0x2710, 0x2710, self.hair or self.body, {'texDiffuse': 'color', 'texNormal': 'normal', 'texOcclusion': 'mk', 'texTilingMap': 'noise'})
+        for src, dst, tm, slots in (HAIR, (0x4e22, 0x4e20, self.lash, {'texDiffuse': 'color'})):
+            if src not in kids13 or kids13[src][:4] != b'JBOY' or tm is None:   # (tm None: a template without eyelashes)
+                continue
+            if src == 0x2710 and 0x3c in kids13:
+                whole = hair_chains(read13(kids13[src]))
+            part(src, dst, tm, slots, dict(whole) if src == 0x2710 else {})
+        # the bones of the body and its parts together, the template's blood parts among them (bone_limits): trimmed
+        # above; still too many, or a chain longer than the game moves: joints out of the longest chains, as many as
+        # it is over and no more
+        blood = {k: self.t[k] for k in bone_limits.BLOOD if k in self.t}
+        chains, why0, went, touched = dict(whole), None, 0, 0
+        for turn in range(4):
+            why = bone_limits.over({**out, **blood})
+            long = sum(1 for c in chains.values() if len(c) > bone_limits.CHAIN)
+            if not why and not long:
+                break
+            roots = list(chains)
+            picks, gone, n = bone_limits.shorten([len(chains[r]) for r in roots], bone_limits.excess({**out, **blood}), 3)
+            if turn == 3 or not gone:
+                raise RuntimeError(why or 'a hair chain of %d joints: the game moves at most %d'
+                                   % (max(len(c) for c in chains.values()), bone_limits.CHAIN))
+            chains = {r: [chains[r][i] for i in pk] for r, pk in zip(roots, picks)}
+            why0 = why0 or why or '%d hair chain(s) had more than the %d joints the game moves a chain' % (long, bone_limits.CHAIN)
+            went, touched = went + gone, max(touched, n)
+            part(*HAIR, chains)
+        if why0:
+            note = ('%s. %d joint(s) were taken out of the longest hair chains (%d chain(s)), evenly along them, and the hair was '
+                    'built again: it moves in slightly fewer pieces.' % (why0, went, touched))
+            print('  ' + note)
+            _hair_notes.append(note)
+        for note in (bone_limits.replay_note({**out, **blood}), bone_limits.version_note({**out, **blood})):
+            if note:
+                print('  ' + note)
+                _hair_notes.append(note)
         # extra models of the attire (2K14 Hollywood Hogan's entrance: T_shirt 0x1d and the feather boa 0x271a next
         # to the hair 0x2710): their meshes join the body, skinned to its bones by name, as gear() does
         # (each within the match's vertex memory - model_budget, 192 pages with the hair and lashes, no blood: the

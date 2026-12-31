@@ -32,7 +32,12 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "arena_mods.h"
+#include "backstage_access.h"
+#include "backstage_normal.h"
+#include "frame_rate.h"
+#include "hctp/slobber_anywhere.h"
 #include "match_hud.h"
+#include "roster.h"
 #include "match_types.h"
 #include "p2p.h"
 #include "pad_types.h"
@@ -66,7 +71,7 @@ void PutBody(uint8_t* base, uint32_t f, float x, float y, float z, float yaw) {
 
 // Test placements held (as the climb's landing) for kPlaceHold frames.
 constexpr uint32_t kPlaceHold = 10;
-struct TestHold { uint32_t f = 0, frames = 0; float x = 0, z = 0; };
+struct TestHold { uint32_t f = 0, frames = 0; float x = 0, z = 0, yaw = 0; bool standing_only = false; };
 TestHold g_test_hold[6];
 
 // The fan's hand-off (crowd_fight.h). People: *0x82E3CC50 + 4i (+288 / +292 / +296 x y z: the floor y 0, the ring
@@ -108,10 +113,12 @@ void Handoff(PPCContext& ctx, uint8_t* base, int person, uint32_t asked, uint32_
 // A weapon lying at (x, z) - on the floor, or the ring's mat: sub_821D2070(any free slot, position, rotation, model;
 // stack: motion 15010 lying, place, flag 1) - as a backstage room's (hctp_room.cpp). The object, or 0 (no free slot,
 // or the model isn't loaded).
+void WeaponLitterUpdate(uint8_t* base, PPCContext& ctx, uint32_t frame);  // (weapons_page.cpp)
 uint32_t SpawnWeapon(PPCContext& ctx, uint8_t* base, int model, float x, float z, bool ring) {
   const auto saved = ctx;
   ctx.r1.u64 = saved.r1.u32 - 0x200;
-  Wr32(base + ctx.r1.u32 + 84, 15010);
+  // (in the HCTP and SYM rooms 15000, flat, as their own lists lay them out: a weapon that stands is taken up by another motion)
+  Wr32(base + ctx.r1.u32 + 84, HctpRoomNow() ? 15000 : 15010);
   Wr32(base + ctx.r1.u32 + 92, ring ? 0 : 1);  // (place: 0 the ring, 1 the floor)
   Wr32(base + ctx.r1.u32 + 100, 1);
   ctx.r3.u64 = 0xFFFFFFFFu;
@@ -177,25 +184,73 @@ void CrowdTestAids(uint8_t* base, uint32_t frames, bool new_match) {
     const uint32_t m = c ? Rd32(base + c + 212) : 0;
     return !c || m == 0 || m == 20 || m == 20400 || m == 20500;
   };
-  if (!place.empty() && !placed && frames >= place_at && crowd && ready(0) && ready(1)) {  // (crowd matches only)
+  // (SVR2011_TEST_PLACE_SOLO=1: only the placed people need to be standing - not the opponent too; and
+  // SVR2011_TEST_PLACE_HOLD=<frames>: held that long while they stand (motion 0 / 20 / 20500), let go at the first
+  // other motion - a press's - for the under-ring search test, weapons_page.cpp)
+  static const bool solo = std::getenv("SVR2011_TEST_PLACE_SOLO") != nullptr;
+  static const uint32_t hold_frames = [] {
+    const char* v = std::getenv("SVR2011_TEST_PLACE_HOLD");
+    return v ? uint32_t(std::atoi(v)) : kPlaceHold;
+  }();
+  const auto placed_ready = [&] {
+    if (!solo) return ready(0) && ready(1);
+    for (size_t at = 0; at < place.size();) {
+      size_t semi = place.find(';', at);
+      if (semi == std::string::npos) semi = place.size();
+      int person = -1;
+      if (std::sscanf(place.substr(at, semi - at).c_str(), "%d:", &person) == 1 && person >= 0 && person < 6 &&
+          !ready(uint32_t(person)))
+        return false;
+      at = semi + 1;
+    }
+    return true;
+  };
+  if (!place.empty() && !placed && frames >= place_at && crowd && placed_ready()) {  // (crowd matches only)
     placed = true, placed_frame = frames;
     for (size_t at = 0; at < place.size();) {
       size_t semi = place.find(';', at);
       if (semi == std::string::npos) semi = place.size();
       int person = -1;
-      float x = 0, z = 0;
-      if (std::sscanf(place.substr(at, semi - at).c_str(), "%d:%f,%f", &person, &x, &z) == 3 && person >= 0 && person < 6)
+      float x = 0, z = 0, yaw = 0;
+      // ("<person>:<x>,<z>[@<yaw>]": the yaw +276, radians - kept as it is without one)
+      const int got = std::sscanf(place.substr(at, semi - at).c_str(), "%d:%f,%f@%f", &person, &x, &z, &yaw);
+      if (got >= 3 && person >= 0 && person < 6)
         if (const uint32_t c = Rd32(base + kChars + uint32_t(person) * 4)) {
-          PutBody(base, c, x, 0.f, z, RdF(base + c + 276));
-          g_test_hold[person] = {c, kPlaceHold, x, z};
+          if (got < 4) yaw = RdF(base + c + 276);
+          PutBody(base, c, x, 0.f, z, yaw);
+          g_test_hold[person] = {c, hold_frames, x, z, yaw, hold_frames != kPlaceHold};
           base[c + 441] = 1, base[c + 444] = 1;  // (outside the ring: 0 is in it, 10 the cell's roof)
           REXLOG_INFO("crowd: test - person {} put at ({}, {})", person, x, z);
         }
       at = semi + 1;
     }
   }
+  // (the holds count match frames, not calls - this runs more than once a frame at times, and not equally often on two
+  // online games: counted by calls a long hold ended on different frames there and the match drifted)
+  static uint32_t hold_frame = ~0u;
+  const bool new_frame = frames != hold_frame;
+  hold_frame = frames;
+  // (a hold ends with its match, and as soon as its person's slot holds another character or none - a hold left over
+  // from the practice ring once wrote its place into a loading match's freed character: guest read of 0x41100014 = 9.0f,
+  // wpnlan8)
+  for (size_t i = 0; i < std::size(g_test_hold); ++i)
+    if (TestHold& h = g_test_hold[i]; h.f && (new_match || Rd32(base + kChars + uint32_t(i) * 4) != h.f)) h = {};
   for (TestHold& h : g_test_hold)
-    if (h.frames && h.f) --h.frames, PutBody(base, h.f, h.x, 0.f, h.z, RdF(base + h.f + 276));
+    if (h.frames && h.f) {
+      if (h.standing_only) {  // (a long hold: only while he stands - his press's motion ends it)
+        const uint32_t m = Rd32(base + h.f + 212);
+        if (m != 0 && m != 20 && m != 20500) {
+          REXLOG_INFO("crowd: test - hold let go (motion {}, {} frames left)", m, h.frames);
+          h.frames = 0;
+          continue;
+        }
+        if (new_frame) --h.frames;
+        PutBody(base, h.f, h.x, 0.f, h.z, h.yaw);
+      } else {
+        if (new_frame) --h.frames;
+        PutBody(base, h.f, h.x, 0.f, h.z, RdF(base + h.f + 276));
+      }
+    }
   static uint32_t logged_at = ~0u;
   if (log && crowd && frames && frames % 30 == 0 && frames != logged_at) {
     logged_at = frames;
@@ -220,6 +275,7 @@ void CrowdHandoffUpdate(PPCContext& ctx, uint8_t* base) {
   }
   g_last_frames = frames;
   TestGiveWeapon(ctx, base, frames, new_match);
+  WeaponLitterUpdate(base, ctx, frames);  // (test aid, weapons_page.cpp)
   CrowdVaultUpdate(ctx, base, frames, new_match);
   if (!g_crowd.load()) return;
   for (int person = 0; person < 6 && g_given < kMax; ++person) {
@@ -229,6 +285,7 @@ void CrowdHandoffUpdate(PPCContext& ctx, uint8_t* base) {
 }
 
 void Handoff(PPCContext& ctx, uint8_t* base, int person, uint32_t asked, uint32_t frames) {
+  if (BackstageAccessAway()) return;  // (backstage from this match: no fan there. All the rooms count as off the barricade)
   if (g_fighter_at[person] && frames < g_fighter_at[person] - 1 + kCooldown) return;
   const float x = RdF(base + asked + 288), y = RdF(base + asked + 292), z = RdF(base + asked + 296);
   // (test aid: SVR2011_TEST_HANDOFF_ANYWHERE=1 - wherever they taunt, the ring too)
@@ -309,6 +366,7 @@ REX_HOOK_RAW(sub_826AB2E8) {
   if (!log || !svr2011::CrowdMatch() || !mover ||
       (RdF(base + mover + 16) >= edge && RdF(base + mover + 24) >= edge)) {
     __imp__sub_826AB2E8(ctx, base);
+    svr2011::HctpMovingSolids(ctx, base, hmd, mover);  // (HCTP room 33 only)
     return;
   }
   static std::atomic<uint32_t> lines{0};
@@ -390,6 +448,7 @@ bool CrowdAreaRect(float r[4]) {
 
 REX_EXTERN(__imp__sub_8281B118);
 REX_HOOK_RAW(sub_8281B118) {
+  if (svr2011::BackstageAccessWalls(ctx, base)) return;  // (a room beside a ring arena: backstage_access.h)
   const uint32_t g = ctx.r3.u32;
   float r[4];
   if (g && g_crowd.load() && CrowdAreaRect(r)) {
@@ -414,6 +473,7 @@ REX_HOOK_RAW(sub_8281B118) {
 // after (at most 300 lines); and once, the clamp's half sizes (0x82D9E9D4..E0) and the wall grids' table 0x82D9E0B0.
 REX_EXTERN(__imp__sub_821E5408);
 REX_HOOK_RAW(sub_821E5408) {
+  if (svr2011::hctp::AnywhereNotBoxed(ctx, base, ctx.r3.u32)) return;  // (one who waits far off: hctp/slobber_anywhere.cpp)
   static const bool log = std::getenv("SVR2011_TEST_CLAMP_LOG") != nullptr;
   if (!log || !g_crowd.load() || !ctx.r4.u32 || !ctx.r5.u32) {
     __imp__sub_821E5408(ctx, base);
@@ -477,8 +537,6 @@ void BoxHunt(const char* name, void (*imp)(PPCContext&, uint8_t*), PPCContext& c
   REX_HOOK_RAW(fn) { BoxHunt(#fn, __imp__##fn, ctx, base); }
 SVR_BOX_HUNT(sub_822CBD00)
 SVR_BOX_HUNT(sub_822C9F48)
-SVR_BOX_HUNT(sub_82249588)
-SVR_BOX_HUNT(sub_822E35E8)
 SVR_BOX_HUNT(sub_822AABC8)
 SVR_BOX_HUNT(sub_826FA880)
 SVR_BOX_HUNT(sub_826F75C8)
@@ -492,7 +550,63 @@ SVR_BOX_HUNT(sub_8281FAE0)
 SVR_BOX_HUNT(sub_82BB8348)
 SVR_BOX_HUNT(sub_82BB83A0)
 #undef SVR_BOX_HUNT
+// A run-in's way in (sub_82249588(person, motion): 13101 empty-handed, 13102 with the sledgehammer, 13103 with a steel
+// chair, both from under the ring - its place among the stock's first four; none there: 13100). Test aid
+// SVR2011_TEST_RUN_IN_MOTION=<13102 | 13103>: a run-in comes in with that one (chance picks it rarely).
+REX_EXTERN(__imp__sub_82249588);
+REX_HOOK_RAW(sub_82249588) {
+  const uint32_t man = ctx.r3.u32;
+  const bool walk_in = svr2011::StageWalkInBegin();  // (arena_mods.h: a stage of its own height)
+  static const uint32_t armed = [] {
+    const char* v = std::getenv("SVR2011_TEST_RUN_IN_MOTION");
+    return v ? uint32_t(std::atoi(v)) : 0u;
+  }();
+  if (const uint32_t asked = ctx.r4.u32; (armed == 13102 || armed == 13103) && asked >= 13100 && asked <= 13103) {
+    REXLOG_WARN("[svr2011] weapons: test - a run-in's motion {} instead of {}, frame {}", armed, asked,
+                Rd32(base + kMatchFrames));
+    ctx.r4.u64 = armed;
+    // (... and what came of it: the person's motion, the weapon in hand (+1828, a slot of the object table), the stock's
+    // places - *0x82E3C06C: +0 how many, +8 each one's model, -1 taken)
+    const uint32_t person = ctx.r3.u32;
+    BoxHunt("sub_82249588", __imp__sub_82249588, ctx, base);
+    svr2011::StageWalkInEnd(base, man, walk_in);
+    const int32_t slot = int32_t(Rd32(base + person + 1828));
+    const uint32_t item = slot >= 0 && slot < 72 ? Rd32(base + 0x82DE0220 + uint32_t(slot) * 4) : 0;
+    std::string places;
+    if (const uint32_t stock = Rd32(base + 0x82E3C06C); stock && Rd32(base + stock + 8))
+      for (uint32_t i = 0; i < Rd32(base + stock) && i < 16; ++i)
+        places += fmt::format(" {}", int32_t(Rd32(base + Rd32(base + stock + 8) + i * 4)));
+    REXLOG_WARN("[svr2011] weapons: test - the run-in: person {}, motion {}, slot {} in hand (model {}, place {}, state "
+                "{}), under the ring now{}", Rd32(base + person + 1156), Rd32(base + person + 212), slot,
+                item ? int32_t(Rd32(base + item + 80)) : -1, item ? int32_t(Rd32(base + item + 1632)) : -1,
+                item ? int32_t(Rd32(base + item + 44)) : -1, places);
+    return;
+  }
+  BoxHunt("sub_82249588", __imp__sub_82249588, ctx, base);
+  svr2011::StageWalkInEnd(base, man, walk_in);
+}
+#else
+REX_EXTERN(__imp__sub_82249588);
+REX_HOOK_RAW(sub_82249588) {
+  const uint32_t man = ctx.r3.u32;
+  const bool walk_in = svr2011::StageWalkInBegin();
+  __imp__sub_82249588(ctx, base);
+  svr2011::StageWalkInEnd(base, man, walk_in);
+}
 #endif
+
+// The start of a grapple (attacker, the other one's index in the match's people): with the box hunt above (not on
+// Switch), and without the man-and-diva scenes in a Royal Rumble (roster.cpp).
+REX_EXTERN(__imp__sub_822E35E8);
+REX_HOOK_RAW(sub_822E35E8) {
+  const svr2011::NoMixedGrappleScene rumble(base, ctx.r3.u32, ctx.r4.u32);
+  svr2011::BackstageGrappleStart(base, ctx.r4.u32);
+#if !defined(__SWITCH__)
+  BoxHunt("sub_822E35E8", __imp__sub_822E35E8, ctx, base);
+#else
+  __imp__sub_822E35E8(ctx, base);
+#endif
+}
 
 // -- Into the crowd: the climb over the barricade --------------------------------------------------------------------
 //
@@ -643,6 +757,21 @@ void CrowdVaultUpdate(PPCContext& ctx, uint8_t* base, uint32_t frames, bool new_
     const char* v = std::getenv("SVR2011_TEST_PLACE_AT");
     return uint32_t(v ? std::atoi(v) : 300) + 120;
   }();
+  // (online - lockstep - the people's part runs once a match frame: a frame that waits for the other game's pad is drawn
+  // again with the match frame unchanged, and those extra calls differ between the games - the climb's, the put-back's
+  // and the Y hold's counts by calls ran out on different frames there. The prompt stays up meanwhile. Offline as
+  // before.)
+  static uint32_t vault_frame = ~0u;
+  static bool prompt_on = false;
+  if (new_match) vault_frame = ~0u;
+  if (svr2011::Lockstep() && frames == vault_frame) {
+    if (prompt_on) {
+      std::lock_guard<std::mutex> lock(g_vault_prompt_mutex);
+      g_vault_prompt_at = std::chrono::steady_clock::now();
+    }
+    return;
+  }
+  vault_frame = frames;
   bool prompt = false;
   uint32_t prompt_port = 0;
   for (uint32_t i = 0; i < 8; ++i) {
@@ -754,6 +883,7 @@ void CrowdVaultUpdate(PPCContext& ctx, uint8_t* base, uint32_t frames, bool new_
     if (prompt) REXLOG_INFO("crowd fight: prompt on screen - player {} at the barricade: HOLD {} - CLIMB INTO THE CROWD", prompt_port + 1,
                             VaultButton(prompt_port));
   }
+  prompt_on = prompt;
   std::lock_guard<std::mutex> lock(g_vault_prompt_mutex);
   if (prompt) g_vault_prompt_port = prompt_port, g_vault_prompt_at = std::chrono::steady_clock::now();
 }

@@ -26,6 +26,7 @@ Out: the target pac with that attire's kind 4 entry written (replaced if there w
 hair and eyelashes, unless the donor's kind 4 has its own (a hat): then the donor's, posed the same way.
 """
 import json
+import re
 import os
 import struct
 import sys
@@ -316,6 +317,22 @@ def gear_json(path, target, t_att, out, report=None):
     mt = jboy.read(t2[0])
     # the gear built as an attire on the target (template) plus its extra bones: meshes, palettes, sheets
     b = B.Builder({'template': target, 'attires': []}, os.path.dirname(os.path.abspath(path)))
+    # A bone the body doesn't have (Main, 30 Dec: a jacket weighted to a swinging chain - kami_bNN[_MM] - the body was
+    # made without): its weight goes to the nearest bone above it that the body has - the chain's own parent from
+    # "hair_chains" - not to root, which would leave that part of the gear lying at the floor.
+    have = {n['name'] for n in mt.nodes}
+    chains = g.get('hair_chains') or []
+    for m in g['meshes']:
+        for i, bn in enumerate(m.get('bones') or []):
+            if bn in have:
+                continue
+            k = re.match(r'kami_b(\d+)', bn)
+            up = chains[int(k.group(1))].get('parent') if k and int(k.group(1)) < len(chains) else None
+            if up == 'root' and 'koshi' in have:
+                up = 'koshi'   # (a chain hung on root hangs from the hips)
+            if up in have:
+                rep['notes'].append('%s: bone %s is not in the body: it follows %s' % (m.get('name'), bn, up))
+                m['bones'][i] = up
     for m in g['meshes']:
         m['kind'] = 'skin'   # (one model, the skin shader: a hat too)
     spec = {'meshes': g['meshes'], 'textures': g.get('textures') or {}, 'extra_bones': g.get('extra_bones') or []}

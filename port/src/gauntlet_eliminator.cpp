@@ -17,6 +17,11 @@
 // gauntlet entrant does) and his fall taken back (as Three Stages of Hell's),
 // and the judge goes on. The last fall - one left in the ring, nobody
 // waiting - is left to the judge: it ends the match.
+//
+// GAUNTLET TURMOIL (its own HANDICAP row, switch gauntlet_turmoil; the rule
+// is based on Chanakya's match tools): the same match without the timer - the
+// entrants' times are held out of reach, so the next one comes in only when
+// one (or nobody) is left in the ring.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,6 +37,7 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include "generated/default/svr2011_init.h"
+#include "backstage_access.h"
 #include "match_hud.h"
 #include "match_types.h"
 #include "util.h"
@@ -40,6 +46,7 @@ namespace {
 
 constexpr uint32_t kLive = 0x82E3DE00, kChars = 0x82E3CC50, kMatchFrames = 0x82E3CD0C, kGauntlet = 0x52;
 constexpr uint32_t kState = 446, kLost = 447, kBeatenBy = 448, kTeam = 1800, kRole = 2624, kPerson = 2660;
+constexpr int kHeld = 0x7000;  // (s: an entry time no match reaches - GAUNTLET TURMOIL's entrants)
 constexpr int kFirstEntry = 60, kEntryGap = 60;  // (s: the entrants come in at 1:00, 2:00, 3:00, 4:00)
 
 uint32_t Rd32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
@@ -51,6 +58,7 @@ std::atomic<int> g_left{0};            // superstars still in it (in the ring or
 std::atomic<int> g_next_entry{-1};     // s of match time: the next entrant's, -1 none
 std::atomic<int> g_match_secs{0};
 std::atomic<int64_t> g_seen{0};        // ms: the match's last update
+std::atomic<bool> g_turmoil{false};    // GAUNTLET TURMOIL
 bool g_timed = false;                  // the entry times are set (this match)
 uint32_t g_last_frames = 0;
 
@@ -113,11 +121,11 @@ class Panel final : public rex::ui::ImGuiDialog {
   void OnDraw(ImGuiIO& io) override {
     if (NowMs() - g_seen.load() > 500 || !svr2011::MatchHudVisible()) return;
     std::string right = std::to_string(g_left.load()) + " LEFT";
-    if (const int next = g_next_entry.load(); next > 0) {
+    if (const int next = g_next_entry.load(); next > 0 && next < kHeld) {
       const int in = std::max(0, next - g_match_secs.load());
       right += fmt::format("    NEXT ENTRANT {}:{:02}", in / 60, in % 60);
     }
-    svr2011::DrawHudPanel(io.DisplaySize.x, io.DisplaySize.y, "GAUNTLET ELIMINATOR", right);
+    svr2011::DrawHudPanel(io.DisplaySize.x, io.DisplaySize.y, g_turmoil.load() ? "GAUNTLET TURMOIL" : "GAUNTLET ELIMINATOR", right);
   }
 };
 
@@ -147,7 +155,8 @@ namespace svr2011 {
 
 void InstallGauntletEliminatorOverlay(rex::ui::ImGuiDrawer* drawer) { new Panel(drawer); }
 
-void GauntletEliminatorStart() {
+void GauntletEliminatorStart(bool turmoil) {
+  g_turmoil = turmoil;
   g_timed = false;
   g_last_frames = 0;
   g_left = 6;
@@ -159,15 +168,17 @@ void GauntletEliminatorUpdate(PPCContext& ctx, uint8_t* base) {
   if (!Running(base)) return;
   const uint32_t frames = Rd32(base + kMatchFrames);
   if (frames < g_last_frames) g_timed = false;  // (a REMATCH: the clock starts again)
+  const bool second = frames != g_last_frames && frames % 60 == 0;
   g_last_frames = frames;
   if (!Rd32(base + kChars) || int32_t(frames) <= 0) return;
   g_seen = NowMs();
   const int secs = int(frames / 60);
   g_match_secs = secs;
-  if (!g_timed) {  // (the four entrants: 1:00, 2:00, 3:00, 4:00 - in slot order)
+  if (!g_timed) {  // (the four entrants: 1:00, 2:00, 3:00, 4:00 - in slot order; GAUNTLET TURMOIL: held)
     int k = 0;
     for (uint32_t i = 0; i < 6; ++i)
-      if (const uint32_t c = Rd32(base + kChars + i * 4); c && Waiting(base, c)) SetEntry(ctx, base, c, kFirstEntry + kEntryGap * k++);
+      if (const uint32_t c = Rd32(base + kChars + i * 4); c && Waiting(base, c))
+        SetEntry(ctx, base, c, g_turmoil ? kHeld : kFirstEntry + kEntryGap * k), ++k;
     g_timed = k > 0;
     if (g_timed) REXLOG_INFO("gauntlet eliminator: {} entrants wait;{}", k, Characters(ctx, base));
   }
@@ -179,12 +190,22 @@ void GauntletEliminatorUpdate(PPCContext& ctx, uint8_t* base) {
     }
   g_left = left;
   int next = -1;
+  // (everybody is backstage: nobody comes to an empty ring, so the entrants' clock stands still - each waits a second more for each one away)
+  if (BackstageAccessAway()) {
+    for (uint32_t i = 0; second && i < 6; ++i)
+      if (const uint32_t c = Rd32(base + kChars + i * 4); c && Waiting(base, c))
+        if (const uint32_t info = InfoOf(ctx, base, c)) SetEntry(ctx, base, c, int16_t(Rd16(base + info + 40)) + 1);
+    NextWaiter(ctx, base, &next);
+    g_next_entry = next;
+    return;
+  }
   const uint32_t waiter = NextWaiter(ctx, base, &next);
-  // (one alone in the ring and someone waiting: the next comes in now)
-  if (in_ring == 1 && waiter && next > secs + 3 && !Rd32(base + kLive + 288)) {
+  // (one alone in the ring and someone waiting: the next comes in now; GAUNTLET TURMOIL: also nobody, both beaten at
+  // once - no timer would bring the next)
+  if ((in_ring == 1 || (g_turmoil && in_ring == 0)) && waiter && next > secs + 3 && !Rd32(base + kLive + 288)) {
     SetEntry(ctx, base, waiter, secs + 3);
     next = secs + 3;
-    REXLOG_INFO("gauntlet eliminator: one left in the ring - the next entrant comes in now");
+    REXLOG_INFO("gauntlet eliminator: {} left in the ring - the next entrant comes in now", in_ring);
   }
   // (an entrant's time has come: in, as the judge brings one in - state 0;
   // the entry task walks him to the ring)

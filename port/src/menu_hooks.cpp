@@ -9,7 +9,10 @@
 //  - choosing an entry opens the port's page instead of the game's screen
 //    (graphics_page.h, achievements_page.h) or closes the game.
 
+#include "title_new.h"
 #include "cutscene_mods.h"
+#include "story_arenas.h"
+#include "story_music.h"
 #include "extra_universe.h"
 #include "frame_rate.h"
 #include "menu_hooks.h"
@@ -45,6 +48,7 @@
 #include "generated/default/svr2011_init.h"
 #include "achievements_page.h"
 #include "arena_mods.h"
+#include "backstage_choice.h"
 #include "graphics_page.h"
 #include "jukebox.h"
 #include "backgrounds_page.h"
@@ -53,7 +57,9 @@
 #include "weapons_page.h"
 #include "discord_presence.h"
 #include "online.h"
+#include "p2p.h"
 #include "title_mods.h"
+#include "ring_rules.h"
 #include "caw_limits.h"
 #include "match_record.h"
 #include "match_types.h"
@@ -158,6 +164,10 @@ std::atomic<bool> g_menu_texts_stale{false};  // (a new table after the texts we
 // For scripted tests (script_input.h): the main-menu object, the entries'
 // label texts by (group, row) and a count of the entries chosen.
 uint8_t* g_menu = nullptr;
+// The menus' object while there is one: its maker (sub_82446708) stores it, whoever frees it (sub_8243C1F0, sub_8243C428,
+// sub_82444A10, sub_82446318) clears it.
+constexpr uint32_t kMenuObject = 0x82E3DB68;
+std::atomic<uint8_t*> g_guest_base{nullptr};
 std::mutex g_menu_mutex;
 std::map<std::pair<uint32_t, uint32_t>, std::string> g_menu_texts;
 std::atomic<uint32_t> g_menu_selects{0};
@@ -334,7 +344,14 @@ const char* CustomMoviesName() {
   return n ? n->movies : kCustomNames[0].movies;
 }
 
+bool MainMenuOnScreen() {
+  const uint8_t* base = g_guest_base.load(std::memory_order_acquire);
+  const uint32_t menu = base ? Be32(base + kMenuObject) : 0;
+  return menu && Be32(base + menu + kMenuGroup) == kMainMenuGroup;
+}
+
 void InstallMenuHooks(rex::memory::Memory* memory) {
+  g_guest_base.store(memory->virtual_membase(), std::memory_order_release);
   // The labels in the game's language (user_language: the Xbox 360 language
   // ids; the game's own text follows it).
   struct Labels {
@@ -491,6 +508,14 @@ REX_HOOK_RAW(sub_82153EF8) {
     ctx.r3.u64 = s;
     return;
   }
+  if (const uint32_t s = svr2011::StoryArenaString(ctx.r4.u32)) {  // (story_arenas.h: a custom arena's row in a scene's places)
+    ctx.r3.u64 = s;
+    return;
+  }
+  if (const uint32_t s = svr2011::StoryMusicString(ctx.r4.u32)) {  // (story_music.h: a song in Story Designer's music list)
+    ctx.r3.u64 = s;
+    return;
+  }
   if (const uint32_t s = svr2011::ArenaSelectString(uint32_t(ctx.lr))) {  // (arena_mods.h)
     ctx.r3.u64 = s;
     return;
@@ -609,9 +634,22 @@ REX_HOOK_RAW(sub_82153EF8) {
 }
 
 namespace svr2011 {
-void MenusShown() {
+namespace {
+std::atomic<bool> g_back_from_online{false};
+}
+
+bool BackFromOnlineMatch() { return g_back_from_online.load(); }
+
+void ExhibScenesNote(const char* way);  // (exhib_scenes.cpp: a line if a scene of ours is still on)
+void ExhibScenesLeft(const char* way);  // (exhib_scenes.cpp: a scene of ours left without its end - the net)
+
+void MenusShown(bool after_online) {
+  ExhibScenesNote("the menus came up");
+  if (!after_online) g_back_from_online = false;
   if (!InMatch()) return;  // (the start-up's menus, or menus already set)
+  g_back_from_online = after_online;
   REXLOG_INFO("[svr2011] menus are up after a match: the touch MENU layout, menus' frame rate and 16:9 back");
+  BeltLendOff();               // (own belts' loans end: title_new.h)
   TouchGameInMatch(false);    // (the touch controller's MENU layout)
   SetFrameRateInMatch(false);  // (menus at 60 fps; an armed match start dropped)
   native::SetMatchScene(false);  // (wide screens: menus at 16:9)
@@ -630,8 +668,9 @@ REX_HOOK_RAW(sub_82447210) {
     const uint8_t* menu = base + ctx.r3.u32;
     const uint32_t group = Be32(menu + kMenuGroup), cursor = Be32(menu + kMenuCursor);
     g_menu_selected = group << 16 | (cursor & 0xFFFF);
-    if (group == 1) g_main_row = cursor;
+    if (group == 1) g_main_row = cursor, svr2011::ExhibScenesLeft("the main menu's select");  // (exhib_scenes.cpp: the net, before anything else is chosen)
     ++g_menu_selects;
+    svr2011::g_back_from_online = false;
     // The entry's label, for the log ("menu select: OPTIONS (group 5 row 3)").
     std::string label;
     if (!g_menu_labels_read) ReadMenuLabels();
@@ -735,8 +774,8 @@ REX_HOOK_RAW(sub_826E1C88) {
 // switch from it too (entrances may be off; sub_826E1C88 then never runs) -
 // but some menus call it as well (ONLINE), so only once the match is running
 // (frame_rate.h ArmMatchStart: its frame count counting).
-REX_EXTERN(__imp__sub_823EEB98);
-REX_HOOK_RAW(sub_823EEB98) {
+namespace {
+void ArmTheStart() {
   svr2011::ArmMatchStart([] {
     REXLOG_INFO("[svr2011] match starts");
     svr2011::NoteMatchLoading(false);  // (model_mem.cpp's load watch)
@@ -747,16 +786,126 @@ REX_HOOK_RAW(sub_823EEB98) {
     svr2011::MysteryOpponentReveal("the match runs");  // (mystery_opponent.h)
   });
   g_entrances_over_told = false;
+}
+
+// What a match needs as it loads, before anything of its arena is read. session: an online match (below).
+void MatchLoads(uint8_t* base, bool session) {
   svr2011::MatchRecordMatchLoads();  // (the match's rand() seed: match_record.h)
+  if (session) svr2011::BeltLendOff();  // (online every belt is its owner's)
+  else svr2011::BeltLendNewMatch();  // (own belts on a borrowed id: chosen at this match's first belt getter - title_new.h)
   svr2011::NoteMatchLoading(true);    // (model_mem.cpp's load watch)
   svr2011::ArenaPlaysAsAtLoad(base);  // (a custom arena on another arena's tile: its arena now - arena_mods.h)
+  svr2011::BackstageChoiceAtLoad(base, session);  // (BACKSTAGE ACCESS: the arena's file with the room in it - backstage_choice.h)
+}
+
+// On the logic thread. The match to come: none known, its people committed (every match: sub_828BC5E8), a lobby's.
+enum class Next { kNone, kCommitted, kSession } g_next = Next::kNone;
+bool g_session_again = false;   // (kSession, and people committed once more since the set-up)
+bool g_session_loaded = false;  // (an online match loaded, and neither taken down nor followed by another match's commit)
+}  // namespace
+
+// (An online match may end without its way out - a connection lost as it loads, a player who quits. The next match's commit ends it here,
+// so that match isn't taken for the way out.)
+// A lobby commits its people just before its set-up is marked (sub_824F7130: sub_824F6D58, then sub_824F6868). Should people be committed once
+// more after that, what comes next tells whose they are: the weapons' models are asked for (sub_823282C8) - the lobby's match loads; a scene is
+// taken down first (sub_823EEB98) - its start came to nothing and this is a match offline.
+std::atomic<uint32_t> g_commits{0};  // (every commit counted: exhib_scenes.cpp tells one match from the next by it)
+namespace svr2011 { void ExhibScenesNote(const char* way); }
+void svr2011::MatchCommitted() {
+  svr2011::ExhibScenesNote("a new match committed");  // (exhib_scenes.cpp: a line only)
+  ++g_commits;
+  g_session_loaded = false;
+  if (g_next != Next::kSession) {
+    g_next = Next::kCommitted;
+    return;
+  }
+  if (!std::exchange(g_session_again, true)) REXLOG_INFO("[svr2011] people committed again after an online match's set-up");
+}
+
+// (exhib_scenes.cpp: people committed offline and their match not loaded yet - the place for a scene before it)
+namespace svr2011 {
+bool MatchCommittedPending();
+uint32_t MatchCommits();
+}
+bool svr2011::MatchCommittedPending() { return g_next == Next::kCommitted; }
+uint32_t svr2011::MatchCommits() { return g_commits.load(); }
+
+// (exhib_scenes.cpp: the menus' teardown (sub_823EEB98) runs BEFORE the show's end (sub_82250340) and clears "committed" - exlog on m37,
+// 29 Dec: "match loads" .466, "show ended" .509. So the teardown notes it here, and the show's end takes it once: a later show end - the
+// match's own - finds false.)
+namespace {
+bool g_offline_match_now = false;
+}
+namespace svr2011 {
+bool TakeOfflineMatchNow();
+}
+bool svr2011::TakeOfflineMatchNow() { return std::exchange(g_offline_match_now, false); }
+
+REX_EXTERN(__imp__sub_823EEB98);
+REX_HOOK_RAW(sub_823EEB98) {
+  g_offline_match_now = g_next == Next::kCommitted;  // (for the show's end that follows: exhib_scenes.cpp)
+  ArmTheStart();
+  // (It runs as the scene before a match is taken down - its one caller, sub_822FA930. Offline that is right before the match loads. Online
+  // it only came after the match, at the way out, where nothing loads: OA1 on m33, 29 Dec - both games had agreed on the backstage access
+  // and played without it. A match online has its own place, below.)
+  const bool way_out = std::exchange(g_session_loaded, false);
+  const bool offline = g_next == Next::kCommitted || (g_next == Next::kSession && g_session_again);
+  if (offline || (!way_out && !svr2011::P2PMatchLobby().in)) {
+    g_next = Next::kNone;  // (a lobby's start that never came to a match, too)
+    MatchLoads(base, false);
+  }
   __imp__sub_823EEB98(ctx, base);
+}
+
+// Online: the lobby has set its match up (sub_824F6868, the step after it in both kinds of lobby: sub_824F7130, sub_824F7188) ...
+REX_EXTERN(__imp__sub_824F6868);
+REX_HOOK_RAW(sub_824F6868) {
+  __imp__sub_824F6868(ctx, base);
+  if (svr2011::P2PMatchLobby().in) g_next = Next::kSession, g_session_again = false;
+}
+
+// ... and it loads: sub_821DF558 (its hook: practice_access.cpp) asks for the match's stage, with the rule and the arena in the live settings.
+// Before that ask, or it is too late: the lobby has arena 0 in memory (sub_8288BF80), and a match in arena 0 that asks for the same file again
+// keeps it (OA1 on m35, 29 Dec: the rooms' file was put in at sub_823282C8, after the ask, and never read). sub_823282C8, the weapons' models,
+// comes at every match's load too and is left for a load that asks for no stage. Menus call both: the first call after the set-up counts, no other.
+void svr2011::SessionMatchLoads(uint8_t* base, uint32_t lr) {
+  if (g_next != Next::kSession) return;
+  g_next = Next::kNone;
+  REXLOG_INFO("[svr2011] an online match loads (for {:08X}): rule {:02X}, arena {}", lr, uint32_t(base[0x82E3DE00]), uint32_t(base[0x82E3DE43]));
+  g_session_loaded = true;
+  ArmTheStart();
+  MatchLoads(base, true);
+  const uint32_t arena = base[0x82E3DE43];
+  const std::string file = svr2011::ArenaFileNow(int(arena));
+  REXLOG_INFO("[svr2011] the online match asks for its stage: arena {} from {}, backstage access {}", arena, file.empty() ? "the game's own file" : file, svr2011::BackstageChoiceNow());
+}
+REX_EXTERN(__imp__sub_823282C8);
+REX_HOOK_RAW(sub_823282C8) {
+  svr2011::SessionMatchLoads(base, uint32_t(ctx.lr));
+  __imp__sub_823282C8(ctx, base);
+}
+
+// A lobby opens and asks for its own stage, arena 0 (state 1 of sub_8288BF80): the last match's
+// rooms go out of that arena's file first. After an offline match with BACKSTAGE ACCESS in arena 0 they were still in it: the lobby's stage, and an online
+// match in arena 0 keeps that one, had them on this PC alone.
+REX_EXTERN(__imp__sub_8288BF80);
+REX_HOOK_RAW(sub_8288BF80) {
+  const uint8_t* state = base + ctx.r3.u32 + 20;
+  if (!(state[0] | state[1] | state[2]) && state[3] == 1) {
+    svr2011::BackstageChoiceOut(base);
+    const std::string file = svr2011::ArenaFileNow(0);
+    REXLOG_INFO("[svr2011] a lobby asks for its stage: arena 0 from {}", file.empty() ? "the game's own file" : file);
+  }
+  __imp__sub_8288BF80(ctx, base);
 }
 
 // The entrances' end: sub_826E1D28 restores the frame rate - the match starts.
 REX_EXTERN(__imp__sub_826E1D28);
 REX_HOOK_RAW(sub_826E1D28) {
-  if (!g_entrances_over_told.exchange(true)) REXLOG_INFO("[svr2011] entrances over");
+  if (!g_entrances_over_told.exchange(true)) {
+    const std::string now = svr2011::EntranceNowText(base);
+    REXLOG_INFO("[svr2011] entrances over{}{}", now.empty() ? "" : " - ", now);
+  }
 #if SVR2011_DEBUG_SUITE
   svr2011::dbg::OnEntrances(false);
 #endif

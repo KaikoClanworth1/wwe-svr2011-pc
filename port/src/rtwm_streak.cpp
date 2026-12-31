@@ -10,6 +10,7 @@
 // CAW's pick ends in 0 there, which no model pac has) and the story still finds its player by the CAW's id
 // (sub_825344E0's hook) and numbers its people by it (sub_8253D008's). Picking a CAW plays the story as it is.
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,16 +18,26 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <cctype>
 #include <string>
 #include <vector>
 
 #include <fmt/format.h>
+#include <imgui.h>
 #include <rex/filesystem.h>
+#include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/memory.h>
 #include <rex/ppc.h>
+#include <rex/runtime.h>
+#include <rex/ui/imgui_dialog.h>
 
 #include "cae_mod_motions.h"
+#include "fps_overlay.h"
+#include "match_hud.h"
+#include "big_roster.h"
 #include "caller_nv.h"
 #include "generated/default/svr2011_init.h"
 #include "rtwm_streak.h"
@@ -53,10 +64,12 @@ std::filesystem::path StateFile() {
   return dir / "rtwm_streak.txt";
 }
 
-// The choice: the mod (its folder) and the CAW slot the story was given (-1: none - the story as it is).
+// The choice: the mod (its folder) and either the CAW slot the story was given (Sort -> MODS in the CAW list) or the mod's own
+// roster id the story was started with (the MODS stop: rid), with the mod's base superstar for when the mod is gone.
 struct Choice {
   std::string folder;
   int caw = -1;
+  uint32_t rid = 0, base = 0;
 };
 Choice& State() {
   static Choice c = [] {
@@ -66,8 +79,11 @@ Choice& State() {
     while (std::getline(in, line)) {
       if (line.rfind("mod=", 0) == 0) r.folder = line.substr(4);
       if (line.rfind("caw=", 0) == 0) r.caw = std::atoi(line.c_str() + 4);
+      if (line.rfind("rid=", 0) == 0) r.rid = uint32_t(std::atoi(line.c_str() + 4));
+      if (line.rfind("base=", 0) == 0) r.base = uint32_t(std::atoi(line.c_str() + 5));
     }
     if (!r.folder.empty() && r.caw >= 0) REXLOG_INFO("[svr2011] rtwm streak: plays as the mod {} (CAW slot {})", r.folder, r.caw);
+    if (!r.folder.empty() && r.rid) REXLOG_INFO("[svr2011] rtwm streak: the story was started with the mod {} (id {})", r.folder, r.rid);
     return r;
   }();
   return c;
@@ -77,7 +93,44 @@ void Save(const Choice& c) {
   std::filesystem::create_directories(StateFile().parent_path(), ec);
   std::ofstream out(StateFile(), std::ios::trunc);
   out << "# Road to WrestleMania, the Streak story played as a superstar mod (the game writes this)\n";
-  if (!c.folder.empty()) out << "mod=" << c.folder << "\ncaw=" << c.caw << "\n";
+  if (!c.folder.empty()) out << "mod=" << c.folder << "\n";
+  if (!c.folder.empty() && c.caw >= 0) out << "caw=" << c.caw << "\n";
+  if (!c.folder.empty() && c.rid) out << "rid=" << c.rid << "\nbase=" << c.base << "\n";
+}
+
+// The panel's and its notices' words by user_language (1 English, 3 German, 4 French, 5 Spanish, 6 Italian - as
+// online_overlay.cpp's). No button is named: the game's own help bar shows the confirm button of the device in use.
+struct PanelWords {
+  uint32_t language;
+  const char *none, *count_one, *count_many, *hint, *no_mods, *gone_base, *gone;
+};
+constexpr PanelWords kWords[] = {
+    {1, "NO SUPERSTAR MODS INSTALLED", "1 SUPERSTAR MOD", "{} SUPERSTAR MODS", "PLAY THE STORY AS A SUPERSTAR MOD",
+     "No superstar mods are installed.",
+     "The superstar mod this story was started with isn't installed: the superstar it was made from plays.",
+     "The superstar mod this story was started with isn't installed. Install it again, or start a new story."},
+    {3, "KEINE SUPERSTAR-MODS INSTALLIERT", "1 SUPERSTAR-MOD", "{} SUPERSTAR-MODS", "DIE STORY MIT EINEM SUPERSTAR-MOD SPIELEN",
+     "Es sind keine Superstar-Mods installiert.",
+     "Der Superstar-Mod, mit dem diese Story begann, ist nicht installiert: Der Superstar, aus dem er gemacht wurde, spielt.",
+     "Der Superstar-Mod, mit dem diese Story begann, ist nicht installiert. Installiere ihn wieder oder beginne eine neue Story."},
+    {4, "AUCUN MOD DE SUPERSTAR INSTALL\xC3\x89", "1 MOD DE SUPERSTAR", "{} MODS DE SUPERSTAR", "JOUER L'HISTOIRE AVEC UN MOD DE SUPERSTAR",
+     "Aucun mod de superstar n'est install\xC3\xA9.",
+     "Le mod de superstar de cette histoire n'est pas install\xC3\xA9 : la superstar dont il est issu joue.",
+     "Le mod de superstar de cette histoire n'est pas install\xC3\xA9. R\xC3\xA9installez-le ou commencez une nouvelle histoire."},
+    {5, "NO HAY MODS DE SUPERSTAR INSTALADOS", "1 MOD DE SUPERSTAR", "{} MODS DE SUPERSTAR", "JUGAR LA HISTORIA CON UN MOD DE SUPERSTAR",
+     "No hay mods de superstar instalados.",
+     "El mod de superstar de esta historia no est\xC3\xA1 instalado: juega la superstar de la que se hizo.",
+     "El mod de superstar de esta historia no est\xC3\xA1 instalado. Vuelve a instalarlo o empieza una historia nueva."},
+    {6, "NESSUNA MOD DI SUPERSTAR INSTALLATA", "1 MOD DI SUPERSTAR", "{} MOD DI SUPERSTAR", "GIOCA LA STORIA CON UNA MOD DI SUPERSTAR",
+     "Non ci sono mod di superstar installate.",
+     "La mod di superstar di questa storia non \xC3\xA8 installata: gioca la superstar da cui \xC3\xA8 stata fatta.",
+     "La mod di superstar di questa storia non \xC3\xA8 installata. Installala di nuovo o inizia una nuova storia."},
+};
+const PanelWords& Words() {
+  const uint32_t language = rex::cvar::Query<uint32_t>("user_language");
+  for (const PanelWords& w : kWords)
+    if (w.language == language) return w;
+  return kWords[0];
 }
 
 // The mod's id now (a mod keeps its id, slots.txt; 0: not installed / off).
@@ -97,6 +150,8 @@ std::string g_pending_folder;
 // The mod the cursor rests on (0: none) and where its pick is kept - the player's record +120, which holds the CAW
 // slot for the story; the select's panel is shown the mod (sub_82466830 below).
 uint32_t g_pick_mod = 0, g_pick_word = 0;
+// A story chosen on the MODS stop, not started yet (rid 0: none): taken as the choice at the first people build that has him
+Choice g_roster_pending;
 
 }  // namespace
 
@@ -108,27 +163,62 @@ void RtwmCasList(uint32_t first_caw, bool on) {
 }
 
 void RtwmStreakPeople(uint8_t* base, uint32_t match) {
-  if (!InRoadToWrestleMania()) return;
+  if (!InRoadToWrestleMania()) {
+    g_roster_pending = Choice{};  // (Road to WrestleMania left: a choice that started nothing goes)
+    return;
+  }
   Choice& c = State();
+  if (g_roster_pending.rid) {  // (a story chosen on the MODS stop: is this its start - his id among the people?)
+    constexpr uint32_t kSlots0 = 432, kSlotSize0 = 2116, kNoPick0 = 51200;
+    bool his = false;
+    for (uint32_t i = 0; i < 6; ++i) {
+      const uint32_t v = Rd32(base + match + kSlots0 + i * kSlotSize0 + 8);
+      his |= v != kNoPick0 && v / 100 == g_roster_pending.rid;
+    }
+    // (a build without him - the story may open with a scene or a match of others - keeps it waiting; it goes at the next A on
+    // the story select or when Road to WrestleMania is left: a CONTINUE of another story never writes it)
+    if (his) {
+      c = g_roster_pending;
+      Save(c);
+      g_roster_pending = Choice{};
+      REXLOG_INFO("[svr2011] rtwm streak: a new story - {} (id {}), started from the MODS stop", c.folder, c.rid);
+      return;  // (the mod is himself on his own id: nothing to swap)
+    }
+    static uint32_t said = 0;
+    if (said++ < 3) REXLOG_INFO("[svr2011] rtwm streak: the MODS stop's {} (id {}) not among these people - still waiting", g_roster_pending.folder,
+                                g_roster_pending.rid);
+  }
   if (g_pending) {  // (a new story: the select's last pick)
     g_pending = false;
     g_pick_mod = 0;  // (the select is gone: its panel no longer shown the mod)
     if (g_pending_folder != c.folder || (!c.folder.empty() && c.caw != int(g_first_caw))) {
-      c.folder = g_pending_folder, c.caw = c.folder.empty() ? -1 : int(g_first_caw);
+      c.folder = g_pending_folder, c.caw = c.folder.empty() ? -1 : int(g_first_caw), c.rid = 0, c.base = 0;
       Save(c);
       if (c.folder.empty()) REXLOG_INFO("[svr2011] rtwm streak: a new story with a CAW - played as it is");
       else REXLOG_INFO("[svr2011] rtwm streak: a new story - CAW slot {} plays as the mod {} in its matches", c.caw, c.folder);
     }
   }
-  if (c.caw < 0 || c.folder.empty()) return;
-  const uint32_t id = ModNow(c.folder);
+  if (c.folder.empty() || (c.caw < 0 && !c.rid)) return;
+  // (who the story's person is: the CAW slot, or the roster id the MODS stop started it with)
+  const uint32_t who = c.rid ? c.rid : uint32_t(c.caw);
+  uint32_t id = ModNow(c.folder);
+  if (c.rid && id == c.rid) return;  // (the mod is still on that id: the story's man is himself)
   if (!id) {
+    // (a story started from the MODS stop holds the mod's old id, which may now name nobody or another mod: the mod's base
+    // superstar plays it, with a word on the screen - never somebody else without one)
+    if (c.rid && c.base) id = c.base;
     static bool said = false;
     if (!said) {
-      REXLOG_WARN("[svr2011] rtwm streak: the mod {} isn't installed (or is off) - the CAW plays", c.folder);
+      if (id) REXLOG_WARN("[svr2011] rtwm streak: the mod {} isn't installed (or is off) - its base superstar {} plays", c.folder, id);
+      else REXLOG_WARN("[svr2011] rtwm streak: the mod {} isn't installed (or is off) - {}", c.folder, c.rid ? "id as saved" : "the CAW plays");
+      if (c.rid) ShowNotice(id ? Words().gone_base : Words().gone, 8.0f);
       said = true;
     }
-    return;
+    if (!id) return;
+  } else if (c.rid) {
+    static bool said = false;
+    if (!said) REXLOG_INFO("[svr2011] rtwm streak: the mod {} has id {} now (the story was started with {}) - he plays it", c.folder, id, c.rid);
+    said = true;
   }
   constexpr uint32_t kSlots = 432, kSlotSize = 2116, kNoPick = 51200;
   uint32_t people = 0;
@@ -141,15 +231,15 @@ void RtwmStreakPeople(uint8_t* base, uint32_t match) {
   for (uint32_t i = 0; i < 6; ++i) {
     uint8_t* slot = base + match + kSlots + i * kSlotSize;
     const uint32_t v = Rd32(slot + 8);
-    if (v == kNoPick || v / 100 != uint32_t(c.caw)) continue;
+    if (v == kNoPick || v / 100 != who) continue;
     // (the attire digit kept - the mod's attire 1 for the CAW's first - and the model kind always 2, a real
     // model's EMD "<id>x2": a CAW's pick ends in 0 in the solo scenes - the walk asked for '/EMD/00011100', which
     // no pac has, and the loader spun on its 0 bytes; in matches it ends in 2 already)
     static const bool kind0 = std::getenv("SVR2011_TEST_RTWM_KIND0") != nullptr;  // (test: the old digits - the 0-byte guard)
     Wr32(slot + 8, kind0 ? id * 100 + v % 100 : id * 100 + (v % 100) / 10 * 10 + 2);
     Wr16(slot + 54, id);
-    g_swap_caw = uint32_t(c.caw), g_swap_id = id, g_swap_person = i;
-    REXLOG_INFO("[svr2011] rtwm streak: person {} - the CAW (slot {}) plays as the mod {} (id {})", i, c.caw, c.folder, id);
+    g_swap_caw = who, g_swap_id = id, g_swap_person = i;
+    REXLOG_INFO("[svr2011] rtwm streak: person {} - {} {} plays as {} (id {})", i, c.rid ? "the story's id" : "the CAW slot", who, c.folder, id);
   }
 }
 
@@ -182,7 +272,8 @@ static void RouteStick(uint8_t* base, uint32_t fighter, const char* routes) {
   }
   const char* route = walks[walk].c_str();
   if (!armed) {
-    if (std::fabs(x - 86.7f) < 3 && std::fabs(z + 440.1f) < 3) armed = 1, last_x = x, last_z = z;
+    // (the story's walk: at its start; a backstage brawl: anywhere)
+    if ((std::fabs(x - 86.7f) < 3 && std::fabs(z + 440.1f) < 3) || base[0x82E3DE00] == 0x1B) armed = 1, last_x = x, last_z = z;
     return;
   }
   if (armed < delay) {
@@ -225,7 +316,10 @@ void RtwmBeforeFrame(uint8_t* base) {
   static const bool pos_log = std::getenv("SVR2011_TEST_POS_LOG") != nullptr;
   static const char* warp = std::getenv("SVR2011_TEST_RTWM_WARP");
   static const char* route = std::getenv("SVR2011_TEST_RTWM_ROUTE");
-  if ((!pos_log && !warp && !route) || !InRoadToWrestleMania()) return;
+  // (SVR2011_TEST_ROUTE_BACKSTAGE=1: the position log and the route in a backstage brawl too - a ported room's walks)
+  static const bool backstage = std::getenv("SVR2011_TEST_ROUTE_BACKSTAGE") != nullptr;
+  const bool in_brawl = backstage && base[0x82E3DE00] == 0x1B;
+  if ((!pos_log && !warp && !route) || (!InRoadToWrestleMania() && !in_brawl)) return;
   constexpr uint32_t kChars = 0x82E3CC50;  // (the match's characters: hctp_room.cpp)
   const uint32_t f = Rd32(base + kChars);
   if (!f) return;
@@ -498,3 +592,370 @@ REX_HOOK_RAW(sub_828B7028) {
   __imp__sub_828B7028(ctx, base);
   if (g_brawl_build && !BrawlOld() && lr == kFollowUpTest && ctx.r3.u32 == g_swap_id) ctx.r3.u64 = g_swap_caw;
 }
+
+
+// ---- No Created Superstar (user 30 Dec: "fix the hole not being able to select a modded superstar in vs undertaker
+// RTWM, without having made a created superstar"): the MODS stop below starts the story with the mod as a roster superstar.
+namespace {
+// The superstar mods the story can take: the men (the roster record's +208: 1 a Diva - the game's list has men only).
+std::vector<uint32_t> MaleMods(const uint8_t* base) {
+  std::vector<uint32_t> out;
+  constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260;
+  for (uint32_t id : svr2011::SuperstarModIds(false)) {
+    const uint32_t index = svr2011::RosterIndex(base, id);
+    if (index < 1000 && base[svr2011::RosterEntry(kRecords, kRecordSize, index) + 208] != 1) out.push_back(id);
+  }
+  return out;
+}
+}  // namespace
+
+// ---- The MODS panel (user 30 Dec: "add a custom icon there under created superstar for MODS for ease of use")
+//
+// The story select (its class's A: sub_8246ADA0(screen)): on VS. UNDERTAKER (screen +44 = 0) the first A opens its
+// first column's wheel (+5692 = 1): +28 the row, 0 CREATED SUPERSTAR, the others superstars (+5696 + row x 4; R-Truth
+// above, another below in the pictures); its per-frame input sub_8246B1F0 turns it. A on row 0 builds the list of CAWs
+// (its menu at +5676; with none a box at +5748), on another row starts the story with that superstar at once. MODS is a
+// stop of ours in that wheel, right under CREATED SUPERSTAR (Main, 30 Dec): from row 0 DOWN comes to MODS (the game never
+// sees it), DOWN again goes on to the game's row 1, UP from row 1 comes back to MODS (the game turns to row 0 and MODS
+// is drawn over it), UP again is CREATED SUPERSTAR. On MODS, LEFT / RIGHT choose among the men's superstar mods, and A
+// starts the story with the one shown as the game does with its own row superstars (RtwmSelectA). Drawn in the overlay
+// over the first column's middle panel, its size and its gold label, the mod's name on the label. With no men's
+// superstar mod installed there's no stop: the wheel is the original's.
+namespace {
+std::atomic<const uint8_t*> g_panel_base{nullptr};
+std::atomic<uint32_t> g_panel_screen{0}, g_panel_vtable{0};
+std::atomic<int> g_panel_sel{0};      // (1: the wheel stands on MODS)
+std::atomic<int> g_panel_mods{0};     // (how many men's superstar mods: read on the game's thread)
+std::atomic<int> g_panel_click{0};    // (a click / tap on MODS: A given for that many readings)
+std::atomic<int> g_up_pending{0};     // (UP from row 1: MODS once the game has turned to row 0)
+// The men's superstar mods the stop offers (ids and names, read at the wheel's opening) and the one shown (LEFT / RIGHT)
+std::mutex g_panel_mutex;
+std::vector<uint32_t> g_panel_ids;
+std::vector<std::string> g_panel_names;
+std::atomic<int> g_panel_pick{0};
+// A on the stop: the wheel's row 1 entry and row as they were, put back after the game's A (RtwmSelectADone)
+uint32_t g_row1_was = 0, g_row_was = 0, g_restore_screen = 0;
+constexpr uint32_t kWheelTable = 5696;  // (+5696 + row x 4: the row's superstar - sub_8246ADA0 at step 1, row != 0)
+constexpr uint32_t kScreenStory = 44, kScreenRow = 28, kScreenStep = 5692, kScreenList = 5676, kScreenBox = 5748;
+
+// Until A on a mod in its list is seen working (T1 on m40e, 30 Dec: the list opens, A on a mod does nothing), the stop and the hint are
+// shown only with SVR2011_TEST_RTWM_MODS=1: players see the wheel as the game has it, and the CAW way is untouched.
+constexpr bool kModsStop = true;  // (on since 30 Dec: on m41 and m42 the story started with a picked mod, who walked his first route)
+bool ModsStopOn() {
+  static const bool on = kModsStop || std::getenv("SVR2011_TEST_RTWM_MODS") != nullptr;
+  return on;
+}
+
+// The wheel is up on VS. UNDERTAKER, nothing over it (any thread: reads only).
+bool PanelShows() {
+  if (!ModsStopOn()) return false;
+  const uint8_t* base = g_panel_base.load(std::memory_order_acquire);
+  const uint32_t s = g_panel_screen.load();
+  if (!base || !s || !svr2011::InRoadToWrestleMania() || g_panel_mods.load() <= 0) return false;
+  if (Rd32(base + s) != g_panel_vtable.load()) return false;  // (the screen is gone)
+  return Rd32(base + s + kScreenStory) == 0 && Rd32(base + s + kScreenStep) == 1 && !Rd32(base + s + kScreenList) &&
+         !Rd32(base + s + kScreenBox);
+}
+uint32_t WheelRow() {
+  const uint8_t* base = g_panel_base.load(std::memory_order_acquire);
+  const uint32_t s = g_panel_screen.load();
+  return base && s ? Rd32(base + s + kScreenRow) : 0xFFFFFFFFu;
+}
+}  // namespace
+
+// (the class's A: its screen noted - the wheel opens on the first; on the wheel, A on the MODS stop starts the mod's story)
+namespace svr2011 {
+void RtwmSelectA(uint8_t* base, uint32_t screen) {
+  if (!screen || !InRoadToWrestleMania()) return;
+  g_roster_pending = Choice{};  // (a new A on the select: a choice from before that started nothing goes)
+  // (A on the wheel standing on MODS - the game's row 0, CREATED SUPERSTAR's A: the list it builds now is the mods')
+  // The game starts the story at once with a ROSTER superstar on any row but 0 (+1064 = +5696 + row x 4: KOFI, R-TRUTH - W1, 30 Dec),
+  // and a superstar mod is a roster superstar: for this one A the wheel stands on row 1 with the chosen mod in row 1's place - the
+  // story as the game plays it with Kofi, no CAW and no stand-in. Both put back right after (RtwmSelectADone). (The first way - the CAS
+  // list with a stand-in slot - opened the list, but A on a mod there was refused: T1 / T1b on m40e.)
+  g_restore_screen = 0;
+  if (g_panel_screen.load() == screen && g_panel_sel.load() == 1 && Rd32(base + screen + kScreenStep) == 1 &&
+      Rd32(base + screen + kScreenRow) == 0 && PanelShows()) {
+    uint32_t id = 0;
+    std::string name;
+    {
+      std::lock_guard lock(g_panel_mutex);
+      const size_t k = size_t(g_panel_pick.load());
+      if (k < g_panel_ids.size()) id = g_panel_ids[k], name = g_panel_names[k];
+    }
+    if (id) {
+      g_row_was = Rd32(base + screen + kScreenRow), g_row1_was = Rd32(base + screen + kWheelTable + 4);
+      Wr32(base + screen + kScreenRow, 1), Wr32(base + screen + kWheelTable + 4, id);
+      g_restore_screen = screen, g_panel_sel = 0;
+      // (the story keeps the mod's id: rtwm_streak.txt keeps which mod that was, and his base superstar, for a CONTINUE after
+      // the mod has gone or moved to another id - RtwmStreakPeople)
+      // (written only once the story really starts with him - RtwmStreakPeople: a NO to "overwrite the saved story?" keeps the
+      // saved story's choice, Main 30 Dec)
+      g_roster_pending = Choice{};
+      g_roster_pending.folder = SuperstarModFolder(id), g_roster_pending.rid = id, g_roster_pending.base = SuperstarModBase(id);
+      g_pending = false;
+      REXLOG_INFO("[svr2011] rtwm streak: MODS chosen on VS. UNDERTAKER - {} (id {}) starts the story as the game's own superstars do "
+                  "(row 1 held {})", name, id, g_row1_was);
+    }
+  }
+  g_panel_base.store(base, std::memory_order_release);
+  g_panel_screen = screen, g_panel_vtable = Rd32(base + screen);
+  {
+    const std::vector<uint32_t> ids = MaleMods(base);
+    constexpr uint32_t kRecords = 0x82E407C0, kRecordSize = 260;
+    std::vector<std::string> names;
+    for (uint32_t id : ids) {
+      const uint32_t index = RosterIndex(base, id);
+      const char* n = index < 1000 ? reinterpret_cast<const char*>(base + RosterEntry(kRecords, kRecordSize, index) + 34) : "";
+      std::string t(n, strnlen(n, 32));
+      for (char& c : t) c = char(std::toupper(uint8_t(c)));
+      names.push_back(t.empty() ? fmt::format("MOD {}", id) : t);
+    }
+    std::lock_guard lock(g_panel_mutex);
+    if (ids != g_panel_ids) g_panel_pick = 0;
+    g_panel_ids = ids, g_panel_names = names;
+    g_panel_mods = int(ids.size());
+  }
+  static const bool log = std::getenv("SVR2011_TEST_RTWM_PANEL_LOG") != nullptr;
+  if (log)
+    REXLOG_INFO("[svr2011] rtwm panel: A on {:08X} (vtable {:08X}) - story +44 {}, step +5692 {}, row +28 {}, list +5676 {:08X}, box +5748 {:08X}",
+                screen, Rd32(base + screen), Rd32(base + screen + kScreenStory), Rd32(base + screen + kScreenStep),
+                Rd32(base + screen + kScreenRow), Rd32(base + screen + kScreenList), Rd32(base + screen + kScreenBox));
+}
+
+void RtwmSelectADone(uint8_t* base, uint32_t screen) {
+  if (!g_restore_screen || screen != g_restore_screen) return;
+  g_restore_screen = 0;
+  if (Rd32(base + screen) != g_panel_vtable.load()) return;  // (the screen is gone already)
+  // (row 1's own superstar back at once - B, a refused story, a load error all find the wheel as the game had it; the row is
+  // left at 1, as after the game's own A on KOFI, so whatever reads it later sees a roster superstar's story)
+  Wr32(base + screen + kWheelTable + 4, g_row1_was);
+}
+
+// The screen's own input check, each frame (sub_8246B1F0(screen), its class's): on the wheel (+5692 = 1) it clears
+// +5716 / +5720 / +5724 / +5728 and sets the one whose direction is in the screen's input word +64 (UP, DOWN, LEFT,
+// RIGHT; the bits of +20's source - D-pad, left stick, right stick or both: the table at 0x82014470), returning 1;
+// the wheel turns on +5716 / +5720. Every way in comes through here - D-pad, stick, keystroke or held repeat, the
+// keyboard's keys and touch's pad - so the MODS stop is decided on these flags, after the game's own check. (T1 on m40d:
+// DOWN taken out of pad 1's buttons, and the wheel turned all the same.)
+REX_EXTERN(__imp__sub_8246B1F0);
+REX_HOOK_RAW(sub_8246B1F0) {
+  const uint32_t screen = ctx.r3.u32;
+  __imp__sub_8246B1F0(ctx, base);
+  if (!screen || screen != g_panel_screen.load() || !PanelShows()) return;
+  constexpr uint32_t kUpFlag = 5716, kDownFlag = 5720;
+  // (LEFT / RIGHT on the stop choose the mod. The game's check works them out at step 0 only - the story columns; at step 1 it stops
+  // after UP / DOWN (T1c on m40f: no step) - so they're read here from the same input word +64 with the same masks: the table at
+  // 0x82014470, 16 bytes a source (+20), +12 LEFT, +4 RIGHT. A step on the press, then every 8 checks while held, after 24.)
+  if (g_panel_sel == 1) {
+    const uint32_t source = Rd32(base + screen + 20);
+    const uint32_t word = Rd32(base + screen + 64);
+    const uint32_t masks = 0x82014470u + (source < 7 ? source : 0) * 16u;  // (0-6: D-pad, sticks and their mixes; 4 seen)
+    const bool left = (word & Rd32(base + masks + 12)) != 0, right = (word & Rd32(base + masks + 4)) != 0;
+    static int held = 0, was = 0;
+    const int dir = right ? 1 : left ? -1 : 0;
+    held = dir && dir == was ? held + 1 : 0;
+    const bool step = dir && (dir != was || (held >= 24 && held % 8 == 0));
+    was = dir;
+    if (step) {
+      const int n = g_panel_mods.load();
+      if (n > 0) g_panel_pick = (g_panel_pick.load() + dir + n) % n;
+      REXLOG_INFO("[svr2011] rtwm streak: MODS stop - mod {} of {}", g_panel_pick.load() + 1, n);
+    }
+  }
+  const bool up = Rd32(base + screen + kUpFlag) != 0, down = Rd32(base + screen + kDownFlag) != 0;
+  if (!up && !down) return;
+  const uint32_t row = WheelRow();
+  static const bool log = std::getenv("SVR2011_TEST_RTWM_PANEL_LOG") != nullptr;
+  if (log)
+    REXLOG_INFO("[svr2011] rtwm panel: input check - {} (input word +64 {:08X}, source +20 {}), wheel row {}, on MODS {}", up ? "UP" : "DOWN",
+                Rd32(base + screen + 64), Rd32(base + screen + 20), row, g_panel_sel.load());
+  const auto eat = [&](uint32_t flag) {
+    Wr32(base + screen + flag, 0);
+    if (!Rd32(base + screen + 5716) && !Rd32(base + screen + 5720) && !Rd32(base + screen + 5724) && !Rd32(base + screen + 5728)) ctx.r3.u64 = 0;
+  };
+  if (g_panel_sel == 1) {
+    g_panel_sel = 0;
+    if (up) {
+      eat(kUpFlag);  // (back to CREATED SUPERSTAR: the game's row 0 still)
+      REXLOG_INFO("[svr2011] rtwm streak: MODS stop left - UP, CREATED SUPERSTAR");
+    } else {
+      REXLOG_INFO("[svr2011] rtwm streak: MODS stop left - DOWN, the game's row 1");
+    }
+    return;
+  }
+  if (row == 0 && down) {
+    eat(kDownFlag);
+    g_panel_sel = 1;
+    REXLOG_INFO("[svr2011] rtwm streak: MODS stop reached - DOWN from CREATED SUPERSTAR");
+    return;
+  }
+  if (row == 1 && up) g_up_pending = 30;  // (the game's own UP to row 0, MODS when it gets there)
+}
+
+uint16_t RtwmModsPanelPad(uint16_t b) {
+  constexpr uint16_t kA = 0x1000;
+  static uint16_t was = 0;
+  const uint16_t pressed = b & ~was;
+  was = b;
+  if (!PanelShows()) {
+    g_panel_sel = 0, g_panel_click = 0, g_up_pending = 0;
+    return b;
+  }
+  const uint32_t row = WheelRow();
+  {  // (test aid, SVR2011_TEST_RTWM_PANEL_LOG=1: once a second while the wheel is up)
+    static const bool log = std::getenv("SVR2011_TEST_RTWM_PANEL_LOG") != nullptr;
+    static uint32_t n = 0;
+    if (log && (n++ % 60 == 0 || pressed))
+      REXLOG_INFO("[svr2011] rtwm panel: wheel row {}, on MODS {} (mods {}), pressed {:04X}", row, g_panel_sel.load(), g_panel_mods.load(), pressed);
+  }
+  if (const int p = g_up_pending.load(); p > 0) {
+    if (row == 0) {
+      g_panel_sel = 1, g_up_pending = 0;
+      REXLOG_INFO("[svr2011] rtwm streak: MODS stop reached - UP from the game's row 1");
+    } else {
+      g_up_pending = p - 1;
+    }
+  }
+  if (g_panel_sel == 1 && row != 0 && !g_up_pending.load()) g_panel_sel = 0;  // (the game turned without us)
+  if (const int c = g_panel_click.load(); c > 0) {  // (a tap on MODS: A held for two readings - the game's A takes it)
+    g_panel_click = c - 1;
+    b |= kA;
+  }
+  return b;
+}
+}  // namespace svr2011
+
+namespace {
+// Wide spaced capitals in our menus' font (MatchHudFont: the menu pages' own), as the game's labels are set: each letter apart by
+// `gap` of the size; `at` the middle of the line (centre) or its left (left).
+// The length of the UTF-8 character starting at t[i] (1 for a stray byte): letters with accents are several bytes.
+size_t CharLen(const std::string& t, size_t i) {
+  const uint8_t c = uint8_t(t[i]);
+  const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+  return i + n <= t.size() ? n : 1;
+}
+ImVec2 SpacedSize(ImFont* f, float px, const std::string& t, float gap) {
+  float w = 0, h = 0;
+  for (size_t i = 0; i < t.size();) {
+    const size_t n = CharLen(t, i);
+    const ImVec2 c = f->CalcTextSizeA(px, FLT_MAX, 0, t.c_str() + i, t.c_str() + i + n);
+    i += n;
+    w += c.x + (i < t.size() ? px * gap : 0), h = std::max(h, c.y);
+  }
+  return ImVec2(w, h);
+}
+void Spaced(ImDrawList* d, ImFont* f, float px, ImVec2 at, ImU32 colour, const std::string& t, float gap, bool centre, float shadow) {
+  const ImVec2 size = SpacedSize(f, px, t, gap);
+  float x = centre ? at.x - size.x * 0.5f : at.x;
+  const float y = at.y - size.y * 0.5f;
+  for (size_t i = 0; i < t.size();) {
+    const size_t n = CharLen(t, i);
+    const char *a = t.c_str() + i, *z = a + n;
+    if (shadow > 0) d->AddText(f, px, ImVec2(x + shadow, y + shadow), IM_COL32(0, 0, 0, 255), a, z);
+    d->AddText(f, px, ImVec2(x, y), colour, a, z);
+    x += f->CalcTextSizeA(px, FLT_MAX, 0, a, z).x + px * gap;
+    i += n;
+  }
+}
+
+class ModsPanel final : public rex::ui::ImGuiDialog {
+ public:
+  explicit ModsPanel(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {}
+
+ protected:
+  void OnDraw(ImGuiIO& io) override {
+    // (one log line each time the hint or the stop is first drawn: a run answers without pictures, which can't hold
+    // the overlay)
+    static int drawn = 0;  // (0 nothing, 1 the hint, 2 the stop)
+    static int shown_for = 0;  // (frames the wheel has been up on CREATED SUPERSTAR)
+    const auto said = [&](int what, const char* text) {
+      if (drawn != what) REXLOG_INFO("[svr2011] rtwm streak: {} drawn ({:.0f} x {:.0f})", text, io.DisplaySize.x, io.DisplaySize.y);
+      drawn = what;
+    };
+    if (!PanelShows()) return void((drawn = 0, shown_for = 0));
+    // (the screen's places in 1280 x 720, as the game's pictures show them; the menus are drawn to the height and
+    // centred, so a wider screen moves them to the middle)
+    const float w = io.DisplaySize.x, h = io.DisplaySize.y, u = h / 720.0f;
+    const auto P = [&](float x, float y) { return ImVec2(w * 0.5f + (x - 640) * u, h * 0.5f + (y - 360) * u); };
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    const ImU32 gold = IM_COL32(236, 186, 64, 255), dark = IM_COL32(16, 14, 12, 255), shade = IM_COL32(34, 28, 22, 255);
+    ImFont* f = svr2011::MatchHudFont();  // (the menu pages' font, not ImGui's own)
+    const ImU32 label_gold = IM_COL32(240, 198, 88, 255);  // (the game's label letters, from its pictures)
+    if (g_panel_sel.load() != 1) {
+      // On CREATED SUPERSTAR the picture under it is a superstar of the wheel: a small "MODS" and an arrow down just
+      // under the panel, right of the game's own arrow, says MODS is there (Main, 30 Dec: ease of use). A tap goes there.
+      if (WheelRow() != 0) return void((drawn = 0, shown_for = 0));
+      // (not in the wheel's first half second: the step turns 1 as A is pressed, while the story's page is still turning into the wheel -
+      // T1 m40e's picture had the hint over the Undertaker's card)
+      if (++shown_for < 30) return;
+      said(1, "the MODS hint under CREATED SUPERSTAR");
+      const ImVec2 a = P(298, 397), z = P(386, 423);
+      d->AddRectFilled(a, z, IM_COL32(10, 8, 6, 225), 5 * u);
+      d->AddRect(a, z, gold, 5 * u, 0, 1.5f * u);
+      const float hp = 17 * u;
+      Spaced(d, f, hp, ImVec2(a.x + 8 * u, (a.y + z.y) * 0.5f), label_gold, "MODS", 0.12f, false, 0);
+      const float ax = z.x - 16 * u, ay = (a.y + z.y) * 0.5f;
+      d->AddTriangleFilled(ImVec2(ax - 7 * u, ay - 4 * u), ImVec2(ax + 7 * u, ay - 4 * u), ImVec2(ax, ay + 5 * u), gold);
+      svr2011::HudShot("rtwm mods hint");  // (test pictures with the overlay: SVR2011_TEST_HUD_SHOT - match_hud.h)
+      if (ImGui::IsMouseClicked(0)) {
+        const ImVec2 m = io.MousePos;
+        if (m.x >= a.x && m.x <= z.x && m.y >= a.y && m.y <= z.y) g_panel_sel = 1;
+      }
+      return;
+    }
+    said(2, "the MODS stop");
+    // The middle panel (CREATED SUPERSTAR's picture: 175,198 - 385,392), ours over it: our icon, a figure in a cog.
+    d->AddRectFilledMultiColor(P(177, 200), P(383, 390), shade, shade, dark, dark);
+    d->AddRect(P(175, 198), P(385, 392), gold, 0, 0, 3 * u);
+    const ImVec2 c = P(280, 266);
+    for (int k = 0; k < 10; ++k) {
+      const float t = float(k) * 3.14159265f / 5;
+      d->AddCircleFilled(ImVec2(c.x + std::cos(t) * 48 * u, c.y + std::sin(t) * 48 * u), 9 * u, gold);
+    }
+    d->AddCircleFilled(c, 44 * u, gold);
+    d->AddCircleFilled(c, 35 * u, dark);
+    d->AddCircleFilled(ImVec2(c.x, c.y - 13 * u), 9 * u, gold);
+    d->AddRectFilled(ImVec2(c.x - 15 * u, c.y), ImVec2(c.x + 15 * u, c.y + 21 * u), gold, 7 * u);
+    // The gold label across it (CREATED SUPERSTAR's: 310,343 - 660,387, slanted ends, chevrons out), MODS on it.
+    const ImVec2 q[4] = {P(322, 345), P(650, 345), P(638, 385), P(310, 385)};
+    d->AddQuadFilled(q[0], q[1], q[2], q[3], IM_COL32(10, 8, 6, 255));  // (opaque: the game's CREATED SUPERSTAR under it showed through, T1 m40e)
+    d->AddQuad(q[0], q[1], q[2], q[3], gold, 2.5f * u);
+    d->AddTriangleFilled(P(312, 351), P(330, 365), P(312, 379), IM_COL32(200, 40, 30, 255));
+    d->AddTriangleFilled(P(648, 351), P(630, 365), P(648, 379), IM_COL32(200, 40, 30, 255));
+    const float px = 30 * u;
+    std::string label = "MODS";
+    {
+      std::lock_guard lock(g_panel_mutex);
+      const size_t k = size_t(g_panel_pick.load());
+      if (k < g_panel_names.size()) label = g_panel_names[k];
+    }
+    const ImVec2 mid = P(480, 365);
+    // (a long name is set smaller, to stay inside the label's 300 px)
+    float lpx = px;
+    while (lpx > 14 * u && SpacedSize(f, lpx, label, 0.18f).x > 300 * u) lpx -= 1 * u;
+    Spaced(d, f, lpx, mid, label_gold, label, 0.18f, true, 2 * u);
+    if (g_panel_mods.load() > 1) {  // (small arrows: LEFT / RIGHT go through the mods)
+      const float half = SpacedSize(f, lpx, label, 0.18f).x * 0.5f + 12 * u, ay = mid.y;
+      d->AddTriangleFilled(ImVec2(mid.x - half, ay - 6 * u), ImVec2(mid.x - half, ay + 6 * u), ImVec2(mid.x - half - 8 * u, ay), label_gold);
+      d->AddTriangleFilled(ImVec2(mid.x + half, ay - 6 * u), ImVec2(mid.x + half, ay + 6 * u), ImVec2(mid.x + half + 8 * u, ay), label_gold);
+    }
+    // (how many, small, under the label)
+    const PanelWords& t = Words();
+    const int n = g_panel_mods.load();
+    (void)t;
+    const std::string sub = n == 1 ? std::string("MODS") : fmt::format("MODS   {} / {}", g_panel_pick.load() + 1, n);
+    const float spx = 16 * u;
+    Spaced(d, f, spx, ImVec2(c.x, P(0, 330).y), IM_COL32(230, 225, 215, 255), sub, 0.08f, true, 1 * u);
+    svr2011::HudShot("rtwm mods stop");
+    if (ImGui::IsMouseClicked(0)) {  // (a click / tap on the panel or its label: A)
+      const ImVec2 m = io.MousePos, a = P(175, 198), z = P(660, 392);
+      if (m.x >= a.x && m.x <= z.x && m.y >= a.y && m.y <= z.y) g_panel_click = 2;
+    }
+  }
+};
+}  // namespace
+
+namespace svr2011 {
+void InstallRtwmModsPanel(rex::ui::ImGuiDrawer* drawer) { new ModsPanel(drawer); }  // (lives for the whole run)
+}  // namespace svr2011

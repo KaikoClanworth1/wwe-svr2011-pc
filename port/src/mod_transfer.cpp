@@ -17,6 +17,7 @@
 // thread). The joiner keeps a window of requested ranges: it grows while ranges come back whole and halves
 // when one is late, so a slow or busy link isn't flooded.
 #include "mod_transfer.h"
+#include "move_packs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -179,6 +180,12 @@ void RefreshSet() {
     m.dir = mods / m.kind / m.id;
     std::error_code ec;
     if (!fs::is_directory(m.dir, ec)) continue;  // (the test aid's made-up lines)
+    // (never offered: not in the list the joiner sees, so it can't ask for it and isn't told of it at every ring match)
+    if (m.kind == "Backstage") {
+      static std::set<std::string> told;
+      if (told.insert(m.id).second) REXLOG_INFO("mod transfer: Backstage\\{} isn't offered: backstage mods are never sent", m.id);
+      continue;
+    }
     for (const auto& e : fs::recursive_directory_iterator(m.dir, ec)) {
       if (!e.is_regular_file()) continue;
       const std::string rel = fs::relative(e.path(), m.dir, ec).generic_string();
@@ -190,6 +197,11 @@ void RefreshSet() {
       m.bytes += e.file_size(ec);
       ++m.count;
     }
+    // (its moves play on other ids here, because another of this game's packs shared them - move_packs.h: the joiner's
+    // copy would play them on the ids its files write, another match. Its key holds those ids (online_files.cpp), so
+    // a fetched copy could never match it either: never sent, the mod is off for that match)
+    if (MovedMovesHash(m.kind, m.id) && m.unsendable.empty())
+      m.unsendable = "pack.txt (its moves share move ids with another of the host's mods)";
     g_set_text += m.kind + "\t" + m.id + "\t" + m.version + "\t" + m.crc + "\t" + m.name + "\t" +
                   std::to_string(m.bytes) + "\t" + std::to_string(m.count) + "\t" + m.unsendable + "\n";
     g_host_mods.push_back(std::move(m));
@@ -706,7 +718,7 @@ void Run(std::vector<ModOffer> wanted) {
     if (!SafeName(it->kind) || !SafeName(it->id) || !SafeName(it->crc)) return fail("A mod's name can't be a folder name.");
     if (it->bytes > max_mod)
       return fail(it->name + " is " + std::to_string(it->bytes >> 20) + " MB: more than the " +
-                  std::to_string(max_mod >> 20) + " MB a mod may be (online_mod_max_mb).");
+                  std::to_string(max_mod >> 20) + " MB a mod may be here (online_mod_max_mb). Look for it in Discovery, in the launcher's Mods.");
     total += it->bytes;
     plan.emplace_back(uint16_t(it - set.begin()), *it);
   }

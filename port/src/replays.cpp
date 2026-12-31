@@ -40,6 +40,7 @@
 
 #include "match_box.h"
 #include "mystery_opponent.h"
+#include "ring_rules.h"
 
 #include "generated/default/svr2011_init.h"
 #include "thread_cpu.h"
@@ -147,6 +148,7 @@ REX_HOOK_RAW(sub_82322DA0) {
   if (task != last_task || state != last_state) {
     REXLOG_INFO("[svr2011] match end: step {} (task {:08X}, +20 {})", state, task, Rd32(base + task + 20));
     if (task != last_task) svr2011::MatchBoxMatchEnded();  // (a new end task - its first step 0, or 1 after a win: the box)
+    if (task != last_task || state < last_state) svr2011::NoteStageHeap("the match is over");  // (once an end: ring_rules.h, a log line)
     if (state == 0) svr2011::LoadWatchStart();  // (a mode leaving the practice ring: thread_cpu.h)
     last_task = task, last_state = state, since = Clock::now(), told = false;
     return;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <rex/ppc.h>
 
@@ -39,11 +40,16 @@ struct OnlineRulesSetup {
   // BACKSTAGE (TRIPLE THREAT / FATAL-4-WAY / TAG TEAM TORNADO, suggestion 5cdfab): the area's rule 0x70 + area,
   // played with the session's people and teams - shaped like `like` (the session's rule), as the offline BACKSTAGE
   // submenus do (match_types.cpp). -1: not backstage.
+  // (ONE ON ONE: like ~0 - the area's own one on one rule 0x1B + area, not reshaped; online_rooms.h)
   int backstage = -1;
   uint32_t like = 0;
+  int six = 0;  // (6-MAN in a room: match_types.cpp HctpSix - 1 three teams of two, 2 ten minutes with a holder, 3 three against three)
+  bool six_sym = false;  // (1 with the partners SYM's rooms have)
   int set = 0;
 };
 OnlineRulesSetup OnlineRulesFor(uint32_t rule);
+// A backstage area of the game's (0-6) by its menu name: "PARKING LOT" ("AREA 1" while the menu's text isn't read). Any thread.
+std::string OnlineAreaName(int area);
 
 // The HOST's Player Match lobby, each frame while it waits (online_cpu.cpp's
 // lobby hook): the port rules' CPU slots - MYSTERY OPPONENT's hidden one.
@@ -59,6 +65,8 @@ bool OnlineLobbyIsCpu(uint8_t* base, uint32_t lobby, uint32_t j);
 bool OnlineLobbyView(uint32_t* state, uint32_t* cursor, uint8_t** base, uint32_t* lobby);
 // Was the lobby's screen up within `ms` (its keyboard over it stops its frames)?
 bool OnlineLobbySeenWithin(int64_t ms);
+// The Player Match lobby is past START, on its way into the match (its states after 22; a start given up goes back to 11 or 22).
+bool OnlineLobbyStarting();
 void OnlineLobbyMakeCpu(PPCContext& ctx, uint8_t* base, uint32_t lobby, uint32_t j, const char* shown);
 
 }  // namespace svr2011

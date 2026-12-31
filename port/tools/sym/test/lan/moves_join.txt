@@ -1,0 +1,63 @@
+wait 1500
+stick L -32768 0 700
+wait 300
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+stick R 0 32767 90
+wait 600
+stick R 0 -32768 120
+wait 7000
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+stick R 0 32767 90
+wait 600
+stick R 32767 0 120
+wait 7000
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+stick R 0 32767 90
+wait 600
+stick R 0 32767 120
+wait 7000
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+wait 7810
+stick L -32768 0 350
+press X 120
+wait 900
+stick R 0 32767 90
+wait 600
+stick R -32768 0 120
+wait 7000
+stick L -32768 0 350
+press X 120
+wait 900

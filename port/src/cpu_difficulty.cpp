@@ -28,6 +28,7 @@
 #include <rex/logging.h>
 #include <rex/ppc.h>
 
+#include "backstage_normal.h"
 #include "cpu_smart.h"
 #include "frame_rate.h"
 #include "graphics_page.h"
@@ -279,7 +280,9 @@ REX_HOOK_RAW(sub_8221DD88) {
   // once, and every accepted press - the caller, the kind (r4), the person, the window in frames (+1376), the frame.
   static const bool log = std::getenv("SVR2011_TEST_WINDOW_LOG") != nullptr;
   const uint32_t lr = uint32_t(ctx.lr), ch = ctx.r3.u32, kind = ctx.r4.u32;
+  const uint32_t age = svr2011::HctpReversalAsk(base, ch);  // (an HCTP room only: its own window)
   svr2011::WithLevel(base, svr2011::EffectiveCpuTuning().pin, [&] { __imp__sub_8221DD88(ctx, base); });
+  svr2011::HctpReversalAsked(base, ch, age, ctx.r3.u32 != 0);
   if (log && ch >= 0x40000000u && ch < 0xF0000000u) {
     static std::mutex m;
     static std::vector<uint64_t> seen;
@@ -355,7 +358,10 @@ void MeterWriter(PPCContext& ctx, uint8_t* base, const char* name) {
 }
 }  // namespace
 REX_EXTERN(__imp__sub_821F5370);
-REX_HOOK_RAW(sub_821F5370) { MeterWriter<__imp__sub_821F5370>(ctx, base, "add"); }
+REX_HOOK_RAW(sub_821F5370) {
+  if (svr2011::HctpMeterHeld(base)) return;  // (an HCTP room: hctp/meter.cpp)
+  MeterWriter<__imp__sub_821F5370>(ctx, base, "add");
+}
 REX_EXTERN(__imp__sub_821F3010);
 REX_HOOK_RAW(sub_821F3010) { MeterWriter<__imp__sub_821F3010>(ctx, base, "reset"); }
 REX_EXTERN(__imp__sub_821F1CC0);
@@ -396,6 +402,17 @@ REX_HOOK_RAW(sub_8281B168) {
     return;
   }
   __imp__sub_8281B168(ctx, base);
+}
+
+// (the same step of a backstage grid: its worker, its frees and its rebuild are the ones above)
+REX_EXTERN(__imp__sub_8281ABB0);
+REX_HOOK_RAW(sub_8281ABB0) {
+  if (GridGuardOff()) {
+    __imp__sub_8281ABB0(ctx, base);
+    return;
+  }
+  std::unique_lock lock(g_grid_mutex, std::try_to_lock);
+  if (lock.owns_lock()) __imp__sub_8281ABB0(ctx, base);
 }
 
 REX_EXTERN(__imp__sub_8281E398);

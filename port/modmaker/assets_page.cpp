@@ -811,11 +811,11 @@ void Draw() {
     ImGui::EndChild();
     return;
   }
-  ImGui::BeginChild("tree", ImVec2(340 * g_scale, 0), true);
+  BeginPane("tree", ImVec2(340 * g_scale, 0), true);
   ImGui::SetNextItemWidth(-1);
   ImGui::InputTextWithHint("##find", "find in the open parts of the tree", g_find, sizeof g_find);
   Tree(*g_root, Lower(g_find));
-  ImGui::EndChild();
+  EndPane();
   ImGui::SameLine();
   ImGui::BeginChild("viewer", ImVec2(0, 0), true);
   Viewer();

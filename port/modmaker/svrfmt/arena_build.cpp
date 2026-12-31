@@ -137,6 +137,41 @@ bool CopyAudienceLightmap(Arena& to, const Arena& from) {
   return done;
 }
 
+int FarCrowdAreas(const Arena& a) {
+  auto lines = [](const Bytes& text) {  // (an area: a line that isn't a remark and holds four corners, twelve numbers)
+    int n = 0;
+    size_t i = 0;
+    while (i < text.size()) {
+      size_t end = i;
+      while (end < text.size() && text[end] != '\n' && text[end] != '\r') ++end;
+      int numbers = 0;
+      bool in = false, remark = false;
+      for (size_t k = i; k < end && !remark; ++k) {
+        const char c = char(text[k]);
+        if (c == ';') remark = true;
+        else if ((c >= '0' && c <= '9') || c == '-' || c == '.' || c == '+') numbers += !in, in = true;
+        else in = false;
+      }
+      n += numbers >= 12;
+      i = end + 1;
+    }
+    return n;
+  };
+  int worst = 0;
+  for (const auto& e : a.entries) {
+    if (e.id != 0x4E20 && e.id != 0x4E2A) continue;
+    std::vector<PachEntry> subs;
+    if (!PachRead(Unpack(e.data), subs)) continue;
+    int first = 0, second = 0;
+    for (const auto& sub : subs) {
+      if (sub.id == 21201 || sub.id == 21202) first += lines(Unpack(sub.data));
+      if (sub.id == 21203 || sub.id == 21204) second += lines(Unpack(sub.data));
+    }
+    worst = std::max({worst, first, second});
+  }
+  return worst;
+}
+
 int HideCrowd(Arena& a) {
   int n = 0;
   for (auto& e : a.entries) {
@@ -173,7 +208,7 @@ std::vector<int> LibraryModels(const Arena& src) {
   return out;
 }
 
-int CopyModelInto(Arena& dst, int host_model, const Arena& src, int src_model, std::string* error) {
+int CopyModelInto(Arena& dst, int host_model, const Arena& src, int src_model, std::string* error, int only_mesh) {
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     return -1;
@@ -190,6 +225,7 @@ int CopyModelInto(Arena& dst, int host_model, const Arena& src, int src_model, s
   const int first = int(host.meshes.size());
   std::vector<Mesh> add;
   for (const auto& sm : from.meshes) {
+    if (only_mesh >= 0 && &sm != from.meshes.data() + only_mesh) continue;
     bool empty = true;
     for (const auto& st : sm.strips) empty &= st.indices.size() < 3;
     if (empty || sm.verts.empty()) continue;
@@ -513,6 +549,130 @@ int CropCrowd(Arena& a, const std::map<int, int>& keep) {
     e.data = packed ? BpeEncode(pach) : pach;
   }
   return left_out;
+}
+
+// ---- light looks
+namespace {
+// every 25-byte key of the set's fill and directional channels: fn(channel, key) (key: u8 frames, f32 x3 position,
+// s16 x3 rotation, u16 x3 colour x 4096; all little-endian)
+template <typename Bank, typename Fn>
+bool LightKeys(Bank& bank, int set, Fn fn, std::set<size_t>* done = nullptr) {
+  size_t p = bank.size() >= 16 && (!std::memcmp(bank.data(), "YMKs", 4) || !std::memcmp(bank.data(), "YMBs", 4)) ? 16 : 0;
+  if (bank.size() < p + 0x104) return false;
+  auto u16 = [&](size_t at) { return uint32_t(bank[at]) | uint32_t(bank[at + 1]) << 8; };
+  auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+  const uint32_t n = u32(p + 0x100);
+  const size_t dir = p + 0x104, base = dir + 16 * size_t(n);
+  if (n > 4096 || base > bank.size()) return false;
+  bool found = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    const size_t d = dir + 16 * i;
+    const int y = bank[d];
+    if (int(u16(d + 2)) != set) continue;
+    found = true;
+    if (!(y <= 1 || (y >= 10 && y <= 13))) continue;
+    const int frames = int(std::max<uint32_t>(1, u32(d + 8)));
+    size_t q = base + u32(d + 4);
+    if (done && !done->insert(q).second) continue;
+    for (int f = 0; q < bank.size() && f < frames;) {
+      const uint8_t b = bank[q];
+      if (b < 0x60) { f += b ? b : 1, ++q; continue; }
+      size_t sz = b - 0x60;
+      if (b == 0x60) {
+        if (q + 3 > bank.size()) break;
+        sz = u16(q + 1), q += 3;
+      } else {
+        ++q;
+      }
+      if (q + sz > bank.size()) break;
+      size_t r = q, rs = sz;
+      if (rs && (bank[r] & 0x80)) {  // (an event block first)
+        const size_t ev = std::min<size_t>(1 + (bank[r] & 0x7f), rs);
+        r += ev, rs -= ev;
+      }
+      if (rs >= 25) fn(y, &bank[r]);
+      q += sz, ++f;
+    }
+  }
+  return found;
+}
+float KeyF32(const uint8_t* k) { float f; std::memcpy(&f, k, 4); return f; }
+void KeyColor(uint8_t* k, const float rgb[3]) {
+  for (int a = 0; a < 3; ++a) {
+    const uint32_t v = uint32_t(std::clamp(rgb[a], 0.0f, 15.99f) * 4096.0f + 0.5f);
+    k[19 + 2 * a] = uint8_t(v), k[20 + 2 * a] = uint8_t(v >> 8);
+  }
+}
+int Slot(int y) { return y <= 1 ? y : y - 8; }  // 0 1 | 2..5
+}  // namespace
+
+bool ReadLightLook(const Bytes& bank, int set, LightLook& out) {
+  out = LightLook();
+  bool seen[6] = {};
+  return LightKeys(bank, set, [&](int y, const uint8_t* k) {
+    const int s = Slot(y);
+    if (seen[s]) return;
+    seen[s] = true;
+    float c[3], v[3];
+    for (int a = 0; a < 3; ++a) c[a] = (k[19 + 2 * a] | k[20 + 2 * a] << 8) / 4096.0f, v[a] = KeyF32(k + 1 + 4 * a);
+    if (y <= 1) {
+      out.fill_on[y] = true, std::memcpy(out.fill[y], c, sizeof c);
+    } else {
+      const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      out.dir_on[y - 10] = true, std::memcpy(out.col[y - 10], c, sizeof c);
+      for (int a = 0; a < 3; ++a) out.dir[y - 10][a] = len > 1e-3f ? v[a] / len : (a == 1 ? -1.0f : 0.0f);
+    }
+  });
+}
+
+int WriteLightLook(Bytes& bank, int set, const LightLook& look, bool keep_key, std::set<size_t>* done) {
+  bool wrote[6] = {};
+  LightKeys(bank, set, [&](int y, uint8_t* k) {
+    if (y == 12 && keep_key) return;
+    wrote[Slot(y)] = true;
+    if (y <= 1) return KeyColor(k, look.fill[y]);
+    KeyColor(k, look.col[y - 10]);
+    const float* d = look.dir[y - 10];
+    const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dl < 1e-3f) return;
+    float v[3];
+    for (int a = 0; a < 3; ++a) v[a] = KeyF32(k + 1 + 4 * a);
+    float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (len < 1.0f) len = 100000.0f;  // (10 units x 100: a light that sat at the centre)
+    for (int a = 0; a < 3; ++a) {
+      const float f = d[a] / dl * len;
+      std::memcpy(k + 1 + 4 * a, &f, 4);
+    }
+  }, done);
+  return int(std::count(wrote, wrote + 6, true));
+}
+
+int ScaleLightSet(Bytes& bank, int set, const float rgb[3], std::set<size_t>* done) {
+  bool wrote[6] = {};
+  LightKeys(bank, set, [&](int y, uint8_t* k) {
+    float c[3];
+    for (int a = 0; a < 3; ++a) c[a] = (k[19 + 2 * a] | k[20 + 2 * a] << 8) / 4096.0f * rgb[a];
+    KeyColor(k, c), wrote[Slot(y)] = true;
+  }, done);
+  return int(std::count(wrote, wrote + 6, true));
+}
+
+bool SetLightColor(Bytes& bank, int set, int channel, const float rgb[3]) {
+  bool wrote = false;
+  LightKeys(bank, set, [&](int y, uint8_t* k) {
+    if (y == channel) KeyColor(k, rgb), wrote = true;
+  });
+  return wrote;
+}
+
+std::vector<int> LightSetIds(const Bytes& bank) {
+  std::set<int> ids;
+  const size_t p = bank.size() >= 16 && (!std::memcmp(bank.data(), "YMKs", 4) || !std::memcmp(bank.data(), "YMBs", 4)) ? 16 : 0;
+  if (bank.size() < p + 0x104) return {};
+  const uint32_t n = uint32_t(bank[p + 0x100]) | uint32_t(bank[p + 0x101]) << 8 | uint32_t(bank[p + 0x102]) << 16;
+  if (n > 4096 || p + 0x104 + 16 * size_t(n) > bank.size()) return {};
+  for (uint32_t i = 0; i < n; ++i) ids.insert(bank[p + 0x104 + 16 * i + 2] | bank[p + 0x104 + 16 * i + 3] << 8);
+  return {ids.begin(), ids.end()};
 }
 
 }  // namespace svrfmt

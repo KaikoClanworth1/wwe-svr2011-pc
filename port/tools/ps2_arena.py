@@ -408,7 +408,7 @@ def build(disc, stage_name, game_dir, out, host=1, report=False, crowd='host', g
 
     texs = keep_tex + add_tex
     data = pack(texs)
-    budget = max(len(open(hostp, 'rb').read()), ap.ARENA_FILE_MAX) if len(gb) == 1 else len(open(hostp, 'rb').read())
+    budget = max(len(open(hostp, 'rb').read()), ap.ARENA_FILE_ANY) if len(gb) == 1 else len(open(hostp, 'rb').read())
     rnd = 0
     while len(data) > budget:
         rnd += 1
@@ -652,7 +652,7 @@ def convert(disc, game, key, out, pac11, base=None, name=None, crowd='host', pro
     with open(os.path.join(mod, 'manifest.txt'), 'w', newline='\n') as f:
         f.write('type=arena\nid=%s\nname=%s\nauthor=%s stage %s, ported by port tools\nversion=1.0\nbase=%s\n'
                 % (mod_id, name, label, key, ap.BASE_NAMES[base])
-                + ap.needs_line(open(os.path.join(mod, 'arena.pac'), 'rb').read(), host_len)
+                + ap.needs_line(open(os.path.join(mod, 'arena.pac'), 'rb').read(), host_len, notes)
                 + ('crowd=0\n' if crowd == 'none' else '')
                 + 'crowd_source=%s\n' % ('none' if crowd == 'none' else 'host'))
     prog(92, 'packing the mod')

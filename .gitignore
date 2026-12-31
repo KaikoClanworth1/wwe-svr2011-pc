@@ -5,6 +5,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/recomplauncher.json
 !/LICENSE
 !/CONTRIBUTORS.md
 !/docs/
@@ -40,3 +41,9 @@ __pycache__/
 .idea/
 Thumbs.db
 .DS_Store
+
+# local work folders (may hold game data)
+/port/tools/work/
+/port/tools/out/
+/port/cache/
+/port/8/

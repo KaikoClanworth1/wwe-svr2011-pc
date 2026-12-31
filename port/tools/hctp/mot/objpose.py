@@ -20,7 +20,7 @@ def states(data, decode=hmot.decode_obj):
         for s in decode(p)['subs']:
             if s['op'] == 0x7b:
                 tr[s['ref']] = s['trans']
-            elif 'root' in s and s['op'] in (0x7e, 0x7d):
+            elif 'root' in s:   # (0x7e, 0x7d, and the masked forms, 0x7a and 0x50-0x5f: they carry one too)
                 root = s['root']
             if 'bones' in s:
                 for k, v in s['bones'].items():

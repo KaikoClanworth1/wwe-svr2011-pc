@@ -80,7 +80,7 @@ Run offline with the current tools, unchanged (`tools/wwe13_entrance.py convert`
 | bodies, all people | done |
 | camera (cuts, zoom, both angles) | done; the third camera track (y2) is dropped |
 | ropes, turnbuckles | done |
-| props | done where 2011 has the prop (see above). Missing ones can be added as entrance props are now |
+| props | done where 2011 has the prop (see above; in a hand: "A prop in a hand" below). Missing ones can be added as entrance props are now |
 | cars and bikes | done for the known models |
 | people | the converter puts generic bodies in; Story Designer puts the player's cast there [seen, section 8] |
 | who stands where | the cast fills the script's people slots: 2011's scenes use 0-6, and 20 Universe scenes also use 7 (the manager). The moment names the script's person itself, so they may work as they are [L] |
@@ -226,3 +226,223 @@ The user asked for SvR 2010, WWE '12, 2K16, 2K17 and 2K18 too, "all scenes with 
 - 2K16 and 2K17 read with the present converter, so nothing there needs new format work. They aren't offered: they would add no scene.
 - **WWE 2K18** has no Xbox 360 version. Its files would need a reader of their own, and its scenes were not seen.
 - **What could still be had from '13:** the 20 scenes with a choice (five sets: the question and three answers), 2 scenes with a prop to port, 4 backstage ones with their room.
+
+## 11. Story Designer scenes around an exhibition match: a reading (29 December 2026; nothing built or run)
+
+Asked by Main after a player's idea (Universe cutscenes in exhibition matches; EXTRA_UNIVERSE.md 43.3 has why Universe's own scenes can't
+be used there). The idea: a Story Designer scene (4000-4999) before an exhibition match or after it, with the match's own people cast in.
+Read by the Cutscene Porting and Universe chats. **[C]** = read in the game's code, **[seen]** = seen in an earlier test game, **[?]** = not known.
+
+**Read [C]**
+- A one-scene story can be made in memory with no `.sas` behind it: `sub_82761198` frees an old play object, makes a new one (3152 bytes,
+  `sub_8262B270`, constructor `sub_8262AE28`; freed by `sub_822FC588`), builds a default story header (20112 bytes, `sub_82628680`), gives it
+  to the play object (`sub_8262A1E8`), builds one moment on the stack (`sub_82627FB0`: scene number, the script's own people as cast, first /
+  last page `sub_82626608` / `sub_82626618`), then `sub_82629870(play, 0)` and `sub_8262A6A0(play, moment, 1)`.
+- It reads its scene from an object at `*0x82EDE668` (+4 the number). Its caller `sub_82761530` has no direct caller found (a table entry or
+  dead code): its steps would be copied, not called.
+- `sub_827617B8` (a 272-byte object's constructor) frees the play object (`sub_8262B078`, 0 into `0x82EC4C84`); it doesn't make one.
+- A match moment checks its people against its type (`sub_8266AE90`, also `sub_826356B0`), so not every exhibition type would pass.
+- Scenes that fit two people in the ring, from the scripts' people (the cast's role byte must name these, not always 0 and 1):
+  PRE-MATCH 4107 Kicked (0,2), 4111 Object (0,2), 4112 Big Dive (0,2), 4113 Under the Ring (0,2), 4246 Undertaker Arrives (0,1);
+  POST-MATCH 4156 Hand-Shake (0,1), 4160 Title Win (0,1), 4162 Rumble (0,1), 4150 Not Done (0,2), 4151 Reversed (0,2), 4157 Bitter (0,2),
+  4261 Carried Away (0,5: 5 the Diva's place). 4160, 4162 and 4246 are special cases by name. Which role wins or attacks isn't read.
+- The scene list (`SASE/DATA` child 0) has no people count; that is in the EVP script.
+
+**Seen [seen]** (earlier Story Designer tests, not for this idea)
+- A scene moment goes on into its match moment.
+- At a story's end PLAY lands on the practice ring, "Press START button For Main Menu", not back in the LIST.
+- A 13th caption overwrites the moment's choice record and the scene then waits for ever (section 9's trap).
+
+**Not known [?]**
+- What PLAY in the LIST calls; whether a play object can hold scene, match, scene built this way.
+- What playing a story writes (the `.sas`, the save, a "played" mark, achievements, records). PREVIEW in the editor saves the story first;
+  the player was never compared before and after.
+- Whether a scene plays with no captions.
+
+**What it would take**
+1. A proof run, about a day: at an exhibition's match start, a one-scene story built the `sub_82761198` way (4107, the two people), then on
+   into the ordinary match; the save compared byte for byte before and after.
+2. If it holds: the post-match side at the result (the winner known), the story's end replaced by the exhibition's own way on, a scene pool
+   with each scene's roles, captions (texts in five languages) or none, a setting.
+3. Proof rows: match types, women, mods, a missing modded scene (`cutscene_mods.cpp`'s stand-in reads the play object's moments at +3048 /
+   +3052, so ours must be laid out as the game's).
+Several days after 1, medium risk (the play object's life and the change of mode, Story Designer to exhibition and back). One on one only
+(no fitting scene for tag or more). A scene before and after the match, not run-ins during it.
+
+## 12. Exhibition scenes, the second reading (29 December 2026; read in code and data, nothing run)
+
+Decided for 2.3.0. The Universe chat leads (`src/exhib_scenes.cpp`: hooks, choice, setting). **[C]** read in code, **[D]** measured in the
+scene files, **[?]** open.
+
+**Launch block** [C]: `*0x82E3DDFC` (`sub_82573EA8`), 23,824 bytes. +76 story number (0-9 a save slot, 100-102 built in, no `.sas`), +80 u16 moment
+to start at (FFFF: the start), +84 / +88 / +92 the player's own cast entry, +96 what the menu asked for, +108 the runner's kind (0 start,
+1 editor preview, 2 go on after a scene or match), +128 people data (`sub_82573EB8`), +5872 match setup (`sub_82573EF8`, 2,808 bytes, its scene
+list at its +500), +8680, +8696. Game mode number: `sub_825740C8()` + 10416 (8 story runner, 9 Story Designer's menus).
+
+**App states** [C]: `*0x82E35464` is the mode; `sub_8286E4C0(mode, factory)` puts a 4-byte factory object at mode +8. Its vtable: `0x820031A0` show
+(menus, a match and a scene all run in it), `0x820059DC` clean up and build again (every ordinary way on), `0x820059E0` the story runner
+(112 bytes, `sub_822FEA90`, update `sub_822FF130`).
+
+**PLAY's own call** [C]: there is no direct one. The show's leaving function `sub_82250340` decides:
+mode number 8 (a scene or match of a story ended) -> +108 = 2, runner; mode 9 with +96 == 0 (PLAY) -> +108 = 0, runner; +96 == 1 (PREVIEW) -> +108 = 1,
+runner; everything else, an exhibition's menus and its match too -> `0x820059DC`. So that function is the one place for both sides: before
+the match (the menus' show ends) and after it (the match's show ends).
+
+**The runner** [C]: +40 play object, +64 kind, +68 stage. 0 `sub_822FCE50` makes the play object (`sub_8262B270`) -> 1 -> 3 `sub_822FB458` header
+(`sub_8262A1E8(play, header)`, `sub_82629870(play, moment)`) -> 4 `sub_822FB6E0` moments (`sub_8262A6A0(play, moments, count)`) -> 7 `sub_822FEBF0` /
+`sub_822FDCD8` fill the match setup for a scene and go to the show -> (kind 2) 5 `sub_822FD800` result, branch, on -> 8 `sub_822FD0B0` the end.
+**The end** goes to `0x820059DC` too and frees the play object (`sub_822FC588`): the same way on as from the menus. Only the editor's
+preview goes back to the show.
+
+**The route** (proposal, [?] until run): after `sub_82250340` has done its work and left a `0x820059DC` factory at mode +8, keep a copy of the setup,
+set +76 = 100, +80 = FFFF, +108 = 0 and make the factory `0x820059E0`. While our flag is on, hand our own header and one moment to
+`sub_8262A1E8` and `sub_8262A6A0`. At `sub_822FD0B0` (kind not the editor's) put the setup and the mode number back; its own `0x820059DC` then goes on
+into the match, or into the menu after it.
+- `sub_822FDCD8` overwrites the match setup and mode number and touches the people data (+128; no pointers found in it, 29 Dec: its destructor frees nothing). What must be kept is
+  the first thing the proof has to show: compare the block before and after.
+- Open: which show ended (the menus' or the match's), whether the runner's step 5 asks to save for story 100, the profile writes.
+
+**Play object** (3,152 bytes) [C]: +0 kind (1 editor), +28 the chain table from the header, +32 u16 current moment, +3048 moments, +3052 count (`sub_8262A6A0`
+frees the old and copies count x 4,056 bytes), +3144 the asset object. `sub_8262A670` gives the current moment.
+
+**Captions** [C]: a page's person holds the page (`+112`) only when it has a caption (`sub_826978D0`: count at +1348 over 0). With none nothing holds it and
+the page ends with its motion. So a scene should run through by itself without captions, and nothing waits for a button. [?] until seen.
+
+**Roles** [D]: from the hips' height in the track banks (a man on his feet or on the mat), page by page. "Role" is the cast record's role byte.
+
+| scene | role 0 | role 1 / 2 |
+|---|---|---|
+| 4107 KICKED, 4111 OBJECT, 4112 BIG DIVE, 4113 UNDER THE RING (before) | attacks | 2: is beaten, stays down |
+| 4246 UNDERTAKER ARRIVES (before) | speaks, leaves the ring | 1: appears |
+| 4150 NOT DONE (after) | **winner**, beats him again | 2: loser, down from the first page |
+| 4151 REVERSED (after) | **loser**, down, then turns it round | 2: winner, ends down |
+| 4157 BITTER (after) | **loser**, down, attacks the hand offered | 2: winner, ends down |
+| 4156 HAND SHAKE (after) | winner, stays in the ring | 1: loser, leaves |
+| 4160 TITLE WIN, 4162 RUMBLE (after) | winner, on the turnbuckles | 1: loser, outside |
+
+**WWE '13's, when the player has ported them** (by the source's number; the game's number comes from the mod's `scenes.txt`) [D]:
+
+| when | scenes | role 0 | the other role |
+|---|---|---|---|
+| before | 5000 (role 1), 5009, 5010, 5015, 5019, 5004 | attacks | is beaten |
+| before | 5007 PRE-MATCH SURPRISE ATTACK | attacks | 2 is beaten (its text says the other way round) |
+| before | 4123 CHARGE OPPONENT ENTRANCE, 5205 SKIRMISH 1 | either | 2 / 1 either |
+| after | 5600, 5601 | winner, beats him again | 2 loser, down from the start |
+| after | 4281 RIVAL'S TRON 1 | winner | 2 loser, gets away |
+| after | 5609 HIT WITH A PIPE, 5658 ORTON'S TEACHING | loser, attacks | 2 winner |
+| after | 4125 RIVAL'S TRON 2 | loser, attacks from behind | 2 winner (its text says the other way round) |
+| after | 5614 WATCH YOUR BACK, 5628 HANDSHAKE RESPONSE | loser, attacks | 2 winner |
+| after | 4166 ATTACK-AND-REVERSAL | winner | 1 loser, attacks and is thrown out |
+| after | 5605 RESPECT, 5606 DISRESPECT, 5653 PRAISE FOR THE WINNER 1 | winner | 1 loser |
+| after | 5639 RIVAL APPEARS 1, 5642 DECLARATION OF WAR 1 | winner | 1 loser, on the ramp |
+
+5009 / 5010 say "champion" of the one beaten, 5633 / 5655 / 5611 / 5612 show a belt, 5618 / 5619 / 5622 / 5626 / 5204 / 5650 are partners, managers or Divas,
+5604 and 5621 aren't clear: not in a pool for any two people.
+
+### Created superstars in a scene of ours (29 Dec 2026, read, nothing run)
+
+- **The cast entry.** A created one (sub_828B6CB0: number 0-49) has at +2 the tens and at +3 the last digit of his model's
+  number (sub_826266C0, sub_82626718, sub_828B72B8: who x 100 + (+2) x 10 + (+3)): of a match screen's pick, `pick % 100 / 10`
+  and `pick % 10`. Everybody else has -1 at +3.
+- **Why he can't simply be in the cast.** The runner reads every created one from the story's OWN file: sub_822FAED0 marks them
+  (a word each at runner +100's block +49620, room for 15), sub_822FAF88 loads each marked one through runner +44 into that
+  block (3,308 bytes each). A built-in story (number 100 on, and so ours) has no +44: it is 0, and sub_8262E4A0 writes through it.
+- **A way (not tried).** While our story runs: sub_822FAED0 not called (the marks are zero from the runner's constructor,
+  sub_822FAD60), and sub_828B5E28 called from sub_822FDCD8 with r6 = 0 in place of the empty block entry, which is what it gets
+  for everybody else when the play object's +3040 is set (sub_8262B1A0): the person's own data as it is in the game now.
+- **The progress of a built-in story.** sub_822FD800 step 4 writes the next moment into the profile (sub_8262FA78 ->
+  sub_8257A360: u16 at [0x82E407B4] + 2 x (story + 111190)) and starts a save when the launch block's +8 is set, without
+  asking. exhib_scenes.cpp leaves it out while our story runs.
+
+### The two holders, the way back and QUIT (29 Dec 2026, read; [seen] only where it says so)
+
+- **Two holders.** The menus' (`sub_8243F5C0`, `0x82E3CCF8` = 6) and the match's (`sub_82165840`, 1). A scene taken at the menus' show end is
+  still in the menus' one and has no 3D camera: crash in `sub_822B1928` [seen, ex1f38c]. A Story Designer PLAY starts its runner with 1
+  [seen, sdref38c]. So ours is taken in the match holder's first state, after `sub_82198048`.
+- **The way back.** The runner's end (`sub_822FD0B0`, step 2 -> stage 9) stores the clean-up `0x820059DC`; the holder ends and `sub_82165290`
+  says what comes next: 4 the menus (`sub_825759E0`), 2 the match again (`sub_82197C98`). Ours answers 2 and calls only `sub_82197BD0`, a fresh
+  holder; that sets `0x82E3CD00` to 0, so the take's value goes back after it.
+- **QUIT in a scene ends through the same step.** The pause's QUIT sets the play object's +4 to 1 (`sub_82629840`), the runner asks "Are you
+  sure you want to quit?" (`sub_822FD800` steps 1-3); YES goes to `sub_822FD0B0`, NO sets +4 to 0 and plays the scene again. +4, read before
+  `sub_822FD0B0` frees the object, tells a quit (the menus) from an end (the match).
+- With the mode number put back, `sub_82165290` reads +288 / +9968 / +283 / +282 of the match structure, which may hold an earlier match's.
+- **Universe or exhibition:** launch +5684 is only the select mode, on after a plain exhibition too [seen, ex1m38]. `[0x82EC4B50]` +28 tells:
+  1 from PLAY, 0 from the UNIVERSE list. With +5684 on the scene's show would be the UNIVERSE show class (`sub_822500E8`): off while it plays.
+- **Words:** only the game's own nine scenes are TALKING:YES; `exhib_story.cpp` has their lines (`kLines`), on pages read from the tracks.
+- **The last page:** the last page, with words and no loop, waits for A for ever (the page player's +112, set in `sub_826978D0`; i1s, 29 Dec:
+  5 minutes). While a scene of ours is on, `exhib_story.cpp`'s hook on the caption box's step (`sub_82697C80`) goes on by itself, as A
+  does, 10 seconds after the words are all there and the page's tracks at their end (so a long last page isn't cut). The pause word
+  0x82E3CCFC stops the count. **It did not fire (e1s, m38e) [seen]:** no line, page 3 of 4107 stood 4.5 minutes. Since then it asks only what A asks (the
+  box up, no choice), after 10 seconds with the scene's clock ([0x82E3CD50] +272) still, 20 at the latest (40 for a page that doesn't wait for A), and
+  logs what it sees at each page and every 5 seconds.
+  **Why [seen, f1s on m38f]:** 4107's last page loops: its clock runs past 301 of 334 and goes back by 120 for ever, so it never stands still, +52 stays 0,
+  and +112 is 0 too (`sub_826978D0` sets +112 only on a page that does not loop; the box's +1548 is "loops", not "a page follows"). The mark
+  is the camera's slot +208 in the script (9999 = no loop). Of the pool's last pages only 4107's, 4111's and 4112's loop; no '13 one does [D].
+  f1s went on after 40 s, the late way, and reached the match. Now the 10 seconds start when the clock goes back, stands still or the tracks
+  are at their end, with the words there (or 5 s after the page came): about 16 s expected on 4107. The 20 / 40 s ways never come before the page's own
+  length and 10 s. The new rule isn't played yet.
+- **The net under it:** `exhib_story.cpp`'s hook on the page player's step (`sub_82764250`) asks none of those words: a page that stood its own
+  length and 60 seconds more with no press on any pad ends as A ends it (WARN "ended by the net"). After a press the count stands while the
+  pause word is set. With `SVR2011_TEST_EXHIB_SCENE` the same hook writes every word once a second ("a second: ..."), and a line when the words'
+  box's step wasn't called for a second [the lines seen, f1s; the net has not been needed yet].
+
+- **First full run (k1m38d, 29 Dec) [seen in the log]:** scene 4107 taken in holder 1, its cameras filled, its own end, answer 4 -> 2, one fresh holder,
+  EDGE v KANE played to EXIT; 70 plain values put back, 0 differ after. No picture of the scene: the route's presses skipped it in 7 s.
+- **A PLAY match with Universe on is a Universe match, scene or not.** `sub_822500E8` makes the UNIVERSE show class for `sub_825A6CD0` = 1 (+5556 on),
+  `0x82E3CCF8` = 1 and `0x82E3CD00` = 0, and `sub_82197BD0` sets that 0 for every match. The plain exlog run (16:04, no scene) has the same
+  "9000 / 9100" line [seen]. The result writer `sub_825B2710` has a branch of its own for `[0x82EC4B50]` +28 = 1: it makes a new record of the
+  people who fought instead of taking the card's, then `sub_825B5A98` counts +20 up: the game's Custom Match, which takes the show's next place.
+
+- **The match set-up is written over too [read]:** `*0x82EDEB48` (0x10D00 bytes, flat: mode, options, the arena at +244, 30 slots of 2116 from +432).
+  A story moment writes its own mode, cast and options there (`sub_822FE280`) and `sub_828BBEF0` copies them to the match structure (+0..+63 the
+  options). The match, its AI and the result read both; +0, +4 and +44 of the match structure stayed the scene's in k1m38d and k2m38d. +44 is
+  read by the CPU's AI (`sub_827F8B20`, `sub_827FF630`, `sub_82830C20`, `sub_82862BA0`). Since 29 Dec `ExhibPutBack` puts both back whole.
+  Not shown: that this is why Kane stood still in k2m38d.
+- **In-match Universe scenes differ from run to run** (one random pick a match): k1 / k2 (after our scene) had slot 3 entry 54, the plain runs slot 1
+  entry 11 / 16 with a third man in the match. The pick is made before our scene. Compare CPU behaviour with Universe off, or with the same pick.
+
+### After a match (29 Dec 2026, read; written behind the test value the same day, not built or played)
+
+- **The game has no scene slot after a match.** Answer 1 of `sub_82165290` runs `sub_827ACA10`, an empty function: nothing comes next. The
+  winner's own scene (`docs/VICTORY_SCENES.md`) plays inside the match's end, before the holder goes.
+- **Order at the end of a match** (`sub_8232A048`, the match's teardown): `sub_825B5A98` books the result, then `sub_82574050` clears the
+  result: +288 = 0, +9968 = -1; then +283 = 0. So when `sub_82165290` is asked the result is booked, the winner is gone, and it answers 4
+  (or 2 for a rematch, +282).
+- **A way for ours:** keep winner and result at the entry of `sub_8232A048`; at an answer 4 say 2 once, `sub_82197BD0` alone makes a fresh
+  match holder, the scene is taken in its first state as before a match, and after its end the answer is always 4, the menus.
+- `sub_825B5A98` books the result and raises the Universe show's +20, for the UNIVERSE show's class only (it needs `[0x82EC4B54]`). Our scene runs with
+  +5556 off, so that class isn't made: before a match +20 stayed the same over the scene (k1m38d) [seen]; after one the same is expected, to be watched.
+- **As written** (`exhib_scenes.cpp`): `SVR2011_TEST_EXHIB_SCENES=4151` (any scene of the pool's after side) plans it at the menus' show end by the same
+  gates, for that match commit; no scene before that match. Result, winner's and loser's slots (+288, +9968, +9969) are read as
+  `sub_8232A048` clears them, or at the show's end. `ExhibScenesAfterMatch`, last in the hook of `sub_82165290`: a 4 becomes 2, a fresh holder, the scene taken
+  in its first state. None after a quit (result 13), a draw, online or in a room; a REMATCH keeps the plan for its own end. The scene's end or its QUIT:
+  the menus. If the holder can't take it, its clean-up runs at once, never the match again.
+- The setting picks scenes after a match since 30 Dec, half of its scenes (`kSettingAfter`), after the endings seen only (`SeenEnding`: result 1 a pin,
+  2 a knockout). No Universe scene for such a match either. The save after 4150 and 4151 (KO, Universe on) is the same, byte for byte, as without a scene [seen].
+- **A page all white (4150, 5603) was the test's story, not the scene [seen, 30 Dec].** A moment holds 8 camera entries of 28 bytes at +3184 in
+  `sas.pac`, +64 in memory (first byte FF = none, second byte the page): such a page is shown through the match's ring camera. A test script that copies one of the game's
+  moments and changes its scene must empty them (`FF` and 27 zeros each). White in 6 of 6 plays with them, 43 of 43 pictures right without.
+  Ours come from `sub_82627FB0` (`sub_82627E30`), which empties them [read]. So 4150 is in the pool again; not seen yet as a scene after an exhibition match.
+- **The setting alone started nothing until 29 Dec** [read]: the show's end and the runner's end left at once without a test value. Test it with
+  `exhibition_scene_rate` above 0 and no `SVR2011_TEST_EXHIB_SCENE`.
+
+## A prop in a hand (29 Dec)
+
+Measured against 2011's own scenes. Played 30 Dec: '13's 5603 (exe_m38f), both hands on the chair's frame. The others: potential. `wwe13_entrance.scene_prop_track`.
+
+- **What was wrong.** The converter knew two frames, "in a hand" (the right one) and "not in a hand". A prop in the LEFT hand
+  got the right hand's and hung turned over; one on a hand's grip bone (161) or by event 220 got none.
+- **Measured on the 139 scenes '13 and 2011 both ship** (first pose of each segment within 3 degrees and 0.25 cm of 2011's own):
+
+| Source event | 2011 | Frame | Before | Now |
+|---|---|---|---|---|
+| 167 right hand | 188 | (x, z, -y) | 192 of 219 | 192 of 219 |
+| 166 left hand | 187 | (x, -z, y) | 0 of 114 | 106 of 114 |
+| 161 `95` / `86`, the right / left hand's grip bone | 188 / 187 | turned 45 degrees, 11 cm along the hand | 0 of 18 | 18 of 18 |
+| 220 | 188 | the right hand's | 0 of 34 | 28 of 34 |
+| 164 | 183 | as it is | 0 of 34 | 34 of 34 |
+
+  (The rest are takes of 2011's own.) What an earlier segment left the prop on goes on, until 164 / 165 / 179 puts it down.
+- **What changes for a maker:** six of the 117 scenes offered per game: 4283, 5603, 5629, 5630, 5631 (a chair in the left hand),
+  5212 (161). All others come out as before, byte for byte. A scene converted earlier stays as it is until it is converted again.
+- **Not done:** a prop's own joints (a chair that folds) are not turned in a scene, as before.

@@ -948,6 +948,26 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   // gets a resource of its own)
   const bool reuse = e.resource != nullptr && !IsPadPicture(e.resource);
   std::shared_ptr<plume::RenderTexture> resource = reuse ? e.resource : nullptr;
+  // (an upload over 20 ms says where the time went: the upload memory's first touch, the texture's creation, the rest)
+  double space_ms = 0, create_ms = 0, convert_ms = 0, look_ms = 0;
+  uint64_t slow_bytes = 0;
+  const auto since = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+  };
+  struct Slow {
+    std::function<void()> tell;
+    ~Slow() { tell(); }
+  } slow{[&] {
+    const double all = since(timed.t0);
+    static uint32_t logged = 0;
+    if (all > 20 && logged < 60) {
+      ++logged;
+      REXLOG_INFO("native renderer: slow upload - {:.1f} ms for a {} texture {}x{} ({} KB): upload memory {:.1f}, "
+                  "converting {:.1f}, icon check {:.1f}, creation {:.1f}, the rest {:.1f} (frame {})", all, reuse ? "changed" : "new", width, height,
+                  slow_bytes >> 10, space_ms, convert_ms, look_ms, create_ms,
+                  all - space_ms - convert_ms - look_ms - create_ms, ctx.frame);
+    }
+  }};
   auto create_resource = [&]() -> bool {
     if (reuse) return true;
     plume::RenderTextureDesc desc =
@@ -956,7 +976,9 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
                                                   host_height, 1, levels, array_size, resource_format,
                                                   is_cube ? plume::RenderTextureFlag::CUBE
                                                           : plume::RenderTextureFlag::NONE);
+    const auto create_t0 = std::chrono::steady_clock::now();
     resource = ctx.device->createTexture(desc);
+    create_ms = since(create_t0);
     if (!resource) return false;
     resource->setName(fmt::format("texture {:08X} {}x{}x{} fmt {}", base_page << 12, width, height,
                                   is_3d ? depth : array_size, uint32_t(format)));
@@ -984,6 +1006,8 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   // Staging: the frame's upload ring (textures that change every frame -
   // videos - would otherwise create and free a buffer per frame), or a buffer
   // of its own when the ring has no room.
+  slow_bytes = total;
+  const auto space_t0 = std::chrono::steady_clock::now();
   std::shared_ptr<plume::RenderBuffer> staging;
   plume::RenderBuffer* staging_buffer = nullptr;
   uint64_t staging_offset = 0;
@@ -1000,7 +1024,17 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
     mapped = static_cast<uint8_t*>(staging->map());
     staging_buffer = staging.get();
   }
-  std::memset(mapped, 0, size_t(total));
+  // The upload memory is written, never read: the CPU reads it uncached, a byte at a time 110 ns each here and 500 on the PC
+  // of report 7d661d (57 and 262 ms for one 1024x512 page of icons). So a picture that is looked at once more before its
+  // copy - the icon pages' and the random tile's hash - is made in ordinary memory first.
+  const bool random_tile = format == TF::k_DXT4_5 && host.block_compressed && (width == 64 || width == 128) && height == 64 &&
+                           array_size == 1;
+  const bool looked_at = pad_candidate || random_tile;
+  thread_local std::vector<uint8_t> ordinary;
+  if (looked_at && ordinary.size() < total) ordinary.resize(size_t(total));
+  uint8_t* const made = looked_at ? ordinary.data() : mapped;
+  std::memset(made, 0, size_t(total));
+  space_ms = since(space_t0);
 
   static const uint32_t kEndianMask[4] = {0, 1, 3, 2};
   const uint32_t mask = kEndianMask[uint32_t(fetch.endianness) & 3];
@@ -1077,7 +1111,7 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
       const Footprint& fp = footprints[sub];
       const uint32_t slice_address = level_address + slice * gl.array_slice_stride_bytes;
       for (uint32_t z = 0; z < ld; ++z) {
-        uint8_t* dst = mapped + fp.offset + size_t(z) * fp.rows * fp.row_pitch;
+        uint8_t* dst = made + fp.offset + size_t(z) * fp.rows * fp.row_pitch;
         if (!fetch.tiled && host.convert == Convert::kCopy) {
           // Linear and copied as is: whole rows (videos update such
           // textures every frame; per block, 8-bit ones cost a call a texel).
@@ -1113,19 +1147,19 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
       }
     }
   }
-  g_stats.convert_ms +=
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_t0).count();
+  convert_ms = since(convert_t0);
+  g_stats.convert_ms += convert_ms;
+  const auto look_t0 = std::chrono::steady_clock::now();
   // (the replacement pictures are DXT5 blocks: not on a GPU without BC)
-  if (format == TF::k_DXT4_5 && host.block_compressed && (width == 64 || width == 128) && height == 64 &&
-      array_size == 1)
-    ReplaceRandomTile(width, mapped + footprints[0].offset, footprints[0].row_pitch);
+  if (random_tile)
+    ReplaceRandomTile(width, made + footprints[0].offset, footprints[0].row_pitch);
   // An icon page: the shared taller picture instead (pad_icons.h).
   uint64_t pad_hash = 0;
   if (pad_candidate) {
     uint64_t h = 0xCBF29CE484222325ull;
     const uint32_t row_bytes = (width / 4) * (format == TF::k_DXT1 ? 8 : 16);
     for (uint32_t y = 0; y < footprints[0].rows; ++y) {
-      const uint8_t* row = mapped + footprints[0].offset + size_t(y) * footprints[0].row_pitch;
+      const uint8_t* row = made + footprints[0].offset + size_t(y) * footprints[0].row_pitch;
       for (uint32_t x = 0; x < row_bytes; ++x) h = (h ^ row[x]) * 0x100000001B3ull;
     }
     pad_hash = h;
@@ -1145,6 +1179,8 @@ bool Upload(const Context& ctx, const xenos::xe_gpu_texture_fetch_t& fetch, uint
   }
   // (a picture with PlayStation / keyboard versions: SetTexture swaps it)
   svr2011::PadIconsTextureUploaded(base_page << 12, width, height, pad_hash);
+  if (looked_at) std::memcpy(mapped, made, size_t(total));
+  look_ms = since(look_t0);
   if (!create_resource()) {
     if (staging) staging->unmap();
     return false;

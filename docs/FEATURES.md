@@ -33,6 +33,9 @@ still being tested.
 ## Game additions
 
 - **Superstar Looks**: *Create Modes → Superstar Looks* puts a Created Superstar's hair, beard, hat, glasses, horns, headwear, piercings and clothes on a stock superstar's attire, fitted to their head and body (saved in `Mods\StockLooks\looks.txt`). Limits: parts painted on the CAW's skin (moustaches, painted beards, masks, face paint, trunks, tights) can't move to another body; clothes go on over the superstar's own trunks, boots and pads, which can't be hidden, and bulky gear (knee braces, big trunks) can show through tight clothes when they move; loose parts (jacket tails and the like) don't sway. *(New in 2.2.7.)*
+- **Custom arenas in Story Designer**: a story's matches (the *ARENA* row, SELECT ARENA's custom pages) and scenes (a row for each custom arena in the scene's place list) each play in their own custom arena; the arena it was made from plays while the mod is gone, and the custom one comes back with it. *(Matches: new in 2.2.8. Scenes: new in 2.3.0.)*
+- **Road to WrestleMania VS. UNDERTAKER as a superstar mod, no Created Superstar needed**: below CREATED SUPERSTAR a MODS panel (DOWN, then A) lists the superstar mods installed; the story plays as the one picked, and nothing is added to your save. With no mod installed the panel says so. *(New in 2.3.0.)*
+- **UNIVERSE SCENES** (*OPTIONS → GAME*, also *EDIT UNIVERSE → EDIT CUTSCENES*): how often a played WWE Universe match gets one of Universe's own scenes (run-ins, attacks before the bell, after the match) - GAME'S OWN, 0 never to 100 every match the pair has one for; counts for exhibition matches too while WWE Universe is on. *(New in 2.3.0.)*
 - **User entrance music**: *Create An Entrance → Music → CUSTOM MUSIC* plays songs from the `Music` folder, on Windows and Android. *(Android: new in 2.0.)*
 - **User entrance movies**: *Create An Entrance → Movie → CUSTOM MOVIES*, any video turned into a Bink titantron movie by the launcher's movie maker; movies fill the big screen, with the superstar's bottom strip.
 - **10 HD logos** per Created Superstar instead of 2 (`Saves\.logos`).
@@ -45,6 +48,19 @@ still being tested.
 - **Achievements page**: *My WWE → Achievements*, console-style, tracked by the port. Since it was added, B did nothing in *My WWE → Options*; fixed, existing installs are repaired at start-up. *(Fix: new in 2.0.)*
 - **DLC** counts as fully licensed (Bret Hart and the rest).
 - **Discord Rich Presence**: menus, entrances, matches.
+
+### New in 2.3.0
+
+What has been tested and what hasn't is in [the checklist](CHECKLIST_2.3.0.md).
+
+- **Backstage rooms from Here Comes the Pain and Shut Your Mouth** (they come with the game, switched on): 7 and 14 areas with their own rules, weapons and vehicles, from room to room in one match, and from the ring up the ramp and back with BACKSTAGE ACCESS on the match card (off at first). I QUIT and SLOBBER KNOCKER: ANYWHERE in Shut Your Mouth's rooms, offline.
+- **Those rooms online**: PC with PC, PC with a phone and phone with phone, up to six people. Not on Switch.
+- **96 more match types** offline, few of them tested, and **King of the Ring, I Quit, Gauntlet Turmoil, Defeat the Clock** and your own three falls for Three Stages of Hell.
+- **Up to 100 weapons in Extreme Rules**, **weapon mods** with their own model, picture and sounds, and **new championships** with their own belts.
+- **EXHIBITION SCENES**: how often a one on one match gets a story scene before or after it, off at first.
+- **Mod Maker**: Blender with one button, Room Maker, bigger arenas with a warning (up to 1,150,000 points on a PC), stage height and Flat, announce tables, announcer calls, superstars, objects, songs, movies and arenas from WWE 2K24, and an app for Android.
+- **Experimental in the Mod Maker**, never tried in a match: an arena's own lights, placing the way backstage, and a weapon's own damage, weight, hit area and place in the hand.
+- **Switch**: built, not tested.
 
 ## Online *(new in 2.0)*
 
@@ -207,6 +223,7 @@ still being tested.
 - **Custom arenas online**: CREATE SESSION has the custom arena pages too; everyone needs the session's arena (same version) - otherwise the match waits and says who lacks which arena.
 - **Superstar mods online**: a superstar mod can be picked online when everyone in the lobby has it (same version), in Player and Ranked matches; each PC's own mod numbers are translated, so everyone sees the same superstar. Picking one someone lacks shows "The user/s in the lobby do not have the mods installed you do." with who lacks what; a late joiner without it can join, but START waits until the pick changes. Superstar mods no longer hide sessions.
 - **FIRST BLOOD** in Player Match (one on one and 3-man EXTREME RULES MATCHES; switch mod `online_first_blood`).
+- **Divas online**: the host chooses them when creating the session, under MATCH RULES -> GENDER: SUPERSTARS or DIVAS. It starts at SUPERSTARS, so without it the lobby's list shows men only. There is no choice for both in one match; the mixed-gender option for PLAY has no effect on the online list.
 - **PORT RULES** on CREATE SESSION (Player Match): the port's own match types online - Weapons Everywhere, the Three Stages sets, Hell in a Cell Tables & Ladders, Weapons Inside - chosen with LB / RB, shown in both lobbies.
 - **Mystery Opponent online** (PORT RULES on a triple threat Player Match): the two players face a hidden CPU picked by the host, shown as "?" in the lobby and revealed at his entrance (he enters last).
 - **Gauntlet Eliminator online** (PORT RULES on a 6-man Player Match): the players start, and the host's random CPU entrants come in at 1, 2, 3 and 4 minutes; eliminations play the same on every machine.

@@ -227,6 +227,7 @@ bool OnlineLobbySeenWithin(int64_t ms) {
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   return now - g_lobby_seen.load() <= ms;
 }
+bool OnlineLobbyStarting() { return g_lobby_state > 22; }
 // (online_rules.h: the port rules' CPUs)
 bool OnlineLobbyView(uint32_t* state, uint32_t* cursor, uint8_t** base, uint32_t* lobby) {
   const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(

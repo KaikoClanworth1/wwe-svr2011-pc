@@ -138,6 +138,9 @@ game hid. HCTP's segment 0 is "hidden intro + stage" in one track, so the tool c
 | 3 (15) | ringside, into the ring | HCTP 2 (around to the corner, onto the apron) + HCTP 3 (through the ropes) |
 | 4 (20) | in-ring pose | HCTP 4 (the rope push, object 2) |
 
+- What hides him is not the segment (seen 30 Dec with 2K15's 282, all in segment 0): op 80 in the entrant's track hides,
+  until op 81 or the next segment. 506 has op 80 at frame 0 and no 81. Likely the first test's stage part had the same;
+  that track was not read again. The cut stays: it is also where 2011's script expects the stage.
 - The cut point (`intro_end`) is the first camera cut (a key with count 0) at or after the
   entrant's root rises above y +15 (3047: up at f147, cut at f162). No hidden start = no cut;
   the tool then maps k -> 5k.

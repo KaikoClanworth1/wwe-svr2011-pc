@@ -1,0 +1,290 @@
+# SYM's 14 rows of the release, one short match each, chosen in the menu from the packed form (test/rows_packed.py). The opponent plays by himself, DIFFICULTY EASY, no other aid.
+# Every run also: grep 'blow:' in its game.log must say 272 lines read, 0 refused.
+
+[row133: the menu row Locker Room (symworld's files): the match starts in room 133, both men fight; DIFFICULTY EASY]
+room sym133
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 133.
+expect room 133: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row129: the menu row Boiler Room (symworld's files): the match starts in room 129, both men fight; DIFFICULTY EASY]
+room sym129
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 129.
+expect room 129: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row120: the menu row Corridor (symworld's files): the match starts in room 120, both men fight; DIFFICULTY EASY]
+room sym120
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 120.
+expect room 120: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row128: the menu row Outside Corridor (symworld's files): the match starts in room 128, both men fight; DIFFICULTY EASY]
+room sym128
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 128.
+expect room 128: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row126: the menu row Parking (symworld's files): the match starts in room 126, both men fight; DIFFICULTY EASY]
+room sym126
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 126.
+expect room 126: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row122: the menu row Plaza (symcity's files): the match starts in room 122, both men fight; DIFFICULTY EASY]
+room sym122
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 122.
+expect room 122: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row138: the menu row Plaza B (its own files): the match starts in room 138, both men fight; DIFFICULTY EASY]
+room sym138
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 138.
+expect room 138: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row123: the menu row Station (symcity's files): the match starts in room 123, both men fight; DIFFICULTY EASY]
+room sym123
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 123.
+expect room 123: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row127: the menu row Stock Room (symworld's files): the match starts in room 127, both men fight; DIFFICULTY EASY]
+room sym127
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 127.
+expect room 127: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row124: the menu row Times Square (symcity's files): the match starts in room 124, both men fight; DIFFICULTY EASY]
+room sym124
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 124.
+expect room 124: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row132: the menu row VIP Room (symworld's files): the match starts in room 132, both men fight; DIFFICULTY EASY]
+room sym132
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 132.
+expect room 132: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row125: the menu row The World (symcity's files): the match starts in room 125, both men fight; DIFFICULTY EASY]
+room sym125
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 125.
+expect room 125: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row134: the menu row Winter Plaza (symwinter's files): the match starts in room 134, both men fight; DIFFICULTY EASY]
+room sym134
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 134.
+expect room 134: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+
+[row136: the menu row Winter Times Square (symwinter's files): the match starts in room 136, both men fight; DIFFICULTY EASY]
+room sym136
+env SVR2011_TEST_DIFFICULTY=0
+walk 0 700
+press X 4 700
+walk 180 1400
+press X 4 700
+walk 90 700
+press Y 3 700
+run 270 1500
+press X 4 700
+secs 45
+expect hctp: room data .room 136.
+expect room 136: \d+ objects of SYM's table
+never hctp: no room
+never no code for a 'game sym' room
+never no such act
+never a blow line refused
+never isn't in Mods/Backstage/_hctp_weapons
+[cityplaza: SYM New York's Plaza, a world's stacked beams and bodies: the cars pass for 70 s, our man stands at the kerb; the opponent held, pictures; for sym-effects too]
+room symcity
+start 150,-322,0,-1.7;175,-335,270,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 70000
+secs 75
+expect hctp: room data .room 122.
+never no code for a 'game sym' room

@@ -52,10 +52,16 @@ bool OnlineModsMayStart(uint8_t* base, uint32_t L);
 // A superstar (this game's id) every player in the lobby has - a stock one,
 // or a mod all have: for the host's own picks (CPU slots, Mystery Opponent).
 bool OnlineModEveryoneHas(uint32_t id);
+// A superstar as two games compare it (OnlineMatchSetup): a stock one by its id, a mod by its key - its id is each PC's own (the order the
+// mods were installed in: 136 here, 128 there, reports de127d / 5fd005).
+std::string OnlineSuperstarName(uint32_t id);
 // A match's move in an online session: false when it's from a move pack not
 // every player of the lobby has (and the stock game can't play it) - then it
 // plays its category's default, the same on every game (cam_mod_moves.cpp).
 bool OnlinePackMoveAllowed(uint16_t id);
+// The weapon grips' motion sets (weapon_grips.h) may play: always offline; in an online session when the agreed list has
+// them - they are in each game's move packs as one more, with their check number, so only when every player has them.
+bool OnlineWeaponGripsAllowed();
 // The host's mod weapons for this lobby's Extreme Rules matches, those every player has (weapon_mods.h; the host
 // decides from its WEAPONS page, the others echo it before START): {this game's weapon id, count}.
 std::vector<std::pair<int, int>> OnlineModWeapons();

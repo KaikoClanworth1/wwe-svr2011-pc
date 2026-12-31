@@ -223,6 +223,8 @@ public class InstallActivity extends Activity {
                 next.putExtras(getIntent().getExtras());
             } else {
                 next = new Intent(this, LauncherActivity.class);
+                // (the phone's Mod Maker: its report waits in the game's Reports/modmaker - only the action counts)
+                if (ModMakerReport.kAction.equals(getIntent().getAction())) next.putExtra("mm_report", true);
                 // (the launcher's own test extras - svr2011_test, svr2011_report_server, report_send, tab: adb
                 // can't start it, it isn't exported)
                 android.os.Bundle in = getIntent().getExtras();

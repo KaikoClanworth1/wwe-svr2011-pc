@@ -1,0 +1,17 @@
+# The must-fail side of "holds": no weapon is made, the same press. Person 1 must NOT hold anything.
+match  people=JOHN CENA,RANDY ORTON arena=1 rule=4D
+seed   1
+limit  1200
+
+place  p1 centre yaw 3.1416
+place  p2 0,-20 yaw 3.1416
+frames 20
+
+# (first the proof that the pad is alive: a strike press must start a motion - a dead pad would pass the rest)
+p1 press X
+wait   not p1 standing within 30
+wait   p1 standing within 240
+
+p1 press A
+frames 120
+expect not p1 holds

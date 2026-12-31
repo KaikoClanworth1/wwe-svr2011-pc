@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "backstage_rows.h"
+
 namespace rex::memory {
 class Memory;
 }
@@ -31,8 +33,11 @@ void SetArenaThemeGroup(const std::string& id, const std::string& group);
 
 // Serve <game folder>/<relative_file> whenever the game opens arena BGnn
 // (empty: back to the original). Takes effect at the next open (arenas are
-// opened when they load, not held open).
-void RedirectArena(int arena, const std::string& relative_file);
+// opened when they load, not held open). False: it couldn't be put in place (a full drive, a file held by another
+// program) - the arena keeps the file it had.
+bool RedirectArena(int arena, const std::string& relative_file);
+// The file that arena has now, relative to the game folder ("": the game's own).
+std::string ArenaFileNow(int arena);
 // The file arena BGnn plays when no custom arena is on its tile (a media
 // mod's arena with its own screen pictures); RedirectArena(arena, "") goes
 // back to it.
@@ -47,10 +52,18 @@ void SetMatchLoading(bool loading);
 std::string ArenaModInUse(int* tile);
 // The manifest text of the custom arena the next match loads ("" when a stock arena): crowd_fight.cpp.
 std::string ArenaModManifest();
+// Its folder (Mods/Arenas/<id>, a full path; empty when a stock arena): the files it carries beside arena.pac - its own
+// announce table (match_types.cpp).
+std::filesystem::path ArenaModFolder();
 // The match's custom arena has every crowd stand off (Arena Editor crowd parts; checked in its file at the match's
 // load): crowd_off.cpp then leaves out its far crowd too (report f3dd4f).
 bool ArenaCrowdAllOff();
 bool UseArenaMod(const std::string& folder, int tile);
+// An installed arena has more pieces than every device plays (svrfmt/arena.h kMaxArenaMeshesNew): the draw queue is made longer.
+bool BigArenaInstalled();
+// The enabled arena mods' textures\ folders (texture_packs.cpp): files named as in texture packs replace the pictures in the mod's
+// arena.pac at any size - they are read from the disc into the graphics card's memory and take none of the game's 512 MB.
+std::vector<std::filesystem::path> ArenaModTextureFolders();
 // Story Designer (story_arenas.cpp): the custom arenas installed and switched on - their folders; one's name ("" not
 // there) and the arena it was made from (-1: none named, or not there).
 std::vector<std::string> ArenaModFolders();
@@ -99,7 +112,7 @@ struct BackstageRow {
   float box[4] = {};
   float camera = 0;  // camera=<units>: the match camera's farthest distance (0 = the game's)
   float camera_height = 0;  // camera_height=<units>: the match camera at least that high (0 = the game's)
-  int area = -1;
+  int area = -1;  // (-1: access_only=1, a set for the way from the ring alone, in no menu)
   // start=<x>,<z>,<facing deg>[,<y>];...: where the fighters start (person 1, 2, ...), in place of the room's
   struct Start {
     float x, z, facing, y;
@@ -113,15 +126,25 @@ struct BackstageRow {
   };
   std::vector<Weapon> weapons;
   bool no_weapons = false;  // weapons=none: no weapons lie in the area (not the room's own)
-  std::string dir;  // the mod's folder (full path)
+  std::filesystem::path folder;  // its own folder (backstage_rows.h BackstageRowDirs)
+  std::string dir;  // the folder with its rooms (full path): its own, or its world's (backstage_rows.h BackstageDataDir)
   // load_weapons=<model>,...: weapon models loaded for the match besides the area's own (the
   // game loads a hard-coded set per area; weapons= only places them) - for weapons made later
   std::vector<int> load_weapons;
+  std::string menu;  // menu=<name>: its submenu in the BACKSTAGE lists (none: by hctp=, match_types.cpp OwnMenus)
   int hctp = 0;     // hctp=<room>: a SmackDown! Here Comes the Pain room (hctp_room.cpp: climbing etc.)
 };
 const std::vector<BackstageRow>& BackstageRows();
-// The bg78 of row i for the next match (-1: the usual one).
-void UseBackstageRow(int i);
+const std::filesystem::path& BackstageModsRoot();  // (the game's Mods folder, as the rows' folders have it)
+// The bg78 of row i for the next match (-1: the usual one). False: its file couldn't be put in place - the usual one is played.
+bool UseBackstageRow(int i);
+// A backstage mod's rows aren't for online matches (Main, 24 Dec 2026): true while this game is in a match session, its lobby
+// or its match. Every way to a row ends in UseBackstageRow, which asks this. (Test aid SVR2011_TEST_BACKSTAGE_ROW: allowed.)
+bool BackstageRowsOffNow();
+// Whether this session's match is played in one (both sides agreed on it: online_rooms.h; or that test aid, on every game).
+bool BackstageRowsOnline();
+// That test aid alone: the lobby then compares the whole mods (an agreed room is compared by itself, online_rooms.h).
+bool BackstageRowTestAid();
 extern int g_active_row;  // (the row in use, -1 none)
 
 // The size (in 0x100 bytes) of stage entry `entry` ("/STG/0019") in the file a redirected arena serves, when it
@@ -133,5 +156,10 @@ bool StageStale(const char* entry);
 // The stage in memory (the arena's building): loaded now as arena n; from another file than the arena has now?
 void StageLoaded(int n);
 bool StageChanged(int n);
+
+// Round the game's set-up of a man who comes in during the match (sub_82249588): a stage of its own height counts as
+// raised for it, and the 18 it writes becomes that height. Begin's answer goes to End.
+bool StageWalkInBegin();
+void StageWalkInEnd(uint8_t* base, uint32_t man, bool was);
 
 }  // namespace svr2011

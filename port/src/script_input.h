@@ -7,6 +7,7 @@
 //   press <buttons> [ms]        tap buttons (default 120 ms), then release
 //   hold <buttons> <ms>         same, explicit duration
 //   stick <L|R> <x> <y> <ms>    hold a stick at x,y (-32768..32767)
+//   sticks <lx> <ly> <rx> <ry> <ms>   hold both sticks at once
 //   trigger <L|R> <0-255> <ms>  hold a trigger
 //   wait <ms>                   idle
 //   type <text>                 type on the PC keyboard (keyboard_typing.h)

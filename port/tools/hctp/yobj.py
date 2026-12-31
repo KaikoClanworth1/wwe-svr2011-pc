@@ -15,11 +15,13 @@ packet entry (16 B): u32 3, u32 3, u32 verts, -> data (after the GIF tag):
 
 RTX3 bank (stage 00200): u32 n, ..., n x {name[16], "txc", u32 size, u32 off, pad}
 RTX3: "RTX3", u32 size, u64 TEX0, ..., +0x20 u16 w,h, +0x24 pixel bytes,
-  +0x28 pixel offset, +0x38 clut bytes?, +0x3C clut offset. PSMT8 (0x13) / PSMT4
+  +0x28 pixel offset, +0x38 clut bytes?, +0x3C clut offset (both from byte 8). PSMT8 (0x13) / PSMT4
   (0x14), CLUT CT32 CSM1, alpha 0..0x80. Pixels linear.
 """
 import math
+import os
 import struct
+import sys
 
 import numpy as np
 
@@ -55,6 +57,9 @@ def read(d, apply_nodes=False):
     M.textures = [cstr(d[u32(d, 0x2C) + B + 16 * i:][:16]) for i in range(ntex)]
     M.name = cstr(d[u32(d, 0x30) + B:][:16])
     pn = u32(d, 0x28) + B
+    n_, o_ = u32(d, 0x38), u32(d, 0x3C)      # (texture scrolls: steps an update, hctp_layers.py)
+    M.scrolls = [tuple((x + 0.5) % 1.0 - 0.5 for x in struct.unpack_from('<2f', d, o_ + B + 8 * i))
+                 for i in range(n_)] if o_ and n_ <= 64 else []
     M.nodes = []
     world = []
     for i in range(nnode):
@@ -109,7 +114,8 @@ def read(d, apply_nodes=False):
                     col = struct.unpack_from('<4f', d, pdata + 32 * j + 16)
                     verts.append((idx, (s_, t_, q_), col))
                 strips.append(verts)
-            mesh['subs'].append(dict(tex=u32(d, s + 0x28), strips=strips, mat=d[s:s + 0xC0]))
+            mesh['subs'].append(dict(tex=u32(d, s + 0x28), strips=strips, mat=d[s:s + 0xC0],
+                                     layers=u32(d, s + 0xC0) & 0xFFFF))
         M.meshes.append(mesh)
     return M
 
@@ -129,7 +135,13 @@ def texbank(d):
         name = cstr(e[:16])
         size, off = struct.unpack_from('<II', e, 20)
         try:
-            out[name] = rtx3(d[off:off + size + 0x40])
+            t = d[off:off + size + 0x40]
+            if t[:4] == b'TIM2':  # (the first SvR's gimmick packs)
+                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+                import ps2_char
+                out[name] = ps2_char.tim2(t)
+            else:
+                out[name] = rtx3(t)
         except Exception as ex:  # noqa
             out[name] = None
     return out
@@ -142,13 +154,16 @@ def rtx3(t):
     tex0 = h[2] | (h[3] << 32)
     psm = (tex0 >> 20) & 0x3F
     w, hh = h[8] & 0xFFFF, h[8] >> 16
-    po, co = h[10], h[15]
+    # (both offsets count from byte 8, as a YOBJ's: read from byte 0 every pixel sat 8 bytes left and every palette
+    # 2 entries early, so the CSM1 swap turned the wrong blocks - wrong shades in every texture, black specks where
+    # an index fell on an unused entry. Seen in the palettes: sorted ones run 0-9, 18-25, 10-17, 26 .. from byte 0)
+    po, co = h[10] + B, h[15] + B
     if psm == 0x13:
         idx = np.frombuffer(t, np.uint8, w * hh, po)
         pal = np.frombuffer(t, np.uint8, 1024, co).reshape(256, 4).copy()
         i = np.arange(256)
-        pal = pal[(i & 0xE7) | ((i & 8) << 1) | ((i & 16) >> 1)]
-    elif psm == 0x14:
+        pal = pal[(i & 0xE7) | ((i & 8) << 1) | ((i & 16) >> 1)]   # (CSM1: entries 8-15 / 16-23 of each 32 swapped)
+    elif psm in (0x14, 0x24, 0x2C):   # (4 bits; 0x24 / 0x2C only say where the PS2 keeps them)
         b = np.frombuffer(t, np.uint8, w * hh // 2, po)
         idx = np.empty(w * hh, np.uint8)
         idx[0::2] = b & 15

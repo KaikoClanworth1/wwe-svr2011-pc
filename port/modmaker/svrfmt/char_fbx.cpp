@@ -12,6 +12,7 @@
 // (TransformLink = the bone's bind world matrix, Transform = its inverse
 // times the mesh's world, as Blender writes them), and a BindPose.
 #include "char_fbx.h"
+#include "object_reduce.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,7 @@
 #include <map>
 #include <set>
 
+#include "../json.h"
 #include "fbx_write.h"
 #include "jboy.h"
 #include "pac.h"
@@ -117,6 +119,8 @@ struct Part {
   std::vector<std::array<double, 2>> uv;
   std::vector<std::array<std::pair<int, double>, 4>> inf;  // (bone, weight), weight 0 = none
   std::vector<std::array<int, 3>> tris;
+  // shape keys (clothing: the part on a bigger / smaller body): a name and every vertex's place with the key full on
+  std::vector<std::pair<std::string, std::vector<std::array<double, 3>>>> shapes;
 };
 struct Character {
   std::vector<Bone> bones;
@@ -473,6 +477,11 @@ bool IsHairBoneName(const std::string& name) {
   return false;
 }
 
+namespace {
+bool WriteCharacterFbx(const Character& ch, std::set<std::string>& written, const std::string& out_dir, const std::string& name,
+                       CharExportReport& rep, bool opaque_colour);
+}  // namespace
+
 bool ExportCharacterFbx(const Bytes& pac, int attire, const std::string& out_dir, const std::string& name, CharExportReport& rep,
                         bool opaque_colour) {
   Character ch;
@@ -494,6 +503,43 @@ bool ExportCharacterFbx(const Bytes& pac, int attire, const std::string& out_dir
       rep.warnings.push_back("texture " + tname + ": not written");
     }
   }
+  return WriteCharacterFbx(ch, written, out_dir, name, rep, opaque_colour);
+}
+
+bool CharacterSize(const Bytes& pac, int attire, std::vector<std::string>& lines, std::string& err) {
+  Character ch;
+  if (!ReadCharacter(pac, attire, ch, err)) return false;
+  double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+  size_t verts = 0;
+  for (const auto& p : ch.parts)
+    for (const auto& v : p.pos) {
+      ++verts;
+      for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], v[size_t(k)]), hi[k] = std::max(hi[k], v[size_t(k)]);
+    }
+  char t[256];
+  std::snprintf(t, sizeof t, "mesh %zu vertices: x %.2f..%.2f  y %.2f..%.2f  z %.2f..%.2f  (y is down; units of 10 cm)", verts, lo[0], hi[0],
+                lo[1], hi[1], lo[2], hi[2]);
+  lines.push_back(t);
+  double blo = 1e30, bhi = -1e30;
+  for (const auto& b : ch.bones) blo = std::min(blo, double(b.world.t[1])), bhi = std::max(bhi, double(b.world.t[1]));
+  std::snprintf(t, sizeof t, "bones %zu: y %.2f..%.2f", ch.bones.size(), blo, bhi);
+  lines.push_back(t);
+  for (const auto& b : ch.bones) {
+    std::string n = b.name;
+    for (auto& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (n.find("head") == std::string::npos && n.find("neck") == std::string::npos && n.find("toe") == std::string::npos &&
+        n.find("foot") == std::string::npos && n.find("pelvis") == std::string::npos)
+      continue;
+    std::snprintf(t, sizeof t, "bone %-24s y %.2f", b.name.c_str(), double(b.world.t[1]));
+    lines.push_back(t);
+  }
+  return true;
+}
+
+namespace {
+// The skeleton, the skinned meshes and their materials as <out_dir>/<name>.fbx (`written`: the pictures in textures/).
+bool WriteCharacterFbx(const Character& ch, std::set<std::string>& written, const std::string& out_dir, const std::string& name,
+                       CharExportReport& rep, bool opaque_colour) {
   fbx::Document doc(10.0, 1);
   // the skeleton: LimbNodes in the bind pose (roots turned with the axes)
   std::vector<int64_t> bone_id(ch.bones.size());
@@ -654,6 +700,41 @@ bool ExportCharacterFbx(const Bytes& pac, int attire, const std::string& out_dir
       doc.Connect(vid, tid);
       doc.Connect(tid, matid, slot_name);
     }
+    // shape keys: a BlendShape deformer with a channel and a Shape (the moved vertices only) per key
+    if (!part.shapes.empty()) {
+      const int64_t bs = doc.NewId();
+      fbx::Node& bd = doc.objects->Add("Deformer");
+      bd.L(bs).S(fbx::ObjName(part.name + "_keys", "Deformer")).S("BlendShape");
+      bd.Add("Version").I(100);
+      doc.Connect(bs, gid);
+      for (const auto& [key, to] : part.shapes) {
+        std::vector<int32_t> idx;
+        std::vector<double> dv, dn;
+        for (size_t k = 0; k < part.pos.size() && k < to.size(); ++k) {
+          const double d[3] = {to[k][0] - part.pos[k][0], -(to[k][1] - part.pos[k][1]), -(to[k][2] - part.pos[k][2])};
+          if (std::fabs(d[0]) + std::fabs(d[1]) + std::fabs(d[2]) < 1e-6) continue;
+          idx.push_back(int32_t(k));
+          dv.insert(dv.end(), {d[0], d[1], d[2]});
+          dn.insert(dn.end(), {0.0, 0.0, 0.0});
+        }
+        if (idx.empty()) continue;
+        const int64_t ch_id = doc.NewId(), sh_id = doc.NewId();
+        fbx::Node& chn = doc.objects->Add("Deformer");
+        chn.L(ch_id).S(fbx::ObjName(key, "SubDeformer")).S("BlendShapeChannel");
+        chn.Add("Version").I(100);
+        chn.Add("DeformPercent").D(0);
+        chn.Add("FullWeights").Ad({100.0});
+        fbx::Node& sh = doc.objects->Add("Geometry");
+        sh.L(sh_id).S(fbx::ObjName(key, "Geometry")).S("Shape");
+        sh.Add("Version").I(100);
+        sh.Add("Indexes").Ai(idx);
+        sh.Add("Vertices").Ad(dv);
+        sh.Add("Normals").Ad(dn);
+        doc.Connect(ch_id, bs);
+        doc.Connect(sh_id, ch_id);
+        ++rep.shape_keys;
+      }
+    }
     // the skin: a cluster per bone the mesh uses
     std::map<int, std::pair<std::vector<int32_t>, std::vector<double>>> by_bone;
     for (size_t k = 0; k < part.inf.size(); ++k)
@@ -687,6 +768,263 @@ bool ExportCharacterFbx(const Bytes& pac, int attire, const std::string& out_dir
   doc.Connect(pose_id, 0);
   if (!WriteFile(PathStr(fs::u8path(out_dir) / fs::u8path(name + ".fbx")), doc.Write())) {
     rep.warnings.push_back("could not write the FBX");
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
+// ---- Create A Superstar clothing (tools/caw_cloth.py): its cloth_model.json to FBX, and an FBX back to --model's JSON
+namespace {
+bool ReadText(const std::string& path, std::string& out) {
+  Bytes d;
+  if (!ReadFile(path, d)) return false;
+  out.assign(d.begin(), d.end());
+  return true;
+}
+// "c03_m1" of a mesh's name (Blender adds ".001" to a copy; an FBX from elsewhere may have a path before it)
+std::string ClothMeshName(std::string n) {
+  for (size_t i = 0; i + 5 < n.size(); ++i)
+    if (n[i] == 'c' && std::isdigit(uint8_t(n[i + 1])) && std::isdigit(uint8_t(n[i + 2])) && n[i + 3] == '_' && n[i + 4] == 'm' &&
+        std::isdigit(uint8_t(n[i + 5]))) {
+      size_t e = i + 5;
+      while (e < n.size() && std::isdigit(uint8_t(n[e]))) ++e;
+      return n.substr(i, e - i);
+    }
+  return "";
+}
+}  // namespace
+
+bool ExportClothFbx(const std::string& model_json, const std::string& out_dir, const std::string& name,
+                    const std::map<std::string, std::string>& pictures, CharExportReport& rep) {
+  std::string text;
+  mm::Json j;
+  if (!ReadText(model_json, text) || !mm::ParseJson(text, j) || j["meshes"].items.empty()) {
+    rep.warnings.push_back("the part's model list (cloth_model.json) doesn't read");
+    return false;
+  }
+  Character ch;
+  std::map<std::string, int> by_name;
+  for (const mm::Json& n : j["nodes"].items) {
+    Bone b;
+    b.name = n["name"].Str();
+    b.parent = n["parent"].Int(-1);
+    float t[3] = {}, r[3] = {};
+    for (size_t k = 0; k < 3 && k < n["t"].items.size(); ++k) t[k] = float(n["t"].items[k].n);
+    for (size_t k = 0; k < 3 && k < n["r"].items.size(); ++k) r[k] = float(n["r"].items[k].n);
+    b.local = Local(t, r);
+    by_name.emplace(b.name, int(ch.bones.size()));
+    ch.bones.push_back(b);
+  }
+  if (ch.bones.empty()) {
+    rep.warnings.push_back("the part's model list has no skeleton");
+    return false;
+  }
+  for (size_t i = 0; i < ch.bones.size(); ++i)
+    if (ch.bones[i].parent < 0 || ch.bones[i].parent >= int(ch.bones.size()) || ch.bones[i].parent == int(i)) ch.bones[i].parent = -1;
+  std::vector<char> done(ch.bones.size(), 0);
+  std::function<void(int, int)> world = [&](int i, int depth) {
+    Bone& b = ch.bones[size_t(i)];
+    if (done[size_t(i)]) return;
+    done[size_t(i)] = 1;
+    b.world = b.local;
+    if (b.parent >= 0 && depth < 512) world(b.parent, depth + 1), b.world = Mul(ch.bones[size_t(b.parent)].world, b.local);
+  };
+  for (size_t i = 0; i < ch.bones.size(); ++i) world(int(i), 0);
+  std::error_code ec;
+  fs::create_directories(fs::u8path(out_dir) / "textures", ec);
+  std::set<std::string> written;
+  for (const auto& [tex, file] : pictures) {  // (the part's own pictures, already PNG: a copy the FBX links)
+    fs::copy_file(fs::u8path(file), fs::u8path(out_dir) / "textures" / fs::u8path(tex + ".png"), fs::copy_options::overwrite_existing, ec);
+    if (!ec) written.insert(tex), ++rep.textures;
+    else rep.warnings.push_back("picture " + tex + ": not copied");
+  }
+  for (const mm::Json& m : j["meshes"].items) {
+    Part p;
+    p.name = m["name"].Str();
+    p.texture = m["texture"].Str();
+    std::vector<int> bone;
+    for (const mm::Json& b : m["bones"].items) {
+      const auto it = by_name.find(b.Str());
+      bone.push_back(it == by_name.end() ? 0 : it->second);
+    }
+    const auto& pos = m["positions"].items;
+    for (size_t k = 0; k < pos.size(); ++k) {
+      auto v3 = [](const mm::Json& a) { return std::array<double, 3>{a.items.size() > 0 ? a.items[0].n : 0, a.items.size() > 1 ? a.items[1].n : 0, a.items.size() > 2 ? a.items[2].n : 0}; };
+      p.pos.push_back(v3(pos[k]));
+      p.nrm.push_back(k < m["normals"].items.size() ? v3(m["normals"].items[k]) : std::array<double, 3>{0, -1, 0});
+      const mm::Json* uv = k < m["uvs"].items.size() ? &m["uvs"].items[k] : nullptr;
+      p.uv.push_back({uv && uv->items.size() > 1 ? uv->items[0].n : 0, uv && uv->items.size() > 1 ? uv->items[1].n : 0});
+      std::array<std::pair<int, double>, 4> inf{};
+      if (k < m["weights"].items.size()) {
+        size_t at = 0;
+        for (const mm::Json& w : m["weights"].items[k].items)
+          if (at < 4 && w.items.size() == 2 && w.items[1].n > 0) {
+            const int slot = int(w.items[0].n);
+            inf[at++] = {slot >= 0 && slot < int(bone.size()) ? bone[size_t(slot)] : 0, w.items[1].n};
+          }
+      }
+      p.inf.push_back(inf);
+    }
+    for (const mm::Json& t : m["triangles"].items)
+      if (t.items.size() == 3) {
+        const std::array<int, 3> tri{int(t.items[0].n), int(t.items[1].n), int(t.items[2].n)};
+        if (std::all_of(tri.begin(), tri.end(), [&](int v) { return v >= 0 && v < int(p.pos.size()); })) p.tris.push_back(tri);
+      }
+    // ("shapes": [{"name", "positions"}]: the same vertices on another body - bigger, smaller, taller, shorter)
+    for (const mm::Json& sh : m["shapes"].items) {
+      std::vector<std::array<double, 3>> to;
+      for (const mm::Json& a : sh["positions"].items)
+        to.push_back({a.items.size() > 0 ? a.items[0].n : 0, a.items.size() > 1 ? a.items[1].n : 0, a.items.size() > 2 ? a.items[2].n : 0});
+      if (to.size() == p.pos.size() && !sh["name"].Str().empty()) p.shapes.emplace_back(sh["name"].Str(), std::move(to));
+      else rep.warnings.push_back(p.name + ": shape key \"" + sh["name"].Str() + "\" left out (it needs a place for every point)");
+    }
+    // ("keys": [{"name", "bones": {"<shape bone>": {"m": 3 rows of 4}}}] with the mesh's "shape_bones" / "shape_weights": the
+    // part posed by the body-shape bones - a vertex is the sum of weight * (m * [x, y, z, 1]); a bone not named stays)
+    for (const mm::Json& key : j["keys"].items) {
+      const std::string kn = key["name"].Str();
+      if (kn.empty() || m["shape_weights"].items.size() != p.pos.size()) continue;
+      if (std::any_of(p.shapes.begin(), p.shapes.end(), [&](const auto& sh) { return sh.first == kn; })) continue;
+      std::vector<std::array<double, 12>> mat;
+      for (const mm::Json& b : m["shape_bones"].items) {
+        std::array<double, 12> id{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        const mm::Json& rows = key["bones"][b.Str().c_str()]["m"];
+        if (rows.items.size() == 3 && rows.items[0].items.size() == 4 && rows.items[1].items.size() == 4 && rows.items[2].items.size() == 4)
+          for (size_t r = 0; r < 3; ++r)
+            for (size_t c = 0; c < 4; ++c) id[r * 4 + c] = rows.items[r].items[c].n;
+        mat.push_back(id);
+      }
+      std::vector<std::array<double, 3>> to;
+      for (size_t k = 0; k < p.pos.size(); ++k) {
+        std::array<double, 3> o{0, 0, 0};
+        double sum = 0;
+        for (const mm::Json& w : m["shape_weights"].items[k].items) {
+          if (w.items.size() != 2) continue;
+          const int slot = int(w.items[0].n);
+          if (slot < 0 || slot >= int(mat.size())) continue;
+          const auto& q = mat[size_t(slot)];
+          const double wt = w.items[1].n;
+          for (size_t r = 0; r < 3; ++r) o[r] += wt * (q[r * 4] * p.pos[k][0] + q[r * 4 + 1] * p.pos[k][1] + q[r * 4 + 2] * p.pos[k][2] + q[r * 4 + 3]);
+          sum += wt;
+        }
+        to.push_back(sum > 1e-6 ? std::array<double, 3>{o[0] / sum, o[1] / sum, o[2] / sum} : p.pos[k]);
+      }
+      p.shapes.emplace_back(kn, std::move(to));
+    }
+    if (!p.pos.empty() && !p.tris.empty()) ch.parts.push_back(std::move(p));
+  }
+  if (ch.parts.empty()) {
+    rep.warnings.push_back("the part's model list has no mesh");
+    return false;
+  }
+  return WriteCharacterFbx(ch, written, out_dir, name, rep, false);
+}
+
+bool ClothFbxToModel(const std::string& fbx_path, const std::string& out_json, std::vector<std::string>& lines, std::string& err) {
+  ufbx_load_opts lo = {};
+  lo.target_axes = ufbx_axes_right_handed_y_up;
+  lo.target_unit_meters = 0.1f;  // (game units: 10 cm)
+  lo.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY;
+  lo.generate_missing_normals = true;
+  ufbx_error ue;
+  ufbx_scene* scene = ufbx_load_file(fbx_path.c_str(), &lo, &ue);
+  if (!scene) {
+    err = std::string("The FBX doesn't read: ") + ue.description.data;
+    return false;
+  }
+  std::string out = "{\"meshes\": [";
+  int made = 0;
+  std::set<std::string> seen;
+  for (size_t ni = 0; ni < scene->nodes.count; ++ni) {
+    const ufbx_node* node = scene->nodes.data[ni];
+    const ufbx_mesh* mesh = node->mesh;
+    if (!mesh || !mesh->num_faces) continue;
+    const std::string name = ClothMeshName(std::string(node->name.data, node->name.length));
+    if (name.empty()) {
+      lines.push_back("left out: \"" + std::string(node->name.data, node->name.length) + "\" (a piece keeps its name, c<number>_m<number>)");
+      continue;
+    }
+    if (!seen.insert(name).second) {
+      lines.push_back("left out: a second object named " + name);
+      continue;
+    }
+    if (!mesh->vertex_uv.exists) {
+      lines.push_back("left out: " + name + " has no UV map");
+      continue;
+    }
+    // (one vertex per point + UV + normal met, as the game's meshes have them)
+    std::map<std::array<int64_t, 5>, int> index;
+    std::vector<std::array<double, 8>> verts;
+    std::vector<std::array<int, 3>> tris;
+    std::vector<uint32_t> tri(size_t(mesh->max_face_triangles) * 3);
+    const ufbx_matrix& gw = node->geometry_to_world;
+    const ufbx_matrix nm = ufbx_matrix_for_normals(&gw);
+    for (size_t f = 0; f < mesh->num_faces; ++f) {
+      const uint32_t n = ufbx_triangulate_face(tri.data(), tri.size(), mesh, mesh->faces.data[f]);
+      for (uint32_t t = 0; t < n; ++t) {
+        std::array<int, 3> o{};
+        for (int c = 0; c < 3; ++c) {
+          const uint32_t ix = tri[size_t(t) * 3 + size_t(c)];
+          ufbx_vec3 nn = {0, 1, 0};
+          if (mesh->vertex_normal.exists) nn = ufbx_transform_direction(&nm, ufbx_get_vertex_vec3(&mesh->vertex_normal, ix));
+          const double len = std::sqrt(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z);
+          if (len > 1e-9) nn.x /= len, nn.y /= len, nn.z /= len;
+          // (the normal by its value: an FBX may give every corner its own copy of the same normal - ours does)
+          const std::array<int64_t, 5> key{int64_t(mesh->vertex_position.indices.data[ix]), int64_t(mesh->vertex_uv.indices.data[ix]),
+                                           std::llround(nn.x * 2000), std::llround(nn.y * 2000), std::llround(nn.z * 2000)};
+          auto it = index.find(key);
+          if (it == index.end()) {
+            const ufbx_vec3 p = ufbx_transform_position(&gw, ufbx_get_vertex_vec3(&mesh->vertex_position, ix));
+            const ufbx_vec2 uv = ufbx_get_vertex_vec2(&mesh->vertex_uv, ix);
+            // (back to the game's axes and its faces: the export's turn undone - WriteCharacterFbx)
+            verts.push_back({p.x, -p.y, -p.z, -nn.x, nn.y, nn.z, uv.x, 1.0 - uv.y});
+            it = index.emplace(key, int(verts.size()) - 1).first;
+          }
+          o[size_t(c)] = it->second;
+        }
+        tris.push_back({o[0], o[2], o[1]});
+      }
+    }
+    if (verts.size() > 65535) {
+      lines.push_back("left out: " + name + " has " + std::to_string(verts.size()) + " points (a piece takes 65,535)");
+      continue;
+    }
+    std::string pos, nrm, uvs, tr;
+    char b[160];
+    for (const auto& v : verts) {
+      std::snprintf(b, sizeof b, "%s[%.6f,%.6f,%.6f]", pos.empty() ? "" : ",", v[0], v[1], v[2]), pos += b;
+      std::snprintf(b, sizeof b, "%s[%.6f,%.6f,%.6f]", nrm.empty() ? "" : ",", v[3], v[4], v[5]), nrm += b;
+      std::snprintf(b, sizeof b, "%s[%.6f,%.6f]", uvs.empty() ? "" : ",", v[6], v[7]), uvs += b;
+    }
+    for (const auto& t : tris) std::snprintf(b, sizeof b, "%s[%d,%d,%d]", tr.empty() ? "" : ",", t[0], t[1], t[2]), tr += b;
+    out += std::string(made ? ",\n" : "\n") + "{\"name\": \"" + name + "\", \"positions\": [" + pos + "], \"normals\": [" + nrm + "], \"uvs\": [" + uvs +
+           "], \"triangles\": [" + tr + "]}";
+    ++made;
+    lines.push_back(name + ": " + std::to_string(verts.size()) + " points, " + std::to_string(tris.size()) + " triangles");
+    // (its shape keys are for looking only - the rest shape is what is read; named here so a test can see them)
+    for (size_t di = 0; di < mesh->blend_deformers.count; ++di)
+      for (size_t ci = 0; ci < mesh->blend_deformers.data[di]->channels.count; ++ci) {
+        const ufbx_blend_channel* bc = mesh->blend_deformers.data[di]->channels.data[ci];
+        if (!bc->keyframes.count) continue;
+        const ufbx_blend_shape* bs = bc->keyframes.data[bc->keyframes.count - 1].shape;
+        double far = 0;
+        for (size_t k = 0; k < bs->position_offsets.count; ++k) {
+          const ufbx_vec3 d = bs->position_offsets.data[k];
+          far = std::max(far, std::sqrt(double(d.x * d.x + d.y * d.y + d.z * d.z)));
+        }
+        char t[200];
+        std::snprintf(t, sizeof t, "%s: shape key \"%.60s\", %d points moved, the farthest %.4f", name.c_str(), bc->name.data, int(bs->num_offsets), far);
+        lines.push_back(t);
+      }
+  }
+  ufbx_free_scene(scene);
+  if (!made) {
+    err = "The FBX has no piece of the clothing: each keeps the name it was exported with (c<number>_m<number>).";
+    return false;
+  }
+  out += "\n]}\n";
+  if (!WriteFile(out_json, Bytes(out.begin(), out.end()))) {
+    err = "Could not write " + out_json;
     return false;
   }
   return true;
@@ -938,6 +1276,9 @@ struct OutMesh {
   std::vector<std::array<double, 2>> uv;
   std::vector<std::vector<std::pair<int, double>>> w;  // (2011 bone index in the output list, weight)
   std::vector<std::array<int, 3>> tris;
+  // the face's shape keys the builder turns into face-bone weights (tools/face_shapes.py): what each moves a vertex
+  // by, in output space - [FaceShapeRole] -> a delta a vertex, or empty when the mesh has no such shape
+  std::vector<V3> shape[3];
 };
 
 // Fewer vertices for the game's budget (192 pages a wrestler; stock bodies ~10,000 vertices): quadric error
@@ -1153,6 +1494,8 @@ int Decimate(OutMesh& m, int keep, std::vector<bool>* lock = nullptr, int* cross
     if (used[size_t(i)] && !dead[size_t(i)]) {
       remap[size_t(i)] = int(f.pos.size()), f.pos.push_back(m.pos[size_t(i)]), f.nrm.push_back(m.nrm[size_t(i)]),
       f.uv.push_back(m.uv[size_t(i)]), f.w.push_back(m.w[size_t(i)]);
+      for (int r = 0; r < 3; ++r)
+        if (m.shape[r].size() == m.pos.size()) f.shape[r].push_back(m.shape[r][size_t(i)]);
       if (lock) kept_lock.push_back(i < int(lock->size()) && (*lock)[size_t(i)]);
     }
   if (lock) *lock = std::move(kept_lock);  // (renumbered with the vertices: the next pass keeps them too)
@@ -1168,7 +1511,48 @@ int Decimate(OutMesh& m, int keep, std::vector<bool>* lock = nullptr, int* cross
 
 }  // namespace
 
+// (svrfmt/object_reduce.h) The reducer above for a plain object's mesh: one bone a vertex.
+int ReduceObjectMesh(std::vector<std::array<double, 3>>& pos, std::vector<std::array<double, 3>>& nrm, std::vector<std::array<double, 2>>& uv,
+                     std::vector<int>& bone, std::vector<std::array<int, 3>>& tris, int keep) {
+  OutMesh m;
+  m.pos = pos, m.nrm = nrm, m.uv = uv, m.tris = tris;
+  m.w.resize(bone.size());
+  for (size_t i = 0; i < bone.size(); ++i) m.w[i] = {{bone[i], 1.0}};
+  const int left = Decimate(m, keep);
+  pos = m.pos, nrm = m.nrm, uv = m.uv, tris = m.tris;
+  bone.assign(m.pos.size(), 0);
+  for (size_t i = 0; i < m.w.size() && i < bone.size(); ++i)
+    if (!m.w[i].empty()) bone[i] = m.w[i][0].first;
+  return left;
+}
+
+
 namespace {
+}  // namespace
+
+int FaceShapeRole(const std::string& name) {
+  std::string n;
+  for (const char ch : name) {
+    const auto c = static_cast<unsigned char>(ch);
+    if (c >= 0x80 || std::isalnum(c)) n += char(c < 0x80 ? std::tolower(c) : c);
+  }
+  auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
+  auto ends = [&](const char* s) { return n.size() >= std::strlen(s) && n.compare(n.size() - std::strlen(s), std::string::npos, s) == 0; };
+  if (has("\xE3\x82\xA6\xE3\x82\xA3\xE3\x83\xB3\xE3\x82\xAF")) return has("\xE5\x8F\xB3") ? 2 : 1;  // (MMD wink: left; "wink right")
+  if (n == "\xE3\x81\xBE\xE3\x81\xB0\xE3\x81\x9F\xE3\x81\x8D") return 3;                                // (MMD blink)
+  if (has("blink") || has("eyeclose") || has("eyesclose") || has("wink") || has("au045")) {
+    if (has("happy") || has("smile") || has("joy")) return -1;  // (a smiling blink is an expression of its own)
+    const bool left = has("left") || ends("l"), right = has("right") || ends("r");
+    return left && !right ? 1 : right && !left ? 2 : 3;
+  }
+  if (n == "\xE3\x81\x82" || n == "a" || n == "aa" || ends("jawopen") || ends("mouthopen") || n == "openmouth" || ends("vaa") ||
+      ends("visemeaa") || ends("mouthaa") || has("au027"))
+    return 0;
+  return -1;
+}
+
+namespace {
+
 std::string GuessKind(const std::string& node_name, const std::string& mat_name) {
   const std::string l = LowerStr(node_name + " " + mat_name);
   return l.find("lash") != std::string::npos ? "lash"
@@ -1522,6 +1906,26 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
         if (const auto it = index.find(p); it != index.end()) rigid = it->second;
     if (!sk && rigid < 0) rigid = src_of["root"];
     const M geo_world = FromUfbx(node->geometry_to_world);
+    // the face's shape keys by role (FaceShapeRole): each one's offset a mesh vertex ("both eyes" fills the two lids)
+    std::vector<V3> shape_off[3];
+    for (size_t di = 0; di < mesh->blend_deformers.count; ++di)
+      for (size_t ci = 0; ci < mesh->blend_deformers.data[di]->channels.count; ++ci) {
+        const ufbx_blend_channel* ch = mesh->blend_deformers.data[di]->channels.data[ci];
+        const int role = FaceShapeRole(std::string(ch->name.data, ch->name.length));
+        if (role < 0 || !ch->keyframes.count) continue;
+        const ufbx_blend_shape* bs = ch->keyframes.data[ch->keyframes.count - 1].shape;
+        if (!bs) continue;
+        for (int r = 0; r < 3; ++r) {
+          if (!(role == r || (role == 3 && r >= 1)) || !shape_off[r].empty()) continue;  // (the first of a role counts)
+          shape_off[r].assign(mesh->num_vertices, V3{0, 0, 0});
+          for (size_t k = 0; k < bs->num_offsets; ++k)
+            if (const uint32_t v = bs->offset_vertices.data[k]; v < mesh->num_vertices) {
+              const ufbx_vec3 o = bs->position_offsets.data[k];
+              shape_off[r][v] = {o.x, o.y, o.z};
+            }
+          rep.face_shapes[r] = std::string(ch->name.data, ch->name.length);
+        }
+      }
     const size_t parts = std::max<size_t>(1, mesh->material_parts.count);
     for (size_t pi = 0; pi < parts; ++pi) {
       const ufbx_mesh_part* part = mesh->material_parts.count ? &mesh->material_parts.data[pi] : nullptr;
@@ -1533,7 +1937,7 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
       om.name = node_name + (mat_name.empty() ? "" : " / " + mat_name);
       {
         const auto on = opts.include.find(om.name);
-        if (on != opts.include.end() ? !on->second : !node->visible) {
+        if (on != opts.include.end() ? !on->second : (opts.only_included || !node->visible)) {
           rep.skipped.push_back(om.name + (node->visible ? "" : " (hidden)"));
           continue;
         }
@@ -1548,7 +1952,11 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
       om.texture_key = !ct ? "" : ct->filename.length ? LowerStr(std::string(ct->filename.data, ct->filename.length))
                                                     : "embedded|" + std::to_string(ct->element_id);
       if (!om.texture_key.empty() && om.texture_key.rfind("file|", 0) != 0) tex_material.emplace(om.texture_key, mat);
-      std::map<std::array<uint32_t, 6>, int> verts;  // (position index, normal and uv values) -> output vertex
+      // (position index, uv values) -> its output vertices, one a normal. Normals of one point within 5 degrees of each
+      // other are one vertex: a model that has been through Blender comes back with its corner normals a hair apart
+      // (most under 0.1 degrees, a few degrees where it was reshaped), and every trip would split 3 % more vertices.
+      std::map<std::array<uint32_t, 3>, std::vector<std::pair<ufbx_vec3, int>>> verts;
+      constexpr double kSameNormal = 0.9962;  // cos 5 degrees
       auto vertex = [&](uint32_t ix) {
         const uint32_t vi = mesh->vertex_indices.data[ix];
         const uint32_t nidx = mesh->vertex_normal.exists ? mesh->vertex_normal.indices.data[ix] : 0;
@@ -1559,16 +1967,18 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
           std::memcpy(&u, &f, 4);
           return u;
         };
-        std::array<uint32_t, 6> key{vi, 0, 0, 0, 0, 0};
-        if (mesh->vertex_normal.exists) {
-          const ufbx_vec3 q = mesh->vertex_normal.values.data[nidx];
-          key[1] = bits(q.x), key[2] = bits(q.y), key[3] = bits(q.z);
-        }
+        std::array<uint32_t, 3> key{vi, 0, 0};
+        ufbx_vec3 kn = {0, 0, 0};
+        if (mesh->vertex_normal.exists) kn = mesh->vertex_normal.values.data[nidx];
         if (mesh->vertex_uv.exists) {
           const ufbx_vec2 q = mesh->vertex_uv.values.data[uidx];
-          key[4] = bits(q.x), key[5] = bits(q.y);
+          key[1] = bits(q.x), key[2] = bits(q.y);
         }
-        if (const auto it = verts.find(key); it != verts.end()) return it->second;
+        std::vector<std::pair<ufbx_vec3, int>>& same = verts[key];
+        for (const auto& [n0, at] : same) {
+          const double d = n0.x * kn.x + n0.y * kn.y + n0.z * kn.z, l = std::sqrt((n0.x * n0.x + n0.y * n0.y + n0.z * n0.z) * (kn.x * kn.x + kn.y * kn.y + kn.z * kn.z));
+          if (l <= 0 ? (n0.x == kn.x && n0.y == kn.y && n0.z == kn.z) : d >= kSameNormal * l) return at;
+        }
         const ufbx_vec3 gp = mesh->vertices.data[vi];
         const V3 g{gp.x, gp.y, gp.z};
         V3 n{0, -1, 0};
@@ -1577,10 +1987,10 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
           n = {gn.x, gn.y, gn.z};
         }
         // the influences: (source bone, weight, bind world of the vertex for that bone)
-        V3 p{0, 0, 0}, nn{0, 0, 0};
+        V3 p{0, 0, 0}, nn{0, 0, 0}, ps[3] = {};
         std::map<int, double> w2011;
         double sum = 0;
-        auto add = [&](int b, double w, const V3& wp, const V3& wn) {
+        auto add = [&](int b, double w, const V3& wp, const V3& wn, const M& to_world) {
           const V3 q = Apply(skin[size_t(b)], wp), qn = ApplyDir(skin[size_t(b)], wn);
           // (a bone whose bind can't be inverted - scaled to nothing to hide a part - gives no position: not an influence)
           if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2])) {
@@ -1588,6 +1998,11 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
             return;
           }
           for (int k = 0; k < 3; ++k) p[k] += w * q[k], nn[k] += w * qn[k];
+          for (int r = 0; r < 3; ++r)  // (the same point with a shape key on, through the same bones)
+            if (!shape_off[r].empty()) {
+              const V3 qs = Apply(skin[size_t(b)], Apply(to_world, V3{g[0] + shape_off[r][vi][0], g[1] + shape_off[r][vi][1], g[2] + shape_off[r][vi][2]}));
+              for (int k = 0; k < 3; ++k) ps[r][k] += w * qs[k];
+            }
           w2011[bone_id(wbone[size_t(b)])] += w;
           sum += w;
         };
@@ -1599,19 +2014,24 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
             const auto it = index.find(c->bone_node);
             if (it == index.end() || sw.weight <= 0) continue;
             const M g2w = Mul(bind[size_t(it->second)], FromUfbx(c->geometry_to_bone));
-            add(it->second, sw.weight, Apply(g2w, g), ApplyDir(g2w, n));
+            add(it->second, sw.weight, Apply(g2w, g), ApplyDir(g2w, n), g2w);
           }
         }
         if (sum <= 0) {  // (no weights: rides on its node's bone)
           const int b = rigid >= 0 ? rigid : src_of["root"];
-          add(b, 1.0, Apply(geo_world, g), ApplyDir(geo_world, n));
+          add(b, 1.0, Apply(geo_world, g), ApplyDir(geo_world, n), geo_world);
         }
         if (sum <= 0) {  // (nothing usable at all: on the root, not NaN - it would make the whole file unreadable)
-          add(src_of["root"], 1.0, V3{0, 0, 0}, V3{0, 0, 1});
+          add(src_of["root"], 1.0, V3{0, 0, 0}, V3{0, 0, 1}, geo_world);
           ++lost_vertices;
         }
         for (int k = 0; k < 3; ++k) p[k] /= sum;
         om.pos.push_back(out_pos(p));
+        for (int r = 0; r < 3; ++r)
+          if (!shape_off[r].empty()) {
+            const V3 a = out_pos(p), b2 = out_pos(V3{ps[r][0] / sum, ps[r][1] / sum, ps[r][2] / sum});
+            om.shape[r].push_back(V3{b2[0] - a[0], b2[1] - a[1], b2[2] - a[2]});
+          }
         om.nrm.push_back(Norm(ApplyDir(axes, nn)));
         std::array<double, 2> uv{0, 0};
         if (mesh->vertex_uv.exists) {
@@ -1623,7 +2043,7 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
         for (const auto& [b, w] : w2011) wl.push_back({b, w / sum});
         om.w.push_back(std::move(wl));
         const int id = int(om.pos.size()) - 1;
-        verts.emplace(key, id);
+        same.push_back({kn, id});
         return id;
       };
       auto faces = [&](uint32_t f) {
@@ -1677,8 +2097,11 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
     } else if (tfloor - troot[1] > 1 && sole > 1) {
       scale = (tfloor - troot[1]) / sole;
     }
-    for (auto& m : meshes)
+    for (auto& m : meshes) {
       for (auto& v : m.pos) v = {v[0] * scale, v[1] * scale, v[2] * scale};
+      for (auto& s : m.shape)
+        for (auto& v : s) v = {v[0] * scale, v[1] * scale, v[2] * scale};
+    }
   }
   rep.scale = scale;
   if (bad_influences || lost_vertices)
@@ -1822,11 +2245,58 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
     for (auto& m : meshes)
       if (!sheets.count(m.texture_key) || m.texture_key.empty()) m.texture_key = "";
   }
+  // Only the part of a picture its meshes use goes into the sheet. A model that has been through the Mod Maker once
+  // (the made model, back from Blender) brings the made model's whole sheet, of which its picture fills a corner: packed
+  // whole again, that corner became smaller with every Make (a third of its size after one trip, a tenth after two -
+  // measured 30 Dec: 595 x 290 pixels, then 551 x 136, then 511 x 64). Cut to what is used, it keeps its pixels.
+  // (not for pictures that tile: UVs outside 0..1)
+  {
+    std::map<std::string, std::array<double, 4>> used;  // key -> u0, v0, u1, v1
+    std::set<std::string> tiled;
+    for (const auto& m : meshes) {
+      if (m.texture_key.empty() && !sheets.count("")) continue;
+      for (const auto& uv : m.uv) {
+        if (uv[0] < -0.001 || uv[0] > 1.001 || uv[1] < -0.001 || uv[1] > 1.001) {
+          tiled.insert(m.texture_key);
+          break;
+        }
+        auto [it, fresh] = used.emplace(m.texture_key, std::array<double, 4>{uv[0], uv[1], uv[0], uv[1]});
+        it->second = {std::min(it->second[0], uv[0]), std::min(it->second[1], uv[1]), std::max(it->second[2], uv[0]), std::max(it->second[3], uv[1])};
+      }
+    }
+    auto cut = [](const Image& im, int x0, int y0, int x1, int y1) {
+      Image o;
+      o.w = x1 - x0, o.h = y1 - y0;
+      o.rgba.resize(size_t(o.w) * o.h * 4);
+      for (int y = 0; y < o.h; ++y) std::memcpy(&o.rgba[size_t(y) * o.w * 4], &im.rgba[(size_t(y0 + y) * im.w + size_t(x0)) * 4], size_t(o.w) * 4);
+      return o;
+    };
+    for (auto& [key, s] : sheets) {
+      const auto u = used.find(key);
+      if (key.empty() || tiled.count(key) || u == used.end() || s.color.w < 16 || s.color.h < 16) continue;
+      // (whole pixels of the colour picture, 2 more on every side)
+      const int x0 = std::max(0, int(std::floor(u->second[0] * s.color.w)) - 2), y0 = std::max(0, int(std::floor(u->second[1] * s.color.h)) - 2);
+      const int x1 = std::min(s.color.w, int(std::ceil(u->second[2] * s.color.w)) + 2), y1 = std::min(s.color.h, int(std::ceil(u->second[3] * s.color.h)) + 2);
+      if (x1 - x0 < 4 || y1 - y0 < 4 || double(x1 - x0) * (y1 - y0) > 0.8 * double(s.color.w) * s.color.h) continue;  // (most of it is used: as it is)
+      const double fu0 = double(x0) / s.color.w, fv0 = double(y0) / s.color.h, fu1 = double(x1) / s.color.w, fv1 = double(y1) / s.color.h;
+      if (s.has_normal && s.normal.w > 0 && s.normal.h > 0) {  // (the normal map lies in the same UVs, at its own size)
+        const int nx0 = std::clamp(int(std::floor(fu0 * s.normal.w)), 0, s.normal.w - 1), ny0 = std::clamp(int(std::floor(fv0 * s.normal.h)), 0, s.normal.h - 1);
+        const int nx1 = std::clamp(int(std::ceil(fu1 * s.normal.w)), nx0 + 1, s.normal.w), ny1 = std::clamp(int(std::ceil(fv1 * s.normal.h)), ny0 + 1, s.normal.h);
+        s.normal = cut(s.normal, nx0, ny0, nx1, ny1);
+      }
+      s.color = cut(s.color, x0, y0, x1, y1);
+      for (auto& m : meshes)
+        if (m.texture_key == key)
+          for (auto& uv : m.uv) uv = {(uv[0] - fu0) / (fu1 - fu0), (uv[1] - fv0) / (fv1 - fv0)};
+    }
+  }
+  // (the sheet is twice as wide as high, as the game's colour sheet is: svr11_build sizes it to 2048 x 1024, and from
+  // a square one every picture lost half its height there - a made model's sheet on its next Make again)
   int atlas = 0;
   {
     double area = 0;
     for (const auto& [k, s] : sheets) area += double(s.color.w) * s.color.h;
-    double shrink = std::min(1.0, std::sqrt(2048.0 * 2048.0 * 0.85 / std::max(1.0, area)));
+    double shrink = std::min(1.0, std::sqrt(2048.0 * 1024.0 * 0.85 / std::max(1.0, area)));
     for (int tries = 0; tries < 40 && !atlas; ++tries, shrink *= 0.92) {
       std::vector<std::pair<int, Sheet*>> order;
       for (auto& [k, s] : sheets) {
@@ -1840,7 +2310,7 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
         for (auto& [h, s] : order) {
           const int pw = s->w + 8, ph = s->h + 8;  // (4 px of edge around each: no bleeding between them)
           if (x + pw > size) x = 0, y += row, row = 0;
-          if (pw > size || y + ph > size) {
+          if (pw > size || y + ph > size / 2) {
             fits = false;
             break;
           }
@@ -1857,9 +2327,10 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
   bool any_normal = false;
   for (const auto& [k, s] : sheets) any_normal |= s.has_normal;
   Image color, normal;
-  color.w = color.h = normal.w = normal.h = atlas;
-  color.rgba.assign(size_t(atlas) * atlas * 4, 0);
-  normal.rgba.assign(size_t(atlas) * atlas * 4, 0);
+  const int atlas_h = atlas / 2;
+  color.w = normal.w = atlas, color.h = normal.h = atlas_h;
+  color.rgba.assign(size_t(atlas) * atlas_h * 4, 0);
+  normal.rgba.assign(size_t(atlas) * atlas_h * 4, 0);
   for (size_t k = 0; k < normal.rgba.size(); k += 4) normal.rgba[k] = 128, normal.rgba[k + 1] = 128, normal.rgba[k + 2] = 255, normal.rgba[k + 3] = 48;
   // (hair and lash cards, see-through parts: the alpha is their cut-out; a shine picture's; else it's a low shine -
   // a see-through cloth part used to lose its alpha here, cut where it shouldn't be or not at all)
@@ -1885,7 +2356,7 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
     for (auto& uv : m.uv) {
       double u = uv[0], v = uv[1];
       if (u < -0.001 || u > 1.001 || v < -0.001 || v > 1.001) ++wrapped, u -= std::floor(u), v -= std::floor(v);
-      uv = {(s.x + u * s.w) / atlas, (s.y + v * s.h) / atlas};
+      uv = {(s.x + u * s.w) / atlas, (s.y + v * s.h) / atlas_h};
     }
   }
   if (wrapped) rep.warnings.push_back(std::to_string(wrapped) + " vertices had UVs outside 0..1 (tiled textures): wrapped, check the look");
@@ -1985,6 +2456,21 @@ bool FbxToBuildInput(const std::string& fbx_path, const std::vector<std::string>
     for (size_t k = 0; k < m.tris.size(); ++k)
       j += std::string(k ? "," : "") + "[" + std::to_string(m.tris[k][0]) + "," + std::to_string(m.tris[k][1]) + "," + std::to_string(m.tris[k][2]) + "]";
     j += "]";
+    {  // the face's shape keys, only the vertices each moves (tools/face_shapes.py)
+      static const char* kRole[3] = {"jaw_open", "blink_l", "blink_r"};
+      std::string sj;
+      for (int r = 0; r < 3; ++r) {
+        if (m.shape[r].size() != m.pos.size()) continue;
+        std::string rows;
+        for (size_t k = 0; k < m.shape[r].size(); ++k) {
+          const V3& d = m.shape[r][k];
+          if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 1e-8) continue;
+          rows += std::string(rows.empty() ? "" : ",") + "[" + std::to_string(k) + "," + Num(d[0]) + "," + Num(d[1]) + "," + Num(d[2]) + "]";
+        }
+        if (!rows.empty()) sj += std::string(sj.empty() ? "" : ", ") + "\"" + kRole[r] + "\": [" + rows + "]";
+      }
+      if (!sj.empty()) j += ",\n    \"shapes\": {" + sj + "}";
+    }
     if (const auto mt = opts.material.find(m.name); mt != opts.material.end()) {  // (the material panel's choices)
       const FbxMaterial& f = mt->second;
       std::string mj;
@@ -2069,7 +2555,26 @@ std::vector<FbxIssue> FbxInspect(const std::string& fbx_path, const std::vector<
     bool fingers = false, eyes = false;
     for (const auto& t : have) fingers |= t.find("yubi") != std::string::npos, eyes |= t == "l_eye" || t == "r_eye";
     if (!fingers) add(0, "No finger bones: the hands keep one pose (fists and grabs won't show).", "Fine for gloves or mitts; a rig with finger bones looks better.");
-    if (!eyes) add(0, "No eye bones: the eyes won't move or blink.", "Fine if the eyes are painted on; otherwise add LeftEye / RightEye bones.");
+    // the face's shape keys: three of them have a use (tools/face_shapes.py), said here so nobody waits for the rest
+    std::string jaw, blink;
+    size_t keys = 0;
+    for (size_t i = 0; i < scene->blend_channels.count; ++i) {
+      const std::string name(scene->blend_channels.data[i]->name.data, scene->blend_channels.data[i]->name.length);
+      ++keys;
+      const int r = FaceShapeRole(name);
+      if (r == 0 && jaw.empty()) jaw = name;
+      if (r >= 1 && blink.find(name) == std::string::npos) blink += (blink.empty() ? "" : ", ") + name;
+    }
+    if (!eyes) add(0, blink.empty() ? "No eye bones: the eyes won't move or blink." : "No eye bones: the eyes won't look around.",
+                   "Fine if the eyes are painted on; otherwise add LeftEye / RightEye bones.");
+    if (!jaw.empty() || !blink.empty())
+      add(0, "Shape keys for the face: " + (jaw.empty() ? std::string("none for the mouth") : "mouth open from \"" + jaw + "\"") + ", " +
+                 (blink.empty() ? std::string("none for the eyes") : "eyes shut from \"" + blink + "\"") + ".",
+          "They become weights on the game's jaw and eyelid bones (close, not exact), unless the model has the game's face bones already. "
+          "The other shape keys have no use in the game.");
+    else if (keys)
+      add(0, std::to_string(keys) + " shape keys, none the game can use.",
+          "It takes mouth open and eyes shut only, found by name: jawOpen, vrc.v_aa, Mouth_Open, eyeBlinkLeft, Blink, and the like.");
   }
 
   // the meshes
@@ -2156,16 +2661,33 @@ std::vector<FbxIssue> FbxInspect(const std::string& fbx_path, const std::vector<
     for (size_t i = 0; i < v.size() && i < 4; ++i) s += (i ? ", " : "") + v[i];
     return v.size() > 4 ? s + " and " + std::to_string(v.size() - 4) + " more" : s;
   };
-  // polycount: the game gives a wrestler 192 memory pages - about 10,500 vertices. Nothing is cut unless asked
-  // (Reduce detail: max_vertices).
-  constexpr int kBudget = 10500;
+  // polycount: the game gives a wrestler 1600 memory pages since 2.1.6 (src/caw_limits.h
+  // ModelPageLimit; 1024 pages on a phone with under 6 GB) - where the original game held 192, about
+  // 10,500. The user, 30 Dec: "Must fix: 21,721 ..." still named the old number. Nothing is cut unless asked
+  // (Reduce detail: max_vertices); Make counts the pages exactly.
+  // Vertices a page, measured (Main, 30 Dec): the user's FBX 21,721 in 310 pages = 70; the game's ch123 11,843 in 167
+  // = 71, ch125 8,620 in 135 = 64; the original's 10,500 in 192 = 55. So 1600 pages hold about 85,000 to 110,000 and a
+  // phone's 1024 about 55,000 to 70,000, by the model's parts and materials. The lines below go by the low ends; only
+  // far over the top is "Must fix" said before Make has counted.
+  constexpr int kBudget = 130000, kMayNot = 85000, kPhoneBudget = 55000, kOldBudget = 10500;
   if (opts.max_vertices > 0 && verts > opts.max_vertices)
     add(0, Thousands(verts) + " vertices: Reduce detail cuts it to about " + Thousands(opts.max_vertices) + (opts.keep_face ? ", the face kept as it is." : "."),
         "Look it over in the 3D view after Make; for full control reduce it in Blender instead (Decimate modifier).");
   else if (verts > kBudget)
-    add(2, Thousands(verts) + " vertices, " + Thousands(tris) + " triangles: over what the game holds for a wrestler (about " +
-               Thousands(kBudget) + "). It won't build like this.",
+    add(2, Thousands(verts) + " vertices, " + Thousands(tris) + " triangles: far over what the game holds for a wrestler (about 85,000 to "
+               "110,000). It won't build like this.",
         "Turn on Reduce detail below (pick how much), leave parts out in the Outfit step, or reduce it in Blender (Decimate modifier).");
+  else if (verts > kMayNot)
+    add(1, Thousands(verts) + " vertices, " + Thousands(tris) + " triangles: it may not fit. The game holds about 85,000 to 110,000 for a "
+               "wrestler, depending on the model; Make counts exactly. Phones with little memory leave it out.",
+        "If Make says it is too big: turn on Reduce detail below, leave parts out in the Outfit step, or reduce it in Blender (Decimate modifier).");
+  else if (verts > kPhoneBudget)
+    add(1, Thousands(verts) + " vertices, " + Thousands(tris) + " triangles: fine on PC, but phones with little memory hold about " +
+               Thousands(kPhoneBudget) + " to 70,000 for a wrestler and may leave the model out.",
+        "For everybody: turn on Reduce detail below, or reduce it in Blender (Decimate modifier).");
+  else if (verts > kOldBudget)
+    add(0, Thousands(verts) + " vertices, " + Thousands(tris) + " triangles: it fits (the game holds about 85,000 to 110,000 for a wrestler, depending on the model). Game versions before 2.1.6 held about " + Thousands(kOldBudget) + " and leave it out.",
+        "Nothing to do; the mod is marked as needing the newer version.");
   // skin
   if (!rigid.empty())
     add(1, "No skin on " + list(rigid) + ": " + (rigid.size() == 1 ? "it moves" : "they move") + " stiffly with the bone above, or the hips.",
@@ -2217,6 +2739,14 @@ std::vector<FbxIssue> FbxInspect(const std::string& fbx_path, const std::vector<
     if (cm < 50 || cm > 300)
       add(1, "The model is " + std::to_string(int(cm + 0.5)) + " cm tall: its units look wrong.",
           "Export again in metres or centimetres (Blender: Apply Scale; Unity: Scale Factor 1). Make sizes it to the game anyway.");
+    // (the user, 30 Dec: say when the height is far from a wrestler's. Make sizes every model to the fighting style's
+    // legs and Height then brings its own size back, but only between x0.80 and x1.25 of the style's - about 150 to
+    // 235 cm; outside that it plays taller or shorter than it was made)
+    else if (cm < 150 || cm > 235)
+      add(1, "The model is " + std::to_string(int(cm + 0.5)) + " cm tall, much " + (cm < 150 ? "smaller" : "taller") +
+                 " than a wrestler (about 165 to 215 cm). Make sizes it to the fighting style, and Height can bring its own size back only "
+                 "part of the way: in the game it stands " + (cm < 150 ? "taller" : "shorter") + " than you made it.",
+          "If that isn't meant: scale it in your 3D program to the height you want (Blender: scale, then Apply Scale) and export again.");
   }
   return out;
 }

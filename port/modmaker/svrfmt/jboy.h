@@ -72,12 +72,23 @@ struct Model {
 
 inline bool IsJboy(const Bytes& b) { return b.size() >= 0x48 && !std::memcmp(b.data(), "JBOY", 4); }
 bool JboyRead(const Bytes& in, Model& out, std::string* error = nullptr);
+// (a mesh over kMaxMeshCorners is written as several: CutLongMeshes)
 Bytes JboyWrite(const Model& m);
+
+// The game copies a mesh's corners with a 16-bit counter (sub_826E6AD0) and keeps their number in 16 bits: a strip of
+// more never ends, it writes over all of its memory and crashes while the match loads (30 Dec, a stage of 1.1 million points).
+constexpr size_t kMaxMeshCorners = 65535;
+// The corners as the game counts them: the strips' and one between each two.
+size_t MeshCorners(const Mesh& s);
+// Every mesh over it cut into neighbouring parts, the new ones after the model's own. How many were added.
+int CutLongMeshes(Model& m);
 
 // Triangle list from a degenerate-joined strip (winding alternates).
 std::vector<std::array<uint16_t, 3>> StripToTriangles(const std::vector<uint16_t>& strip);
 // Triangle list -> one strip (each triangle joined with degenerates).
 std::vector<uint16_t> TrianglesToStrip(const std::vector<std::array<uint16_t, 3>>& tris);
+// The same triangles, neighbours joined: 2 to 3 indices each instead of 6 (29 Dec: for room-build alone, see BuildRooms).
+std::vector<uint16_t> TrianglesToRuns(const std::vector<std::array<uint16_t, 3>>& tris);
 
 // A mesh's texture slot param `name` (texDiffuse, texNormal ...): an index into its model's textures, -1 when
 // the mesh has none. SetDiffuseSlot points texDiffuse at `slot`.

@@ -43,11 +43,13 @@ struct AddOptions {
   float scale = 1.0f;        // on top of the units
   float yaw_degrees = 0.0f;  // a turn about the vertical axis
   float obj_unit_meters = 1.0f;  // an OBJ's unit (OBJ files don't say): 1 = metres, 0.01 = centimetres; FBX says
+  bool runs = false;  // (TrianglesToRuns: fewer indices)
 };
 struct AddReport {
   int meshes_added = 0, textures_added = 0;
   int first_mesh = -1;
   std::vector<std::string> warnings, errors;
+  std::vector<std::string> picture_files;  // the pictures it found and used
 };
 // Adds the file's geometry (one mesh per material) to model `model`. Its textures (map_Kd / the FBX diffuse
 // texture, a PNG / JPG / TGA / BMP / DDS beside it) join the arena's texture set.

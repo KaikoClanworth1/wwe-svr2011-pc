@@ -153,8 +153,10 @@ def find_vgmstream(arg=None):
     return None
 
 
-def theme(pck, events, out_mp3, work, vgmstream=None, lufs=-24.0, stream_pck=None):
-    """the first of `events` with a stream -> mp3 at `lufs`. -> (event, note) or (None, why)"""
+def theme(pck, events, out_mp3, work, vgmstream=None, lufs=-24.0, stream_pck=None, fast=False):
+    """the first of `events` with a stream -> mp3 at `lufs`. -> (event, note) or (None, why).
+    For a preview that should be there quickly: fast (the MP3 encoder's quickest setting, same bit rate: 2 s instead of 4.6 for a
+    five-minute song), or an out name ending in .wav (no encoding at all, about 55 MB; 29 Dec, the user's "speed up loading of songs")"""
     import svr10_superstar as S
     pk = pck if isinstance(pck, Pck) else Pck(pck)
     # (WWE 2K14: the events in one package, Game_Sound_E_S.pck, their streams in another, Game_Sound_M.pck)
@@ -167,14 +169,16 @@ def theme(pck, events, out_mp3, work, vgmstream=None, lufs=-24.0, stream_pck=Non
         if not vg:
             return None, '%s found, but no vgmstream-cli to decode Wwise Vorbis (opt in: --vgmstream)' % ev
         wem = os.path.join(work, 'theme.wem')
-        wav = os.path.join(work, 'theme.wav')
+        wav = os.path.join(work, 'theme_in.wav')
         open(wem, 'wb').write(sp.stream(sids[0]))
         r = subprocess.run([vg, '-o', wav, wem], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if r.returncode or not os.path.exists(wav):
             return None, 'vgmstream could not decode %s' % ev
-        src = S.loudness(wav)
+        gain, src = S.level_gain(wav, lufs)
+        how = ['-c:a', 'pcm_s16le'] if out_mp3.lower().endswith('.wav') else ['-c:a', 'libmp3lame', '-b:a', '256k'] + (
+            ['-compression_level', '9'] if fast else [])
         subprocess.run([S.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-af',
-                        'volume=%.2fdB' % (lufs - src), '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True,
+                        'volume=%.2fdB' % gain, *how, out_mp3], check=True,
                        stdout=subprocess.DEVNULL)
         for f in (wem, wav):
             try:
@@ -192,7 +196,7 @@ def main(argv):
         return 0
     if len(argv) >= 5 and argv[1] == 'theme':
         vg = argv[argv.index('--vgmstream') + 1] if '--vgmstream' in argv else None
-        print(json.dumps(theme(argv[2], [argv[3]], argv[4], os.path.dirname(os.path.abspath(argv[4])), vg)))
+        print(json.dumps(theme(argv[2], [argv[3]], argv[4], os.path.dirname(os.path.abspath(argv[4])), vg, fast='--fast' in argv)))
         return 0
     print(__doc__)
     return 2

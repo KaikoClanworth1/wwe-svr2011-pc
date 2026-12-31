@@ -45,6 +45,7 @@
 #include <rex/ppc.h>
 
 #include "generated/default/svr2011_init.h"
+#include "mod_folder.h"
 #include "move_packs.h"
 #include "startup_pump.h"
 
@@ -560,7 +561,7 @@ void PrepareCutscenes(const fs::path& game, const fs::path& saves, bool load_sce
   std::error_code ec;
   std::vector<fs::path> dirs;
   for (const auto& e : fs::directory_iterator(mods, ec))
-    if (e.is_directory(ec) && !fs::exists(e.path() / "disabled", ec)) dirs.push_back(e.path());
+    if (svr2011::IsModOn(e)) dirs.push_back(e.path());
   std::sort(dirs.begin(), dirs.end());
   std::vector<Scene> found;
   for (const auto& d : dirs) {
@@ -670,6 +671,15 @@ int CutsceneNumberOf(const std::string& key) {
   const int n = NumberOf(key, 0, installed);
   SaveNumbers();
   return n;
+}
+
+// (declared in exhib_story.h: cutscene_mods.h is taken in by many files)
+int CutsceneInstalled(const std::string& key);
+int CutsceneInstalled(const std::string& key) {
+  std::lock_guard lock(g_mutex);
+  for (const auto& [n, s] : g_scenes)
+    if (s.key == key) return n;
+  return 0;
 }
 
 std::vector<std::string> StoryModScenes(const uint8_t* story, size_t size) {

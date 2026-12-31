@@ -815,8 +815,7 @@ def theme_from_record(rec, out_mp3, work):
         data = f.read(size)
     raw = os.path.join(work, 'theme.xma.wav')
     open(raw, 'wb').write(data)
-    src = S.loudness(raw)
-    gain = S.THEME_LUFS - src
+    gain, src = S.level_gain(raw)
     subprocess.run([S.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-i', raw, '-af', 'volume=%.2fdB' % gain,
                     '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True, stdout=subprocess.DEVNULL)
     return src, gain
@@ -856,7 +855,15 @@ def write_mod(mod, man, out_svrmod, rep=None, pac11=None):
     if os.path.exists(os.path.join(mod, 'ch.pac')):   # (a model over the old window: newer games only - model_budget)
         import model_budget
         nv = model_budget.needs(os.path.join(mod, 'ch.pac'))
-        if nv:
+        import bone_limits
+        bv = bone_limits.needs(os.path.join(mod, 'ch.pac'))   # (moving hair: more bones than older versions have room for)
+        ver = lambda v: tuple(int(x) for x in str(v).split('.') if x.isdigit())   # noqa: E731
+        if bv and ver(bv) > ver(man.get('needs') or '0'):   # (never lowers a higher one that is there)
+            man['needs'] = bv
+            if rep is not None:
+                rep['notes'].append('more bones than versions before %s have room for (moving hair): it needs version %s or '
+                                    'newer' % (bv, bv))
+        if nv and ver(nv) > ver(man.get('needs') or '0'):
             man['needs'] = nv
             if rep is not None:
                 rep['notes'].append('the model is over %d vertex pages: it needs version %s or newer (older games leave '
@@ -1470,7 +1477,9 @@ class GameW2K15(GameW2K14):
         return struct.unpack_from('<4I', p, self.pro_entrance) if p and len(p) >= self.pro_entrance + 16 else (0, 0, i, i)
 
     def theme_events(self, music, cid):
-        ev = ['Play_MUS_%04d_%d_0' % (music // 100, music % 100)] if 100 <= music < 100000 else []
+        # (the number is id * 100 + two digits, each its own field of the name: 80390 is Play_MUS_0803_9_0, The Shield's.
+        # Read as "_90_0" it found nothing: 12 of 2K15's 63 got their own id's event or none. Probed on the disc, 30 Dec)
+        ev = ['Play_MUS_%04d_%d_%d' % (music // 100, music % 100 // 10, music % 10)] if 100 <= music < 100000 else []
         return ev + ['Play_MUS_%04d_0_0' % cid]
 
     def ssf(self):
@@ -1530,8 +1539,40 @@ class GameW2K16(GameW2K15):
         return struct.unpack_from('<H', r, 4)[0]
 
     def theme_events(self, music, cid):
-        ev = ['Play_MUS_%04d_%02d_0_0' % (music // 1000, music % 1000)] if 1000 <= music < 1000000 else []
-        return ev + ['Play_MUS_%04d_00_0_0' % cid]
+        # (id * 1000 + three digits, the first two one field and the last its own: 247010 is Play_MUS_0247_01_0_0,
+        # a team's 8001009 Play_MUS_8001_00_9_0; some PROs still hold 2K15's id * 100: 42400 is Play_MUS_0424_00_0_0.
+        # Probed on the 2K16 and 2K17 discs, 30 Dec: before, 30 of 151 and 41 of 155 got their own id's event or none)
+        # A number below 100000 can be read both ways (42000: id 420, or id 42 with 000): the reading that gives the
+        # superstar's own id goes first, then id * 100, then id * 1000 (Main, 30 Dec: an event that merely exists can be
+        # somebody else's song).
+        long = (music // 1000, 'Play_MUS_%04d_%02d_%d_0' % (music // 1000, music % 1000 // 10, music % 10))
+        if music >= 100000:
+            both = [long]
+        elif music >= 100:
+            both = [(music // 100, 'Play_MUS_%04d_00_0_0' % (music // 100))] + ([long] if music >= 1000 else [])
+        else:
+            both = []
+        ev = [e for i, e in sorted(both, key=lambda x: x[0] != cid)]
+        own = 'Play_MUS_%04d_00_0_0' % cid
+        # (a team's number, 8000 and up: only when the superstar has no song of his own. Cesaro and Mark Henry '98 in
+        # 2K16 have both and they differ; which one a singles entrance plays is not known, so theirs stays as it was)
+        if music >= 8000000:
+            # (the user, 30 Dec: 2K17's Shawn Michaels came with D-Generation X's song. His own number has no _00
+            # event but _01 and _02: _01 plays the team's very stream, _02 another song. So: his own events in order,
+            # the first whose song is not the team's; the team's when none differs)
+            owns = [own] + ['Play_MUS_%04d_%02d_0_0' % (cid, a) for a in range(1, 10)]
+            try:
+                import wwise
+                pk, sp = wwise.Pck(self.music_pck()), wwise.Pck(self.stream_pck())
+                first = lambda e: (pk.event_streams(e, sp.streams) or [None])[0]   # noqa: E731
+                team = {first(e) for e in ev} - {None}
+                # (only where he has no _00 event - there the team's was taken before; 2K16's The Rock '03 has _00
+                # with the team's stream and _01 with another: which is his is not known, his stays)
+                differ = [] if first(own) is not None else [e for e in owns if first(e) is not None and first(e) not in team]
+                return list(dict.fromkeys(differ[:1] + [own] + ev + owns))   # (else as before: own _00, the team's)
+            except Exception:   # noqa: BLE001  (the order as it was)
+                return [own] + ev
+        return list(dict.fromkeys(ev + [own]))
 
     def music_pck(self):
         return self.src.get('sound/game_sound_e_s.pck')
@@ -2034,6 +2075,20 @@ def buildW(cid, outdir, o, rep):
     if ev:
         man['song'] = 'theme.mp3'
         note('theme: %s (%s) -> theme.mp3' % (ev, why))
+        # (Main, 30 Dec: a song that is not plainly his own is said, not left unexplained. A team's number is 8000 and
+        # up - 2K17's Shawn Michaels has only that; 139000 on anybody but John Cena is 2K16 / 2K17's default number -
+        # managers and announcers)
+        eid = re.match(r'Play_MUS_(\d+)_', ev)
+        eid = int(eid.group(1)) if eid else cid
+        if eid >= 8000:
+            warn('theme: this is a team\'s song. Listen to it, and pick another on the superstar\'s page if it isn\'t right.')
+        elif music >= 8000000 and eid == cid and not ev.endswith('_00_0_0'):
+            # (the game's own entry names the team's song; his own other song was taken - GameW2K16.theme_events)
+            warn('theme: %s gives this superstar a team\'s song; the other song under their own number was taken instead. '
+                 'Listen to it, and pick another on the superstar\'s page if it isn\'t right.' % gw.label)
+        elif music == 139000 and cid != 139 and eid == 139:
+            warn('theme: this is the game\'s default song (John Cena\'s): %s has none of their own. '
+                 'Pick another on the superstar\'s page if you like.' % name)
     else:
         warn('theme: %s' % why)
     # entrance + titantron (entrance_port)
@@ -2064,21 +2119,25 @@ def buildW(cid, outdir, o, rep):
             except Exception:   # noqa: BLE001
                 er = {}
             pk = os.path.join(work, 'entrance', 'pack')
-            if r.returncode == 0 and os.path.exists(os.path.join(pk, 'pack.txt')):
-                shutil.copytree(pk, os.path.join(mod, 'moves'), dirs_exist_ok=True)
-                man['entrance'] = number
-                note('entrance: %s %d -> 2011 number %d (entrance_port)' % (gw.label, ent, number))
+
+            def take_movie():
                 for f in ('movie.bik', 'movie.mp4'):
                     if os.path.exists(os.path.join(work, 'entrance', f)):
                         shutil.copyfile(os.path.join(work, 'entrance', f), os.path.join(mod, f))
                         man['movie'] = f
                         note('titantron: %s %d -> %s' % (gw.label, movie, f))
                         break
+            if r.returncode == 0 and os.path.exists(os.path.join(pk, 'pack.txt')):
+                shutil.copytree(pk, os.path.join(mod, 'moves'), dirs_exist_ok=True)
+                man['entrance'] = number
+                note('entrance: %s %d -> 2011 number %d (entrance_port)' % (gw.label, ent, number))
+                take_movie()
                 rep['warnings'] += ['entrance: ' + w for w in er.get('warnings', [])]
             else:
                 why = (er.get('error') or r.stderr.strip()[-160:] or '?')
                 warn('entrance %d not converted (%s)' % (ent, why))
                 man['entrance_note'] = 'not converted: ' + ' '.join(why.split())[:120]
+                take_movie()   # (a refused one-take entrance still leaves its titantron: entrance_port.OneTake)
         else:
             man['entrance_note'] = 'not converted: no free 2011 entrance number'
         if 'entrance' not in man:

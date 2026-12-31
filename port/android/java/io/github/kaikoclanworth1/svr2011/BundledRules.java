@@ -82,7 +82,13 @@ final class BundledRules {
     final Host host;
     final Map<String, Rec> recs = new LinkedHashMap<>();  // (by file name, lower case)
     String legacy;  // (the old Mods/.bundled, whole; null if none)
-    int added, updated, fixed, kept, removed, asked, failed, carried;
+    int added, addedOn, updated, fixed, kept, removed, asked, failed, carried;
+    // (bundles that come switched ON when fresh: the HCTP and SYM rooms, the user 31 Dec - on by themselves; all others
+    // arrive off as before, and one the player switched off stays off)
+    static boolean onWhenFresh(File dir) {
+        return dir.getName().equalsIgnoreCase("backstage_classics") && dir.getParentFile() != null
+            && dir.getParentFile().getName().equalsIgnoreCase("Backstage");
+    }
     final Set<String> carriedOld = new HashSet<>();  // (carried over this pass: another version, dated unedited)
     final StringBuilder bad = new StringBuilder();
 
@@ -257,6 +263,7 @@ final class BundledRules {
             case "title": return "Titles";
             case "cawpart": return "CawParts";
             case "cutscene": return "Cutscenes";
+            case "weapon": return "Weapons";
             default: return null;
         }
     }
@@ -312,7 +319,7 @@ final class BundledRules {
                     return;
                 }
                 if (install(file, svrmod, dir, r, type, version, true, false)) {
-                    added++;
+                    if (onWhenFresh(dir)) addedOn++; else added++;
                     log("bundled " + file + ": installed (" + folder + ")");
                 } else {
                     recs.remove(file.toLowerCase(Locale.ROOT));  // (not recorded: tried again next time)
@@ -453,7 +460,7 @@ final class BundledRules {
             log("bundled " + file + ": the installed copy is newer than " + version + " - left alone");
             return false;
         }
-        if (fresh || off) touch(new File(dir, "disabled"));
+        if (off || (fresh && !onWhenFresh(dir))) touch(new File(dir, "disabled"));
         r.version = version;
         r.state = "on";
         setFiles(r, dir);
@@ -512,7 +519,9 @@ final class BundledRules {
     // What this pass did, for the status line.
     String summary(boolean stopped) {
         StringBuilder s = new StringBuilder(stopped ? "Stopped: " : "Bundled mods: ");
-        s.append(added).append(" new (switched off), ").append(updated).append(" updated");
+        s.append(added).append(" new (switched off), ");
+        if (addedOn > 0) s.append(addedOn).append(" new (on), ");
+        s.append(updated).append(" updated");
         if (fixed > 0) s.append(", ").append(fixed).append(" fixed");
         if (kept > 0) s.append(", ").append(kept).append(" of yours kept");
         if (asked > 0) s.append(", ").append(asked).append(" waiting for an answer");

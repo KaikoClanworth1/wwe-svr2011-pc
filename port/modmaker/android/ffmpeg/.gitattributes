@@ -1,0 +1,3 @@
+# (run by sh and read by git apply: their line ends stay as they are)
+*.sh text eol=lf
+*.patch -text

@@ -18,6 +18,7 @@ extern "C" {
 }
 
 namespace mm {
+std::string RunWords(const std::wstring& cmdline);  // (below: a converter run in plain words)
 
 namespace {
 
@@ -182,6 +183,7 @@ void Check() {
   // (every converter inherits them: svrfmt.py / wwe13_entrance.find_svrmod / wwise.find_vgmstream read these first)
   SetEnvironmentVariableW(L"SVR2011_SVRMOD", g_svrmod.empty() ? nullptr : g_svrmod.c_str());
   SetEnvironmentVariableW(L"SVR2011_VGMSTREAM", g_vgm.empty() ? nullptr : g_vgm.c_str());
+  SetEnvironmentVariableW(L"SVR2011_FFMPEG", g_ffmpeg.empty() ? nullptr : g_ffmpeg.c_str());  // (one in C:\\ffmpeg isn't on PATH)
   Log("tools: scripts " + (g_tools.empty() ? std::string("not found") : Utf8(g_tools)) + ", Python " +
       (g_python.empty() ? std::string("not found") : Utf8(g_python)) + ", ffmpeg " +
       (g_ffmpeg.empty() ? std::string("not found") : Utf8(g_ffmpeg)) + ", svrmod " +
@@ -422,6 +424,62 @@ bool ToolCancelled() { return g_cancelled; }
 
 std::wstring ToolsDir() { Check(); return g_tools; }
 std::wstring PythonExe() { Check(); return g_python; }
+
+std::string ToolVersions() {
+  static std::string versions;
+  static std::wstring of;
+  Check();
+  if (g_python.empty()) return "";
+  if (of == g_python) return versions;
+  of = g_python, versions.clear();
+  std::wstring cmd = Quote(g_python) + L" -c \"import sys; v = sys.version_info; "
+                     L"import importlib.metadata as m; "
+                     L"g = lambda n: next((m.version(x) for x in (n, n.capitalize()) if any(d.metadata['Name'] == x for d in m.distributions())), '?'); "
+                     L"print('versions:python %d.%d.%d numpy %s pillow %s' % (v[0], v[1], v[2], g('numpy'), g('pillow')))\"";
+  SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
+  HANDLE rd = nullptr, wr = nullptr;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) return "";
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOW si = {sizeof si};
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = wr, si.hStdError = wr;
+  PROCESS_INFORMATION pi = {};
+  std::string out;
+  if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(wr);
+    // (a Python that hangs must not block the window: read only what is there, for 8 seconds at most, then stop the
+    // process this call started - nothing else - Main's review, 28 Dec 2026)
+    const ULONGLONG until = GetTickCount64() + 8000;
+    char buf[512];
+    for (;;) {
+      DWORD have = 0, n = 0;
+      if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &have, nullptr)) break;  // (the pipe closed: it is done)
+      if (have) {
+        if (!ReadFile(rd, buf, sizeof buf, &n, nullptr) || !n) break;
+        out.append(buf, n);
+        continue;
+      }
+      if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0 && (!PeekNamedPipe(rd, nullptr, 0, nullptr, &have, nullptr) || !have)) break;
+      if (GetTickCount64() > until) {
+        TerminateProcess(pi.hProcess, 1);
+        out.clear();
+        break;
+      }
+    }
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+  } else {
+    CloseHandle(wr);
+  }
+  CloseHandle(rd);
+  if (const size_t at = out.find("versions:"); at != std::string::npos) {
+    versions = out.substr(at + 9);
+    while (!versions.empty() && (versions.back() == '\r' || versions.back() == '\n' || versions.back() == ' ')) versions.pop_back();
+    for (char c : versions)  // (digits, letters, dots and spaces only: nothing else may reach a manifest)
+      if (!(std::isalnum(uint8_t(c)) || c == '.' || c == ' ' || c == '?')) { versions.clear(); break; }
+  }
+  Log("tools: " + (versions.empty() ? std::string("the Python's versions can't be read") : versions));
+  return versions;
+}
 std::wstring FfmpegExe() { Check(); return g_ffmpeg; }
 std::wstring SvrmodExe() { Check(); return g_svrmod; }
 std::wstring VgmstreamExe() { Check(); return g_vgm; }
@@ -454,7 +512,7 @@ bool RunCommand(const std::wstring& cmdline, std::function<void(int)> done, cons
   }
   Log("> " + Utf8(cmdline));
   RunInBackground([cmdline, cwd, done] {
-    Progress("Running ...");
+    Progress(RunWords(cmdline));
     const int code = RunCapture(cmdline, cwd);
     OnUiThread([done, code] { if (done) done(code); });
   });
@@ -581,12 +639,45 @@ bool RunToolJson(const std::wstring& script, const std::vector<std::wstring>& ar
     fs::create_directories(w, ec);
     work = w.wstring();
   }
+  // A disc's list is kept (the user's 29 Dec, "speed up reading of the discs": WWE '13's entrance list took 95 s every
+  // time): the same command on the same disc, DLC folder and converter scripts answers from Mods\.convert\list_cache.
+  fs::path kept;
+  if (!args.empty() && args[0] == L"list") {
+    std::string key = Utf8(cmd);
+    std::error_code ec;
+    for (const auto& a : args)
+      if (a.size() > 2 && fs::exists(a, ec)) {
+        key += "|" + std::to_string(int64_t(fs::last_write_time(a, ec).time_since_epoch().count()));
+        if (fs::is_regular_file(a, ec)) key += ":" + std::to_string(fs::file_size(a, ec));
+      }
+    long long newest = 0;
+    for (const auto& e : fs::directory_iterator(g_tools, ec))
+      if (e.path().extension() == L".py") newest = std::max<long long>(newest, e.last_write_time(ec).time_since_epoch().count());
+    key += "|" + std::to_string(newest);
+    char name[40];
+    std::snprintf(name, sizeof name, "%016llx.json", static_cast<unsigned long long>(std::hash<std::string>{}(key)));
+    kept = fs::path(g_game) / L"Mods" / L".convert" / L"list_cache" / name;
+    Bytes b;
+    if (svrfmt::ReadFile(PathStr(kept), b) && !b.empty() && (b[0] == '[' || b[0] == '{')) {
+      Log("> " + Utf8(cmd) + "\n  (the list kept from the last time this disc was read)");
+      OnUiThread([done, out = std::string(b.begin(), b.end())] {
+        if (done) done(0, out);
+      });
+      return true;
+    }
+  }
   Log("> " + Utf8(cmd));
   TakeHint();
-  RunInBackground([cmd, cwd = work, done] {
-    Progress("Running ...");
+  RunInBackground([cmd, cwd = work, done, kept] {
+    Progress(RunWords(cmd));
     std::string out;
     const int code = RunCaptureJson(cmd, cwd, out);
+    if (code == 0 && !kept.empty()) {  // (the answer alone: from its first [ or { on)
+      const size_t a = out.find_first_of("[{");
+      std::error_code ec;
+      fs::create_directories(kept.parent_path(), ec);
+      if (a != std::string::npos) svrfmt::WriteFile(PathStr(kept), Bytes(out.begin() + a, out.end()));
+    }
     NoteHint(out);  // (a JSON error naming what's missing)
     std::string hint = TakeHint();
     if (code == 0) hint.clear();
@@ -602,6 +693,28 @@ bool RunToolJson(const std::wstring& script, const std::vector<std::wstring>& ar
     });
   });
   return true;
+}
+
+// What a converter run is, in plain words, for the working box and the status bar until the script reports its own
+// progress (the user, 30 Dec: "Running ..." said nothing): by the script's name in the command line.
+std::string RunWords(const std::wstring& cmdline) {
+  static const std::pair<const wchar_t*, const char*> kWords[] = {
+      {L"--gear-json", "Fitting the entrance gear onto the model ..."},
+      {L"--gear-from", "Fitting the entrance gear onto the model ..."},
+      {L"svr11_build.py", "Building the game's model (about a minute) ..."},
+      {L"superstar_port.py", "Reading the other game's superstars ..."},
+      {L"entrance_port.py", "Bringing the entrance over ..."},
+      {L"moves_port.py", "Bringing the moves over ..."},
+      {L"arena_port.py", "Converting the arena ..."},
+      {L"ra_calls.py", "Reading the announcer's calls from the disc ..."},
+      {L"wwise.py", "Getting the song from the game's sound files ..."},
+      {L"title_port.py", "Making the title ..."},
+      {L"backstage_discs.py", "Making the rooms from your discs ..."},
+      {L"room_port.py", "Making the room ..."},
+  };
+  for (const auto& [key, words] : kWords)
+    if (cmdline.find(key) != std::wstring::npos) return words;
+  return "Running a converter ...";
 }
 
 bool RunTool(const std::wstring& script, const std::vector<std::wstring>& args, std::function<void(int)> done,

@@ -310,11 +310,18 @@ REX_HOOK_RAW(sub_828B6950) {
 // downloaded can't play it. While that list is built none counts as
 // downloaded.
 static thread_local bool g_rtwm_list = false;
+namespace svr2011 {
+void RtwmSelectA(uint8_t* base, uint32_t screen);
+void RtwmSelectADone(uint8_t* base, uint32_t screen);
+}
 
 REX_EXTERN(__imp__sub_8246ADA0);
 REX_HOOK_RAW(sub_8246ADA0) {
   g_rtwm_list = true;
+  const uint32_t select_screen = ctx.r3.u32;
+  svr2011::RtwmSelectA(base, select_screen);
   __imp__sub_8246ADA0(ctx, base);
+  svr2011::RtwmSelectADone(base, select_screen);
   g_rtwm_list = false;
 }
 

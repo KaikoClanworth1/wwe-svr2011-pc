@@ -32,6 +32,8 @@ void InstallFreeCam(rex::ui::Window* window);
 // The game has built a view (match_types.cpp's hook of sub_82227150: view, eye,
 // direction): the scene's gets the free camera's.
 void FreeCamSceneView(uint8_t* base, uint32_t view, uint32_t eye, uint32_t dir);
+// The scene's view is the free camera's now, and zoomed (its x / y columns scaled: hctp/camera.cpp, sub_826DED30).
+bool FreeCamZoomed();
 
 // MATCH CAMERA (match_camera: 0 NORMAL, 1 FAR, 2 CLOSE, 3 HIGH, 4 LOW, 5 RAMP): the match's follow camera moved before
 // the game builds its view - sub_82227150(view, eye, direction) from the follow camera's update (sub_822285F0

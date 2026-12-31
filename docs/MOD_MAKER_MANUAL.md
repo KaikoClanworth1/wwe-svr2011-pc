@@ -18,8 +18,9 @@ laid over the game while it runs.
 - **Sidebar:** MAKE pages each build one kind of mod: Superstar, Arena, Moves
   & entrances, Media and Match types. A page with more than one part shows
   its tabs in a row at the top (Superstar: Superstar / Attires / From another
-  game; Arena: Arena / Backstage / 3D editor / From another game; ...).
-  PORTING is My game discs, your other WWE games set once. SAVES edits your
+  game; Arena: Arena / Backstage / Room Maker / Rooms from your discs / 3D editor / From another game; ...).
+  PORTING is My game discs, your other WWE games set once, and Newer 2K
+  games. SAVES edits your
   Created Superstars' pictures. LOOK pages show the game's assets, animations
   and pictures. HELP is this manual.
 - **From another game:** the Superstar, Arena, Moves & entrances and Media
@@ -95,7 +96,25 @@ focuses the selection, Ctrl+Z undoes.
   brightness. It's the arena's crowd light picture (`aud_lightmap`); an arena without one has the row greyed out. Seen in
   the game, not in the 3D view.
 - **Size budget:** file and memory against the original arena.
+  An arena may be bigger than every device plays (350,000 points, 900 pieces, 21 MB): the Mod Maker then warns that it may
+  run slowly or not load on phones, the Switch and older PCs, and changes nothing unless you tick "Make its pictures smaller
+  when saving". A device without room for it plays the game's own arena. Numbers: docs/ARENA_LIMITS.md.
 - **Test in game:** installs the mod and starts the game.
+
+### Announce tables
+
+In the 3D editor's panel, under **Announce tables** (an arena, not a backstage room): the two desks beside the ring.
+Each one can be moved (**Place it in the view**, or the two numbers in metres), turned (in degrees), or left out
+(**Put out for the match** off). **Back to the game's place** undoes it for that desk. A desk in a bad place is drawn
+red and the panel says why. An arena whose desks are untouched keeps the game's own places.
+
+Turn the table only a little, or not at all: at a strongly turned table some moves don't line up. Leaving out the first
+table also takes the two commentators out of the picture. Chairs move along only if they are the game's own model,
+ji_chair.
+
+The desk can also look different: on the Arena page, **Its own announce table**. Give your own pictures for the desk and
+for its cover with the monitors, or a 3D model of your own (FBX or OBJ) for either; both desks look the same. The game
+goes by its own desk's size and shape, so a model of about the same size works best. The monitors show a still picture.
 
 ### Backstage tab
 
@@ -110,11 +129,68 @@ name, a fight box (centre x, z and half sizes in game units), a camera
 distance cap and minimum height for small areas, and optionally a gimmick
 pac (the area's own cars and props, as `tools/svr08_gimmick.py` makes).
 
+### Room Maker tab
+Your own backstage, without a 3D program: one room, or up to ten you walk
+between through doors.
+
+- **Start:** pick one room, two rooms with a door, or a tour of four rooms.
+- **The 3D room:** what you see is the room itself, with its effects moving.
+  Drag the empty room to look round, wheel to go closer, middle button to
+  slide. *Whole room* and *From above* bring the camera back. The two men show
+  where the match starts and how big things are.
+- **Things:** the strip under the room has the game's own backstage furniture,
+  lockers, cars, cases, ready-made objects, weapons (and your weapon mods),
+  effects and doors. Drag one in, or click it. Then drag it about; its yellow
+  handles turn it, lift it and size it. Lockers, sofas and the like go flat
+  against a wall by themselves.
+- **Your own models:** drop an FBX or OBJ from Explorer onto the room, or *My
+  models*. Blender, glTF, STL, PLY and USD files come in too when Blender is
+  installed. They get a sensible size and stand on the floor. Save the model
+  again in Blender and the room shows the new one (FBX and OBJ). A picture
+  dropped on the room becomes a poster.
+- **What people bump into** is made for you: the blue shape. For each thing
+  choose automatic, a plain box, its exact shape (arches, frames) or nothing.
+  *Building* has an *Invisible wall* to block any place off.
+- **Things that break, tip over or fall:** pick a thing and choose what
+  happens *When someone hits it*. Set how many hits it takes, what is left of
+  it, a weapon it leaves and a sound. *Show me* plays it in the 3D view. A
+  thing that hangs must have its lower edge under 1.7 metres, or nobody can
+  hit it. It is whole again when you come back to the room.
+- **Doors:** click a wall, or drag a door onto it, and say where it leads (a
+  new room or one you have). The door back is made too. Double-click a door to
+  go into that room; drag it to move it.
+- **Look:** size, floor and walls (ten looks, or your own picture), light. Or
+  *Own 3D room*: one model of the whole room.
+- **Made a mistake?** *Undo* (Ctrl+Z). What stands in the way of a door or the
+  start of the match is moved aside; other problems have a button that fixes
+  them.
+- *Save as mod* makes one `.svrmod`, *Install* puts it in the game. A mod
+  opens here again with everything in it. Your own 3D models go along as clean
+  copies: their shape and pictures only.
+
+### Rooms from your discs tab
+
+The backstage rooms of SmackDown! Here Comes the Pain and Shut Your Mouth,
+with doors between them, made into a mod from your own PlayStation 2 discs. Only
+the person who makes the mod needs the discs: everybody else installs the
+.svrmod like any other mod.
+
+1. Pick your discs. The full mod needs both. With Here Comes the Pain alone you
+   get only its rooms, for your own game. Shut Your Mouth's rooms use its weapons
+   and its cart, so they always need both.
+2. Press **Make the rooms**. The page says how much free space it needs. They
+   are installed in your own game: turn them on in the launcher's Mods tab.
+3. Under **Share your rooms**, give a name and press **Save as .svrmod...**. The
+   Mod Maker checks the file and says how big it is.
+
+Your discs are only read. Online the rooms are never sent to other players: each
+player installs the same .svrmod.
+
 ### From another game tab
 
-An arena or a backstage room from your other WWE games: pick a disc (My game
-discs) or one arena file (`pac\bg\bgNN.pac`), the arena and the slot. It opens
-on the Arena tab (a room: in `Mods\Backstage`, on the Backstage tab) to finish.
+An arena from your other WWE games: pick a disc (My game discs) or one arena
+file (`pac\bg\bgNN.pac`), the arena and the slot. It opens on the Arena tab to
+finish.
 Below, from another game's extracted files:
 
 - **WWE '12 - 2K17 arena (extracted file):** a WWE '12 to 2K17 `pac\bg\bgNN.pac` (compressed or not) rebuilt
@@ -189,6 +265,10 @@ mods).
   off, kind, picture), and Make the model poses it into the game's stance,
   moves its weights onto the game's bones, packs its pictures into one sheet,
   brings it within the game's memory and builds the `ch.pac`.
+  In the sheet each picture gets room after the surface it covers (the head's
+  counts more, and never more than the picture's own size), so a big robe is
+  not as coarse as a small badge; before 2.3.0 every picture had an equal
+  cell. Players' finished superstars don't change, only newly converted ones.
 - **Under the 3D view:** Reset view, Blood (off at first) and its Damage level
   - the blood a superstar gets in a match.
 - **Model checks:** besides the memory budget, a model with broken points
@@ -235,6 +315,15 @@ Moves, taunts and entrances from your other WWE games, in a few steps each:
 - **SvR 2010 moves:** chosen 2010 move ids ported into a move pack, opened on
   the Move pack tab.
 
+**Fireworks and lights of a ported entrance.** From SvR 2010 to
+WWE 2K17 the entrance's own fireworks come with it and go off at the same moment
+as in their own game. An entrance ported before 2.3.0 has to be ported once more.
+Some of the newer games' firework sounds don't exist in 2011: those go off
+without their bang. In Create an Entrance the fireworks you choose there count,
+not the ported entrance's. From WWE 2K15, 2K16 and 2K17 the lights are a similar entrance's
+from 2011, so colours and dark moments can differ from the other game. The
+converter says so in its notes.
+
 ### Cutscenes tab
 
 Story Designer scenes from WWE '13, WWE 2K14 or WWE 2K15, for your own stories:
@@ -253,11 +342,32 @@ Story Designer scenes from WWE '13, WWE 2K14 or WWE 2K15, for your own stories:
    front: `[WWE13] ASSAULT WITH CHAIR 1`. A scene you have from two games is
    listed once.
 
+**Scenes before or after an exhibition match.** The game has four scenes of its own
+for before a match, and five for after it. Seven more for before a match are in
+WWE '13, WWE 2K14 and WWE 2K15; any one of the three is enough. WWE '13 also has
+fourteen for after a match. In the Mod Maker's Cutscenes tab, pick the game (its disc is
+set in My game discs), press **List its scenes**, then **Tick all shown** and
+**Add the ticked scenes**, and press **Save** or **Install**: all of them go
+into one mod. Only the person who makes the mod needs the disc: the saved
+`.svrmod` can be passed on, and others add it in the launcher's Mods tab.
+The lines go on by themselves; A goes on sooner.
+
+In the game: OPTIONS -> GRAPHICS, tab GAME: EXHIBITION SCENES sets how often an exhibition
+match gets a scene, OFF (as it is at the start) to 100 (every match). It plays
+before the match or after it, never both. After a match it only comes when
+somebody was pinned or knocked out, and then you are back in the menus.
+It is for one on one matches of two men; a match with a woman or a created
+superstar gets none. The same scene never plays twice in a row.
+START skips the scene. B asks whether you want to quit: YES leaves without the
+match, NO starts the scene again. A REMATCH has no scene before it.
+The more of these scenes your mods bring, the more there are to pick from.
+
+The faces are the scene's own expressions; a scene that has none borrows one
+from this game's own talking scenes.
+
 What isn't converted:
 
 - **voices and sounds**: you type the captions, as for the game's own scenes;
-- **the source's facial animation**: the faces come from this game's own
-  talking scenes;
 - **show intros** (they are built around that game's own movies), scenes in a
   backstage room this game doesn't have, scenes with a choice, and scenes with
   an object this game doesn't have.
@@ -324,6 +434,54 @@ picture, and any of the belt's textures. Holders and title matches stay as
 they are, and without the mod the game's title comes back. Two mods on one
 title: the first by folder name wins, and the doctor warns.
 
+**A new title** (the choice at the top) adds a championship beside the
+game's, as a `.svrmod`:
+
+1. Its name, a short name for the entrance banner, and what its holder is
+   called.
+2. Singles or tag team; its brand in Universe (RAW, SmackDown, both, or not in
+   Universe) and what it counts as (world, mid-card, women's).
+3. Its first champion: one of the game's superstars, a superstar mod (a
+   player without that mod gets the title vacant), or nobody (Universe picks
+   one).
+4. Its picture, shown beside the holder on Championship Scramble, the
+   Universe rankings and a title match's card. The preview is the game's box:
+   a wide belt picture on a see-through background looks best.
+5. Its belt: one of the game's belts, with your own pictures on it if you like
+   (the title gets a copy; the game's belt stays as it is), or a belt from SvR
+   2008, 2009 or 2010 (that game's disc on My game discs). A new front plate
+   over the game's relief shows the old plate's shapes: Flat relief fixes it.
+   The belt picked up in a match is still the game's.
+
+Up to three titles with a belt of their own fit in the game at once; more
+show the game's belt. In a match, a belt of its own borrows the place of one
+of the game's belts nobody in that match holds or fights for; in a match with
+very many champions there may be none free, and the title then shows the game's
+belt for that match. A belt from SvR 2008, 2009 or 2010 has no entrance belt of
+its own: in entrances the champion carries this game's belt, the ported one
+everywhere else. New titles need the game's 2.3.0 or newer, aren't used
+online, and leave with the mod: the save stays as it was.
+
+**The belt's shape** (one of the game's titles or a new one): reshape the belt
+in Blender.
+
+1. **Export for Blender...** writes a folder with the belt as FBX files, its
+   pictures and a read me.
+2. Change the "stretched" one (its name starts with 2) and export it over the
+   same file, with the armature and the mesh. Leave the bones, and the belt's
+   place and size, as they are.
+3. **Import from Blender...** and pick the folder. The other shapes (over the
+   shoulder, round the waist, held up) are made from it. **Back to the game's
+   shape** takes it out again.
+
+A plate is only a front. One made bigger than the strap, or a new one, gets a
+back side when you import it. If a shape has no room for that, the import says
+so, and the plate can be seen through from behind there.
+
+In a ladder or TLC match for the title, the belt hangs over the ring in its
+own shape, and the rope widens for a wide belt. The champion's name isn't on
+the hanging belt.
+
 ### Crowd signs tab
 
 Pictures the crowd holds up in every match, with the game's own. Add any
@@ -354,9 +512,75 @@ three tabs fill the same pack).
 - **Audio:** a superstar's entrance theme, the menu music, and any game sound
   by its event name (without `Play_`; e.g. `SVR10_Chant_Sena_001`).
 
-### Belts & weapons tab
+### Weapons tab
+
+A new weapon for Extreme Rules and backstage matches, as a `.svrmod`.
+
+1. Pick the model: one of the game's weapons, or your own 3D model (`.fbx` or
+   `.obj`). Your model is laid over the weapon it acts like; size, turn and
+   move it until it lies as the game's weapon beside it does.
+2. Change its pictures.
+3. Pick the weapon it acts like: how it is held and swung, and what it hits
+   (the red rings). For a sword, a pipe or a stick take the kendo stick (your
+   own model starts with it); *Swap its ends* puts the other end in the hand.
+   Its hits before it breaks can be its own,
+   and *Sounds of* gives it another weapon's sounds: hitting, landing, breaking.
+4. Watch the size. A match holds only a few weapons, so a small one is better;
+   one that is too big can't be saved.
+5. Save it as a mod or install it. In the game, pick it in OPTIONS -> WEAPONS.
+
+**In a superstar's hands** (above the view) shows the weapon in use: pick a
+superstar and an opponent, then *Holding it*, *Picking it up*, a swing, an
+attack on the run or one on the floor.
+
+- *Hold it here*: click the spot of the weapon that belongs in the hand.
+- *Move it* and *Turn it*: drag the weapon. Shift goes slowly.
+- *Undo* and *Put it back* take changes away again.
+- *What it hits*: orange rings are where the weapon hits, red while it does.
+  They belong to the weapon it acts like and stay when you move the model.
+- The red bar under the slider is when it hits.
+
+How it lies in the hand is saved with the weapon. When a match has no motions
+for the weapon it acts like, the page says so and shows the steel chair's, as
+the match does.
+
+**Try another animation** (under the buttons, for the swings, the runs, the
+floor strike and the pick-up) plays one of WWE 2K24's or your own.
+*WWE 2K games* needs your own copy of WWE 2K24 (2K20, 2K22, 2K23 and 2K25 are
+experimental). Pick its folder once, then click a move in the list: it plays with your weapon and
+your superstars. When the blow lands is read from the game's own marks, or
+worked out from the movement. *Every other move too* lists the rest.
+*My own (FBX)* takes an animation from Blender, Mixamo, Maya and the like, on
+a human skeleton. Export the model together with the animation, so its T or A
+pose is in the file; size and direction don't matter. A hit needs two people:
+both in one FBX, or a file each (the opponent is then put in front). *Find the
+hit by itself* off: set the moment with the slider.
+Both are to look at only for now: the weapon you save doesn't have them.
+
+A weapon from your own 3D model disappears when it breaks: it leaves no
+pieces.
+
+**Its own sounds.** Under *Sounds of* a weapon can bring sounds of its own for
+three moments: when it hits a superstar (in the hand or thrown), when it lands
+or knocks against something, and when it breaks. Pick up to four files for a
+moment; the game plays them in turn. *Play* lets you hear one, *Clear* takes
+it away again. A moment left at "none" keeps the sound of the weapon picked in
+*Sounds of*; picking the weapon up, leaning it on the ropes and walking on it
+always keep that borrowed sound.
+
+- A file is a `.wav` or an `.mp3`, at most 6 seconds and 2 MB; all of a
+  weapon's sounds together at most 24 seconds. The game refuses a longer file,
+  it does not cut it; the page shows such a file in red and leaves it out.
+- Stereo is played as one channel, a little under the game's own sounds.
+- The files go into the mod, so everyone who installs it hears them. Use only
+  sounds you may share: your own recordings, or sounds whose licence allows it.
+- Only weapons made here bring their own sounds; a backstage room's own
+  weapons don't.
+
+### Belt & weapon textures tab
 
 Title belts' and weapons' looks from another game's disc, as a texture pack.
+To make a new weapon, use the Weapons tab.
 
 ## Match types
 
@@ -391,6 +615,34 @@ Also built in: **From a video...** on the Superstar and Media pages makes a
 **Pictures from a folder...** replaces every arena texture that has a picture
 of the same name in the folder; the CAW pictures page's **Import a .cas...**
 brings someone else's Created Superstar into a free slot.
+
+## Newer 2K games
+
+Props and movies from WWE 2K24, read from your own copy of the game.
+WWE 2K20, 2K22, 2K23 and 2K25 open too, but they are **experimental**: nobody
+has tried them with a real copy yet, and things may be missing or look wrong.
+**Check this game** tries a little of everything and lists what can be read;
+**Copy the result** puts that list on the clipboard, for a report.
+
+- **Game folder:** a Steam copy is found by itself. Else pick the folder with
+  the `bakedfile` files.
+- **Props:** pick one to see it. **Put it in my room** adds it to the Room
+  Maker at its real size; **Make it a weapon** opens it on the Weapons page,
+  where you choose which weapon it acts like.
+- **Movies:** pick one and save it as an .mp4, then use it as a titantron. The
+  superstars' own titantrons come first, with their names. This needs RAD
+  Video Tools (free, radgametools.com).
+- **Raw files:** a folder of unpacked files or one file (.mdl, .tex, .dds,
+  .bk2) works too: pick it or drop it on the page. The Mod Maker looks at what
+  is in a file, not at which game it is from. This is also the way for WWE
+  2K26, whose archives the Mod Maker can't open: unpack them with a tool that
+  can, like Bakery. Keep a model's .mtls and its pictures in the same folder tree.
+  A .mdl can also be dropped straight onto the Room Maker.
+
+Moves, entrances, superstars and songs from these games are not in the Mod
+Maker yet.
+
+How the archives are made was worked out by Nenkai (Bakery): thank you.
 
 ## CAW pictures
 

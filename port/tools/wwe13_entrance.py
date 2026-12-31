@@ -26,8 +26,8 @@ pac/evt/NNNNN.pac (entrances 100-899; xcompressed or not), 'EPAC' with 20-byte e
 the number is the file name's) or 2K17's 'HSPC' (BPE blocks: the EVP, then the tracks as 'SHDC' instead of
 PACH). From 2K15 on the EVP's slots are 788 bytes: words 0-50 + 195-196 are 2K14's 212-byte slot, the rest
 longer rope / turnbuckle key lists (dropped: 2011 holds 8); evp_788_to_212 converts. 2K16 / 2K17 motion is
-YANM v5 (read as v4); mode-4 YANM blocks (boned props only) are skipped. 2K15 "one-take" entrances (the whole
-entrance in segment 0, which 2011 plays as the hidden intro) are reported: take 2K16's re-cut instead.
+YANM v5 (read as v4); mode-4 YANM blocks (boned props only) are skipped. "One-take" entrances (the whole
+entrance in segment 0) play as they are; one that never shows its entrant is reported (never_shown).
 
 The EVP is 2011's own layout (same objects, 212-byte slots, ids 25000+n). Rules:
 - object count flag bits masked, the 2011 standard tail (music 999, movie 999), +0x44 = 0;
@@ -71,7 +71,10 @@ import svr08_entrance as S  # noqa: E402
 import yanm_decode as Y  # noqa: E402
 import w13_retarget as WR  # noqa: E402
 import finger_retarget as FR  # noqa: E402  (the entrant's y2 / y3 finger tracks)
+import prop_motion as PM  # noqa: E402  (a prop's own motion: its attach frames and joints)
 import face_tracks as FACE  # noqa: E402  (y1 face tracks from 2011's own entrances, report a1b6b1)
+import w13_face  # noqa: E402  (the source's own face motion)
+import scene_face  # noqa: E402  (a scene's faces called by number)
 
 TYPES = {S.TYPE_CHAR: 'char', S.TYPE_PROP: 'prop', (0x10000, 0): 'camera', (1, 0): 'rope',
          (0, 0x01000000): 'turnbuckle', S.TYPE_GLOBAL: 'global'}
@@ -135,6 +138,31 @@ def find_svrmod(arg=None):
                       'put it next to this script or give --svrmod')
 
 
+XDEC_CACHE_MOST = 1536 << 20   # (bytes: one disc's decoded pacs are 3.5 GB and more, and nothing ever cleared them -
+#                                 Main, 29 Dec 2026: the folder lies in the player's TEMP)
+
+
+def _trim_xdec(cache, keep):
+    """the decoded-pac cache held to XDEC_CACHE_MOST: the longest unused files go first, never `keep` (just written)"""
+    try:
+        files = [(os.path.getmtime(p), os.path.getsize(p), p) for p in
+                 (os.path.join(cache, n) for n in os.listdir(cache)) if p.endswith('.epk8') and os.path.isfile(p)]
+        # (.epk8 only: another converter's .in / .tmp of a decode still running stays, and nothing else that lies there)
+    except OSError:
+        return
+    total = sum(f[1] for f in files)
+    for _, size, p in sorted(files):
+        if total <= XDEC_CACHE_MOST:
+            break
+        if os.path.abspath(p) == os.path.abspath(keep):
+            continue
+        try:
+            os.remove(p)
+            total -= size
+        except OSError:
+            pass
+
+
 def xdec(raw, svrmod):
     """WWE '13 / 2K14 xcompressed pac -> EPK8 / EPAC bytes (svrmod xdec), cached in the temp folder"""
     if raw[:4] != XMAGIC:
@@ -147,22 +175,28 @@ def xdec(raw, svrmod):
     os.makedirs(cache, exist_ok=True)
     out = os.path.join(cache, key + '.epk8')
     if os.path.exists(out) and os.path.getsize(out) > 0x4000:
-        return open(out, 'rb').read()
-    inp = os.path.join(cache, key + '.in')
+        try:
+            os.utime(out)   # (used now: the trim below takes the longest unused first)
+            return open(out, 'rb').read()
+        except OSError:
+            pass            # (another converter's trim took it this moment: decoded again below)
+    inp = os.path.join(cache, '%s.%d.in' % (key, os.getpid()))   # (this run's own: two converters may decode the same pac at once)
+    tmp = '%s.%d.tmp' % (out, os.getpid())
     open(inp, 'wb').write(raw)
     flags = 0
     if os.name == 'nt':
         flags = 0x00000040 | 0x08000000          # IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW
-    r = subprocess.run([svrmod, 'xdec', inp, out + '.tmp'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    r = subprocess.run([svrmod, 'xdec', inp, tmp], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        creationflags=flags)
     try:
         os.remove(inp)
     except OSError:
         pass
-    if r.returncode != 0 or not os.path.exists(out + '.tmp'):
+    if r.returncode != 0 or not os.path.exists(tmp):
         raise RuntimeError('svrmod xdec failed: %s' % (r.stderr or r.stdout).decode('latin-1', 'replace').strip()[:300])
-    os.replace(out + '.tmp', out)
-    d = open(out, 'rb').read()
+    d = open(tmp, 'rb').read()   # (read before it is put in place: no other converter's trim can take it first)
+    os.replace(tmp, out)
+    _trim_xdec(cache, out)
     if d[:4] not in (b'EPK8', b'EPAC', b'HSPC'):
         raise RuntimeError('svrmod xdec did not give an EPK8 / EPAC / HSPC pac')
     return d
@@ -509,7 +543,25 @@ def _vals(d, n):
     return list(d[:n]) + [0] * max(0, n - len(d))
 
 
-def map_event(cid, typ, d, okind, frame0):
+def never_shown(evp13, evz13):
+    """a one-take entrance (the entrant's body only in scene 0) whose script hides the entrant and never shows them again.
+    Hidden (149, 2011's op 80) lasts until shown (148, op 81) or the next scene: 111 of 2011's own 220 entrances hide the
+    entrant at the start and leave it to scene 1 to show them. The one-takes of 2K15 to 2K17 show them inside scene 0"""
+    e = evp13 if isinstance(evp13, dict) else parse_evp13(evp13)
+    leaves = evz13 if isinstance(evz13, dict) else leaves_of(evz13)
+    ent = next((i for i, o in enumerate(e['objs']) if kind(o) == 'char'), None)
+    if ent not in leaves:
+        return False
+    body = [(x, off) for x, y, off in blocks(leaves[ent]) if y == 0]
+    if {x for x, _ in body} != {0}:
+        return False
+    seen = [(ev['frame'], c['id']) for _, off in body for ev in block_events(leaves[ent], off) for c in ev['commands']
+            if c['id'] in (148, 149)]
+    hidden = [f for f, i in seen if i == 149]
+    return bool(hidden) and not any(i == 148 and f >= min(hidden) for f, i in seen)
+
+
+def map_event(cid, typ, d, okind, frame0, scene=False):
     """-> list of 2011 event byte strings (None = unmapped)"""
     v = _vals(d, 1)[0] if d else 0
     if cid == 254:                                     # end marker
@@ -546,7 +598,7 @@ def map_event(cid, typ, d, okind, frame0):
         if cid == 290:
             return [bytes([45]) + d[:2]]
         if cid in (51, 52) and okind == 'char':
-            return []                              # (the layer list: convert_events writes op 64)
+            return []                              # (the parts: layer_commands, op 64)
     if okind == 'camera':
         if cid == 196:
             return [bytes([128, v & 0xff])]
@@ -588,6 +640,8 @@ def map_event(cid, typ, d, okind, frame0):
             return [bytes([188])]
         if cid == 180 and typ == 1:
             return [bytes([114, v & 0xff])]
+        if (cid, typ) in ((161, 1), (220, 2)) and not scene:   # (on the body part v - 41 of 41 in the shared entrances)
+            return [bytes([184, v & 0xff])]
         if cid == 256:
             return [bytes([1, 0])]
     if okind in ('rope', 'turnbuckle'):
@@ -610,26 +664,54 @@ def scene_event(cid, typ, d, okind):
     if (okind, cid, typ) not in SCENE_EVENTS:
         return None
     op, n = SCENE_EVENTS[okind, cid, typ]
+    if okind == 'prop' and cid == 161 and d[:1] == b'\x86':     # (the left hand's grip bone: 5 of 5)
+        op = 187
     b = bytes([op]) + bytes(d[:n])
     return [b + bytes(max(0, S.T11[op] - len(b)))]
 
 
-def convert_events(evs, okind, nframes, rep):
-    """YAT2 events -> {2011 frame: [event bytes]}"""
+def layer_state():
+    """the five parts of a person before the first command (2011's op 64 as it stands in most of its own tracks)"""
+    return [5, 0, 0, 0, 0]
+
+
+def layer_commands(cmds, state):
+    """commands 51 (on) and 52 (off) of one frame -> state changed; True if one of them named a part.
+    Each names its part by a number: 90nn part 0, 91nn part 1 ... 94nn part 4. Part 0 on = nn, off = 5; the others on = nn,
+    off = 0. A frame may name some parts only: the others stay as they were (30 Dec 2026: 1934 of the 1990 op 64 of the 198
+    scenes both games have; the count of the commands in byte 1, as before, was right in 1638). Part 0 in 2011: 1 = the
+    hips at the height of the motion, 5 = scaled to the person's size, so a wrong 1 lets small people float"""
+    hit = False
+    for c in cmds:
+        if c['id'] not in (51, 52):
+            continue
+        d = bytes.fromhex(c['data'])
+        n = int.from_bytes(d[1:3] if c['id'] == 51 else d[:2], 'little')
+        if not 9000 <= n < 9500:                       # (a motion of its own for the part: 2011's op 64 can't say it)
+            continue
+        k = n // 100 - 90
+        on = n % 100
+        if on not in (1, 2, 3, 6):                     # (9, 5: 2K15 to 2K17, in none of 2011's files; meaning not known)
+            on = 1 if k else 5
+        state[k] = on if c['id'] == 51 else (0 if k else 5)
+        hit = True
+    return hit
+
+
+def convert_events(evs, okind, nframes, rep, layers=None):
+    """YAT2 events -> {2011 frame: [event bytes]}; layers = layer_state() of the person, kept from track to track"""
+    layers = layer_state() if layers is None else layers
     out = collections.defaultdict(list)
     for e in evs:
         f = min(e['frame'] // 2, nframes - 1)
-        # face layer list: 5 slots, 0x34 = slot off, 0x33 = slot on -> 2011 op 64: 40 05 + slots 1..4 on/off
-        layers = [c['id'] == 51 for c in e['commands'] if c['id'] in (51, 52)]
-        done40 = not (okind == 'char' and layers)
+        done40 = not (okind == 'char' and layer_commands(e['commands'], layers))
         for c in e['commands']:
             d = bytes.fromhex(c['data'])
             if c['id'] in (51, 52) and not done40:
-                fl = [1 if v else 0 for v in layers[1:5]] + [0] * max(0, 5 - len(layers))
-                out[f].append(bytes([64, len(layers)] + fl[:4]))
+                out[f].append(bytes([64] + layers))
                 done40 = True
                 continue
-            r = map_event(c['id'], c['type'], d, okind, e['frame'] == 0)
+            r = map_event(c['id'], c['type'], d, okind, e['frame'] == 0, bool(rep.get('scene')))
             if r is None and rep.get('scene'):
                 r = scene_event(c['id'], c['type'], d, okind)
             if r is None:
@@ -765,6 +847,61 @@ def prop_pose_track(m, nf, events, held):
     return ymks.build_stream(ymks.make_stream(recs, nf))
 
 
+# Story Designer scenes: the frame of a prop by the source's last attach event, measured on the 139 scenes WWE '13 and
+# 2011 both ship (29 Dec 2026; the others of each kind are takes of 2011's own):
+#   167 right hand  (x, z, -y)    170 of 197 segments     220 (2011's 188 here)  the right hand's, 642 of 702 keys
+#   166 left hand   (x, -z, y)     98 of 105              164 (183), 179, none    as it is, 34 of 34 / 2193 of 2680 keys
+#   161 the grip bone of a hand, 0x95 right and 0x86 left: 2011's hand is 45 degrees and 11 cm from it (18 of 18)
+_G = math.sqrt(0.5)
+SCENE_FRAMES = {'plain': (np.eye(3), (0, 0, 0)), 'right': (_M_HELD, (0, 0, 0)),
+                'left': (np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=float), (0, 0, 0)),
+                'grip right': (np.array([[_G, 0, -_G], [-_G, 0, -_G], [0, 1, 0]]), (112, 13, -11)),
+                'grip left': (np.array([[_G, 0, -_G], [_G, 0, _G], [0, -1, 0]]), (112, -13, -11))}
+SCENE_ATTACH = {164: 'plain', 165: 'plain', 179: 'plain', 166: 'left', 167: 'right', 220: 'right'}
+
+
+def scene_attaches(events):
+    """a segment's attach events [(2011 frame, SCENE_FRAMES key)], in order"""
+    out = []
+    for e in events:
+        for c in e['commands']:
+            on = SCENE_ATTACH.get(c['id'])
+            if c['id'] == 161:
+                on = 'grip left' if c['data'][:2] == '86' else 'grip right'
+            if on:
+                out.append((e['frame'] // 2, on))
+    return out
+
+
+def scene_prop_track(m, nf, events, marks, before, held):
+    """a scene's prop: prop_pose_track's, but where the prop is not in the one frame that has for the whole segment"""
+    ons = []
+    for f in range(nf):
+        on = before or 'plain'
+        for at, o in marks:
+            if at <= f:
+                on = o
+        ons.append(on)
+    if set(ons) == {'right' if held else 'plain'}:
+        return prop_pose_track(m, nf, events, held)
+    tr = m['tracks'].get(PROP_ROOT)
+    if tr is None:
+        return None
+    last, recs, prev = m['frames'] - 1, [], None
+    for f, on in enumerate(ons):
+        M, at = SCENE_FRAMES[on]
+        r = Y.sample_track(tr, min(2 * f, last))
+        pos = M @ (10 * np.array(r['pos'] if r['pos'] is not None else (0.0, 0.0, 0.0), dtype=float)) + at
+        root = tuple(max(-32768, min(32767, int(round(float(v))))) for v in pos)
+        pose = bytes([0x75, 0]) + struct.pack('<3h', *root) + bytes([1, 0, 0]) + \
+            PM._angles(M @ _qmat(r['rot'] if r['rot'] is not None else (0.0, 0.0, 0.0, 1.0)))
+        ev = b''.join(events.get(f, []))
+        if pose != prev or ev:
+            recs.append((f, ymks.join_record(ev, pose if pose != prev else b'')))
+        prev = pose
+    return ymks.build_stream(ymks.make_stream(recs, nf))
+
+
 def is_static(m):
     for tr in m['tracks'].values():
         for k, v in tr['parts'].items():
@@ -772,6 +909,11 @@ def is_static(m):
                 return False
     return True
 
+
+
+# (props that keep 2011's own track: the belts round a waist - the game places a champion's -, and the vehicles whose
+# joints are not numbered by name: 2540 parked - moving it has vehicle_track -, 2253)
+KEEP_DONOR = BELTS | {2540, 2253}
 
 
 # ---- vehicles: a prop that drives itself (2011's own: 518 / 519 Chuck Palumbo's bike 2540, the jeep, the limos).
@@ -900,10 +1042,12 @@ def vehicle_track(m, nf, model, park_off=False, ground=None):
 
 # ============================================================================ convert
 
-def convert(evp13, evz13, number, game_pac=None, name=None, bind='rest', progress=None, game='wwe13', scene=None):
+def convert(evp13, evz13, number, game_pac=None, name=None, bind='rest', progress=None, game='wwe13', scene=None,
+            face_lib=None):
     """-> (evp bytes, evt bytes, report dict). scene: a Story Designer scene, not an entrance (cutscene_port.py) - the
     2011 banks [(number, bank)] its people's faces come from: every person's fingers, the props' own poses, no music
-    tail, no entrance lights (2011's own scenes have neither)"""
+    tail, no entrance lights (2011's own scenes have neither). face_lib: w13_face.library of the source (WWE '13 / 2K14's
+    own faces; without it 2011's stand in)"""
     stock, props11 = stock_2011(game_pac)
     rep = dict(notes=[], warnings=[], dropped=[], dropped_events=collections.Counter())
     if scene is not None:
@@ -911,7 +1055,8 @@ def convert(evp13, evz13, number, game_pac=None, name=None, bind='rest', progres
     e, src_num, nm = convert_evp(evp13, number, stock, props11, name, rep)
     if scene is not None:
         e['f18'], e['tail'] = 0, None
-    return convert_tracks(e, evz13, src_num, nm, stock, rep, bind, progress, ik=GAMES[game]['ik'], own_lights=game in OWN_GLOBAL_GAMES)
+    return convert_tracks(e, evz13, src_num, nm, stock, rep, bind, progress, ik=GAMES[game]['ik'], own_lights=game in OWN_GLOBAL_GAMES,
+                          game_pac=game_pac, face_lib=face_lib, game=game)
 
 
 def convert_evp(evp13, number, stock, props11, name, rep):
@@ -995,17 +1140,18 @@ def place_extras(e, tracked, stock, rep):
                             % ', '.join(map(str, hidden)))
 
 
-def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None, ik=True, own_lights=False):
+def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None, ik=True, own_lights=False,
+                   game_pac=None, face_lib=None, game='wwe13'):
     leaves = leaves_of(evz13)
     RT = WR.Retarget(bind, ik=ik)
     FT = FR.Retarget()
+    called = {}                                     # (a scene's faces by number: {(object, segment): its events})
     ents = []
     todo = [(i, leaves[i]) for i in sorted(leaves) if i < len(e['objs']) and blocks(leaves[i])]
     ent = next((i for i, o in enumerate(e['objs']) if kind(o) == 'char'), None)
     scene = rep.get('scene')
-    if scene is None and ent in leaves and {x for x, y, _ in blocks(leaves[ent]) if y == 0} == {0}:
-        rep['warnings'].append('one-take entrance: the whole entrance is in segment 0, which 2011 plays as the '
-                               'hidden intro (the entrant will not show); use another game\'s cut of it (2K16)')
+    if scene is None and src_num < 800 and never_shown(e, leaves):
+        rep['warnings'].append('one-take entrance: its script hides the entrant and never shows them again')
     nwork = sum(len(blocks(l)) for _, l in todo) or 1
     done = 0
     # a vehicle off 2011's floor (a raised source stage): per segment, its shifts for the vehicle, rider and cameras
@@ -1032,14 +1178,27 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
         k = kind(o)
         if k == 'global':
             continue
-        for x, y, off in blocks(leaf):
+        # (2K15 - 2K17: a person's face is a record of its own beside the body's, y1, on the same bones as WWE '12's)
+        y1 = {x: off for x, y, off in blocks(leaf) if y == FACE.FACE_Y} if k == 'char' else {}
+        # (a prop: what an earlier segment left it on, {segment: attach event}; and its moving joints, said once)
+        before, on, said = {}, None, False
+        if k == 'prop':
+            for x, y, off in sorted(b for b in blocks(leaf) if b[1] == 0):
+                before[x] = on
+                on = ([on] + [ev_ for _, ev_ in (PM.attaches if scene is None else scene_attaches)(block_events(leaf, off))])[-1]
+        parts = collections.defaultdict(layer_state)   # {y: the parts' state, from segment to segment}
+        for x, y, off in sorted(blocks(leaf)):
             done += 1
             if progress:
                 progress(done, nwork, k)
             m = Y.decode(leaf, y=off, sample=False)
             nf = frames11(m)
-            evs = convert_events(block_events(leaf, off), k, nf, rep)
+            evs = convert_events(block_events(leaf, off), k, nf, rep, parts[y])
+            if scene is not None and k == 'char' and y == 0:
+                called[i, x] = block_events(leaf, off)
             if k == 'char':
+                if y == FACE.FACE_Y:
+                    continue               # (read with its body, below)
                 if y != 0:
                     rep['dropped'].append('object %d (%d,%d): character track y%d' % (i, x, y, y))
                     continue
@@ -1050,6 +1209,17 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                 elif slope:
                     keys = [((r[0], r[1] + slope_shift(r[2]), r[2]), a) for r, a in keys]
                 data = WR.body_track(keys, evs)
+                try:   # (an extra: without it 2011's own face stands in below)
+                    lip, face = w13_face.lip_rest(game_pac), None
+                    if x in y1:
+                        face = w13_face.segment(Y.decode(leaf, y=y1[x], sample=False), nf, FACE.FIRST_EVENTS, lip)
+                    face = face or w13_face.segment(m, nf, FACE.FIRST_EVENTS, lip, leaf, off, face_lib)
+                except (ValueError, IndexError, KeyError, TypeError, struct.error) as ex:
+                    face = None
+                    rep['warnings'].append('object %d (%d,%d): the source\'s face could not be read (%s)' % (i, x, y, ex))
+                if face:
+                    ents.append(dict(y=FACE.FACE_Y, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=face, share=False,
+                                     tail_off=None))
                 if i == ent or scene is not None:   # (the Biped finger bones -> 2011's y2 / y3 finger tracks: finger_retarget.py)
                     for yy, hd in FR.finger_tracks(m, nf, FT).items():
                         ents.append(dict(y=yy, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=hd, share=False,
@@ -1074,11 +1244,25 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                 don = prop_donor(stock, o['model'])
                 if scene is not None and o['model'] not in BELTS:   # (its own pose first: a chair lies where this scene puts it)
                     held = any(c['id'] in (164, 166, 167) for ev_ in block_events(leaf, off) for c in ev_['commands'])
-                    data = prop_pose_track(m, nf, evs, held=held)
+                    data = scene_prop_track(m, nf, evs, scene_attaches(block_events(leaf, off)), before.get(x), held)
                     if data is not None:
                         ents.append(dict(y=y, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=data, share=False, tail_off=None))
                         continue
-                if don:
+                own = None
+                if scene is None and y == 0 and o['model'] not in KEEP_DONOR:
+                    if not PM.is_person(m):
+                        own = PM.track(m, nf, evs, PM.attaches(block_events(leaf, off)), before.get(x))
+                    elif not don:
+                        rep['warnings'].append('object %d (%d,%d): prop %d is a whole person with a motion of their own: '
+                                               'not ported (it stands still)' % (i, x, y, o['model']))
+                if own is not None:
+                    data = own
+                    if not said:
+                        said = True
+                        rep['notes'].append('object %d: prop %d - its own motion, %d moving joints%s' % (
+                            i, o['model'], len(PM.joints(m)),
+                            ' (%d channels 2011 has no place for)' % PM.left_out(m) if PM.left_out(m) else ''))
+                elif don:
                     data, nf = don[0], don[1]
                     if not is_static(m):
                         rep['notes'].append('object %d (%d,%d): animated WWE \'13 prop pose replaced by 2011\'s %d track' % (i, x, y, o['model']))
@@ -1099,14 +1283,25 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
                 rep['dropped'].append('object %d (%d,%d): %s track' % (i, x, y, k))
                 continue
             ents.append(dict(y=y, x=x, id=25000 + i, frames=nf, rt=S.RT_2011, data=data, share=False, tail_off=None))
-    # ---- faces (y1): the source's face rig is not converted; without a y1 track the face keeps what played
-    # before (report a1b6b1): 2011's own face for the same superstar, else its General Entrance's
+    # ---- faces (y1): the source's own (w13_face, above); a segment without one would keep the face that played
+    # before (report a1b6b1): 2011's own face for the same superstar there, else its General Entrance's
     same = src_num if src_num in stock and evp_name(stock[src_num][0]).lower().replace(' ', '') == \
         (nm or '').lower().replace(' ', '') else None
     banks = scene if scene is not None else [(n, stock[n][1]) for n in (same, FACE.DEFAULT_DONOR) if n in stock]
     for i, o in enumerate(e['objs']):
         segs = {z['x']: z['frames'] for z in ents if z['id'] == 25000 + i and z['y'] == 0}
-        if kind(o) == 'char' and segs:
+        if kind(o) != 'char':
+            continue
+        own = {z['x'] for z in ents if z['id'] == 25000 + i and z['y'] == FACE.FACE_Y}
+        if own:
+            rep['notes'].append('object %d: face: the source\'s own on %d of %d segment(s)' % (i, len(own), len(segs)))
+        if scene is not None and any(scene_face.calls(v, game) for (j, _), v in called.items() if j == i):
+            got = scene_face.entries({x: (called.get((i, x), []), f) for x, f in segs.items()}, i, own,
+                                     scene_face.library(game_pac), S.RT_2011, rep)
+            ents += got
+            own |= {z['x'] for z in got}
+        segs = {x: f for x, f in segs.items() if x not in own}
+        if segs:
             ents += FACE.face_entries(segs, i, banks, rep, label='object %d: ' % i)
     # ---- global objects: a stock donor's tracks
     for i, o in enumerate(e['objs']):
@@ -1143,7 +1338,8 @@ def convert_tracks(e, evz13, src_num, nm, stock, rep, bind='rest', progress=None
     return S.build_evp(e), evt, rep
 
 
-def entry_list(evp, evz, game_pac=None):
+def entry_list(evp, evz, game_pac=None, note=None):
+    """note(k, n, name): called for each entrance as it is read (the Mod Maker's progress line)"""
     stock, _ = stock_2011(game_pac)
     names11 = {evp_name(ee).lower().replace(' ', ''): n for n, (ee, b) in stock.items()}
     out = []
@@ -1156,6 +1352,8 @@ def entry_list(evp, evz, game_pac=None):
             log('wwe13 %d: EVP not readable (%s)' % (n, x))
             continue
         nm = evp_name(e)
+        if note:
+            note(len(out), len(evp), nm)
         frames = {}
         leaves = leaves_of(evz[n])
         ci = next((i for i, o in enumerate(e['objs']) if kind(o) == 'char'), 0)
@@ -1277,10 +1475,11 @@ def validate(evp13, evz13, number, game_pac, step=1, binds=('rest', 'own'), game
         k = kind(o)
         if i not in leaves or k == 'global':
             continue
-        for x, y, off in blocks(leaves[i]):
+        parts = collections.defaultdict(layer_state)
+        for x, y, off in sorted(blocks(leaves[i])):
             g = b11.find(25000 + i, x, y)
             m = Y.decode(leaves[i], y=off, sample=False)
-            ours = convert_events(block_events(leaves[i], off), k, frames11(m), rr)
+            ours = convert_events(block_events(leaves[i], off), k, frames11(m), rr, parts[y])
             theirs = collections.defaultdict(list)
             if g and g['data']:
                 for f, r in ymks.parse_stream(g['data']).records():

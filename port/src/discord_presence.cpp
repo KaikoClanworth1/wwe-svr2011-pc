@@ -1,6 +1,7 @@
 // WWE SmackDown vs. Raw 2011 - Discord Rich Presence (see discord_presence.h).
 
 #include "discord_presence.h"
+#include "recomp_launcher.h"
 
 #include <atomic>
 #include <chrono>
@@ -28,6 +29,12 @@ namespace {
 
 std::atomic<int> g_scene{int(DiscordScene::kMenus)};
 std::atomic<int> g_scene_version{0};
+
+const char* SceneText(DiscordScene scene) {
+  return scene == DiscordScene::kMatch       ? "In a match"
+         : scene == DiscordScene::kEntrances ? "Watching the entrances"
+                                             : "In the menus";
+}
 
 #if defined(_WIN32)
 
@@ -75,10 +82,7 @@ class Pipe {
 };
 
 std::string Activity(DiscordScene scene, int64_t start) {
-  const char* details = scene == DiscordScene::kMatch       ? "In a match"
-                        : scene == DiscordScene::kEntrances ? "Watching the entrances"
-                                                            : "In the menus";
-  return std::string("{\"details\":\"") + details + "\",\"timestamps\":{\"start\":" + std::to_string(start) +
+  return std::string("{\"details\":\"") + SceneText(scene) + "\",\"timestamps\":{\"start\":" + std::to_string(start) +
          "},\"assets\":{\"large_image\":\"logo\",\"large_text\":\"WWE SmackDown vs. Raw 2011 (PC port)\"}}";
 }
 
@@ -141,6 +145,7 @@ void StartDiscordPresence() {
 
 void SetDiscordScene(DiscordScene scene) {
   if (g_scene.exchange(int(scene)) != int(scene)) ++g_scene_version;
+  recomp_launcher::Presence(SceneText(scene));  // (RecompLauncher's "now playing": its own setting there)
 }
 
 }  // namespace svr2011

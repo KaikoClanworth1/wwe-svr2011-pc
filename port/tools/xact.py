@@ -131,9 +131,9 @@ def theme(src, music, out_mp3, work=None, lufs=-24.0):
     raw = os.path.join(work, 'theme_xma.wav')
     open(raw, 'wb').write(wb.riff(mine[best]))
     import svr10_superstar as S
-    src_lufs = S.loudness(raw)
+    gain, src_lufs = S.level_gain(raw, lufs)
     subprocess.run([S.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-i', raw, '-af',
-                    'volume=%.2fdB' % (lufs - src_lufs), '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True,
+                    'volume=%.2fdB' % gain, '-c:a', 'libmp3lame', '-b:a', '256k', out_mp3], check=True,
                    stdout=subprocess.DEVNULL)
     try:
         os.remove(raw)

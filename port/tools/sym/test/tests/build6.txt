@@ -1,0 +1,687 @@
+# exe_s6 + mods_7: the user's nine faults of 24 Dec (90_testing.md V1-V13), tests K1-K8 of 30_code.md 5b, the gate camera
+# (50_camera.md 13), the papers (80_effects.md E8, E9) and the shopping cart (70_weapons.md 5). Steps as in build4.txt.
+
+[traffic_front: Times Square, man 0 stands in the middle lane, then runs into the car that has braked for him (K7, V9)]
+room sym124
+start 120,-396,270;230,-480,270
+env SVR2011_TEST_HCTP_IDLE1=1
+raw until brakes at
+raw wait 1000
+raw shot f1
+run 270 500
+raw shot f2
+run 270 500
+raw shot f3
+run 270 500
+raw shot f4
+run 270 1000
+raw shot f5
+walk 270 1000
+raw shot f6
+secs 40
+expect g42\d_\d+ brakes at
+expect is touched
+
+[traffic_side: Times Square, man 0 stops the car, steps aside, walks and runs into its side as it drives on (K7, V9)]
+room sym124
+start 120,-396,270;230,-480,270
+env SVR2011_TEST_HCTP_IDLE1=1
+raw until brakes at
+raw wait 700
+walk 180 850
+run 270 800
+raw shot s1
+run 0 500
+raw shot s2
+run 0 500
+raw shot s3
+run 0 500
+raw shot s4
+walk 0 800
+raw shot s5
+secs 40
+expect g42\d_\d+ brakes at
+expect is touched
+
+[locker133: Locker Room, man 1 whipped into locker 281 and out again (K3)]
+room sym133
+start 87.1,-384,180;87.1,-398,0
+env SVR2011_TEST_HCTP_WHIP=g281_7;SVR2011_TEST_HCTP_IDLE1=1
+raw until hits g281_7
+raw shot l1
+raw wait 1000
+raw shot l2
+raw wait 1000
+raw shot l3
+raw wait 1000
+raw shot l4
+raw wait 1000
+raw shot l5
+raw wait 1000
+raw shot l6
+raw wait 1000
+raw shot l7
+raw wait 1000
+raw shot l8
+secs 32
+expect hits g281_7
+never free place: .* in a wall
+
+[bin126: Parking, man 1 whipped into bin 272 and out again (K3)]
+room sym126
+start 130,-480,180;107,-490,180
+env SVR2011_TEST_HCTP_WHIP=g272_22;SVR2011_TEST_HCTP_IDLE1=1
+raw until hits g272_22
+raw shot b1
+raw wait 1000
+raw shot b2
+raw wait 1000
+raw shot b3
+raw wait 1000
+raw shot b4
+raw wait 1000
+raw shot b5
+raw wait 1000
+raw shot b6
+raw wait 1000
+raw shot b7
+secs 32
+expect hits g272_22
+never free place: .* in a wall
+
+[train123: Subway, the train comes, opens and leaves; nobody presses a key (K4)]
+room sym123
+start 171.4,-421.4,270,-9.8;150,-380,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+raw until the train stands, its doors open
+raw shot t1
+raw wait 370
+raw shot t2
+raw wait 370
+raw shot t3
+raw wait 2000
+raw shot t4
+raw until the train shuts its doors
+raw wait 500
+raw shot t5
+raw until the train leaves
+raw wait 1000
+raw shot t6
+secs 60
+expect the train stands, its doors open
+expect the train leaves
+
+[trainside: Subway, man 0 walks against the side of the train while it stands and while it rolls (K5)]
+room sym123
+start 130,-430,270,-9.8;180,-360,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+raw until the train's doors are open
+walk 270 1500
+raw shot d1
+run 270 800
+raw shot d2
+run 270 800
+raw shot d3
+raw until the train leaves
+walk 270 700
+raw shot d4
+run 270 700
+raw shot d5
+run 270 700
+raw shot d6
+run 270 700
+raw shot d7
+secs 60
+expect the train leaves
+never is aboard
+
+# symktrain = a TEST world of the rooms 123, 124 and 122 (build_world.py): the match starts on the platform; symcity starts in 122.
+[trainride: Subway, man 0 boards the train and rides to Times Square (K6)]
+room symktrain
+start 125,-403,270,-9.8;180,-460,270,-9.8
+env SVR2011_TEST_HCTP_IDLE1=1
+raw until the train's doors are open
+run 270 1200
+raw shot r1
+raw wait 1000
+raw shot r2
+raw until the train leaves
+raw wait 600
+raw shot r3
+raw wait 600
+raw shot r4
+raw until arrival: held after
+raw shot r5
+raw wait 1500
+raw shot r6
+secs 70
+expect is aboard
+expect door 900 \(room 123\) -> door 140
+expect arrival: held
+never arrival: not held
+
+[weapons128: Corridor to Outside Corridor, back, and there again: whose weapons lie there (K8)]
+room symworld
+start 260,-444,22;125,-232,90
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 500
+press Y 1 300
+raw until arrival: held after
+raw wait 1500
+raw shot a1
+walk 200 1300
+press Y 2 600
+raw until arrival: held after
+raw wait 1500
+raw shot a2
+walk 37 1300
+press Y 2 600
+raw until arrival: held after
+raw wait 1500
+raw shot a3
+secs 75
+expect door 119 \(room 120\) -> door 139 \(room 128\)
+expect door 139 \(room 128\) -> door 119 \(room 120\)
+note had come back, put away again
+note weapons back at their places
+
+[parkgate: Parking, out by gate 128 on its second camera (V7; 50_camera.md 13)]
+room symworld
+start 155,-488,180;60,-400,90
+env SVR2011_TEST_DOOR_CAMERA=1
+wait 500
+press Y 2 300
+raw shot p1
+raw wait 250
+raw shot p2
+raw wait 250
+raw shot p3
+raw wait 250
+raw shot p4
+raw wait 500
+raw shot p5
+secs 25
+expect fighter 0 goes through door 128
+expect a moving one: camera 1
+
+[parkwalls: Parking, the men at one side wall, then at the other (V7)]
+room sym126
+start -8,-400,90;-5,-430,90
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 2000
+raw shot w1
+walk 180 1000
+raw shot w2
+run 90 5400
+raw shot w3
+walk 180 1000
+raw shot w4
+secs 28
+
+[paper124: Times Square, newspapers by the men's feet (V11, E8)]
+room sym124
+start 165,-487,120;178,-496,300
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 2000
+raw shot n1
+raw wait 4000
+raw shot n2
+raw wait 4000
+raw shot n3
+secs 24
+
+[cart124: Times Square, the shopping cart taken, pushed, run with and shoved into man 1 (V12)]
+room sym124
+start 38,-458,224;60,-475,270
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 500
+walk 224 500
+press A 1 300
+raw wait 1500
+raw shot c1
+walk 90 1000
+raw shot c2
+run 90 1000
+raw shot c3
+press X 1 300
+raw shot c4
+raw wait 1500
+raw shot c5
+press A 1 300
+raw wait 600
+raw shot c6
+raw wait 1500
+raw shot c7
+secs 40
+expect fighter 0 takes pushcart10_
+note the shopping cart is shoved into him
+note pushcart10_.. stands at
+never hctp_cart
+
+[paper122: Plaza, passing cars blow the newspapers of the near lane away (V11, E9)]
+room sym122
+start 215,-315,0;170,-320,0
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 1000
+raw shot n1
+raw until blown by a car
+raw shot n2
+raw wait 300
+raw shot n3
+raw wait 1500
+raw shot n4
+secs 40
+expect g473_\d+ blown by a car
+
+[carblow126: Parking, man 1 whipped into car 1105 once: his feet are on the floor (K1 a, V1, V4)]
+room sym126
+start 180,-330,90;223,-330,0
+env SVR2011_TEST_HCTP_WHIP=g264_15;SVR2011_TEST_HCTP_IDLE1=1
+raw until hits g264_15
+raw shot c1
+raw wait 250
+raw shot c2
+raw wait 250
+raw shot c3
+raw wait 250
+raw shot c4
+raw wait 250
+raw shot c5
+raw wait 500
+raw shot c6
+raw wait 500
+raw shot c7
+raw wait 1000
+raw shot c8
+raw wait 1500
+raw shot c9
+secs 30
+expect hits g264_15 \(type 42, blow 1\)
+
+# symkcar = a TEST world of the rooms 126 and 122 (build_world.py), its g264_15 changed from h=0,3 to h=0,0 in hctp.txt, so that the first
+# whip blows 1105 up (sym-code). An aid run; it doesn't show that the fourth blow does it.
+[carchain126: Parking, 1105 explodes, the man flies into car 102; then out by gate 123 and back (K1 b, K2, V2, V3)]
+room symkcar
+start 125,-308,0;223,-330,0
+env SVR2011_TEST_HCTP_WHIP=g264_15;SVR2011_TEST_HCTP_IDLE1=1
+raw until hits g264_15
+raw shot x1
+raw wait 250
+raw shot x2
+raw wait 250
+raw shot x3
+raw wait 250
+raw shot x4
+raw wait 250
+raw shot x5
+raw wait 250
+raw shot x6
+raw wait 250
+raw shot x7
+raw wait 500
+raw shot x8
+raw wait 500
+raw shot x9
+raw wait 2000
+raw shot x10
+press Y 2 600
+raw until arrival: held after
+raw wait 1000
+raw shot y1
+walk 270 900
+press Y 2 600
+raw until arrival: held after
+raw wait 1000
+raw shot y2
+run 116 2200
+raw shot y3
+walk 180 1000
+raw shot y4
+secs 80
+expect thrown by fire from
+expect hurt on g102_1 \(thrown by fire\)
+expect door 123 \(room 126\)
+note g102_1 stands there broken
+
+[carclimb126: Parking, man 0 climbs car 102 at the front end of its side, the only part of the side that climbs (A21, V5)]
+room sym126
+start 198,-335,180;120,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 500
+run 180 1500
+raw shot h1
+raw wait 700
+raw shot h2
+raw wait 1500
+raw shot h3
+walk 90 600
+raw shot h4
+secs 28
+expect attr FE
+expect on it at
+never put on top of
+never no top found
+
+[traincom: Subway, only the CPU man is in the train as it leaves: he rides away and comes back with the next one (K6; build 7)]
+room symktrain
+start 160,-440,270,-9.8;95,-403,270,-9.8
+raw until the train's doors are open
+raw shot k1
+raw until the train leaves
+raw wait 700
+raw shot k2
+raw until the train stands, its doors open
+raw wait 2500
+raw shot k3
+secs 90
+note is shut in
+never is aboard
+
+# exe_s7: a badly hurt man at the car (V5). SYM_HURT keeps fighter 0's four health values at 0: an aid.
+[carhurt126: Parking, man 0 badly hurt runs at car 102 where its side climbs, the button held 3 s (A18, V5)]
+room sym126
+start 198,-335,180;120,-400,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_SYM_HURT=0
+wait 500
+run 180 3000
+raw shot j1
+raw wait 500
+raw shot j2
+raw wait 1000
+raw shot j3
+raw wait 1500
+raw shot j4
+secs 28
+expect ran slowly at the wall attr FE
+expect on it at
+never put on top of
+never no top found
+
+[carhurt126n: the same with his opponent 8 away, not held back (A19, V5)]
+room sym126
+start 198,-335,180;206,-335,180
+env SVR2011_TEST_SYM_HURT=0
+wait 500
+run 180 3000
+raw shot k1
+raw wait 500
+raw shot k2
+raw wait 1000
+raw shot k3
+raw wait 1500
+raw shot k4
+secs 28
+note ran slowly at the wall attr FE
+never put on top of
+never no top found
+
+[can126: Parking, a still camera at floor height at the trash can and its lid: do they lie on the ground?]
+room sym126
+start 60,-426,0;230,-414,0
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=150,-4,-296,133,-2,-335
+wait 500
+raw shot can1
+raw wait 1500
+raw shot can2
+secs 12
+
+[lampa124: room 124, still camera (sym-effects, mods_8): through the glow at the road: no dark patch]
+room sym124
+start 120,-396,270;230,-480,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=62,-33,-273,75,-5,-360
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[lampb124: room 124, still camera (sym-effects, mods_8): the lamp from the road: a small bright core, no beam, no straight edge]
+room sym124
+start 120,-396,270;230,-480,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=107,-20,-356,68,-27,-291.5
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[lampa136: room 136, still camera (sym-effects, mods_8): through the glow at the road: no dark patch]
+room sym136
+start 188,-318,180;130,-318,90
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=62,-33,-273,75,-5,-360
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[panes125: room 125, still camera (sym-effects, mods_8): four small lamps on the ledge without a grey pane round them]
+room sym125
+start 125,-388,180;80,-440,180,-12
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=85,-20,-453,65,-14,-476
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[grate127: room 127, still camera (sym-effects, mods_8): bars, with the pipes and the pit floor seen between them; no void, no flicker]
+room sym127
+start 135,-400,90;155,-400,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=90,-22,-379,125,0,-414
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+# sym-effects, 24 Dec: the points the user named, by a still camera
+
+[cage129: room 129, still camera (E2): the grating in the lower floor's middle is drawn, the light pool lies over it]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=118,-30,-440,90,0,-370
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[skin129: room 129, still camera, two bare-chested men (E1): no white rim, no pale heads or shoulders]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=150,-48,-503,167,-43,-478
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+expect light: room 129
+
+[lamp129: room 129, still camera, a set WITH sym-lamps.patch (E12): the red light under the gallery swells and fades, 2 s a turn]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=165,-16,-392,213,-14,-417
+wait 1000
+raw shot v1
+raw wait 500
+raw shot v2
+raw wait 500
+raw shot v3
+raw wait 500
+raw shot v4
+secs 12
+
+[skin127: room 127, still camera, two bare-chested men (E1); with sym-lamps.patch also the red lamp over the alarm box (E12)]
+room sym127
+start 130,-430,90;149,-430,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=139,-15,-402,139,-11,-452
+wait 1000
+raw shot v1
+raw wait 500
+raw shot v2
+raw wait 500
+raw shot v3
+raw wait 500
+raw shot v4
+secs 12
+expect light: room 127
+
+[mist136: room 136, still camera from the west shaft of light toward the street (E6): street and men clear, no white sheet]
+room sym136
+start 40,-318,90;60,-318,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=-5,-22,-330,50,-10,-300
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[lamps122: room 122, still camera, a set WITH sym-lamps.patch (E13): the lamp heads glow, yellow to pink to blue and back, 6 s a turn]
+room sym122
+start 154,-300,90;175,-300,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=195,-35,-380,153,-69,-413
+wait 1000
+raw shot v1
+raw wait 2000
+raw shot v2
+raw wait 2000
+raw shot v3
+secs 14
+
+[pane128: room 128, still camera, man 1 whipped into window 247 (E4): the pane is gone, splinters bright, nothing left after 2 s]
+room sym128
+start 111,-400,0;111,-412,0
+env SVR2011_TEST_HCTP_WHIP=g247_10;SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=126,-16,-420,111,-10,-378
+raw until hits g247_10
+raw shot v1
+raw wait 250
+raw shot v2
+raw wait 250
+raw shot v3
+raw wait 500
+raw shot v4
+raw wait 1500
+raw shot v5
+secs 20
+expect hits g247_10
+
+[spray127: room 127, the build with the spray (E14): man 1 takes the extinguisher; the strike button plain, then with the stick up]
+room sym127
+note no exact route from me: which button starts act 15250 in 2011 isn't known, please log his act at each strike
+expect sprays
+expect the spray hits fighter
+
+[flash127: room 127, man 1 whipped into the alarm box (E15); needs the build and the set with the light lines. Red over room and men, a slow small pulse; all as before once the shutter is open again]
+room sym127
+start 138,-440,180;138,-428,180
+env SVR2011_TEST_HCTP_WHIP=g257_17;SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=139,-20,-395,139,-11,-456
+wait 500
+raw shot before
+raw until the alarm goes
+raw wait 500
+raw shot v1
+raw wait 270
+raw shot v2
+raw until its own again
+raw wait 500
+raw shot after
+secs 40
+expect the room's light turns red
+expect the room's light is its own again
+
+[area125: room 125, still camera, man 0 in the middle of the blue light on the stage, man 1 in the red one beside it (E16): two colours]
+room sym125
+start 125,-436,180,-12;164,-436,180,-12
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=145,-32,-350,145,-20,-436
+wait 1000
+raw shot v1
+raw wait 1000
+raw shot v2
+secs 12
+
+[area124: room 124, still camera, man 0 in the light before the subway entrance, man 1 on the pavement outside it (E16)]
+room sym124
+start 163,-479,90;163,-440,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=125,-25,-395,163,-10,-460
+wait 1000
+raw shot v1
+secs 12
+
+[sweat127: room 127, two men fight for real, the per-update log on (E17): drops from the chest of the man who was hurt]
+room sym127
+start 130,-430,90;142,-430,270
+env SVR2011_TEST_HCTP_IDLE1=1
+press X 1 250
+raw shot v1
+press X 1 250
+raw shot v2
+press X 1 250
+raw shot v3
+secs 15
+expect effect row 23[01]
+
+[shade122: E19, Plaza: two men in the open, the game's own camera, still; once with mods_10, once with the trial set of shadow_trial.py: a picture each, the draws and the queue]
+room sym122
+start 150,-322,0,-1.7;175,-335,270,-1.7
+env SVR2011_TEST_HCTP_IDLE1=1
+wait 3000
+raw shot open1
+wait 12000
+raw shot open2
+walk 20 1300
+wait 2000
+raw shot road
+wait 12000
+
+# see-through textures near and far (sym-effects, 25 Dec; 80_effects.md 4.7): one level in the file, three set up. From afar it must look as from near, not other, darker or gone
+
+[cagenear129: room 129, still camera: the floor cage from 51 units, steeply from above]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=100,-48,-385,90,0,-370
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[cagefar129: the floor cage from 165 units, flat (21 degrees)]
+room sym129
+start 155,-478,90,-32;175,-478,270,-32
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=215,-60,-460,90,0,-370
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[fencenear128: room 128, still camera: the wire fence (ami2) from 10 units, straight on]
+room sym128
+start 111,-392,0;130,-392,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=186,-18,-428,196,-18,-428
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[fencefar128: the same line from 35 units]
+room sym128
+start 111,-392,0;130,-392,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=161,-18,-428,196,-18,-428
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12
+
+[fencefar2_128: the fence from 51 units, a little from the side (80 units is behind g243)]
+room sym128
+start 111,-392,0;130,-392,270
+env SVR2011_TEST_HCTP_IDLE1=1;SVR2011_TEST_HCTP_VIEW=150,-18,-450,196,-18,-428
+wait 1000
+raw shot v1
+raw wait 1500
+raw shot v2
+secs 12

@@ -4,7 +4,10 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <array>
 #include <map>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 
 #include "png.h"
@@ -104,40 +107,62 @@ std::array<float, 4> Sphere(const std::vector<Vertex>& v) {
   return s;
 }
 
-// Triangles as sorted, rotation-normalised keys (position to 0.05 units, UV
-// to 1/512): equal sets mean Blender gave the mesh back unchanged.
-using TriKey = std::array<int32_t, 15>;
-std::vector<TriKey> Keys(const std::vector<std::array<float, 5>>& c, const std::vector<std::array<uint16_t, 3>>& tris) {
-  std::vector<TriKey> out;
-  out.reserve(tris.size());
-  for (const auto& t : tris) {
-    std::array<std::array<int32_t, 5>, 3> k;
-    for (int i = 0; i < 3; ++i) {
-      const auto& v = c[t[i]];
-      k[i] = {int32_t(std::lround(v[0] * 20)), int32_t(std::lround(v[1] * 20)), int32_t(std::lround(v[2] * 20)),
-              int32_t(std::lround(v[3] * 512)), int32_t(std::lround(v[4] * 512))};
-    }
-    int r = 0;
-    for (int i = 1; i < 3; ++i)
-      if (k[i] < k[r]) r = i;
-    TriKey key;
-    for (int i = 0; i < 3; ++i)
-      std::copy(k[(r + i) % 3].begin(), k[(r + i) % 3].end(), key.begin() + 5 * i);
-    out.push_back(key);
-  }
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
+// Did Blender give the mesh back unchanged? Each corner that came back is matched to a vertex of the mesh as it is
+// (position within 0.005 units = half a millimetre, UV within 1/2048: well above what the trip through FBX and
+// Blender's floats costs, well below the smallest move made by hand); then the two sets of triangles must be the
+// same. Not by
+// rounding both sides to a grid: a vertex that sits on a grid line rounds one way before the trip and the other way
+// after it (FBX holds doubles, Blender floats), and the model then counted as changed though nobody touched it.
+// Triangles with two corners in one place don't count on either side (a strip has them, Blender drops them).
 bool SameGeometry(const Mesh& s, const Part& p) {
-  std::vector<std::array<float, 5>> a, b;
-  for (size_t i = 0; i < s.verts.size(); ++i)
-    a.push_back({s.verts[i].pos[0], s.verts[i].pos[1], s.verts[i].pos[2], s.uvs[i][0], s.uvs[i][1]});
-  for (const auto& c : p.verts) b.push_back({c.pos[0], c.pos[1], c.pos[2], c.uv[0], c.uv[1]});
-  std::vector<std::array<uint16_t, 3>> ta;
+  constexpr float kPos = 0.005f, kUv = 1.f / 2048, kCell = 0.25f;
+  struct CellKey {
+    int32_t x, y, z;
+    bool operator<(const CellKey& o) const { return std::tie(x, y, z) < std::tie(o.x, o.y, o.z); }
+  };
+  auto cell = [&](const float* q) { return CellKey{int32_t(std::floor(q[0] / kCell)), int32_t(std::floor(q[1] / kCell)), int32_t(std::floor(q[2] / kCell))}; };
+  std::map<CellKey, std::vector<uint32_t>> grid;
+  auto find = [&](const float* pos, float u, float v) -> int {
+    const CellKey c = cell(pos);
+    for (int dx = -1; dx <= 1; ++dx)
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dz = -1; dz <= 1; ++dz) {
+          const auto it = grid.find({c.x + dx, c.y + dy, c.z + dz});
+          if (it == grid.end()) continue;
+          for (const uint32_t i : it->second)
+            if (std::fabs(s.verts[i].pos[0] - pos[0]) <= kPos && std::fabs(s.verts[i].pos[1] - pos[1]) <= kPos &&
+                std::fabs(s.verts[i].pos[2] - pos[2]) <= kPos && std::fabs(s.uvs[i][0] - u) <= kUv && std::fabs(s.uvs[i][1] - v) <= kUv)
+              return int(i);
+        }
+    return -1;
+  };
+  // the mesh's own vertices: two in one place with one UV are one
+  std::vector<int> own(s.verts.size());
+  for (size_t i = 0; i < s.verts.size(); ++i) {
+    const int j = find(s.verts[i].pos, s.uvs[i][0], s.uvs[i][1]);
+    own[i] = j >= 0 ? j : int(i);
+    if (j < 0) grid[cell(s.verts[i].pos)].push_back(uint32_t(i));
+  }
+  auto key = [](int a, int b, int c) {
+    std::array<int, 3> k{a, b, c};
+    std::rotate(k.begin(), std::min_element(k.begin(), k.end()), k.end());
+    return k;
+  };
+  std::set<std::array<int, 3>> ta, tb;
   for (const auto& st : s.strips)
-    for (const auto& t : StripToTriangles(st.indices)) ta.push_back(t);
-  return Keys(a, ta) == Keys(b, p.tris);
+    for (const auto& t : StripToTriangles(st.indices)) {
+      if (t[0] >= own.size() || t[1] >= own.size() || t[2] >= own.size()) return false;
+      const int a = own[t[0]], b = own[t[1]], c = own[t[2]];
+      if (a != b && b != c && a != c) ta.insert(key(a, b, c));
+    }
+  std::vector<int> back(p.verts.size());
+  for (size_t i = 0; i < p.verts.size(); ++i)
+    if ((back[i] = find(p.verts[i].pos, p.verts[i].uv[0], p.verts[i].uv[1])) < 0) return false;
+  for (const auto& t : p.tris) {
+    const int a = back[t[0]], b = back[t[1]], c = back[t[2]];
+    if (a != b && b != c && a != c) tb.insert(key(a, b, c));
+  }
+  return ta == tb;
 }
 
 void FillMesh(Mesh& s, const Part& p) {
@@ -154,7 +179,7 @@ void FillMesh(Mesh& s, const Part& p) {
   // static geometry: one weight block, palette slot 0, weight 1
   s.weights.assign(1, std::vector<Weight>(s.verts.size(), Weight{{0, 0, 0, 0}, 1.f}));
   if (s.palette.empty()) s.palette = {0};
-  s.strips.assign(1, Strip{6, TrianglesToStrip(p.tris)});
+  s.strips.assign(1, Strip{6, TrianglesToRuns(p.tris)});  // (2 to 3 corners a triangle, not 6: Limit Breaking)
   const auto sp = Sphere(s.verts);
   std::copy(sp.begin(), sp.end(), s.sphere.begin());
 }
@@ -162,6 +187,9 @@ void FillMesh(Mesh& s, const Part& p) {
 }  // namespace
 
 bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& opt, ImportReport& rep) {
+  // (what THIS import changes: an arena that is a project's own comes in with models already marked as changed by
+  // earlier edits - counted as changed here, an untouched Send back of such an arena said "209 models changed")
+  std::set<long long> changed_now;  // (by model id: the list may grow while it is filled)
   ufbx_load_opts lo = {};
   lo.target_axes = ufbx_axes_right_handed_y_up;
   lo.target_unit_meters = 0.1f;  // one game unit = 10 cm
@@ -187,6 +215,9 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
       break;
     }
   }
+  // (what is hidden of the host below is its own meshes, never the new ones it was given: Limit Breaking, 30 Dec -
+  // a pasted stage joined the floor's model, the floor did not come back, and the whole stage was emptied with it)
+  const size_t host_own = host ? host->model.meshes.size() : 0;
   std::map<uint32_t, bool> seen;
   std::map<std::string, bool> textures_used;
 
@@ -202,11 +233,18 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
     // corners -> parts by material slot
     const ufbx_matrix nm = ufbx_matrix_for_normals(&node->geometry_to_world);
     std::map<uint32_t, Part> parts;
+    // (a material with more points than one mesh holds - 65,535 - is cut into as many meshes as it needs, never
+    // refused: Main + the user, 30 Dec, a whole stage of 610,000 points in one object)
+    std::vector<std::pair<uint32_t, Part>> full;
     std::vector<uint32_t> tri(mesh->max_face_triangles * 3);
     for (size_t fi = 0; fi < mesh->faces.count; ++fi) {
       const ufbx_face face = mesh->faces.data[fi];
       const uint32_t slot = mesh->face_material.count ? mesh->face_material.data[fi] : 0;
       const uint32_t n = ufbx_triangulate_face(tri.data(), tri.size(), mesh, face);
+      if (parts[slot].verts.size() + size_t(n) * 3 > 0xFFF0) {  // (this face might not fit: a new mesh for the slot)
+        full.emplace_back(slot, std::move(parts[slot]));
+        parts[slot] = Part();
+      }
       Part& part = parts[slot];
       for (uint32_t t = 0; t < n; ++t) {
         std::array<uint16_t, 3> out;
@@ -238,7 +276,13 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
     }
 
     // apply
-    for (auto& [slot, part] : parts) {
+    std::vector<std::tuple<uint32_t, Part*, bool>> all;  // (slot, part, an extra piece of its slot: always a new mesh)
+    for (auto& [slot, part] : full) all.emplace_back(slot, &part, true);
+    for (auto& [slot, part] : parts) all.emplace_back(slot, &part, false);
+    if (!full.empty()) rep.warnings.push_back(oname + ": cut into " + std::to_string(all.size()) + " meshes (a mesh holds 65,535 points)");
+    for (auto& [slot, part_ptr, extra] : all) {
+      Part& part = *part_ptr;
+      if (part.verts.empty()) continue;
       if (part.overflow) { rep.errors.push_back(oname + ": more than 65535 vertices in one material"); continue; }
       const ufbx_material* mat = slot < node->materials.count ? node->materials.data[slot] : nullptr;
       const std::string mname = mat ? Str(mat->name) : "";
@@ -247,7 +291,7 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
       ArenaModel* owner = target ? target : host;
       if (!owner) { rep.errors.push_back(oname + ": no arena model to add it to"); continue; }
       Model& m = owner->model;
-      const int mi = target ? MeshIndexFromMaterial(mname, oname) : -1;
+      const int mi = target && !extra ? MeshIndexFromMaterial(mname, oname) : -1;
       if (mi >= 0 && mi < int(m.meshes.size())) {
         Mesh& s = m.meshes[mi];
         const int cur_slot = DiffuseSlot(s);
@@ -270,7 +314,14 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
         const Mesh* tmpl = nullptr;
         for (const auto& s : m.meshes)
           if (s.palette.size() <= 1 && s.weights.size() <= 1) { tmpl = &s; break; }
-        if (!tmpl) { rep.errors.push_back(oname + ": no static mesh to copy a material from"); continue; }
+        if (!tmpl) {
+          // (a second copy of one of the game's own rigged pieces - ring, ropes, apron: pasted in from another scene
+          // as "name.001", or kept beside a thinned copy. The piece itself stays as the game has it; this is left
+          // out with a note and no longer refuses the whole arena: the user, 30 Dec)
+          const std::string note = oname + ": a copy of one of the ring's own pieces, left out (the ring stays as it is)";
+          if (std::find(rep.warnings.begin(), rep.warnings.end(), note) == rep.warnings.end()) rep.warnings.push_back(note);
+          continue;
+        }
         Mesh s = *tmpl;
         s.material = 0;
         FillMesh(s, part);
@@ -278,6 +329,7 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
         m.meshes.push_back(std::move(s));
         ++rep.meshes_added;
       }
+      if (changed_now.insert((long long)owner->id).second && target) rep.changed.push_back(oname);
       owner->changed = true;
     }
     if (target) {
@@ -289,13 +341,16 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
   }
   ufbx_free_scene(scene);
   for (const auto& m : arena.models)
-    if (m.changed) ++rep.models_changed;
+    if (m.changed && changed_now.count((long long)m.id)) ++rep.models_changed;
 
   if (opt.hide_missing)
     for (auto& m : arena.models)
-      if (!seen.count(m.id) && m.zone == Zone::kFree) {
-        for (auto& s : m.model.meshes)
-          for (auto& st : s.strips) st.indices.clear();
+      if (!seen.count(m.id) && (m.zone == Zone::kFree || (opt.hide_missing_zones && m.zone != Zone::kRing)) &&
+          (opt.exported.empty() || opt.exported.count(int(m.id)))) {
+        bool had = false;  // (one already empty is not removed a second time)
+        for (size_t i = 0; i < m.model.meshes.size() && !(&m == host && i >= host_own); ++i)
+          for (auto& st : m.model.meshes[i].strips) had = had || !st.indices.empty(), st.indices.clear();
+        if (!had) continue;
         m.changed = true;
         ++rep.models_hidden;
       }
@@ -339,7 +394,11 @@ bool ImportFbx(Arena& arena, const std::string& fbx_path, const ImportOptions& o
   // stay within the arena's memory budget (textures the modder supplied are kept)
   std::vector<std::string> keep;
   for (const auto& [name, _] : textures_used) keep.push_back(name);
-  for (const auto& t : arena.FitBudget(keep)) rep.warnings.push_back("texture " + t + " halved to fit the arena's memory");
+  // (an arena that may be saved bigger than shipped - the caller said so with file_max, and its stage is the last entry - keeps its
+  // pictures here; the save's FitFile decides, with the same keep. Before, one small added picture halved the arena's biggest
+  // texture at import although the save had room for it: the Blender Companion's arena test, 29 Dec)
+  if (!(arena.file_max && arena.StageLast()))
+    for (const auto& t : arena.FitBudget(keep)) rep.warnings.push_back("texture " + t + " halved to fit the arena's memory");
   return rep.errors.empty();
 }
 

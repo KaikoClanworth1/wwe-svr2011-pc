@@ -1,10 +1,15 @@
 // What online needs to trust - see online_files.h.
 #include "online_files.h"
 
+#include "arena_mods.h"
+
 #include "../modmaker/svrfmt/mod_travel.h"
+#include "mod_folder.h"
+#include "move_packs.h"
 #include "mod_transfer.h"
 #include "superstar_mods.h"
 #include "no_mods.h"
+#include "backstage_rows.h"
 
 #include <regex>
 #include <algorithm>
@@ -368,7 +373,8 @@ std::string BuildModSet() {
   const fs::path mods = rex::filesystem::GetExecutableFolder() / "Mods";
   std::error_code ec;
   for (const char* kind : {"Superstars", "Moves", "Arenas", "Backstage"}) {
-    if (svr2011::BackstageModsOff() && std::string(kind) == "Backstage") continue;  // (no_mods.h: not loaded)
+    // (no_mods.h: not loaded; and never played online, so nothing compares them: their files, some 300 MB, aren't read)
+    if (std::string(kind) == "Backstage" && (svr2011::BackstageModsOff() || !svr2011::BackstageRowTestAid())) continue;
     // (a run that loads the host's fetched mods: those too - <folder>@<crc>, its key the host's; only the kinds
     // that load from there: superstar_mods.cpp)
     std::vector<std::pair<fs::directory_entry, bool>> entries;  // (fetched: its folder is <id>@<crc>)
@@ -378,13 +384,15 @@ std::string BuildModSet() {
     if (svr2011::OnlineModsLoad() && !std::strcmp(kind, "Superstars"))
       for (const auto& e : fs::directory_iterator(svr2011::OnlineModsRoot() / kind, ec)) entries.push_back({e, true});
     for (const auto& [e, fetched] : entries) {
-      if (!e.is_directory() || fs::exists(e.path() / "disabled", ec)) continue;
+      if (!svr2011::IsModOn(e)) continue;
+      if (!std::strcmp(kind, "Backstage") && svr2011::BackstageRowsOf(e.path()).empty()) continue;  // (none of its rows plays)
       std::string id = e.path().filename().string();
       if (fetched) {
         id = id.substr(0, id.rfind('@'));
         if (own.count(id)) continue;  // (this game's own of that name plays: superstar_mods.cpp)
       }
-      const uint32_t crc = FolderCrc(e.path());
+      // (with the ids its moves play on when another pack shared them - move_packs.h: other ids, another pack)
+      const uint32_t crc = FolderCrc(e.path()) ^ svr2011::MovedMovesHash(kind, e.path().filename().string());
       const fs::path manifest = e.path() / "manifest.txt";
       std::string name = ManifestValue(manifest, "name"), version = ManifestValue(manifest, "version");
       if (name.empty()) name = id;
@@ -531,7 +539,54 @@ GameFiles GameFilesState(std::string* first_bad) {
   return s;
 }
 
-std::string GameFilesOnlineMessage() {
+// Where the player signs in: the PC launcher's Online tab, the Android app's Online page.
+#if defined(__ANDROID__)
+static constexpr const char* kOnlinePlace = "the app's Online page";
+#else
+static constexpr const char* kOnlinePlace = "the launcher's Online tab";
+#endif
+
+// The online dialogs show a line as it is (about 56 characters fit): longer lines are broken at spaces.
+static std::string WrapLines(const std::string& text, size_t width = 56) {
+  std::string out, para;
+  std::istringstream lines(text);
+  bool first = true;
+  while (std::getline(lines, para)) {
+    if (!first) out += "\n";
+    first = false;
+    std::istringstream words(para);
+    std::string line;
+    for (std::string w; words >> w;) {
+      if (!line.empty() && line.size() + 1 + w.size() > width) out += line + "\n", line.clear();
+      line += (line.empty() ? "" : " ") + w;
+    }
+    out += line;
+  }
+  return out;
+}
+
+static std::atomic<bool> g_signin_refused{false};
+
+void SetOnlineSignInRefused(bool refused) {
+  if (g_signin_refused.exchange(refused) != refused && refused)
+    REXLOG_WARN("online: the server refused this game's sign-in (401) - sign in again on {}", kOnlinePlace);
+}
+
+// No account, or a sign-in the server refused: "" when signed in. (Both used to end in the game's own "the server
+// is not available": the relay's presence login has nothing to sign in with.)
+static std::string AccountOnlineMessage() {
+  if (rex::cvar::Query<std::string>("online_token").empty())
+    return std::string("You're not signed in - online is off.\nSign in on ") + kOnlinePlace + " first.";
+  if (g_signin_refused.load())
+    return std::string("Your sign-in has ended - online is off.\nSign in again on ") + kOnlinePlace + ".";
+  return "";
+}
+
+static std::string GameFilesOnlineMessageLines();
+
+std::string GameFilesOnlineMessage() { return WrapLines(GameFilesOnlineMessageLines()); }
+
+static std::string GameFilesOnlineMessageLines() {
   const GameFiles files = GameFilesState();
 #if defined(__ANDROID__)
   // (no Verify game files in the app, and its install from the disc image keeps a file that has the disc's size: a
@@ -548,8 +603,18 @@ std::string GameFilesOnlineMessage() {
     return text;
   }
 #endif
-  if (files == GameFiles::kModified)
-    return "Your game files are modified - online is off.\nUse Verify game files in the launcher to repair them.";
+  if (files == GameFiles::kModified) {
+    // (which file, so the player can tell - reports 00acef / 1b3c51 said only "modified")
+    std::lock_guard lock(g_bad_mutex);
+    const size_t gone = g_first_bad.find(" (missing)");
+    const std::string name = g_first_bad.substr(0, gone);
+    std::string text = "Your game files are modified - online is off.\n" + name +
+                       (gone != std::string::npos ? " is missing" : " differs from the disc") +
+                       (g_bad_count > 1 ? " (and " + std::to_string(g_bad_count - 1) + " more)" : "") +
+                       ". Use Verify game files in the launcher to repair them.";
+    if (g_bad_count > 1) text += "\nThe list: UserData/game_files_differ.txt";
+    return text;
+  }
   if (g_version.load() == Version::kOlder) {
     std::lock_guard lock(g_latest_mutex);
     return "Unable to play online due to a difference in game versions.\nUpdate to v" + g_latest +
@@ -557,6 +622,7 @@ std::string GameFilesOnlineMessage() {
   }
   if (files == GameFiles::kChecking || g_version.load() == Version::kChecking)
     return "Checking your game files.\nOnline will be ready in a moment - please try again.";
+  if (std::string why = AccountOnlineMessage(); !why.empty()) return why;
   return ModsOnlineMessage();
 }
 
@@ -597,6 +663,12 @@ void SetOnlineAccountBlock(const std::string& why) {
   g_account_block = why;
 }
 
+// The HCTP and SYM backstage rooms that come with the game, switched on (Main and the user, 31 Dec): this one mod doesn't
+// keep a player out of online matches. It isn't part of the compared mod set either (BuildModSet), so a player with it, one
+// without it and one who changed it meet in a ring match; a match in a room compares that room itself (online_rooms.cpp,
+// BackstageRoomValue). Any other backstage mod counts. The launcher and the app have the same name (mods_tab.c, BundledRules.java).
+constexpr const char* kOwnRooms = "backstage_classics";
+
 const std::vector<std::string>& ActiveMatchMods() {
   static const std::vector<std::string> mods = [] {
     std::vector<std::string> out;
@@ -606,13 +678,15 @@ const std::vector<std::string>& ActiveMatchMods() {
     for (const char* kind : {"Superstars", "Moves", "Arenas", "Backstage", "Weapons", "Attires", "Media"}) {
       if (BackstageModsOff() && std::string(kind) == "Backstage") continue;  // (no_mods.h: not loaded)
       for (const auto& e : fs::directory_iterator(dir / kind, ec))
-        if (e.is_directory() && !fs::exists(e.path() / "disabled", ec))
+        if (svr2011::IsModOn(e) && (std::strcmp(kind, "Backstage") || (e.path().filename() != kOwnRooms && !BackstageRowsOf(e.path()).empty())))
           out.push_back(std::string(kind) + "/" + e.path().filename().string());
     }
     // (stock looks change a stock superstar's model on this machine only: part of the set, as an attire mod)
     for (const auto& id : svr2011::StockLookIds()) out.push_back("StockLooks/" + id);
-    for (const auto& [id, on] : MatchTypeSwitches())  // (the restored match types: on unless "disabled")
-      if (on) out.push_back("MatchTypes/" + id);
+    // (the restored match types: on unless "disabled". One without a folder here is the game's own - 2.3.0's DEFEAT THE CLOCK, I QUIT, KING OF THE
+    // RING ... come with no mod to switch off, and kept every player out - and in a lobby every type is on for everyone: match_types.h MatchTypeOn)
+    for (const auto& [id, on] : MatchTypeSwitches())
+      if (on && fs::is_directory(dir / "MatchTypes" / id, ec)) out.push_back("MatchTypes/" + id);
     // (the online mod tests' extra mod, SVR2011_TEST_MOD_SET_EXTRA "<kind>|<id>|...": BuildModSet)
     if (const char* v = std::getenv("SVR2011_TEST_MOD_SET_EXTRA"); v && *v) {
       std::string l = v;
@@ -630,7 +704,7 @@ std::string ModsOnlineMessage() {
     std::lock_guard lock(g_block_mutex);
     if (!g_account_block.empty()) {
       std::string out = "Online is off for your account.\n", line;
-      std::istringstream words(g_account_block + " Use the launcher's Online tab.");
+      std::istringstream words(g_account_block + " Use " + kOnlinePlace + ".");
       for (std::string w; words >> w;) {
         if (!line.empty() && line.size() + 1 + w.size() > 56) out += line + "\n", line.clear();
         line += (line.empty() ? "" : " ") + w;

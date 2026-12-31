@@ -46,6 +46,7 @@ bool LoadPicture(const std::wstring& file, svrfmt::Image& out);
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -1310,6 +1311,12 @@ struct GpuMesh {
 // state: slot 0 the model (track 0), slot 1 the dummy (track 1)
 struct Slot {
   std::wstring file;
+  // The file as loaded, and as last looked at: a file made again under the same name (the FBX import's "Make this model
+  // again" writes the same ch.pac) is loaded again once it has held still for one look (the user, 30 Dec: the view
+  // kept the model before).
+  std::filesystem::file_time_type stamp{}, seen{};
+  uintmax_t size = 0, seen_size = 0;
+  std::chrono::steady_clock::time_point looked{};
   std::atomic<int> generation{0};
   std::shared_ptr<Character> pending;  // loaded, not uploaded yet
   std::shared_ptr<Character> ch;
@@ -1318,6 +1325,7 @@ struct Slot {
   std::vector<Xf> bind_inv;
   std::shared_ptr<Motion> motion;  // its track of the chosen motion (nullptr: the idle / bind pose)
   std::vector<Xf> world;           // the bones as posed this frame (the hit spheres' frame)
+  float low = 0;                   // its lowest point as last posed (view y, up)
   bool hidden = false;             // (the dummy, while a motion with no track for it plays)
   const Motion* shown = nullptr;   // the motion posed, at key
   float key = 0;
@@ -1348,8 +1356,12 @@ struct ChainSeg {
   int id = 0, x = 0;
 };
 struct Chain {
+  bool set_place = false;  // (a weapon motion: the opponent is `ahead` of the superstar, face to face)
+  float ahead = 0;
   std::vector<ChainSeg> segs[2];
   float total = 0;
+  int situation = -1;  // how it starts (WAZE +0x73: 0 standing front, 1 from behind, ...; -1 not known)
+  bool pair = false;  // two people and no partner track: the victim stands where the game puts him (PlacePair)
   std::string steps;  // (what plays, for the status line / the move inspector)
 };
 std::shared_ptr<const Chain> g_chain;
@@ -1367,6 +1379,71 @@ const Motion* ChainAt(const Chain& c, int s, float t, float& key) {
   if (!hold) return nullptr;
   key = float(std::max(1, hold->m->keys) - 1);
   return hold->m.get();
+}
+// Where the victim of a paired move stands. Each person's track is told from his own base; the game (sub_823AECD0)
+// sets one base from the other's: turned round and 15 or 10 ahead (face to face), the same way round and 15 or 10
+// ahead (from behind), or on one spot. Which one a move uses is chosen in code, not stored with the move, and that
+// choice wasn't traced: this is an inference from the 885 stock pairs. By the move's start (WAZE +0x73): a front
+// grapple turned and 15 ahead, a rear one the same way and 10 ahead; a strike or strike reversal, which starts apart
+// and never touches at 15, on one spot. Any other start: the layout that keeps the attacker's hands on the victim the
+// longest; no clear answer (splashes on a lying victim, the top turnbuckle) keeps the shared spot, as before.
+struct PairPlace {
+  bool turned = false;
+  float z = 0;
+};
+void Place(std::vector<Xf>& world, const PairPlace& p) {
+  if (!p.turned && p.z == 0) return;
+  Xf at;
+  if (p.turned) at.r[0][0] = at.r[2][2] = -1;
+  at.t.z = p.z;
+  for (Xf& x : world) x = Mul(at, x);
+}
+PairPlace FindPairPlace(const Chain& c, const Character& a, const Character& v) {
+  if (c.set_place) return {true, -c.ahead};
+  const Motion *ma = nullptr, *mv = nullptr;
+  for (size_t i = 0; i < std::min(c.segs[0].size(), c.segs[1].size()) && !ma; ++i)
+    if (c.segs[0][i].m && c.segs[1][i].m && c.segs[0][i].id == c.segs[1][i].id)
+      ma = c.segs[0][i].m.get(), mv = c.segs[1][i].m.get();
+  if (!ma) return {};
+  std::vector<size_t> hands, body;  // (body: the root first)
+  size_t body_a = a.bones.size();
+  for (size_t i = 0; i < a.bones.size(); ++i)
+    if (a.bones[i].name == "l_te" || a.bones[i].name == "r_te") hands.push_back(i);
+    else if (a.bones[i].name == "root") body_a = i;
+  for (size_t i = 0; i < v.bones.size(); ++i)
+    if (BodyBone(v.bones[i].name)) body.insert(v.bones[i].name == "root" ? body.begin() : body.end(), i);
+  if (hands.empty() || body.empty() || body_a == a.bones.size() || v.bones[body[0]].name != "root") return {};
+  constexpr int kLayouts = 6;
+  constexpr PairPlace kLayout[kLayouts] = {{true, -15}, {true, -10}, {false, -10}, {false, -15}, {true, 0}, {false, 0}};
+  constexpr float kTouch = 2.2f;  // (a hand's bone to the nearest bone of the body)
+  int touch[kLayouts] = {}, n = 0;
+  const int keys = std::min(ma->keys, mv->keys);
+  for (int k = 0; k < keys; k += std::max(1, keys / 24), ++n) {
+    const std::vector<Xf> pa = Pose(a, *ma, float(k)), pv = Pose(v, *mv, float(k));
+    for (int l = 0; l < kLayouts; ++l) {
+      const float side = kLayout[l].turned ? -1.0f : 1.0f;
+      bool on = false;
+      for (size_t h : hands)
+        for (size_t b : body) {
+          const V3 d{side * pv[b].t.x - pa[h].t.x, pv[b].t.y - pa[h].t.y, side * pv[b].t.z + kLayout[l].z - pa[h].t.z};
+          on = on || d.x * d.x + d.y * d.y + d.z * d.z < kTouch * kTouch;
+        }
+      touch[l] += on;
+    }
+  }
+  const auto held = [&](int l) { return float(touch[l]) >= 0.15f * float(n); };
+  if (!n) return {};
+  if (c.situation == 0) {
+    const V3 ra = Pose(a, *ma, 0)[body_a].t, rv = Pose(v, *mv, 0)[body[0]].t;
+    const float dx = ra.x + rv.x, dz = ra.z + rv.z;  // (their distance at the start, turned round on one spot)
+    return !touch[0] && held(4) && dx * dx + dz * dz >= 6.5f * 6.5f ? kLayout[4] : kLayout[0];
+  }
+  if (c.situation == 1) return kLayout[2];
+  // (one spot has to win clearly: the hands also cross a body standing inside the attacker's)
+  int best = 0;
+  for (int l = 1; l < kLayouts; ++l)
+    if (float(touch[l]) > float(touch[best]) + (kLayout[l].z == 0 && kLayout[best].z != 0 ? 0.1f * float(n) : 0.0f)) best = l;
+  return held(best) ? kLayout[best] : PairPlace{};
 }
 float g_yaw = 0.35f, g_pitch = 0.22f, g_zoom = 1;
 V3 g_center{0, 0, 0}, g_pan{0, 0, 0};
@@ -1690,6 +1767,7 @@ void Skin(Slot& sl, const std::vector<Xf>& pose) {
   const bool frame = g_frame;
   const bool model = &sl == &g_slots[0];
   const float s = model ? g_height_scale : 1.0f;
+  float low = 1e30f;
   float cx = 0, cz = 0, fy = g_feet;  // (the scale's pivot: x / z, and the height in view y)
   if (model && g_scale_at_root && !pose.empty()) {
     // (the Full preview: about the root's x / z and the feet as posed now - the last frame's lowest point isn't kept
@@ -1723,6 +1801,7 @@ void Skin(Slot& sl, const std::vector<Xf>& pose) {
       }
       // y up for the view: y and z negated (a half turn about x); the model
       // scaled from its feet (last frame's lowest point)
+      low = std::min(low, -p.y);
       if (model) g_feet_next = std::min(g_feet_next, -p.y), g_top_next = std::max(g_top_next, -p.y);
       V3 tg{0, 0, 0};
       if (!pm.tan.empty())
@@ -1734,8 +1813,178 @@ void Skin(Slot& sl, const std::vector<Xf>& pose) {
     }
     g_ctx->Unmap(vb, 0);
   }
+  if (low < 1e29f) sl.low = low;
   if (frame && lo[0] <= hi[0])
     for (int c = 0; c < 3; ++c) g_frame_lo[c] = std::min(g_frame_lo[c], lo[c]), g_frame_hi[c] = std::max(g_frame_hi[c], hi[c]);
+}
+
+// ---- a weapon in the hand (SetWeapon)
+struct WeaponKey {
+  float at;
+  std::array<float, 3> v;
+};
+struct WeaponTrack {
+  std::vector<WeaponKey> root, turn;         // the place (0.01 units) and turn (65536 a full one) over the keys
+  std::vector<std::pair<int, bool>> window;  // (key, the hit window opens / closes)
+};
+Slot g_weapon;
+std::shared_ptr<const Bytes> g_weapon_pack;
+std::vector<std::array<float, 4>> g_weapon_spheres;
+std::shared_ptr<const WeaponTrack> g_weapon_track;
+WeaponFit g_weapon_fit;
+WeaponTool g_weapon_tool = WeaponTool::kLook;
+int g_weapon_kept = -100;
+bool g_weapon_edited = false, g_weapon_drag = false, g_weapon_free = false, g_weapon_alone = false;  // (free: on the floor, in no hand)
+Xf g_weapon_at;         // the model's frame -> the world, without the fit, as drawn last
+bool g_weapon_shown = false;
+WeaponReach g_reach;
+const void* g_reach_for[3] = {};
+
+std::array<float, 3> WeaponAt(const std::vector<WeaponKey>& c, float f) {
+  if (c.empty()) return {};
+  if (f <= c.front().at) return c.front().v;
+  for (size_t i = 1; i < c.size(); ++i)
+    if (f < c[i].at) {
+      const float k = (f - c[i - 1].at) / std::max(1e-6f, c[i].at - c[i - 1].at);
+      std::array<float, 3> v;
+      for (size_t a = 0; a < 3; ++a) v[a] = c[i - 1].v[a] + (c[i].v[a] - c[i - 1].v[a]) * k;
+      return v;
+    }
+  return c.back().v;
+}
+
+// A key with count n is reached n + 1 frames after its own; angles go the short way round, each on its own.
+void PutWeaponKey(std::vector<WeaponKey>& c, int frame, int count, std::array<float, 3> v, bool turn) {
+  if (c.empty()) {
+    c.push_back({0, v});
+    return;
+  }
+  const std::array<float, 3> last = WeaponAt(c, float(frame));
+  while (!c.empty() && c.back().at > float(frame)) c.pop_back();
+  c.push_back({float(frame), last});
+  if (turn)
+    for (size_t a = 0; a < 3; ++a) {
+      float d = std::fmod(v[a] - last[a], 65536.0f);
+      if (d >= 32768) d -= 65536;
+      if (d < -32768) d += 65536;
+      v[a] = last[a] + d;
+    }
+  c.push_back({float(frame + count + 1), v});
+}
+
+// A weapon's track: every bone there has all three angles (a person's has fewer on some). `d`: its bytes, T: the bank's
+// event sizes.
+bool DecodeWeaponTrack(const uint8_t* d, size_t size, int frames, const uint8_t* T, WeaponTrack& out, std::string& err) {
+  auto s16 = [](const uint8_t* q) { return float(int16_t(Le16(q))); };
+  int frame = 0;
+  for (size_t p = 0; p < size && frame < frames;) {
+    size_t n = d[p++];
+    if (n < 0x60) {
+      frame += int(n);
+      continue;
+    }
+    if (n == 0x60) {
+      if (p + 2 > size) break;
+      n = Le16(d + p), p += 2;
+    } else {
+      n -= 0x60;
+    }
+    if (p + n > size) return err = "the weapon's track is cut short", false;
+    const uint8_t *q = d + p, *end = q + n;
+    p += n;
+    if (n && (*q & 0x80)) {
+      const uint8_t* stop = q + 1 + (*q & 0x7F);
+      if (stop > end) return err = "the weapon's events don't read", false;
+      for (const uint8_t* e = q + 1; e < stop;) {
+        const size_t s = T[*e];
+        if (!s || e + s > stop) break;
+        // op 6: what it hangs on. 0 and 12: the right hand (the chair's pick-up has it at the floor only there)
+        if (*e == 6 && s >= 2 && e[1] != 0 && e[1] != 12) return err = "the weapon isn't in the right hand in it", false;
+        if (*e == 87 || *e == 40) out.window.push_back({frame, true});
+        if (*e == 94 || *e == 41) out.window.push_back({frame, false});
+        e += s;
+      }
+      q = stop;
+    }
+    while (q < end) {
+      const size_t left = size_t(end - q);
+      if (*q == 0x7F && left >= 14) {
+        PutWeaponKey(out.root, frame, q[1], {LeF(q + 2), LeF(q + 6), LeF(q + 10)}, false), q += 14;
+      } else if (*q == 0x7A && left >= 17) {
+        const uint32_t mask = q[14] | uint32_t(q[15]) << 8 | uint32_t(q[16]) << 16;
+        size_t bones = 0;
+        for (uint32_t m = mask; m; m &= m - 1) ++bones;
+        if (left < 17 + 6 * bones) return err = "the weapon's track doesn't read", false;
+        PutWeaponKey(out.root, frame, q[1], {LeF(q + 2), LeF(q + 6), LeF(q + 10)}, false);
+        if (mask & 1) PutWeaponKey(out.turn, frame, q[1], {s16(q + 17), s16(q + 19), s16(q + 21)}, true);
+        q += 17 + 6 * bones;
+      } else if (*q < 25 && left >= 8) {
+        if (!*q) PutWeaponKey(out.turn, frame, q[1], {s16(q + 2), s16(q + 4), s16(q + 6)}, true);
+        q += 8;
+      } else {
+        return err = "the weapon's track doesn't read", false;
+      }
+    }
+    ++frame;
+  }
+  if (out.root.empty()) return err = "the weapon has no place in it", false;
+  return true;
+}
+
+bool WindowOpen(const WeaponTrack& t, float key) {
+  bool on = false;
+  for (const auto& [f, open] : t.window)
+    if (float(f) <= key) on = open;
+  return on;
+}
+
+// The weapon's model frame in the world (game coordinates): the hand's, then the track's place and turn.
+bool WeaponWorld(const Character& ch, const std::vector<Xf>& world, float key, Xf& out) {
+  if (!g_weapon_track) return false;
+  for (size_t i = 0; i < world.size() && i < ch.bones.size(); ++i) {
+    if (!g_weapon_free && ch.bones[i].name != "r_te") continue;
+    const auto root = WeaponAt(g_weapon_track->root, key), turn = WeaponAt(g_weapon_track->turn, key);
+    const float e[3] = {turn[0] * 6.2831853f / 65536, turn[1] * 6.2831853f / 65536, turn[2] * 6.2831853f / 65536};
+    Xf l;
+    Euler(e, l.r);
+    l.t = {root[0] / 100, root[1] / 100, root[2] / 100};
+    Xf at;
+    at.t = {7, 0, 9};  // (on the floor: at his side)
+    out = Mul(g_weapon_free ? at : world[i], l);
+    return true;
+  }
+  return false;
+}
+
+Xf FitXf() {
+  Xf f;
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) f.r[a][b] = g_weapon_fit.r[a * 3 + b];
+  f.t = {g_weapon_fit.t[0], g_weapon_fit.t[1], g_weapon_fit.t[2]};
+  return f;
+}
+void SetFit(const Xf& f) {
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) g_weapon_fit.r[a * 3 + b] = f.r[a][b];
+  g_weapon_fit.t[0] = f.t.x, g_weapon_fit.t[1] = f.t.y, g_weapon_fit.t[2] = f.t.z;
+}
+
+// Poses the weapon for this frame's superstar (its buffers written: drawn with the people).
+void PoseWeapon() {
+  g_weapon_shown = false;
+  if (ImGui::GetFrameCount() - g_weapon_kept > 2) return;
+  if (g_weapon.pending) Upload(g_weapon, std::move(g_weapon.pending)), g_weapon.pending.reset();
+  const Slot& who = g_slots[0];
+  if (!g_weapon.ch || g_weapon.gpu.empty() || !who.ch || !who.shown) return;
+  if (!WeaponWorld(*who.ch, who.world, g_play.key, g_weapon_at)) return;
+  std::vector<Xf> pose(g_weapon.bind_inv.size());
+  const Xf all = Mul(g_weapon_at, FitXf());
+  for (size_t i = 0; i < pose.size(); ++i) pose[i] = Mul(all, Inverse(g_weapon.bind_inv[i]));
+  const bool frame = g_frame;
+  g_frame = false;
+  Skin(g_weapon, pose);
+  g_frame = frame;
+  g_weapon_shown = true;
 }
 
 // ---- the basic ring (SetRing): bg29's ring kit placed as the game does (editor::RingPlacements), baked once into
@@ -2134,11 +2383,22 @@ void Render(int w, int h) {
     g_play.key += ImGui::GetIO().DeltaTime * 30.0f * g_play.speed;
     if (g_play.key >= float(g_play.keys)) g_play.key = g_play.loop ? std::fmod(g_play.key, float(g_play.keys)) : float(g_play.keys - 1);
   }
+  // the victim's place, found once for a move and its two people
+  static std::shared_ptr<const Chain> placed_chain;
+  static std::shared_ptr<const Character> placed[2];
+  static PairPlace place;
+  if (placed_chain != g_chain || placed[0] != g_slots[0].ch || placed[1] != g_slots[1].ch) {
+    placed_chain = g_chain, placed[0] = g_slots[0].ch, placed[1] = g_slots[1].ch;
+    place = g_chain && g_chain->pair && g_slots[0].ch && g_slots[1].ch ? FindPairPlace(*g_chain, *g_slots[0].ch, *g_slots[1].ch) : PairPlace{};
+    if (g_chain && g_chain->pair)
+      mm::Log("preview: move " + std::to_string(g_play.id) + ", start " + std::to_string(g_chain->situation) + ", the victim " + (place.turned ? "turned round" : "the same way") +
+              ", " + std::to_string(int(-place.z)) + " ahead");
+  }
   for (int c = 0; c < 3; ++c) g_frame_lo[c] = 1e30f, g_frame_hi[c] = -1e30f;
   g_feet_next = 1e30f, g_top_next = -1e30f;
   for (Slot& sl : g_slots) {
     if (!sl.ch) continue;
-    sl.hidden = &sl == &g_slots[1] && g_bank && !sl.motion && !g_chain;  // (a one-person motion: no dummy in the way)
+    sl.hidden = &sl == &g_slots[1] && ((g_bank && !sl.motion && !g_chain) || (g_weapon_track && g_weapon_alone));  // (a one-person motion: no dummy in the way)
     if (sl.hidden) {
       sl.world.clear(), sl.shown = nullptr;
       continue;
@@ -2153,6 +2413,7 @@ void Render(int w, int h) {
       const float key = g_chain ? chain_key : m == clock ? g_play.key : std::fmod(g_play.key, float(std::max(1, m->keys)));
       std::vector<Xf> locals;
       sl.world = Pose(*sl.ch, *m, key, &locals);
+      if (&sl == &g_slots[1]) Place(sl.world, place);
       sl.shown = m, sl.key = key;
       Physics(sl, sl.world, locals, m, key);
       Skin(sl, sl.world);
@@ -2164,6 +2425,7 @@ void Render(int w, int h) {
       Skin(sl, sl.world);
     }
   }
+  PoseWeapon();
   if (g_feet_next <= g_top_next) g_feet = g_feet_next, g_tall = g_top_next - g_feet_next;
   const bool fk_frame = g_frame && clock && clock != g_idle.get() && clock->keys > 1;
   if (fk_frame) {  // a motion: framed over all of it (bone positions, every few keys,
@@ -2175,7 +2437,8 @@ void Render(int w, int h) {
       if (!m) continue;
       const int step = std::max(1, m->keys / 16);
       for (int k = 0; k < m->keys; k += step) {
-        const auto pose = Pose(*sl.ch, *m, float(k));
+        auto pose = Pose(*sl.ch, *m, float(k));
+        if (&sl == &g_slots[1]) Place(pose, place);
         for (size_t bi = 0; bi < pose.size(); ++bi) {
           const Xf& x = pose[bi];
           const float v[3] = {x.t.x, -x.t.y, -x.t.z};
@@ -2219,6 +2482,9 @@ void Render(int w, int h) {
     const V3 ext{hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
     g_height = std::max(1.0f, Len(ext) * 0.5f * 1.84f);
     if (fk_frame) g_height *= 0.86f;  // (the bounds hold the whole move: most of it happens nearer the middle)
+    // (a view taller than wide - the porting pages' side view - sees less to the sides than up and down: two people
+    // of a move stood cut off at its edges, the user's 29 Dec; the camera steps back by the shape)
+    if (w > 0 && h > w) g_height *= std::min(2.0f, float(h) / float(w));
     g_pan = {};
     g_frame = false;
   }
@@ -2345,6 +2611,15 @@ void Render(int w, int h) {
     g_ctx->PSSetShaderResources(0, 1, &srv);
     g_ctx->DrawIndexed(g.count, 0, 0);
   }
+  if (g_weapon_shown)
+    for (const GpuMesh& g : g_weapon.gpu) {
+      if (!set_cb(0.0f, 0, &g)) continue;
+      const UINT stride = sizeof(GpuVertex), offset = 0;
+      g_ctx->IASetVertexBuffers(0, 1, &g.vb, &stride, &offset);
+      g_ctx->IASetIndexBuffer(g.ib, DXGI_FORMAT_R32_UINT, 0);
+      g_ctx->PSSetShaderResources(0, 1, &g.tex);
+      g_ctx->DrawIndexed(g.count, 0, 0);
+    }
   ID3D11RenderTargetView* none = nullptr;
   g_ctx->OMSetRenderTargets(1, &none, nullptr);
 }
@@ -2493,6 +2768,23 @@ std::vector<TraceKey> ClipTrace(const Clip& clip) {
   return out;
 }
 
+bool ClipJoints(const Clip& clip, float key, float pivot_y, const std::vector<const char*>& names, std::vector<Joint>& out) {
+  out.assign(names.size(), Joint());
+  const Slot& sl = g_slots[0];
+  if (!sl.ch) return false;
+  const auto w = Pose(*sl.ch, clip.m, key);
+  if (w.empty()) return false;
+  const float s = g_height_scale, c[3] = {w[0].t.x, pivot_y, w[0].t.z};
+  for (size_t i = 0; i < w.size() && i < sl.ch->bones.size(); ++i)
+    for (size_t k = 0; k < names.size(); ++k) {
+      if (out[k].ok || sl.ch->bones[i].name != names[k]) continue;
+      const float p[3] = {w[i].t.x, w[i].t.y, w[i].t.z};
+      out[k].ok = true;
+      for (int a = 0; a < 3; ++a) out[k].t[a] = c[a] + (p[a] - c[a]) * s, out[k].x[a] = w[i].r[a][0];
+    }
+  return true;
+}
+
 void DrawPosed(Slot& sl, const std::vector<Xf>& pose, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w,
                int h, const float view[16], const float proj[16], const float offset[3]);
 
@@ -2504,6 +2796,46 @@ void RenderInto(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w,
   sl.world = Pose(*sl.ch, clip->m, key, &locals);
   Physics(sl, sl.world, locals, clip, key);
   DrawPosed(sl, sl.world, rtv, dsv, w, h, view, proj, offset);
+}
+
+bool StandingReady(int who) {
+  if (who < 0 || who > 1) return false;
+  Slot& sl = g_slots[who];
+  std::lock_guard lock(g_mutex);
+  if (sl.pending) Upload(sl, std::move(sl.pending)), sl.pending.reset();
+  return sl.ch && !sl.gpu.empty() && g_vs;
+}
+
+void RenderStanding(int who, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, const float view[16],
+                    const float proj[16], float key) {
+  if (who < 0 || who > 1) return;
+  Slot& sl = g_slots[who];
+  if (!sl.ch || !g_vs || sl.gpu.empty()) return;
+  std::shared_ptr<Motion> idle;
+  {
+    std::lock_guard lock(g_mutex);
+    idle = g_idle;
+  }
+  // (the pages' size of the model stays out of it)
+  const float height = std::exchange(g_height_scale, 1.0f);
+  const bool at_root = std::exchange(g_scale_at_root, false);
+  if (idle) {
+    std::vector<Xf> locals;
+    key = std::fmod(key, float(std::max(1, idle->keys)));
+    sl.world = Pose(*sl.ch, *idle, key, &locals);
+    Physics(sl, sl.world, locals, idle.get(), key);
+  } else {
+    sl.world.resize(sl.bind_inv.size());
+    for (size_t i = 0; i < sl.world.size(); ++i) sl.world[i] = Inverse(sl.bind_inv[i]);
+  }
+  const float ground[3] = {0, sl.low, 0};  // (as last drawn: the feet stand still in the idle)
+  DrawPosed(sl, sl.world, rtv, dsv, w, h, view, proj, ground);
+  g_height_scale = height, g_scale_at_root = at_root;
+}
+
+std::wstring ModelFile(int who) {
+  std::lock_guard lock(g_mutex);
+  return who == 0 || who == 1 ? g_slots[who].file : std::wstring();
 }
 
 // ---- props (the Full preview: an entrance's worn / held objects, evtobj.pac SOBJ models)
@@ -2613,13 +2945,22 @@ void RenderProp(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w,
   Slot& sl = *g_props[size_t(prop)];
   if (sl.pending) Upload(sl, std::move(sl.pending)), sl.pending.reset();
   if (!sl.ch || sl.gpu.empty()) return;
-  // its bones from their rests, the keyed ones turned (bone k = the key's op k), bone 0 placed by place_r / place_t
+  // its bones from their rests, the keyed ones turned, the first ones placed by place_r / place_t. A key's bone k is
+  // the joint NAMED "bone0k", 0 the prop itself (measured, tools/prop_motion.py: Jake Roberts' bag 2551 lists bone07
+  // first); a model without such names: by its place in the list
   const size_t nb = sl.ch->bones.size();
   std::vector<Xf> local(nb), world(nb);
+  auto joint = [&](size_t i) {
+    int k = -1;
+    return std::sscanf(sl.ch->bones[i].name.c_str(), "bone%d", &k) == 1 && k > 0 ? k : -1;
+  };
+  bool named = false;
+  for (size_t i = 0; i < nb; ++i) named |= joint(i) > 0;
   for (size_t i = 0; i < nb; ++i) {
     Euler(sl.ch->bones[i].r, local[i].r);
     local[i].t = {sl.ch->bones[i].t[0], sl.ch->bones[i].t[1], sl.ch->bones[i].t[2]};
-    if (i < bones.size() && bones[i].on) Euler(bones[i].e, local[i].r);
+    const int k = !named ? int(i) : sl.ch->bones[i].parent < 0 ? 0 : joint(i);
+    if (k >= 0 && size_t(k) < bones.size() && bones[size_t(k)].on) Euler(bones[size_t(k)].e, local[i].r);
   }
   Xf place;
   for (int a = 0; a < 3; ++a)
@@ -2706,8 +3047,25 @@ void LoadSlot(int which, const std::wstring& ch_pac) {
   Slot& sl = g_slots[which];
   {
     std::lock_guard lock(g_mutex);
-    if (ch_pac == sl.file) return;
+    std::error_code ec, ec2;
+    if (ch_pac == sl.file) {
+      const auto now = std::chrono::steady_clock::now();
+      if (ch_pac.empty() || now - sl.looked < std::chrono::milliseconds(500)) return;
+      sl.looked = now;
+      const auto t = std::filesystem::last_write_time(ch_pac, ec);
+      const uintmax_t n = std::filesystem::file_size(ch_pac, ec2);
+      if (ec || ec2) return;  // (gone or being written: what is shown stays)
+      if (t == sl.stamp && n == sl.size) return;
+      if (t != sl.seen || n != sl.seen_size) {  // (changed: once more, so a file still being written is not read)
+        sl.seen = t, sl.seen_size = n;
+        return;
+      }
+    }
     sl.file = ch_pac;
+    sl.stamp = ch_pac.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(ch_pac, ec);
+    sl.size = ch_pac.empty() ? 0 : std::filesystem::file_size(ch_pac, ec2);
+    if (ec || ec2) sl.stamp = {}, sl.size = 0;
+    sl.seen = sl.stamp, sl.seen_size = sl.size, sl.looked = std::chrono::steady_clock::now();
     sl.pending.reset();
     if (which == 0) g_status = ch_pac.empty() ? "" : "Loading the model...";
   }
@@ -2970,9 +3328,10 @@ std::vector<int> MovePhases(const Bytes& bank, int id) {
   return xs;
 }
 
-bool SetMove(std::shared_ptr<const Bytes> bank, int id, int alt, const MotionLoader& load, std::string* err) {
+bool SetMove(std::shared_ptr<const Bytes> bank, int id, int alt, const MotionLoader& load, std::string* err, int situation) {
   if (!bank) return SetMotion(nullptr, -1, 0, err);
   auto c = std::make_shared<Chain>();
+  c->situation = situation;
   std::vector<int> phases;
   for (int x : MovePhases(*bank, id))
     if (x < 100) phases.push_back(x);  // (x 100 and up: other endings - a miss, a reversal - played when picked)
@@ -3021,6 +3380,12 @@ bool SetMove(std::shared_ptr<const Bytes> bank, int id, int alt, const MotionLoa
     total = std::max(total, start + float(mm->keys));
     c->steps += std::string(s ? "; the partner" : "; the superstar") + " then " + std::to_string(nid);
   }
+  // (a tag move has a partner's track, y 2 or 3: left as it was; 50 and up are the cameras)
+  c->pair = true;
+  for (uint32_t i = 0, n = Le32(&(*bank)[0x110]); i < n && 0x114 + 16 * size_t(i + 1) <= bank->size(); ++i) {
+    const uint8_t* e = &(*bank)[0x114 + 16 * i];
+    if (Le16(e + 2) == id && (e[0] == 2 || e[0] == 3)) c->pair = false;
+  }
   c->total = total + 15;  // (half a second held at the end before it plays again)
   std::lock_guard lock(g_mutex);
   g_bank = bank;
@@ -3062,6 +3427,10 @@ bool HasBlood() {
 }
 
 Playback& Play() { return g_play; }
+
+void SetCamera(float yaw, float pitch, float zoom) {
+  g_yaw = yaw, g_pitch = pitch, g_zoom = zoom, g_pan = {};
+}
 
 void ResetCamera() {
   g_yaw = 0.35f, g_pitch = 0.22f, g_zoom = 1;
@@ -3138,13 +3507,251 @@ void DrawHits(ImVec2 origin, float w, float h) {
     for (const auto& a : kAttacks)
       if (mask & a.group) sphere(a, IM_COL32(255, 70, 70, 230));
   }
+  if (g_weapon_shown && g_weapon_track) {
+    const bool open = WindowOpen(*g_weapon_track, g_play.key);
+    for (const auto& s : g_weapon_spheres) {
+      const V3 c = Apply(g_weapon_at, V3{s[0], s[1], s[2]}), v{c.x, -c.y, -c.z};
+      ImVec2 a, b;
+      if (project(v, a) && project(v + right * s[3], b))
+        dl->AddCircle(a, std::max(2.0f, std::hypot(b.x - a.x, b.y - a.y)), open ? IM_COL32(255, 70, 70, 255) : IM_COL32(255, 190, 60, 150), 24, open ? 3.0f : 1.5f);
+    }
+  }
   dl->PopClipRect();
+}
+
+// ---- the weapon moved with the mouse
+// The camera's axes and place in the game's coordinates (the view's y and z turned round), and the screen's right.
+struct Eye {
+  V3 at, fwd, right, up;
+};
+Eye GameEye() {
+  const float dist = g_height * 1.85f * g_zoom, cp = std::cos(g_pitch);
+  const V3 to = g_center + g_pan, eye = to + V3{std::sin(g_yaw) * dist * cp, dist * std::sin(g_pitch), std::cos(g_yaw) * dist * cp};
+  const V3 f = Norm(to - eye), r = Norm(Cross(V3{0, 1, 0}, f)), u = Cross(f, r);
+  auto game = [](V3 v) { return V3{v.x, -v.y, -v.z}; };
+  return {game(eye), game(f), game(r * -1.0f), game(u)};
+}
+
+// The palm in the hand's own frame (the kendo stick and the dumbbell are held round here).
+constexpr V3 kPalm{0.8f, -0.32f, 0.1f};
+bool PalmWorld(V3& out) {
+  const Slot& s = g_slots[0];
+  if (!s.ch || s.world.size() != s.ch->bones.size()) return false;
+  for (size_t i = 0; i < s.world.size(); ++i)
+    if (s.ch->bones[i].name == "r_te") return out = Apply(s.world[i], kPalm), true;
+  return false;
+}
+
+// Where a line meets the weapon: the middle of the first piece it goes through (its raw model's frame).
+bool PickWeapon(V3 from, V3 dir, V3& out) {
+  std::vector<float> at;
+  for (const PMesh& m : g_weapon.ch->meshes)
+    for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+      const V3 a = m.pos[m.idx[i]], e1 = m.pos[m.idx[i + 1]] - a, e2 = m.pos[m.idx[i + 2]] - a, p = Cross(dir, e2);
+      const float det = Dot(e1, p);
+      if (std::fabs(det) < 1e-9f) continue;
+      const V3 s = from - a, q = Cross(s, e1);
+      const float u = Dot(s, p) / det, v = Dot(dir, q) / det, t = Dot(e2, q) / det;
+      if (u >= -1e-4f && v >= -1e-4f && u + v <= 1.0002f && t > 0) at.push_back(t);
+    }
+  if (at.empty()) return false;
+  std::sort(at.begin(), at.end());
+  float far_side = at[0];
+  for (float t : at)
+    if (t > at[0] + 1e-3f && t < at[0] + 1.2f) {  // (no thicker than a hand holds)
+      far_side = t;
+      break;
+    }
+  out = from + dir * ((at[0] + far_side) / 2);
+  return true;
+}
+
+int g_mouse_kept = -10;  // (KeepMouse)
+
+// True: the mouse is the weapon's, not the camera's.
+bool WeaponMouse(ImVec2 origin, float h, float w, bool hovered) {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (g_weapon_drag && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_weapon_drag = false, g_weapon_edited = true;
+  if (!g_weapon_shown || g_weapon_free || g_weapon_tool == WeaponTool::kLook) return false;
+  const Eye e = GameEye();
+  V3 palm;
+  if (!PalmWorld(palm)) return false;
+  if (g_weapon_tool == WeaponTool::kGrip) {
+    if (!hovered || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const float k = std::tan(0.30f), x = ((io.MousePos.x - origin.x) / w * 2 - 1) * k * w / h, y = (1 - (io.MousePos.y - origin.y) / h * 2) * k;
+    const V3 dir = Norm(e.fwd + e.right * x + e.up * y);
+    const Xf raw = Inverse(Mul(g_weapon_at, FitXf()));
+    V3 spot;
+    if (!PickWeapon(Apply(raw, e.at), Rotate(raw, dir), spot)) return true;
+    Xf f = FitXf();
+    f.t = f.t + (Apply(Inverse(g_weapon_at), palm) - Apply(f, spot));
+    SetFit(f);
+    g_weapon_edited = true;
+    return true;
+  }
+  if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return g_weapon_drag = true;  // (the way there isn't part of the drag)
+  if (!g_weapon_drag) return false;
+  if (!io.MouseDelta.x && !io.MouseDelta.y) return true;
+  const Xf back = Inverse(g_weapon_at);
+  Xf f = FitXf();
+  if (g_weapon_tool == WeaponTool::kMove) {
+    const float unit = Dot(palm - e.at, e.fwd) * std::tan(0.30f) * 2 / h * (io.KeyShift ? 0.2f : 1.0f);  // (a pixel, at the hand)
+    f.t = f.t + Rotate(back, e.right * (io.MouseDelta.x * unit) - e.up * (io.MouseDelta.y * unit));
+  } else {
+    const float rate = io.KeyShift ? 0.002f : 0.01f;
+    const V3 pivot = Apply(back, palm);
+    auto turn = [&](V3 axis, float a) {  // (about the palm)
+      const V3 k = Norm(Rotate(back, axis));
+      const float c = std::cos(a), s = std::sin(a), t = 1 - c;
+      Xf r;
+      r.r[0][0] = c + k.x * k.x * t, r.r[0][1] = k.x * k.y * t - k.z * s, r.r[0][2] = k.x * k.z * t + k.y * s;
+      r.r[1][0] = k.y * k.x * t + k.z * s, r.r[1][1] = c + k.y * k.y * t, r.r[1][2] = k.y * k.z * t - k.x * s;
+      r.r[2][0] = k.z * k.x * t - k.y * s, r.r[2][1] = k.z * k.y * t + k.x * s, r.r[2][2] = c + k.z * k.z * t;
+      r.t = pivot - Rotate(r, pivot);
+      f = Mul(r, f);
+    };
+    if (io.KeyCtrl) {
+      turn(e.fwd, io.MouseDelta.x * rate);
+    } else {
+      turn(e.up, io.MouseDelta.x * rate);
+      turn(e.right, io.MouseDelta.y * rate);
+    }
+  }
+  SetFit(f);
+  return true;
+}
+
+// Where an opponent, standing still, is met by the swing: every distance tried while the hit window is open. He is put
+// in the middle of it (a two-person motion's stays at the place it has in a match).
+void MeasureReach() {
+  const Slot &a = g_slots[0], &v = g_slots[1];
+  if (g_reach_for[0] == g_weapon_track.get() && g_reach_for[1] == a.ch.get() && g_reach_for[2] == v.ch.get()) return;
+  g_reach_for[0] = g_weapon_track.get(), g_reach_for[1] = a.ch.get(), g_reach_for[2] = v.ch.get();
+  g_reach = {};
+  if (!g_weapon_track || !g_chain || !a.ch) return;
+  std::vector<std::pair<V3, float>> body;  // (his spheres, idle, at 0 ahead)
+  if (v.ch && g_idle && g_chain->segs[1].empty()) {
+    std::vector<Xf> pose = Pose(*v.ch, *g_idle, 0);
+    Place(pose, PairPlace{true, 0});
+    for (const auto& t : kTargets)
+      for (size_t i = 0; i < pose.size(); ++i)
+        if (v.ch->bones[i].name == t.bone) body.push_back({Apply(pose[i], V3{t.x, 0, t.z}), t.r});
+  }
+  constexpr int kFar = 60;
+  int met[kFar + 1];
+  std::fill(met, met + kFar + 1, -1);
+  const int keys = g_chain->segs[0].empty() ? 0 : int(g_chain->segs[0][0].len);
+  for (int k = 0; k < keys; ++k) {
+    if (!WindowOpen(*g_weapon_track, float(k))) continue;
+    if (g_reach.from < 0) g_reach.from = k;
+    g_reach.to = k;
+    float key = 0;
+    const Motion* m = ChainAt(*g_chain, 0, float(k), key);
+    Xf at;
+    if (body.empty() || !m || !WeaponWorld(*a.ch, Pose(*a.ch, *m, key), float(k), at)) continue;
+    for (const auto& s : g_weapon_spheres) {
+      const V3 w = Apply(at, V3{s[0], s[1], s[2]});
+      for (const auto& [c, r] : body)
+        for (int d = 0; d <= kFar; ++d)
+          if (met[d] < 0 && Len(w - (c + V3{0, 0, -float(d)})) < s[3] + r) met[d] = k;
+    }
+  }
+  int first = -1, last = -1;
+  for (int d = 0; d <= kFar; ++d)
+    if (met[d] >= 0) first = first < 0 ? d : first, last = d;
+  if (first < 0) return;
+  int mid = (first + last) / 2;
+  while (met[mid] < 0) ++mid;
+  g_reach.closest = float(first), g_reach.furthest = float(last), g_reach.hit = met[mid];
+  auto c = std::make_shared<Chain>(*g_chain);
+  c->ahead = float(mid);
+  g_chain = c, g_frame = true;
 }
 
 void SetHits(bool on) { g_hits = on; }
 bool Hits() { return g_hits; }
 
+void SetWeapon(std::shared_ptr<const Bytes> pack, const std::vector<std::array<float, 4>>& spheres) {
+  g_weapon_spheres = spheres;
+  g_reach_for[0] = nullptr;
+  if (pack == g_weapon_pack) return;
+  g_weapon_pack = pack;
+  FreeCharacter(g_weapon);
+  g_weapon.pending.reset();
+  if (!pack) return;
+  auto ch = std::make_shared<Character>();
+  std::string err;
+  if (LoadEmd(*pack, *ch, err)) g_weapon.pending = std::move(ch);
+  else mm::Log("weapon preview: " + err);
+}
+
+void KeepWeapon() { g_weapon_kept = ImGui::GetFrameCount(); }
+bool HasWeaponMotion() { return g_weapon_track != nullptr; }
+void SetWeaponFit(const WeaponFit& f) { g_weapon_fit = f; }
+const WeaponFit& GetWeaponFit() { return g_weapon_fit; }
+void SetWeaponTool(WeaponTool t) { g_weapon_tool = t; }
+bool WeaponEdited() { return std::exchange(g_weapon_edited, false); }
+bool WeaponDragging() { return g_weapon_drag; }
+void KeepMouse() { g_mouse_kept = ImGui::GetFrameCount(); }
+bool GetWeaponEye(WeaponEye& out) {
+  V3 palm;
+  if (!g_weapon_shown || g_weapon_free || ImGui::GetFrameCount() - g_weapon_kept > 2 || !PalmWorld(palm)) return false;
+  const Eye e = GameEye();
+  auto put = [](float* to, V3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; };
+  put(out.eye, e.at), put(out.fwd, e.fwd), put(out.right, e.right), put(out.up, e.up), put(out.t, g_weapon_at.t), put(out.palm, palm);
+  out.half = std::tan(0.30f);
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) out.r[a * 3 + b] = g_weapon_at.r[a][b];
+  return true;
+}
+WeaponReach Reach() {
+  MeasureReach();
+  return g_reach;
+}
+
+bool SetWeaponMotion(int id, const WeaponTrackAt& person, const WeaponTrackAt& opponent, const WeaponTrackAt& weapon, bool free, bool alone, std::string* err) {
+  std::string why;
+  auto fail = [&] {
+    if (err) *err = why;
+    return false;
+  };
+  const uint8_t* d = nullptr;
+  size_t size = 0;
+  int frames = 0;
+  if (!weapon.bank || !TrackData(*weapon.bank, id, weapon.x, weapon.y, &d, &size, &frames)) return why = "the weapon has no track in it", fail();
+  auto t = std::make_shared<WeaponTrack>();
+  if (!DecodeWeaponTrack(d, size, frames, weapon.bank->data() + 0x10, *t, why)) return fail();
+  std::shared_ptr<Motion> me, him;
+  if (person.bank) {
+    me = std::make_shared<Motion>();
+    if (!DecodeMotion(*person.bank, id, person.x, person.y, *me, why)) return fail();
+  }
+  if (opponent.bank) {
+    him = std::make_shared<Motion>();
+    if (!DecodeMotion(*opponent.bank, id, opponent.x, opponent.y, *him, why)) return fail();
+  }
+  auto c = std::make_shared<Chain>();
+  const float len = float(std::max({me ? me->keys : 0, him ? him->keys : 0, frames}));
+  if (me) c->segs[0].push_back({me, 0, len, id, person.x});
+  if (him) c->segs[1].push_back({him, 0, len, id, opponent.x});
+  c->pair = true, c->set_place = true, c->ahead = 10;  // (measured in a match for the standing hit: 10 apart)
+  c->total = len + 15;
+  std::lock_guard lock(g_mutex);
+  g_bank = weapon.bank;
+  g_slots[0].motion = me, g_slots[1].motion = him;
+  g_chain = c, g_weapon_track = t, g_weapon_free = free, g_weapon_alone = alone;
+  g_play.key = 0, g_play.id = id, g_play.x = weapon.x;
+  g_frame = true;
+  return true;
+}
+
 void Draw(float w, float h) {
+  if (g_weapon_track && ImGui::GetFrameCount() - g_weapon_kept > 2) {  // (the weapon's page was left)
+    g_weapon_track.reset();
+    SetWeapon(nullptr, {});
+    ClearMotion();
+    SetDummy(L"");
+  }
   {
     std::lock_guard lock(g_mutex);
     for (Slot& sl : g_slots) {
@@ -3165,9 +3772,10 @@ void Draw(float w, float h) {
   Render(std::max(16, int(w)), std::max(16, int(h)));
   ImGui::Image(ImTextureID(reinterpret_cast<uintptr_t>(g_rt_srv)), ImVec2(w, h));
   if (g_hits) DrawHits(ImGui::GetItemRectMin(), w, h);
+  const bool taken = ImGui::GetFrameCount() - g_mouse_kept <= 1 || WeaponMouse(ImGui::GetItemRectMin(), h, w, ImGui::IsItemHovered());
   if (ImGui::IsItemHovered()) {
     const ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_yaw += io.MouseDelta.x * 0.01f;  // (+: the view is x flipped)
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !taken) g_yaw += io.MouseDelta.x * 0.01f;  // (+: the view is x flipped)
     if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
       g_yaw += io.MouseDelta.x * 0.01f;
       g_pitch = std::clamp(g_pitch + io.MouseDelta.y * 0.01f, -0.6f, 1.2f);

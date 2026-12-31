@@ -23,6 +23,7 @@
 // or when the PC can't make 60, a frame runs two (up to four) updates; the
 // extra ones repeat the controller reading and leave the characters' job to
 // the frame's last update (below). Online lockstep: one update a frame.
+#include "coarse_clock.h"
 #include "universe_edit.h"
 #include "frame_rate.h"
 #include "cae_attire.h"
@@ -31,6 +32,7 @@
 #include "match_record.h"
 #include "match_diag.h"
 #include "free_cam.h"
+#include "net_stats.h"
 #include "thread_cpu.h"
 #include "fast_loads.h"
 #include "fast_start.h"
@@ -74,10 +76,16 @@
 #include "caw_limits.h"
 #include "generated/default/svr2011_init.h"
 #include "jukebox.h"
+#include "iquit.h"
 #include "match_types.h"
+#include "menu_panel.h"
+#include "random_pick.h"
 #include "rtwm_streak.h"
 #include "native/native_renderer.h"
 #include "online_overlay.h"
+#include "backstage_access.h"
+#include "backstage_choice.h"
+#include "practice_access.h"
 #include "online_rules.h"
 #include "players.h"
 #include "android_perf.h"
@@ -120,10 +128,14 @@ using svrfmt::Rd32, svrfmt::RdF, svrfmt::Wr32, svrfmt::WrF;
 // animation frame (a pin's count, a move's hit) could miss it. In progress:
 // only with the test aid SVR2011_TEST_HALF_30=1 for now (else 30 fps as
 // before, two updates a frame).
+// ONLINE (lockstep: one update a frame at 60 Hz, nothing else) FRAME RATE 30 is this way always, in matches and their
+// entrances: the pads are exchanged and the world is updated 60 times a second as on the other side, only this
+// machine's drawing is halved (a Switch's GPU took 24 ms a frame: both sides slowed down to it).
 void SetFrameClock() {
-  const int fps = g_lockstep ? 60 : g_scene_thirty ? 30 : svr2011::FrameRateNow();
+  const bool online_half = g_lockstep && g_in_match && svr2011::TargetFrameRate() == 30 && svr2011::native::Enabled();
+  const int fps = online_half ? 30 : g_lockstep ? 60 : g_scene_thirty ? 30 : svr2011::FrameRateNow();
   static const bool half_30 = std::getenv("SVR2011_TEST_HALF_30") != nullptr;
-  const bool half = fps == 30 && half_30 && svr2011::native::Enabled();
+  const bool half = online_half || (fps == 30 && half_30 && svr2011::native::Enabled());
   svr2011::native::SetHalfFrames(half);
   rex::cvar::SetFlagByName("guest_vblank_hz", std::to_string(half ? 60 : fps));
   static int last = -1;
@@ -186,8 +198,13 @@ bool Lockstep() { return g_lockstep.load(); }
 
 void SetLockstep(bool on) {
   if (g_lockstep.exchange(on) == on) return;
+#if defined(__SWITCH__)
+  // (denormals as on PC and Android: flushed in the vector code. Offline the Switch keeps them, a change of the mode costs time)
+  rex::ppc::FPSCRRegister::flush_denormals = on;
+#endif
   SetFrameClock();
   REXLOG_INFO("frame rate: online lockstep {}", on ? "on (one world update a frame, 60 Hz)" : "off");
+  OnlineStepsTold(!on);  // (net_stats.h)
 }
 
 void SetSceneThirtyFps(bool on) {
@@ -221,7 +238,9 @@ int g_world_next = 0;
 constexpr int kMaxTicks = 2;  // (below 30 fps the game slows down rather than racing: 3-4 updates a frame - a
                                // window in the background, tabbing out - crashed a worker thread, sub_8281F5F0)
 
-uint32_t G32(uint8_t* base, uint32_t a) { return Rd32(base + a); }
+// (with the host offset of guest addresses from 0xE0000000 up, as the game's own loads: a task or system in a physical fallback block was
+// read a page early and its "vtable" was other data - the crashes at lr 8269D7B4 with heap 12's and heap 29's small blocks there)
+uint32_t G32(uint8_t* base, uint32_t a) { return Rd32(base + a + REX_PHYS_HOST_OFFSET(a)); }
 
 }  // namespace
 
@@ -234,7 +253,7 @@ bool svr2011::GuestReadable(uint32_t a) {
 }
 
 namespace {
-void P32(uint8_t* base, uint32_t a, uint32_t v) { Wr32(base + a, v); }
+void P32(uint8_t* base, uint32_t a, uint32_t v) { Wr32(base + a + REX_PHYS_HOST_OFFSET(a), v); }
 
 // What the world update is running: a watchdog logs it when the update is
 // stuck (a wait that a frame with two updates would never see end).
@@ -329,7 +348,7 @@ void MotionStep(PPCContext& ctx, uint8_t* base, uint32_t obj, uint32_t r4) {  //
 void Virt(PPCContext& ctx, uint8_t* base, uint32_t obj, int slot, uint32_t r4 = 0, uint32_t r5 = 0) {
   g_dbg_obj = obj;
   g_dbg_fn = G32(base, G32(base, obj) + slot * 4);
-  g_dbg_since = Clock::now().time_since_epoch().count();
+  g_dbg_since = svr2011::CoarseSteadyNs();  // (once per object: coarse_clock.h)
   ctx.r3.u64 = obj;
   ctx.r4.u64 = r4;
   ctx.r5.u64 = r5;
@@ -422,18 +441,70 @@ void HwWatchAt(uint8_t*, uint32_t) {}
 void HwWatchStart(uint8_t*) {}
 #endif
 
+// A system entry that can't be an object (a small number, an unreadable address): skipped, said once with where it was
+// and what it held - report 7c294c: an entry of 7, the draw read an object at guest 7 (its writer not found yet: the
+// line names the list place next time).
+// An entry the frame manager's walks would call (a system's slot 1 / 2 / 3, a task's slot 1, the scheduler's 4): an
+// object, its vtable in the game's image, the slot a function there. Not so - skipped, said once a match with the
+// list, its place, the object, the vtable word and the slot. Reports 7c294c / c0dcff (systems, vtable -1: the read of
+// slot 2 went to guest 7 - the 3 Nov Inferno case, sub_8224CAB8 reset a person record past its table of 6 over the
+// next heap block) and f44896 / 6b3770 / c4857a (a task's slot read 0 / 0x10000, as the next entrant's entrance
+// began). One page look-up an entry (the object); the vtable and the function by their range.
+bool CallOkImpl(uint8_t* base, const char* list, uint32_t at, uint32_t o, int slot);
+// (test aid SVR2011_TEST_NET_COST=1: the checks' time and count, logged every 10 s - what the net costs a frame)
+bool CallOk(uint8_t* base, const char* list, uint32_t at, uint32_t o, int slot) {
+  static const bool cost = std::getenv("SVR2011_TEST_NET_COST") != nullptr;
+  if (!cost) return CallOkImpl(base, list, at, o, slot);
+  static uint64_t ns = 0, calls = 0;
+  static auto last = Clock::now();
+  const auto t0 = Clock::now();
+  const bool ok = CallOkImpl(base, list, at, o, slot);
+  ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count()), ++calls;
+  if (Clock::now() - last >= std::chrono::seconds(10)) {
+    REXLOG_INFO("[svr2011] frame: test - the net checked {} entries in 10 s, {:.0f} ns each, {:.3f} ms a second", calls,
+                calls ? double(ns) / calls : 0.0, double(ns) / 1e7);
+    ns = calls = 0, last = Clock::now();
+  }
+  return ok;
+}
+bool CallOkImpl(uint8_t* base, const char* list, uint32_t at, uint32_t o, int slot) {
+  uint32_t vt = 0, fn = 0;
+  if (o >= 0x10000 && svr2011::GuestReadable(o)) {
+    vt = G32(base, o);
+    if (vt >= 0x82000000u && vt < 0x83000000u - 4 * uint32_t(slot)) {
+      fn = G32(base, vt + 4 * uint32_t(slot));
+      if (fn >= 0x82000000u && fn < 0x83000000u) return true;
+    }
+  }
+  static std::atomic<uint32_t> told{0xFFFFFFFFu};
+  const uint32_t match = G32(base, 0x82EDEB48);
+  if (told.exchange(match) != match)
+    REXLOG_ERROR("[svr2011] frame: {} entry at {:08X} holds {:08X} (vtable word {:08X}, slot {} -> {:08X}) - no callable "
+                 "object, skipped (said once a match)", list, at, o, vt, slot, fn);
+  return false;
+}
+
 // The manager's systems (list +0..+8, then +68): their slot `slot`.
 void Systems(PPCContext& ctx, uint8_t* base, uint32_t m, int slot, bool scheduler_first) {
   HwWatchStart(base);  // (test aid, above)
+  {  // (report 7c294c: where the system list lives - a line each time the manager or its storage moves; rare)
+    static uint32_t last_m = 0, last_begin = 0;
+    const uint32_t begin = G32(base, m + 0);
+    if (m != last_m || begin != last_begin) {
+      last_m = m, last_begin = begin;
+      REXLOG_INFO("[svr2011] frame: the systems' list - manager {:08X}, entries {:08X}..{:08X} ({} slots, +4 {:08X})", m,
+                  begin, G32(base, m + 8), (G32(base, m + 8) - begin) / 4, G32(base, m + 4));
+    }
+  }
   // (as the original: list ends read once before each loop, +68 read when used)
   if (scheduler_first)
-    if (const uint32_t o = G32(base, m + 68)) Virt(ctx, base, o, slot);
+    if (const uint32_t o = G32(base, m + 68); o && CallOk(base, "the systems scheduler", m + 68, o, slot)) Virt(ctx, base, o, slot);
   for (uint32_t p = G32(base, m + 0), end = G32(base, m + 8); p != end; p += 4) {
     const uint32_t o = G32(base, p);
-    if (o != 0xFFFFFFFF) Virt(ctx, base, o, slot);
+    if (o != 0xFFFFFFFF && CallOk(base, "a systems list", p, o, slot)) Virt(ctx, base, o, slot);
   }
   if (!scheduler_first)
-    if (const uint32_t o = G32(base, m + 68)) Virt(ctx, base, o, slot);
+    if (const uint32_t o = G32(base, m + 68); o && CallOk(base, "the systems scheduler", m + 68, o, slot)) Virt(ctx, base, o, slot);
 }
 
 // Drops the removed (-1) entries of the list at `l` (begin +0, end +8, dirty +12).
@@ -516,14 +587,14 @@ void UpdatePass(PPCContext& ctx, uint8_t* base, uint32_t m) {
   P32(base, m + 96, 1);
   const uint32_t groups = (G32(base, m + 40) - G32(base, m + 32)) >> 4;
   for (uint32_t g = 0; g < groups; ++g) {
-    if (const uint32_t scheduler = G32(base, m + 68)) {
+    if (const uint32_t scheduler = G32(base, m + 68); scheduler && CallOk(base, "the scheduler", m + 68, scheduler, 4)) {
       Virt(ctx, base, scheduler, 4, g, G32(base, m + 80));
       if (ctx.r3.u32 == 0) continue;
     }
     const uint32_t list = G32(base, m + 32) + g * 16;
     for (uint32_t p = G32(base, list), end = G32(base, list + 8); p != end; p += 4) {
       const uint32_t t = G32(base, p);
-      if (t != 0xFFFFFFFF && G32(base, t + 8) != 0) {
+      if (t != 0xFFFFFFFF && CallOk(base, "a group task list", p, t, 1) && G32(base, t + 8) != 0) {
         Virt(ctx, base, t, 1);
         WatchCheck(base, "a task", t, g_dbg_fn.load());
       }
@@ -785,24 +856,97 @@ REX_HOOK_RAW(sub_8269D768) {
 #if SVR2011_DEBUG_SUITE
   svr2011::dbg::BootFrame(ctx, base);  // (dbg_boot: debug_suite.h)
   svr2011::dbg::ClockFrame();          // (dbg_state_clock)
+  svr2011::dbg::TestFrame(base);       // (dbg_test: controlled tests - the end after the last)
 #endif
   TestMatchTime(base);
   svr2011::MatchTypesUpdate(ctx, base);  // (match_types.h: the lumberjacks, Slobber Knocker)
   svr2011::HctpRoomUpdate(ctx, base);    // (match_types.h: an HCTP backstage room's gimmicks)
   svr2011::JukeboxUpdate(ctx, base);     // (jukebox.h: a song stopped, skipped or previewed)
   // An armed match start (ArmMatchStart): once the match's frame count has
-  // gone up 30 updates running.
+  // gone up 30 updates running. Online the updates that wait for a slower player's input stand between them: up to
+  // half a second of them doesn't start the count again (the faster game never got to 30, m35's row SLOW: no match
+  // layout on a touch screen, no full width, no chosen frame rate for the whole match).
   static uint32_t last_frames = 0;
-  static int counting = 0;
+  static int counting = 0, standing = 0;
   const uint32_t frames = G32(base, kMatchFrames);
-  counting = frames > last_frames ? counting + 1 : 0;
+  const bool goes = frames > last_frames;
+  if (goes) ++counting, standing = 0;
+  else if (frames < last_frames || ++standing > (g_lockstep ? 30 : 0)) counting = 0;
   last_frames = frames;
-  if (counting >= 30)
+  if (goes && counting >= 30)
     if (auto start = g_match_start.exchange(nullptr)) start();
 
 }
 
 // The task manager: the update pass per tick, the draw pass once (see top).
+// The frame manager's lists have a fixed size ({begin, limit, end, dirty}): an add to a full one drops the new entry
+// silently - a system made but never updated (sub_8269CA80: the systems' list), a task in no group (sub_8269C340 /
+// sub_8269C450: the group lists at +32 / +44). More weapons and big arenas add objects: a drop is said once a match,
+// and each list's fullest point of the match is logged when the next match's first add comes (limits research).
+namespace {
+struct ListFill {
+  uint32_t peak = 0, cap = 0;
+  bool dropped = false;
+};
+std::mutex g_fill_mutex;
+std::map<uint32_t, ListFill> g_fill;  // list -> this match's fill
+uint32_t g_fill_match = 0xFFFFFFFFu;
+void NoteListAdd(uint8_t* base, uint32_t list, const char* what) {
+  const uint32_t begin = G32(base, list), limit = G32(base, list + 4), end = G32(base, list + 8);
+  if (limit < begin || end < begin) return;
+  const uint32_t match = G32(base, 0x82EDEB48), cap = (limit - begin) / 4, n = (end - begin) / 4;
+  std::lock_guard lock(g_fill_mutex);
+  if (match != g_fill_match) {
+    if (g_fill_match != 0xFFFFFFFFu) {
+      std::string s;
+      for (const auto& [l, f] : g_fill)
+        if (f.cap && f.peak * 4 >= f.cap * 3) s += fmt::format(" {:08X} {}/{}{}", l, f.peak, f.cap, f.dropped ? " FULL" : "");
+      if (!s.empty()) REXLOG_INFO("[svr2011] frame: lists 3/4 full or more last match (list fill/size):{}", s);
+    }
+    g_fill.clear(), g_fill_match = match;
+  }
+  ListFill& f = g_fill[list];
+  f.cap = cap, f.peak = std::max(f.peak, std::min(n + 1, cap));
+  if (n >= cap && !f.dropped) {
+    f.dropped = true;
+    REXLOG_ERROR("[svr2011] frame: {} {:08X} is full ({} entries) - the new one is dropped (never updated)", what, list, cap);
+  }
+}
+}  // namespace
+// A person record reset (sub_8224CAB8(table, index): 36-byte records from table + 8, six of them) - an index of 6 or
+// more writes past the table into the next heap block (-1 at +28 / +40). The 3 Nov Inferno case: that block was a
+// listed system, and the draw then read guest 7 (frame_rate's Systems) - the signature of reports 7c294c, c0dcff,
+// 6b3770, c4857a, f44896 (lr 8269D7B4). Said once a match with its caller, for the cause (an ally's run-in? a
+// lumberjack?); the write itself still happens (skipping it moved the crash elsewhere on 3 Nov).
+REX_EXTERN(__imp__sub_8224CAB8);
+REX_HOOK_RAW(sub_8224CAB8) {
+  const int32_t index = ctx.r4.s32;
+  if (index >= 6) {
+    static std::atomic<uint32_t> told{0xFFFFFFFFu};
+    const uint32_t match = G32(base, 0x82EDEB48);
+    if (told.exchange(match) != match)
+      REXLOG_ERROR("[svr2011] frame: person record {} reset in a table of 6 ({:08X}, caller {:08X}) - it writes past the "
+                   "table (the 3 Nov Inferno crash; 7c294c is not proven)", index, ctx.r3.u32, uint32_t(ctx.lr));
+  }
+  __imp__sub_8224CAB8(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_8269CA80);
+REX_HOOK_RAW(sub_8269CA80) {  // (a system made: added to the manager's systems' list)
+  if (const uint32_t m = G32(base, 0x82EC5F94)) NoteListAdd(base, m, "the systems' list");
+  __imp__sub_8269CA80(ctx, base);
+}
+REX_EXTERN(__imp__sub_8269C340);
+REX_HOOK_RAW(sub_8269C340) {  // (r3 the manager, r4 the group)
+  NoteListAdd(base, G32(base, ctx.r3.u32 + 32) + ctx.r4.u32 * 16, "a group's task list (+32)");
+  __imp__sub_8269C340(ctx, base);
+}
+REX_EXTERN(__imp__sub_8269C450);
+REX_HOOK_RAW(sub_8269C450) {
+  NoteListAdd(base, G32(base, ctx.r3.u32 + 44) + ctx.r4.u32 * 16, "a group's list (+44)");
+  __imp__sub_8269C450(ctx, base);
+}
+
 REX_EXTERN(__imp__sub_8269C728);
 REX_HOOK_RAW(sub_8269C728) {
   g_logic_thread = std::this_thread::get_id();
@@ -822,6 +966,12 @@ REX_HOOK_RAW(sub_8269C728) {
   const int passes = svr2011::FreeCamPaused() && !g_lockstep && svr2011::InMatch() ? 0 : g_world_ticks;
   g_world_passes = passes;
   for (int i = 0; i < passes; ++i) {
+    if (i > 0 && svr2011::HctpInRoom()) {  // (HCTP rooms only: a slow frame's updates each have the room's - the last one's comes after the frame)
+      const auto before = ctx;
+      svr2011::HctpRoomUpdate(ctx, base);
+      svr2011::HctpBeforeFrame(base);
+      ctx = before;
+    }
     g_dbg_pass_now = 10 + i;
     g_dbg_pass = 10 + i;
     g_extra_update = i + 1 < passes;
@@ -1075,12 +1225,27 @@ REX_HOOK_RAW(sub_82171940) {
   }
 }
 
+// How often a button or a trigger went down on any pad the game reads (exhib_story.cpp asks: a scene nobody touches).
+static uint32_t g_pad_presses = 0;
+namespace svr2011 {
+uint32_t PadPresses() { return g_pad_presses; }
+}
+
 // XamInputGetState(user, state) for the game: sub_82905058.
 REX_EXTERN(__imp__sub_82905058);
 REX_HOOK_RAW(sub_82905058) {
   ctx.r3.u64 = ctx.r3.u32 + svr2011::PadUserOffset();  // (pads 5-8: players.h)
   const uint32_t user = ctx.r3.u32, out = ctx.r4.u32;
   InputReading* r = user < 8 ? &g_input[user] : nullptr;
+#if SVR2011_DEBUG_SUITE
+  // (dbg_test, controlled tests: their steps once a world update - as pad 1 is read, extra updates too - and their
+  // pads, connected, in place of every reading below)
+  if (user == 0) svr2011::dbg::TestTick(ctx, base);
+  if (out && svr2011::dbg::TestPad(user, base + out)) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+#endif
   if (g_extra_update && r && r->valid && out) {
     std::memcpy(base + out, r->state, sizeof(r->state));
     ctx.r3.u64 = r->result;
@@ -1094,13 +1259,19 @@ REX_HOOK_RAW(sub_82905058) {
     svr2011::dbg::BootInput(base, out);  // (dbg_boot: a booted match's entrances skipped)
 #endif
     // (the online overlay's BACK + RB never reaches the game: online_overlay.h)
-    const uint16_t b = svr2011::OnlineOverlayPad(uint16_t(base[out + 4] << 8 | base[out + 5]));
+    uint16_t b = svr2011::OnlineOverlayPad(uint16_t(base[out + 4] << 8 | base[out + 5]));
+    b = svr2011::MenuPanelPad(b);  // (a match row's panel: LB / RB / X - menu_panel.h)
+    b = svr2011::RtwmModsPanelPad(b);  // (VS. UNDERTAKER's MODS panel: DOWN / UP / A - rtwm_streak.h)
     base[out + 4] = uint8_t(b >> 8), base[out + 5] = uint8_t(b);
     svr2011::OnlineRulesPad(b);  // (LB / RB: the PORT RULES row - online_rules.h)
+    svr2011::BackstageChoicePad(b);  // (LB / RB: the match card's BACKSTAGE ACCESS row - backstage_choice.h)
+    svr2011::PracticeAccessPad(b);   // (LB / RB: the practice ring's - practice_access.h)
   }
+  if (out && ctx.r3.u32 == 0) svr2011::HctpTestPad(user, base + out);  // (test aid: match_types.h)
   if (out && ctx.r3.u32 == 0) {
     svr2011::ReportPagePad(base, base + out);  // (the pause menu's REPORT A PROBLEM: report_page.h)
   }
+  if (out && ctx.r3.u32 == 0) svr2011::RandomPickPad(user, base + out);  // (character select: BACK - random_pick.h)
   if (out && ctx.r3.u32 == 0) svr2011::PadIconsInput(user, base + out);  // (who pressed last: pad_icons.h)
   if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeStepsPad(base + out);  // (CREATE AN ENTRANCE: cae_steps.h)
   if (user == 0 && out && ctx.r3.u32 == 0) svr2011::CaeAttirePad(base + out);  // (its attire row: cae_attire.h)
@@ -1117,6 +1288,13 @@ REX_HOOK_RAW(sub_82905058) {
   if (r && out) {
     r->valid = true;
     r->result = ctx.r3.u32;
+    if (ctx.r3.u32 == 0) {
+      static uint32_t s_down[8] = {};
+      const uint8_t* q = base + out;
+      const uint32_t down = uint32_t(q[4]) << 8 | q[5] | (q[6] > 0x40 ? 0x10000u : 0) | (q[7] > 0x40 ? 0x20000u : 0);
+      if (down & ~s_down[user]) ++g_pad_presses;
+      s_down[user] = down;
+    }
     std::memcpy(r->state, base + out, sizeof(r->state));
     svr2011::ArenaSelectPad(user, ctx.r3.u32 == 0 ? uint16_t((base[out + 4] << 8 | base[out + 5]) & ~0xC00 |
                                                              (base[out + 6] > 0x40 ? 0x400 : 0) |
@@ -1125,6 +1303,9 @@ REX_HOOK_RAW(sub_82905058) {
     if (user == 0) svr2011::CheckModProfiles(base);  // (superstar_mods.h)
     if (user == 0) svr2011::CcListTest(ctx, base);  // (test aid SVR2011_TEST_CC_LIST)
     svr2011::MatchRecordPad(user, ctx.r3.u32, base + out);  // (the match's inputs.bin: match_record.h)
+    svr2011::NoteEntrancePad(user, ctx.r3.u32 == 0 ? uint16_t(base[out + 4] << 8 | base[out + 5]) : 0);  // (ring_rules.h)
+    // (I QUIT's buttons, iquit.h: after the recording, so a replay asks and answers the same)
+    if (ctx.r3.u32 == 0 && svr2011::IQuitPad(base, user, base + out)) std::memcpy(r->state, base + out, sizeof(r->state));
   }
 }
 
@@ -1613,16 +1794,148 @@ REX_HOOK_RAW(sub_826FDBD0) {
   g_obj_now = was;
 }
 
+// (each part's use of its size - for the log)
+static std::string QueueFill(const uint8_t* base, uint32_t queue) {
+  const uint32_t recs = Rd32(base + queue + 76);
+  std::string s;
+  for (uint32_t k = 0; recs && k < std::min(Rd32(base + queue + 108), 9u); ++k) {
+    const uint32_t r = recs + k * 36, start = Rd32(base + r + 16);
+    if (Rd32(base + r + 8) > start) s += fmt::format("; part {}: {} of {}", k, Rd32(base + r + 4) - start, Rd32(base + r + 8) - start);
+  }
+  return s;
+}
+// A part near its end: draws are left out before it is full - none of the 35 makers of commands (reserve sub_826DFFA0,
+// write, commit sub_826E0060) looks whether the reserve gave 0, and 22 of them reserve without their command (r4 = 0):
+// the game checks no size then, so they run past the part's end. Under kKept units left (or an eighth of a smaller
+// part), in this part and frame:
+// - left out: the draws (15) and what is set anew for each: vertex declaration 5, indices 12, vertex buffer 14, texture 25,
+//   shader constants 18-22 - all of them, so no draw runs with another's;
+// - everything else goes on into the kept room. It must: the end markers (54 / 55: playback, sub_826E0B38, stops only
+//   there), callbacks (45: one clears a busy flag, sub_828C8D00), releases (32 / 33 / 40), textures made for a waiting
+//   caller (46 / 47), render and sampler states (3 / 4: the game remembers what it set and won't set it again), shaders.
+// Only with the kept room used up as well is such a command lost (said in the log; the markers have the last units).
+// A command the reserve can't judge is written to its thread's piece of g_queue_scrap and judged at the commit: copied
+// into the part, or left out. Drawing only.
+namespace {
+constexpr uint32_t kKept = 4096, kMarkKept = 16, kScrapThreads = 4, kScrapBytes = 1u << 18;
+std::atomic<uint32_t> g_queue_scrap{0};    // (guest: made with the queue; kScrapBytes a thread)
+std::atomic<uint32_t> g_left_types[56];    // (commands left out in this match, by type)
+std::atomic<uint32_t> g_left_parts[9];     // (... by part)
+std::atomic<uint32_t> g_left_lost{0};      // (... of them commands that are no draw)
+enum class Scrap : uint8_t { kNone, kOut, kJudge };
+thread_local Scrap g_in_scrap = Scrap::kNone;  // (this thread's command now being made is in its scrap)
+struct PartRoom {
+  uint32_t rec = 0, part = 0, left = 0, kept = 0, scrap = 0;  // (rec 0: not to be judged)
+};
+}  // namespace
+REX_EXTERN(sub_826A5ED8);
+static bool DrawCommand(uint32_t type) {
+  return type == 5 || type == 12 || type == 14 || type == 15 || (type >= 18 && type <= 22) || type == 25;
+}
+// The room in this thread's part.
+static PartRoom RoomInPart(PPCContext& ctx, uint8_t* base, uint32_t queue) {
+  PartRoom room;
+  const uint32_t scrap = g_queue_scrap.load(std::memory_order_relaxed);
+  if (!scrap) return room;
+  const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, lr = ctx.lr;
+  sub_826A5ED8(ctx, base);  // (the thread's object: +24 its number)
+  const uint32_t thread = ctx.r3.u32 ? Rd32(base + ctx.r3.u32 + 24) : 0;
+  ctx.r3.u64 = r3, ctx.r4.u64 = r4, ctx.lr = lr;
+  if (thread >= kScrapThreads) return room;
+  const uint32_t part = Rd32(base + Rd32(base + queue + 132) + thread * 4);
+  if (int32_t(part) < 0) return room;
+  room.rec = Rd32(base + queue + 76) + part * 36, room.part = part;
+  const uint32_t used = Rd32(base + room.rec + 4), end = Rd32(base + room.rec + 8);
+  room.left = end > used ? end - used : 0;
+  room.kept = std::min(kKept, (end - Rd32(base + room.rec + 16)) / 8);
+  room.scrap = scrap + thread * kScrapBytes;
+  return room;
+}
+static bool LeaveOut(const PartRoom& room, uint32_t type, uint32_t units) {
+  if (type == 54 || type == 55) return false;
+  return DrawCommand(type) ? room.left < room.kept : room.left < units + kMarkKept;
+}
+// Said once a match, at its first one (which part, how full all are), and at its end how much it was in all.
+static void SayLeftOut(const uint8_t* base, uint32_t queue, uint32_t type, uint32_t part) {
+  if (type < 56) ++g_left_types[type];
+  const bool lost = !DrawCommand(type), first_lost = lost && g_left_lost++ == 0;
+  if (g_left_parts[std::min(part, 8u)]++ == 0 || first_lost)
+    REXLOG_WARN("frame rate: render command queue full in part {} - {} (type {}); {} units a buffer{}", part,
+                lost ? "a command that is no draw LOST" : "draws left out", type, Rd32(base + queue + 20), QueueFill(base, queue));
+}
+// At a frame's start (sub_826DFAA8): the match over, or another one - what the last one left out.
+static void SayLeftOutTotal(const uint8_t* base) {
+  static uint32_t match = 0;
+  const uint32_t now = svr2011::InMatch() ? Rd32(base + 0x82EDEB48) : 0;
+  if (now == match) return;
+  match = now;
+  std::string parts, types;
+  for (uint32_t k = 0; k < 9; ++k)
+    if (const uint32_t c = g_left_parts[k].exchange(0)) parts += fmt::format(" {}: {}", k, c);
+  for (uint32_t t = 0; t < 56; ++t)
+    if (const uint32_t c = g_left_types[t].exchange(0)) types += fmt::format(" {}x{}", t, c);
+  const uint32_t lost = g_left_lost.exchange(0);
+  if (!parts.empty())
+    REXLOG_WARN("frame rate: render command queue - left out since the last match change, by part{}; by type{}; no draws: {}", parts, types, lost);
+}
+// The port's own notes on a command in the buffer: the object it's for, the frame's list (the reserve's, and the commit's
+// for one that came through the scrap).
+static void NoteCommand(uint32_t cmd) {
+  if (svr2011::native::LightBeamsCut()) {  // (LIGHT BEAMS off: the object it's for)
+    CmdObj& e = g_cmd_obj[CmdSlot(cmd)];
+    if (g_obj_now) {
+      e.cmd.store(0, std::memory_order_relaxed);
+      e.obj.store(g_obj_now, std::memory_order_release);
+      e.cmd.store(cmd, std::memory_order_release);
+    } else if (e.cmd.load(std::memory_order_relaxed) == cmd) {
+      e.cmd.store(0, std::memory_order_relaxed);
+    }
+  }
+  if (std::this_thread::get_id() == g_logic_thread.load() && g_frame_commands.size() < 100000) g_frame_commands.push_back(cmd);
+}
+REX_EXTERN(__imp__sub_826E0060);
+REX_HOOK_RAW(sub_826E0060) {
+  const Scrap in = g_in_scrap;
+  g_in_scrap = Scrap::kNone;
+  if (in == Scrap::kOut) return;
+  if (in == Scrap::kJudge) {
+    const uint32_t queue = ctx.r3.u32, desc = ctx.r4.u32;
+    const PartRoom room = RoomInPart(ctx, base, queue);
+    const uint32_t type = Rd32(base + desc), units = Rd32(base + desc + 8) + 1;
+    if (!room.rec || units > kScrapBytes / 16 || LeaveOut(room, type, units)) {
+      SayLeftOut(base, queue, type, room.part);
+      return;
+    }
+    const uint32_t to = Rd32(base + room.rec) + Rd32(base + room.rec + 4) * 16;
+    std::memcpy(base + to, base + room.scrap, size_t(units) * 16);
+    NoteCommand(to);
+  }
+  __imp__sub_826E0060(ctx, base);
+}
+
 REX_EXTERN(__imp__sub_826DFFA0);
 REX_HOOK_RAW(sub_826DFFA0) {
   const uint32_t queue = ctx.r3.u32, desc = ctx.r4.u32;
+  g_in_scrap = Scrap::kNone;
+  if (const PartRoom room = RoomInPart(ctx, base, queue); room.rec) {
+    if (desc && Rd32(base + desc + 8) < kScrapBytes / 16 && LeaveOut(room, Rd32(base + desc), Rd32(base + desc + 8) + 1)) {
+      SayLeftOut(base, queue, Rd32(base + desc), room.part);
+      g_in_scrap = Scrap::kOut;
+    } else if (!desc && room.left < room.kept) {
+      g_in_scrap = Scrap::kJudge;
+    }
+    if (g_in_scrap != Scrap::kNone) {
+      ctx.r3.u64 = room.scrap;
+      return;
+    }
+  }
   const uint32_t maker_lr = uint32_t(ctx.lr), maker_sp = ctx.r1.u32;
   __imp__sub_826DFFA0(ctx, base);
   if (!ctx.r3.u32) {  // (a thread's part of the buffer full: the caller writes to the 0 - logged)
     static std::atomic<uint32_t> full{0};
     if (const uint32_t n = ++full; n <= 5)
-      REXLOG_WARN("frame rate: render command queue {:08X} full ({} units a buffer, a command of {} units)", queue,
-                  Rd32(base + queue + 20), desc ? Rd32(base + desc + 8) + 1 : 0);
+      REXLOG_WARN("frame rate: render command queue {:08X} full ({} units a buffer, a command of {} units{})", queue,
+                  Rd32(base + queue + 20), desc ? Rd32(base + desc + 8) + 1 : 0, QueueFill(base, queue));
   }
   // (how full the buffer gets in a match: its record 0 - +0 buffer, +4 units used, +8 units - every 64th command;
   // in menus and loads the records are laid out otherwise)
@@ -1640,33 +1953,162 @@ REX_HOOK_RAW(sub_826DFFA0) {
     }
   }
   if (g_maker_census && ctx.r3.u32) NoteMaker(base, ctx.r3.u32, maker_lr, maker_sp);
-  if (const uint32_t cmd = ctx.r3.u32; cmd && svr2011::native::LightBeamsCut()) {  // (LIGHT BEAMS off: the object it's for)
-    CmdObj& e = g_cmd_obj[CmdSlot(cmd)];
-    if (g_obj_now) {
-      e.cmd.store(0, std::memory_order_relaxed);
-      e.obj.store(g_obj_now, std::memory_order_release);
-      e.cmd.store(cmd, std::memory_order_release);
-    } else if (e.cmd.load(std::memory_order_relaxed) == cmd) {
-      e.cmd.store(0, std::memory_order_relaxed);
-    }
-  }
-  if (ctx.r3.u32 && std::this_thread::get_id() == g_logic_thread.load() && g_frame_commands.size() < 100000)
-    g_frame_commands.push_back(ctx.r3.u32);
+  if (ctx.r3.u32) NoteCommand(ctx.r3.u32);
 }
 
 uint32_t svr2011::RenderQueuePeakTake() { return g_queue_peak.exchange(0); }
+
+// The queue's parts. At each frame's start sub_826DFAA8(queue) lays the buffer out anew: whole (record 0), or - with a
+// table at +112 (0x82D9FF60, set by the match's state, sub_82314678 / sub_82314690) - in +108 parts, one a drawing
+// thread. A table entry: thread, phase, part, weight; a part gets weight x 512 (+124) units, the last one the rest of the
+// buffer. A part is a record at +76 (36 bytes): +0 buffer, +4 used up to, +8 its end, +16 its start (units in the buffer).
+// A part run full gives its thread 0 to write to (24 Dec: a FATAL-4-WAY in the game's own arena 1, the camera far off).
+// Logged: the table once, and with SVR2011_TEST_QUEUE_PARTS each part's highest use in a match (its thread, the frame,
+// the objects in the object table), read here before the parts are laid out again.
+// The game's sizes don't fit what it draws: part 5 (61,440 units) ran full with the camera far off, and the others were
+// never half full. So the match's table gets sizes of our own (kQueueSizes), each at least twice the most seen in any
+// test, in the same buffer. The most seen, 24 / 25 Dec (four-man with weapons, six-man, two big ported arenas, camera far
+// off): 13,041 / 10,472 / 38,178 / 5,287 / 9,943 / 67,305 / 675 / 22,855 / 3,072. (Only drawing: nothing the match counts
+// on.)
+namespace {
+constexpr uint32_t kQueueParts = 9, kQueueTable = 0x82D9FF60, kQueueUnits = 393216;
+constexpr uint32_t kQueueSizes[kQueueParts] = {30720, 24576, 76800, 12288, 20480, 154624, 15360, 48640, 9728};
+constexpr uint32_t QueueSizesSum() {
+  uint32_t n = 0;
+  for (const uint32_t k : kQueueSizes) n += k;
+  return n;
+}
+static_assert(QueueSizesSum() == kQueueUnits);
+constexpr uint32_t kBigQueue = 3;                // (with a big arena installed: sub_826DF610's hook)
+// Its parts: a match's first frame draws every piece in part 2 and again in part 3 (3,894 pieces: 73,779 units in part 2, part 3 ran
+// over 36,864 - 30 Dec); part 3 gets from part 5, whose most seen is 67,305.
+constexpr uint32_t kBigQueueSizes[kQueueParts] = {92160, 73728, 230400, 196608, 61440, 304128, 46080, 145920, 29184};
+constexpr uint32_t BigQueueSizesSum() {
+  uint32_t n = 0;
+  for (const uint32_t k : kBigQueueSizes) n += k;
+  return n;
+}
+static_assert(BigQueueSizesSum() == kQueueUnits * kBigQueue);
+std::atomic<uint32_t> g_queue_times{1};
+struct PartPeak {
+  uint32_t used = 0;
+};
+PartPeak g_part_peak[kQueueParts];
+uint32_t PartThread(const uint8_t* base, uint32_t table, uint32_t part) {
+  for (uint32_t e = table, i = 0; i < 32 && int32_t(Rd32(base + e + 8)) >= 0; e += 16, ++i)
+    if (Rd32(base + e + 8) == part) return Rd32(base + e);
+  return ~0u;
+}
+}  // namespace
+REX_EXTERN(__imp__sub_826DFAA8);
+REX_HOOK_RAW(sub_826DFAA8) {
+  static const char* const test = std::getenv("SVR2011_TEST_QUEUE_PARTS");
+  SayLeftOutTotal(base);
+  const uint32_t q = ctx.r3.u32, recs = Rd32(base + q + 76);
+  const uint32_t was = Rd32(base + q + 120);  // (the ended frame's table: sub_826E0C38 has put the next one at +112)
+  const uint32_t parts = std::min(Rd32(base + q + 108), kQueueParts);
+  if (test && recs && was && svr2011::InMatch()) {
+    static uint32_t match = 0;
+    if (const uint32_t m = Rd32(base + 0x82EDEB48); m != match) {
+      match = m;
+      for (PartPeak& k : g_part_peak) k = {};
+    }
+    for (uint32_t k = 0; k < parts; ++k) {
+      const uint32_t r = recs + k * 36, start = Rd32(base + r + 16), end = Rd32(base + r + 8);
+      const uint32_t used = Rd32(base + r + 4) - start, size = end - start;
+      if (end <= start || used > size || used < g_part_peak[k].used + size / 50 + 1) continue;  // (steps of 2%)
+      g_part_peak[k].used = used;
+      uint32_t objects = 0;
+      for (uint32_t i = 0; i < 72; ++i) objects += Rd32(base + 0x82DE0220 + i * 4) != 0;
+      REXLOG_INFO("frame rate: test - draw queue part {} (thread {}): highest so far {} of {} units ({}%), frame {}, {} objects",
+                  k, PartThread(base, was, k), used, size, uint64_t(used) * 100 / size, Rd32(base + 0x82E3CD0C), objects);
+    }
+  }
+  __imp__sub_826DFAA8(ctx, base);
+  // (test aid SVR2011_TEST_QUEUE_CUT=<units>: no part longer than that in a match - for the guard above)
+  static const uint32_t cut = [] {
+    const char* v = std::getenv("SVR2011_TEST_QUEUE_CUT");
+    return v ? uint32_t(std::atoi(v)) : 0u;
+  }();
+  struct Cut {  // (last, when the parts are laid out)
+    uint8_t* base;
+    uint32_t recs, parts;
+    ~Cut() {
+      if (!cut || !recs || !svr2011::InMatch()) return;
+      for (uint32_t k = 0; k < parts; ++k) {
+        const uint32_t r = recs + k * 36, end = Rd32(base + r + 16) + cut;
+        if (Rd32(base + r + 8) > end) Wr32(base + r + 8, end);
+      }
+    }
+  } at_end{base, recs, parts};
+  const uint32_t table = Rd32(base + q + 112);
+  if (!table || !recs || !parts) return;
+  const uint32_t total = Rd32(base + q + 20);
+  static uint32_t told = 0;
+  if (told != table) {
+    told = table;
+    std::string t;
+    for (uint32_t i = 0; i < 32 && int32_t(Rd32(base + table + i * 16 + 8)) >= 0; ++i)
+      t += fmt::format(" [thread {} phase {} part {} weight {}]", Rd32(base + table + i * 16), Rd32(base + table + i * 16 + 4),
+                       Rd32(base + table + i * 16 + 8), Rd32(base + table + i * 16 + 12));
+    REXLOG_INFO("frame rate: the draw queue in {} parts of {} units, table {:08X}:{}", parts, total, table, t);
+  }
+  // (test aid SVR2011_TEST_QUEUE_SIZES=<units>,<units>,... - eight, the last part has the rest; =game: the game's own)
+  static const std::vector<uint32_t> sizes = [] {
+    std::vector<uint32_t> v;
+    const char* p = std::getenv("SVR2011_TEST_QUEUE_SIZES");
+    if (p && std::strcmp(p, "game") == 0) return v;
+    for (char* e; p && *p; p = *e ? e + 1 : e) {
+      v.push_back(uint32_t(std::strtoul(p, &e, 10)));
+      if (e == p) break;
+    }
+    if (!p) v.assign(kQueueSizes, kQueueSizes + kQueueParts - 1);
+    return v;
+  }();
+  // (the game's own table and buffer only: another one's parts are laid out as it says)
+  const uint32_t times = g_queue_times;
+  if (table != kQueueTable || total != kQueueUnits * times || parts != kQueueParts || sizes.size() + 1 != parts) return;
+  static const bool own = !std::getenv("SVR2011_TEST_QUEUE_SIZES");
+  const auto size_of = [&](uint32_t k) { return own && times == kBigQueue ? kBigQueueSizes[k] : sizes[k] * times; };
+  uint32_t at = 0;
+  for (uint32_t k = 0; k + 1 < parts; ++k) at += size_of(k);
+  if (at >= total) return;
+  at = 0;
+  for (uint32_t k = 0; k < parts; ++k) {
+    const uint32_t r = recs + k * 36, end = k + 1 == parts ? total : at + size_of(k);
+    Wr32(base + r + 4, at), Wr32(base + r + 16, at), Wr32(base + r + 8, end);
+    at = end;
+  }
+}
 
 // The queue is made once (sub_826DF610, from sub_82578B80): r8 = its 16-byte units per buffer (393,216 on PC - 6 MB
 // a buffer; two buffers, +40 / +44). In a match record 0 (+76) is the whole buffer, at times the buffer is split in
 // 30,720-unit thread parts; a command takes one or more units. An arena with too many meshes ran a part full in a 6-man
 // (27 Oct: bg16 x5, 1,770 meshes; the caller wrote to the 0 it got - sub_826DE130 / sub_826DE0A8): the Mod Maker's and
-// the converters' mesh cap (svrfmt/arena.h kMaxArenaMeshesNew) keeps arenas under it. (A 3x buffer didn't help: the
-// parts stay 30,720 units.) Logged: its size, how full it gets in a match (sub_826DFFA0's hook).
+// the converters' mesh cap (svrfmt/arena.h kMaxArenaMeshesNew) kept arenas under it until 2.3.0. (A 3x buffer didn't help: the
+// parts stayed 30,720 units.) Since 24 Dec a full part leaves draws out instead of crashing, and with an arena over that cap
+// installed (BigArenaInstalled) the queue gets two buffers of its own, kBigQueue times as long, and parts to match: 3,894
+// pieces overflowed three parts in a 1 v 1 (30 Dec, bg16 x11). They are in ordinary memory, not the game's 512 MB; only the
+// layout above reads the size (+20) and the buffers (+40 / +44). Everybody else's queue is as it was. Logged: its size, how full it gets in a match (sub_826DFFA0's hook).
 REX_EXTERN(__imp__sub_826DF610);
 REX_HOOK_RAW(sub_826DF610) {
   const uint32_t q = ctx.r3.u32;
   __imp__sub_826DF610(ctx, base);
   g_queue = q;
+  // (test aid SVR2011_TEST_BIG_QUEUE=0 / 1: never / always)
+  const char* big = std::getenv("SVR2011_TEST_BIG_QUEUE");
+  if (big && *big ? *big == '1' : svr2011::BigArenaInstalled()) {
+    const uint32_t units = Rd32(base + q + 20), bytes = units * kBigQueue * 16;
+    const uint32_t two = units == kQueueUnits ? REX_KERNEL_MEMORY()->SystemHeapAlloc(bytes * 2, 0x10000) : 0;
+    if (two && Rd32(base + q + 40) && Rd32(base + q + 44)) {
+      Wr32(base + q + 40, two), Wr32(base + q + 44, two + bytes), Wr32(base + q + 20, units * kBigQueue);
+      g_queue_times = kBigQueue;
+      REXLOG_INFO("frame rate: a big arena is installed - the draw queue is {} times as long", kBigQueue);
+    } else {
+      REXLOG_WARN("frame rate: a big arena is installed, but no longer draw queue ({} units, block {:08X})", units, two);
+    }
+  }
+  if (!g_queue_scrap) g_queue_scrap = REX_KERNEL_MEMORY()->SystemHeapAlloc(kScrapBytes * kScrapThreads, 0x80);
   REXLOG_INFO("frame rate: render command queue {:08X}: {} units per buffer", q, Rd32(base + q + 20));
 }
 
@@ -1734,6 +2176,7 @@ REX_HOOK_RAW(sub_8269B2D0) {
   const uint32_t ptr = ctx.r3.u32;
   if (svr2011::MemTraceOn()) svr2011::MemTraceDelete(ptr, uint32_t(ctx.lr));  // (test aid: mem_trace.h)
   svr2011::HeapWatchFree(ptr);  // (test aid SVR2011_TEST_HEAP_LOG=<heap>: ring_rules.h)
+  if (ptr && ptr < 0x40000000u) svr2011::NoteStageBlockFreed(ptr);  // (for a log line: ring_rules.h; before the free - the address can be given out at once)
   if (svr2011::CawHeapFree(ptr)) return;  // (a CAW editor part from the fallback memory: caw_limits.h)
   // A pointer below the game heaps (0x40000000) that isn't a fallback block's start: the game's free (sub_8269AAD8)
   // reads its heap from the 16 bytes before it - garbage there, a crash (reports 752e29 / af80fa, Android 2.2.2: a
@@ -1802,7 +2245,7 @@ void CheckLost(uint8_t* base, const LostSnap& before, const char* fn, uint32_t l
   }
 SVR2011_LOST_TRACE(sub_82244E88)
 SVR2011_LOST_TRACE(sub_82245B60)
-SVR2011_LOST_TRACE(sub_822473B0)
+// (sub_822473B0, the count of five, is hooked in backstage_access.cpp)
 // The pin count (all frame rates). sub_822446E0(judge) judges a pin each
 // update (judge +112: the pinning character's index; its +516 is 2 while the
 // pin is on): at judge +100 = 3 the pin is won. +100 itself is set from the
@@ -1909,7 +2352,7 @@ uint32_t RefereeOf(uint8_t* base) {
   return 0;
 }
 
-// A player referees (YOU REFEREE: special_referee.cpp): each number of the count is his own A. What stands in for a CPU
+// A player referees (special_referee.cpp): each number of the count is his own A. What stands in for a CPU
 // referee's lost press - the guard below and sub_822EB8D8's - is off then: it counted 2 and 3 for him after his first A
 // (Fold, 15 Dec). Without his A the game starts the count again.
 bool PlayerReferees(uint8_t* base) {
@@ -1923,7 +2366,9 @@ REX_EXTERN(__imp__sub_822446E0);
 REX_HOOK_RAW(sub_822446E0) {
   const uint32_t judge = ctx.r3.u32, lr = uint32_t(ctx.lr);
   const uint32_t pinner = Rd32(base + kChars + Rd32(base + judge + 112) * 4);
-  const uint32_t ref = RefereeOf(base);
+  // (backstage from a ring match, the referee left at the ring: the judge counts by the clock - none of the slap's timing below)
+  const bool by_clock = svr2011::BackstageAccessCounts(base, judge);
+  const uint32_t ref = by_clock ? 0 : RefereeOf(base);
   const uint32_t frame = Rd32(base + kMatchFrames);
   // The pin judge reads the pinner's opponent (+96) with no null check (sub_821BD388(+96)): 0 there crashed it in a
   // Special Guest Referee match (rule 0x53, 11 Nov). With none, the nearest wrestler of another team (role +2624 0,
@@ -1953,7 +2398,7 @@ REX_HOOK_RAW(sub_822446E0) {
   }
   const bool pin_on = pinner && Rd32(base + pinner + 516) == 2;
   const bool counting = ref && (Rd32(base + ref + 212) & 0x7FFF) == 190;
-  g_pin_counting = pin_on && counting;
+  g_pin_counting = pin_on && (counting || by_clock);
   // Who is pinned: the pinner's target (+96) if it is one of the match's people, else the nearest other wrestler. A
   // CPU (its player +1152 has no local controller) can only kick out at one update a frame: its AI's timed tap needs
   // every step, and the characters' job runs once a frame (report bead2e, Android 30 fps: 60 fps 4 of 4 kick-outs,
@@ -2110,7 +2555,9 @@ REX_HOOK_RAW(sub_8221D148) {
       return;
     }
   }
+  const uint32_t controller = ctx.r3.u32 - 32;
   __imp__sub_8221D148(ctx, base);
+  svr2011::HctpPadRead(base, controller);  // (match_types.h: HCTP rooms only)
 }
 
 REX_EXTERN(__imp__sub_822EB8D8);
@@ -2157,7 +2604,19 @@ REX_HOOK_RAW(sub_822EB8D8) {
                 f32(ch + 24), judge ? int32_t(Rd32(base + judge + 100)) : -1);
 }
 
-SVR2011_LOST_TRACE(sub_82245DF8)
+// (the count of ten, Last Man Standing: by the clock too where the referee isn't)
+REX_EXTERN(__imp__sub_82245DF8);
+REX_HOOK_RAW(sub_82245DF8) {
+  svr2011::BackstageAccessCounts(base, ctx.r3.u32);
+  if (!LostTraceOn()) {
+    __imp__sub_82245DF8(ctx, base);
+    return;
+  }
+  const LostSnap before = SnapLost(base);
+  const uint32_t lr = uint32_t(ctx.lr);
+  __imp__sub_82245DF8(ctx, base);
+  CheckLost(base, before, "sub_82245DF8", lr);
+}
 SVR2011_LOST_TRACE(sub_82243660)
 SVR2011_LOST_TRACE(sub_822EB378)
 // The referee's pin count object (vtable 0x820057C4): slot 6, sub_82242C98,

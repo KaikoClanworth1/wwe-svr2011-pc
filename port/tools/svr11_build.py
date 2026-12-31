@@ -79,6 +79,7 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import bone_limits  # noqa: E402
 import jboy  # noqa: E402
 import model_budget  # noqa: E402
 import w13_char as W  # noqa: E402
@@ -96,6 +97,36 @@ TEX_BODY = ['color', 'normal', 'mk', 'noise', 'cubemap']
 
 class BuildError(Exception):
     pass
+
+
+class BonesOver(BuildError):
+    """an attire with more bones than the game's replay recorder has room for"""
+
+
+def thin_chains(spec, chains, drop):
+    """`drop` joints fewer in the hair chains, and none longer than the game moves (bone_limits.shorten: one joint at
+    a time from the longest chain, inner ones, evenly placed), and the meshes' weights with them: a joint that goes
+    gives its weights to the kept one before it -> (the attire's spec with the meshes' bone names moved, the chains,
+    joints gone, chains touched), or None when nothing can go. The chains are numbered as Builder.with_bones numbers
+    them, the ones it leaves out (under four joints) not counted; at most 16 chains."""
+    cs = [(c, list((c.get('joints') or []) if isinstance(c, dict) else c)) for c in chains[:16]]
+    real = [i for i, (_, j) in enumerate(cs) if len(j) >= 4]
+    picks, gone, touched = bone_limits.shorten([len(cs[i][1]) for i in real], drop)
+    if not gone:
+        return None
+    out, ren = [c for c, _ in cs], {}
+    for root, (i, pk) in enumerate(zip(real, picks)):
+        c, joints = cs[i]
+        for k in range(len(joints)):
+            new = max(q for q, old in enumerate(pk) if old <= k)
+            if bone_limits.chain_name(root, k) != bone_limits.chain_name(root, new):
+                ren[bone_limits.chain_name(root, k)] = bone_limits.chain_name(root, new)
+        thin = [joints[k] for k in pk]
+        out[i] = dict(c, joints=thin) if isinstance(c, dict) else thin
+    spec = dict(spec, hair_chains=out,
+                meshes=[dict(m, bones=[ren.get(b, b) for b in m['bones']]) if any(b in ren for b in m.get('bones', ())) else m
+                        for m in spec.get('meshes', [])])
+    return spec, out, gone, touched
 
 
 # ---------------------------------------------------------------- geometry
@@ -203,21 +234,70 @@ def spec_alpha(im):
 
 
 class Atlas:
-    """per-mesh sheets -> one sheet: a grid of equal cells (UVs must lie in 0..1)"""
+    """per-mesh sheets -> one sheet (UVs must lie in 0..1). Each key gets a cell after its weight - the surface its
+    meshes cover: equal cells starved the big pictures of an attire with many (the 2K24 chat, 28 Dec 2026: Asuka's
+    entrance, 22 keys in a 5 x 5 grid of 409 x 204 pixels - her robe, half the surface, on 4 % of the sheet, and the
+    fur's cut-out blurred shut by the shrinking). A small one keeps at least half of an equal share. The cells:
+    the keys split in two halves of about equal weight, the sheet cut across its longer side in that proportion, and
+    again inside each half (the weights come from Builder.attire: the surface, the head's four times, and no more than
+    the picture's own pixels); cuts on GRID pixels of the colour sheet, so a DXT block never holds two cells, in the
+    half-size sheets either. Without weights: the grid of equal cells, as before."""
+    GRID = 16
 
-    def __init__(self, keys):
+    def __init__(self, keys, weights=None, size=None):
         self.keys = list(dict.fromkeys(keys))
         n = max(1, len(self.keys))
         self.cols = int(math.ceil(math.sqrt(n)))
         self.rows = int(math.ceil(n / self.cols))
+        self.rects = None    # (key -> x, y, w, h as fractions of the sheet)
+        if weights and size and n > 1:
+            total = sum(max(0.0, weights.get(k, 0.0)) for k in self.keys)
+            if total > 0:
+                floor = total / n / 2
+                wt = {k: max(weights.get(k, 0.0), floor) for k in self.keys}
+                gw, gh = size[0] // self.GRID, size[1] // self.GRID
+                rects = {}
+                if self._cut(sorted(self.keys, key=lambda k: -wt[k]), wt, 0, 0, gw, gh, rects):
+                    self.rects = {k: (x / gw, y / gh, w / gw, h / gh) for k, (x, y, w, h) in rects.items()}
+
+    def _cut(self, keys, wt, x, y, w, h, out):
+        if len(keys) == 1:
+            out[keys[0]] = (x, y, w, h)
+            return w > 0 and h > 0
+        total, run, k = sum(wt[q] for q in keys), 0.0, 0
+        while k < len(keys) - 1 and (run + wt[keys[k]] <= total / 2 or k == 0):
+            run += wt[keys[k]]
+            k += 1
+        one, two = keys[:k], keys[k:]
+        if w >= h:      # (in pixels: the sheet is 2 : 1, a picture mostly square)
+            c = min(w - len(two), max(len(one), int(round(w * run / total))))
+            if c <= 0 or c >= w:
+                return False
+            return self._cut(one, wt, x, y, c, h, out) and self._cut(two, wt, x + c, y, w - c, h, out)
+        c = min(h - len(two), max(len(one), int(round(h * run / total))))
+        if c <= 0 or c >= h:
+            return False
+        return self._cut(one, wt, x, y, w, c, out) and self._cut(two, wt, x, y + c, w, h - c, out)
 
     def cell(self, key):
         i = self.keys.index(key)
         return i % self.cols, i // self.cols
 
+    def rect(self, key):
+        """the key's cell: x, y, w, h as fractions of the sheet"""
+        if len(self.keys) <= 1:
+            return 0.0, 0.0, 1.0, 1.0
+        if self.rects:
+            return self.rects[key]
+        cx, cy = self.cell(key)
+        return cx / self.cols, cy / self.rows, 1.0 / self.cols, 1.0 / self.rows
+
     def uv(self, key, u, v):
         if len(self.keys) <= 1:
             return u, v
+        if self.rects:
+            x, y, w, h = self.rects[key]
+            return x + min(1.0, max(0.0, u)) * w, y + min(1.0, max(0.0, v)) * h
         cx, cy = self.cell(key)
         return (cx + min(1.0, max(0.0, u))) / self.cols, (cy + min(1.0, max(0.0, v))) / self.rows
 
@@ -231,9 +311,24 @@ class Atlas:
             im = images.get(k)
             if im is None:
                 continue
+            if self.rects:
+                x, y, w, h = self.rects[k]
+                box = (int(round(x * size[0])), int(round(y * size[1])), int(round(w * size[0])), int(round(h * size[1])))
+                if box[2] > 0 and box[3] > 0:
+                    out.paste(W.resize_rgba(im, box[2:], Image.LANCZOS), box[:2])
+                continue
             cx, cy = self.cell(k)
             out.paste(W.resize_rgba(im, (cw, ch), Image.LANCZOS), (cx * cw, cy * ch))
         return out
+
+
+def surface(m):
+    """the surface a neutral mesh covers (its triangles' areas, 2011 units squared)"""
+    P = np.asarray(m['positions'], float)
+    T = np.asarray(m['triangles'], int).reshape(-1, 3)
+    if not len(T) or not len(P):
+        return 0.0
+    return float(0.5 * np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1).sum())
 
 
 # ---------------------------------------------------------------- build
@@ -279,8 +374,10 @@ class Builder:
 
     def template_mesh(self, kind):
         c = self.conv
-        return {'skin': (c.p_skin, SKIN_SLOTS), 'eye': (c.p_eye, EYE_SLOTS), 'hair': (c.p_hair, SKIN_SLOTS),
-                'lash': (c.p_lash, LASH_SLOTS)}[kind]
+        # (a template without an eye part or eyelashes - a model the FBX import made, as the base of its own entrance
+        # gear: the skin's block and slots stand in)
+        return {'skin': (c.p_skin, SKIN_SLOTS), 'eye': (c.p_eye, EYE_SLOTS) if c.p_eye else (c.p_skin, SKIN_SLOTS),
+                'hair': (c.p_hair, SKIN_SLOTS), 'lash': (c.p_lash, LASH_SLOTS) if c.p_lash else (c.p_skin, SKIN_SLOTS)}[kind]
 
     def jmesh(self, m, kind, tri_idx, uvmap, textures):
         """one 2011 mesh from the triangles tri_idx of neutral mesh m"""
@@ -398,7 +495,9 @@ class Builder:
             return
         a = self.index['atama']
         Ra = Wm[a][:3, :3]
-        for j, nd in enumerate(self.nodes):
+        # (the template's own nodes only: appended hair chains / extra bones have no template frame - a moved
+        # face together with hair chains raised IndexError here)
+        for j, nd in enumerate(self.nodes[:len(c.tframe)]):
             if c.tframe[j]['parent'] == a and j:
                 nd['t'] = tuple(float(x) for x in np.array(nd['t']) + Ra.T @ delta)
         self.warnings.append('face pivots moved by (%.2f, %.2f, %.2f) onto the model eyes' % tuple(delta))
@@ -484,7 +583,44 @@ class Builder:
         # (lashes too: the lash model's 'color' is this same packed sheet, so a lash with its own png gets its own cell
         # and one sharing a body png that cell - left out, a lash png of its own wasn't in the atlas and uvmap_for's
         # look-up raised "list.index(x): x not in list" once the sheet had 2+ cells: 2.2.4 report, milky_fbx)
-        atlas = Atlas([col_key(m) for m in meshes] or [''])
+        # (a cell's share: the surface its meshes cover - the head's counted four times: a face is looked at closely, and
+        # by its surface alone Asuka's face had 160 x 112 pixels beside her robe)
+        head = self.index.get('atama')
+        heads = set()
+        if head is not None:
+            for j in range(len(self.conv.tframe)):
+                k = j
+                while k > 0 and k != head:
+                    k = self.conv.tframe[k]['parent']
+                if k == head:
+                    heads.add(j)
+        area = {}
+        for m in meshes:
+            on = sum(w for vw in m['_w'] for b, w in vw if b in heads) / max(1, len(m['_w']))
+            area[col_key(m)] = area.get(col_key(m), 0.0) + surface(m) * (1.0 + 3.0 * on)
+        # (and never more room than the picture's own pixels: a small picture blown up wins nothing and takes the room
+        # of the others - a PS2 superstar's 64-pixel hair strip, by its surface, had a third of the sheet)
+        total = sum(area.values())
+        if total > 0:
+            for k in list(area):
+                try:
+                    with Image.open(self.path(k.split('|')[0])) as im_:
+                        px = im_.size[0] * im_.size[1]
+                except Exception:   # noqa: BLE001 (no picture, or one load_png will complain about below)
+                    continue
+                area[k] = min(area[k], total * px / float(COLOR_SIZE[0] * COLOR_SIZE[1]))
+        atlas = Atlas([col_key(m) for m in meshes] or [''], area, COLOR_SIZE)
+        if len(atlas.keys) > 1:   # (a cut-out shrunk too far blurs shut: the game then draws solid cards)
+            small = []
+            for k in atlas.keys:
+                w_, h_ = atlas.rect(k)[2] * COLOR_SIZE[0], atlas.rect(k)[3] * COLOR_SIZE[1]
+                if k and k.split('|')[2] == 'texture' and min(w_, h_) < 250:
+                    small.append((w_ * h_, os.path.basename(k.split('|')[0]), int(w_), int(h_)))
+            if small:
+                small.sort()
+                self.warnings.append('%s: %d cut-out picture(s) have little room in the packed sheet, which %d pictures share (the '
+                                     'smallest: %s, %d x %d pixels): fine holes may close up. Fewer different pictures on the '
+                                     'attire give each more room.' % ((entry_name, len(small), len(atlas.keys)) + small[0][1:]))
         for m in meshes:
             if m.get('kind') == 'lash' and not col_key(m) and len(atlas.keys) > 1:
                 self.warnings.append('%s: a lash with no colour png - its cell in the packed sheet is plain grey'
@@ -551,11 +687,13 @@ class Builder:
             return lambda uv: atlas.uv(k, float(uv[0]), float(uv[1]))
 
         kids = {}
+        # (the model every chain stays in whole, used by its meshes or not: the hair's when there is one, else the body's)
+        chains_in = 0x2710 if any(m.get('kind', 'skin') == 'hair' for m in meshes) else 0
         for key, kinds, texs in ((0, ('skin', 'eye'), TEX_BODY), (0x2710, ('hair',), TEX_BODY), (0x4e20, ('lash',), ['color'])):
             sel = [m for m in meshes if m.get('kind', 'skin') in kinds]
             if not sel and key:
                 continue
-            tm = {0: self.conv.body, 0x2710: self.conv.hair or self.conv.body, 0x4e20: self.conv.lash}[key]
+            tm = {0: self.conv.body, 0x2710: self.conv.hair or self.conv.body, 0x4e20: self.conv.lash or self.conv.body}[key]
             model = jboy.Model()
             model.header, model.name, model.group = tm.header, tm.name, tm.group
             model.name_tail = getattr(tm, 'name_tail', b'')
@@ -570,6 +708,7 @@ class Builder:
                     model.meshes.append(s)
             if not model.meshes:
                 raise BuildError('no skin / eye meshes')
+            model.nodes = self.own_nodes(model.meshes, key == chains_in, key != 0)
             kids[key] = jboy.write(model)
         t = self.conv.t
         # (Mk as stock: DXT1, alpha 255 - a lower alpha shows red spots over the skin)
@@ -608,7 +747,20 @@ class Builder:
                              % (entry_name, model_budget.PART_LIMIT,
                                 ', '.join('%s %d' % kv for kv in model_budget.parts_over(parts).items())))
         nmesh = sum(len(jboy.read(kids[k]).meshes) for k in (0, 0x2710, 0x4e20) if k in kids)
-        return kids, {'name': entry_name, 'meshes': nmesh, 'pages': pages, 'parts': parts, 'dropped': dropped}
+        # (the replay recorder's room: 512 bones the body and all its parts together, 240 in the body - see own_nodes)
+        skip = bone_limits.BLOOD if getattr(self, '_gear', False) else ()   # (a gear entry has no blood parts)
+        allb, bodyb, newb, rows = bone_limits.count(kids, skip)
+        bones = {'all': allb, 'body': bodyb, 'new': newb, 'parts': {hex(k): n for k, n in rows}}
+        why = bone_limits.over(kids, entry_name, skip)
+        if why:
+            e = BonesOver(why)
+            e.excess = bone_limits.excess(kids, skip)
+            raise e
+        for note in (bone_limits.replay_note(kids, entry_name, skip), None if skip else bone_limits.version_note(kids, entry_name)):
+            if note:
+                self.warnings.append(note)
+        bones['game'] = bone_limits.game_count(kids, skip)
+        return kids, {'name': entry_name, 'meshes': nmesh, 'pages': pages, 'parts': parts, 'dropped': dropped, 'bones': bones}
 
     def build(self, out):
         import ch_tool
@@ -625,12 +777,7 @@ class Builder:
                     self.warnings.append('attire %d: "name" %r is not the entry name %s the game looks up - ignored'
                                          % (i + 1, nm, name.decode()))
             if a.get('hair_chains'):   # (moving hair: the chains in this attire's node table, 0x3C / 0x3D written)
-                keep = self.nodes, self.index
-                self.nodes, self.index = self.with_bones(None, a['hair_chains'])
-                try:
-                    kids, r = self.attire(a, name.decode('latin-1'))
-                finally:
-                    self.nodes, self.index = keep
+                kids, r = self.fitted(a, name.decode('latin-1'))
                 kids.update(self.hair_kids())
                 r['hair_chains'] = len(self.chain_roots)
             else:
@@ -717,6 +864,46 @@ class Builder:
             self.chain_roots.append(root)   # (the tip is only a target: weights naming it go to the node before)
         return nodes, index
 
+    def own_nodes(self, meshes, chains, part):
+        """the node table of ONE model of an attire that has appended bones (hair / cloth chains, a gear's extra bones):
+        bone_limits.trim - the body with the template's bones, a part as stock's parts are, and the chains in ONE
+        model (chains: this one - the hair's when there is a hair, else the body's). Nothing appended: the table as
+        it is, the same object - such a mod comes out byte for byte as before."""
+        nt = len(self.conv.tframe)
+        if len(self.nodes) <= nt:
+            return self.nodes
+        return bone_limits.trim(self.nodes, meshes, nt, part, chains)
+
+    def fitted(self, a, entry_name, extra=None):
+        """attire() on the node table plus a's hair chains (and a gear's extra bones). A chain longer than the game
+        moves, or more bones than it has room for after the trim (own_nodes): joints out of the longest chains, as
+        many as it is over and no more (thin_chains), and it is said; can't fit: BonesOver, the mod isn't written."""
+        spec, chains = a, a.get('hair_chains')
+        if chains:
+            first = thin_chains(spec, chains, 0)    # (only the cut to 16 joints a chain)
+            if first:
+                spec, chains = first[:2]
+                self.warnings.append('%s: %d hair chain(s) had more than the %d joints the game moves a chain; %d joints were taken '
+                                     'out, evenly along them.' % (entry_name, first[3], bone_limits.CHAIN, first[2]))
+        why0, went, touched = None, 0, 0
+        for attempt in range(4):
+            keep = self.nodes, self.index
+            self.nodes, self.index = self.with_bones(extra, chains)
+            try:
+                got = self.attire(spec, entry_name)
+                if why0:
+                    self.warnings.append('%s. %d joint(s) were taken out of the longest hair chains (%d chain(s)), evenly along '
+                                         'them, and it was built again: the hair moves in slightly fewer pieces.' % (why0, went, touched))
+                return got
+            except BonesOver as e:
+                thinner = thin_chains(spec, chains, e.excess) if chains and attempt < 3 else None
+                if not thinner:
+                    raise
+                spec, chains = thinner[:2]
+                why0, went, touched = why0 or str(e), went + thinner[2], max(touched, thinner[3])
+            finally:
+                self.nodes, self.index = keep
+
     def hair_kids(self):
         """0x3C (stock-like line per chain) and 0x3D (the template's collision, else ch102's) for the chains built"""
         if not getattr(self, 'chain_roots', None):
@@ -731,13 +918,13 @@ class Builder:
     def gear(self, g, entry_name):
         """an entrance gear entry (kind 4): built like an attire on the node table plus its extra bones; no
         blood overlays, no portrait (the stock ones have neither)"""
-        keep = self.nodes, self.index, getattr(self, '_faced', False)
-        self.nodes, self.index = self.with_bones(g.get('extra_bones'), g.get('hair_chains'))
+        faced = getattr(self, '_faced', False)
         self._faced = True   # (the face pivots were set from the attire)
+        self._gear = True    # (no blood parts in a gear entry: they don't count among its bones)
         try:
-            kids, r = self.attire(g, entry_name)
+            kids, r = self.fitted(g, entry_name, g.get('extra_bones'))
         finally:
-            self.nodes, self.index, self._faced = keep
+            self._faced, self._gear = faced, False
         for k in (0x7530, 0x7531, 0x7532, 0xc8, 0xc9):
             kids.pop(k, None)
         kids.update(self.hair_kids())
@@ -759,9 +946,19 @@ def main(argv):
     code = 0
     try:
         spec = json.load(open(a.model, encoding='utf-8'))
+        face_warn = None
+        try:   # (shape keys -> the game's face bones: tools/face_shapes.py; never fails the build.
+            #    test aid SVR2011_TEST_FACE_ONLY=jaw,lids: only those parts; =none: the face left as it is)
+            if any(m.get('shapes') for at in spec.get('attires') or [] for m in at.get('meshes') or []):
+                only = os.environ.get('SVR2011_TEST_FACE_ONLY')
+                if only != 'none':
+                    import face_shapes
+                    rep['face'] = face_shapes.apply(spec, os.path.dirname(os.path.abspath(a.model)), set(only.split(',')) if only else None)
+        except Exception as e:   # noqa: BLE001
+            face_warn = 'the face stays still: its shape keys could not be used (%s)' % e
         b = Builder(spec, os.path.dirname(os.path.abspath(a.model)))
         rep['attires'] = b.build(a.out)
-        rep['warnings'] = b.warnings
+        rep['warnings'] = b.warnings + ([face_warn] if face_warn else [])
         try:   # (bone rests lined up with the stock ones: tools/prop_bones.py, B3; rewrites only when it fixes one)
             import prop_bones
             pr = prop_bones.fix_pac(a.out, out=a.out)

@@ -39,6 +39,8 @@
 #include "arena_mods.h"
 #include "fast_start.h"
 #include "match_record.h"
+#include "match_types.h"
+#include "menu_hooks.h"
 #include "p2p.h"
 #include "universe_watch.h"
 #include "rtwm_streak.h"
@@ -70,10 +72,10 @@ struct TestMatch {
   std::vector<int> ports;  // ports=0,-1: per person, the player's controller (0-3) playing him, or -1 the CPU    // exact=1: the people listed only - a later slot the route's presses picked is emptied
 };
 
-const TestMatch& Config() {
-  static const TestMatch config = [] {
+TestMatch Parse(const char* name) {
+  {
     TestMatch m;
-    const char* v = std::getenv("SVR2011_TEST_MATCH");
+    const char* v = std::getenv(name);
     if (!v || !*v) return m;
     m.set = true;
     // "key=value" pairs; a value runs to the next " key=" (names have spaces)
@@ -123,8 +125,16 @@ const TestMatch& Config() {
       at = end;
     }
     return m;
-  }();
-  return config;
+  }
+}
+// SVR2011_TEST_MATCH2 (same keys): the people, attires and arena from the second match committed in one start on (the
+// first match's from SVR2011_TEST_MATCH) - two matches in one start that differ (exhib_scenes.cpp's proof rows).
+int g_committed_tests = 0;  // (matches this aid has set up so far)
+bool g_second = false;      // (the match being set up / played is the second or later)
+const TestMatch& Config() {
+  static const TestMatch first = Parse("SVR2011_TEST_MATCH");
+  static const TestMatch second = Parse("SVR2011_TEST_MATCH2");
+  return g_second && second.set ? second : first;
 }
 
 const uint8_t* Record(const uint8_t* base, uint32_t id) {
@@ -180,13 +190,21 @@ bool TestMatchAllCpu() { return Config().all_cpu; }  // (match_record.h: the no_
 namespace {
 constexpr uint32_t kMatchScreen = 0x82EDEB48, kScreenArena = 244;
 
-void SetScreenArena(uint8_t* base, uint32_t screen) {
+void SetScreenArena(uint8_t* base, uint32_t screen, bool committed = false) {
   // (a slot that plays as another arena - arena_mods.h ArenaNumberFor - as the match would; with
   // SVR2011_TEST_ARENA_AS_TILE=1 the tile's own number, as SELECT ARENA leaves it - the game's own
   // path then makes it the arena it plays as)
   static const bool as_tile = std::getenv("SVR2011_TEST_ARENA_AS_TILE") != nullptr;
   const int arena = as_tile ? Config().arena : svr2011::ArenaNumberFor(Config().arena);
   if (arena < 0 || !screen || !Applies() || Rd32(base + screen + kScreenArena) == uint32_t(arena)) return;
+  // (only before the match runs: once its clock has moved the match is under way or over - the post-match screen
+  // sets its own arena (29), and putting the test's back loaded the whole arena there: HCTP s22 / b23 end30 crashed
+  // in the model loader in that second)
+  // (committed: a match's people are being set, so it is still to come, whatever the clock says - from the menus the clock
+  // is the practice ring's and runs. Without this the arena came too late there: the match loaded with the screen's own,
+  // then the test's after the first entrance, and what the first load had made for the ring was gone - a ladder match
+  // without its prize, m39, 30 Dec)
+  if (!committed && Rd32(base + 0x82E3CD0C) != 0) return;
   // (as the tile: once made the arena it plays as, left so - as after a real pick)
   if (as_tile && Rd32(base + screen + kScreenArena) == uint32_t(svr2011::ArenaNumberFor(arena))) return;
   static uint32_t logged = 0;
@@ -215,6 +233,8 @@ REX_HOOK_RAW(sub_8247B6C8) {
 
 REX_EXTERN(__imp__sub_828BC5E8);
 REX_HOOK_RAW(sub_828BC5E8) {
+  svr2011::MatchCommitted();  // (menu_hooks.h: another match comes)
+  g_second = g_committed_tests > 0;  // (SVR2011_TEST_MATCH2 from the second match on)
   if (ctx.r3.u32) svr2011::RtwmStreakPeople(base, ctx.r3.u32);  // (the Streak story played as a mod)
   svr2011::SuperstarModHandovers(base);  // (a slot's old mod's saved profile written back since: this mod's)
   const TestMatch& m = Config();
@@ -222,18 +242,53 @@ REX_HOOK_RAW(sub_828BC5E8) {
   if (ctx.r3.u32)
     for (uint32_t i = 0; i < kMaxPeople; ++i) picked_count += Rd32(base + ctx.r3.u32 + kSlots + i * kSlotSize + 8) != kNoPick;
   if (Applies() && ctx.r3.u32 && picked_count >= m.min_people) {
+    ++g_committed_tests;
+    if (m.arena >= 0) SetScreenArena(base, Rd32(base + kMatchScreen), true);
+    if (g_second) REXLOG_INFO("test match: match {} of this start - SVR2011_TEST_MATCH2's people and arena", g_committed_tests);
     const uint32_t match = ctx.r3.u32;
     // Test aid SVR2011_TEST_MATCH_TITLE=<title>: a title match on it, as the select screen's "TITLE MATCH?" sets it
-    // (sub_82735910(setup, title, 1); the setup at 0x82EDE630) - a new title's (32..) belt hand-over at the end
-    if (const char* t = std::getenv("SVR2011_TEST_MATCH_TITLE")) {
+    // (sub_82735910(setup, title, 1); the setup at 0x82EDE630) - a new title's (32..) belt hand-over at the end.
+    // A list "<title>,<title>,-": the first match of this start, the second ... ("-" none: (setup, 255, 0),
+    // as the title list's way out without one, sub_82449DA8; the list's last one goes for every match after it)
+    const char* t = std::getenv("SVR2011_TEST_MATCH_TITLE");
+    for (int k = 1; t && k < g_committed_tests; ++k)
+      if (const char* next = std::strchr(t, ',')) t = next + 1;
+    if (t) {
+      const int title = *t == '-' ? 255 : std::atoi(t);
       const auto saved = ctx;
-      ctx.r3.u64 = Rd32(base + 0x82EDE630u), ctx.r4.u64 = uint32_t(std::atoi(t)), ctx.r5.u64 = 1;
+      ctx.r3.u64 = Rd32(base + 0x82EDE630u), ctx.r4.u64 = uint32_t(title), ctx.r5.u64 = title != 255;
       if (ctx.r3.u32) sub_82735910(ctx, base);
+      // (and the stake itself: the slots were filled before this, so it goes on the first man's here - +36, as the select
+      // screen's pick - and sub_828BB418(match) reads the match's title from them again. Without it only the entrances and
+      // the announcer knew a title: the weapon loader (sub_828BA020, match +0x10CFC) saw none, so no belt to pick up)
+      for (uint32_t i = 0; i < kMaxPeople; ++i) base[match + kSlots + i * kSlotSize + 36] = 255;
+      if (title != 255) base[match + kSlots + 36] = uint8_t(title);
       ctx = saved;
-      REXLOG_INFO("test match: a title match on title {}", std::atoi(t));
+      ctx.r3.u64 = match;
+      sub_828BB418(ctx, base);
+      ctx = saved;
+      REXLOG_INFO("test match: a title match on title {}{}", title, title == 255 ? " (none)" : "");
     }
+    // Test aid SVR2011_TEST_TEAM_MEMBERS=<id>,<id>[,<id>...] (with SVR2011_TEST_TEAM_ENTRANCE, test games only): that
+    // team's members in the save as these ids - in memory, the test's own save copy - before the people are made
+    // teams. A member may be an id no mod holds (a blank placeholder): a Universe team that still lists a removed mod
+    // (crashes 094236 / d28ee2, branch entrance-missing).
+    if (const char* tm = std::getenv("SVR2011_TEST_TEAM_MEMBERS"))
+      if (const uint32_t rec = svr2011::TestTeamRecord(base)) {
+        uint32_t ids[5], n = 0;
+        for (const char* p = tm; *p && n < 5;) {
+          ids[n++] = uint32_t(std::strtoul(p, const_cast<char**>(&p), 10));
+          while (*p == ',' || *p == ' ') ++p;
+        }
+        uint8_t* t = base + rec;
+        t[0] = 0, t[1] = uint8_t(n);
+        for (uint32_t k = 0; k < 5; ++k) Wr16(t + 2 + 2 * k, uint16_t(k < n ? ids[k] : 0x200));
+        REXLOG_INFO("test match: test team members {} ({} of them)", tm, n);
+      }
     std::string done;
-    for (uint32_t i = 0; i < m.people.size(); ++i) {
+    // (a list of team rows in one start, SVR2011_TEST_TEAM: no more people than the row set up has - 1 ON 2 had the five of a later row)
+    const uint32_t row_people = svr2011::TeamRowPeople();
+    for (uint32_t i = 0; i < m.people.size() && (!row_people || i < row_people); ++i) {
       // (CAW<N>: the Created Superstar in save slot N, character id N - not
       // in the roster's record table)
       const std::string& who = m.people[i];
@@ -305,7 +360,7 @@ REX_HOOK_RAW(sub_828BC5E8) {
       if (m.all_cpu) cpu();  // (cpu=all: the picks too)
       if (i < m.ports.size()) {  // (ports=: the controller - the CPU, else slot -4's low bits the player)
         if (m.ports[i] < 0) cpu();
-        else if (m.ports[i] <= 3) slot[-8] = 0, slot[-4] = uint8_t((slot[-4] & ~7) | m.ports[i]);  // (9: left as he is - a LAN match's players)
+        else if (m.ports[i] <= 3) slot[-8] = 0, slot[-4] = uint8_t((slot[-4] & ~7) | m.ports[i]), slot[4] = 0;  // (+4: no AI plays him, should the select screen have picked him for the CPU; 9: left as he is - a LAN match's players)
       }
       // Online (a LAN test, tools/dev/svrtest_lan.ps1): a player's slot carries the lobby's whole person record
       // (+56 its flag, the record at +92 - sub_828B90F8) and two 112-byte entries (+2040 / +2044 their flags -

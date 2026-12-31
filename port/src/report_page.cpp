@@ -64,7 +64,7 @@
 #if defined(_WIN32)
 extern "C" {
 #include "report_flow.h"
-#include "report_receipts.h"  // (receipts_blocked: the blacklist's open check)
+#include "report_receipts.h"  // (receipts_forms: the open check)
 }
 #elif defined(__SWITCH__)
 #include "../switch/nx_report.h"
@@ -242,16 +242,16 @@ std::string SavedDiscordName() {
   report_discord_load(g_game_dir.wstring().c_str(), w, 80);
   return Narrow(w);
 }
-// The blacklist's open check (report_receipts.c receipts_blocked): its words when this account is kept off Report a
-// Problem, else "" (no answer: "" - the server still refuses a send).
-std::string BlockedNow(const std::string& server) {
+// The open check (report_receipts.c receipts_forms): the blacklist's words when this account is kept off Report a
+// Problem, else "" (no answer: "" - the server still refuses a send); notice: the dashboard's words for everyone.
+std::string BlockedNow(const std::string& server, std::string* notice) {
   if (!Refused(server).empty()) return {};
   const std::string token = rex::cvar::Query<std::string>("online_token");
-  if (token.empty()) return {};
-  int report = 0, suggestion = 0;
-  WCHAR msg[600];
-  if (!receipts_blocked(Wide(server).c_str(), token.c_str(), &report, &suggestion, msg, 600) || !report) return {};
-  return Narrow(msg);
+  static ReportForms forms;  // (one check at a time: g_blocked_busy)
+  if (!receipts_forms(Wide(server).c_str(), token.c_str(), &forms)) return {};
+  *notice = Narrow(forms.notice);
+  std::erase(*notice, '\r');
+  return forms.report ? Narrow(forms.message) : std::string();
 }
 #elif defined(__ANDROID__)
 // The app's class (from the activity's class loader: FindClass on a native thread sees only the system's).
@@ -351,8 +351,8 @@ std::string SavedDiscordName() {
   }
   return name;
 }
-// The blacklist's open check (GameReport.blocked: the app's saved sign-in).
-std::string BlockedNow(const std::string& server) {
+// The open check (GameReport.blocked: the app's saved sign-in): "<the blacklist's words>\t<the notice>".
+std::string BlockedNow(const std::string& server, std::string* notice) {
   if (!Refused(server).empty()) return {};
   JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
   jclass cls = env ? GameReportClass(env) : nullptr;
@@ -374,6 +374,7 @@ std::string BlockedNow(const std::string& server) {
   }
   env->DeleteLocalRef(js);
   env->DeleteLocalRef(jg);
+  if (const size_t tab = text.find('\t'); tab != std::string::npos) *notice = text.substr(tab + 1), text.resize(tab);
   return text;
 }
 #elif defined(__SWITCH__)
@@ -439,12 +440,13 @@ Sent SendNow(const Send&) {
 std::string SavedDiscordName() { return {}; }
 #endif
 #if !defined(_WIN32) && !defined(__ANDROID__)
-std::string BlockedNow(const std::string&) { return {}; }  // (the console: the server's refusal of a send says it)
+std::string BlockedNow(const std::string&, std::string*) { return {}; }  // (the console: the server's refusal of a send says it)
 #endif
 
-// The open check on a thread: g_blocked_text its answer, g_blocked_busy while it asks.
+// The open check on a thread: g_blocked_text and g_notice_text (the dashboard's words on the form, 2.3.0) its answer,
+// g_blocked_busy while it asks.
 std::mutex g_blocked_mutex;
-std::string g_blocked_text;
+std::string g_blocked_text, g_notice_text;
 std::atomic<bool> g_blocked_busy{false};
 void StartBlockedCheck() {
   {
@@ -453,11 +455,11 @@ void StartBlockedCheck() {
   }
   if (g_blocked_busy.exchange(true)) return;
   std::thread([server = rex::cvar::Query<std::string>("online_server")] {
-    std::string text = server.empty() ? std::string() : BlockedNow(server);
+    std::string notice, text = server.empty() ? std::string() : BlockedNow(server, &notice);
     if (!text.empty()) REXLOG_INFO("[svr2011] report: this account is blacklisted from Report a Problem");
     {
       std::lock_guard lock(g_blocked_mutex);
-      g_blocked_text = std::move(text);
+      g_blocked_text = std::move(text), g_notice_text = std::move(notice);
     }
     g_blocked_busy = false;
   }).detach();
@@ -1240,7 +1242,19 @@ void ReportPage::OnDraw(ImGuiIO& io) {
       "Sends the report with the game's logs."};
   const float wrap = db.x - da.x - 40 * s;
   Text(dl, g_menu_font, 18 * s, P(786, top + 16), kWhite, kHelp[sel_], wrap);
-  if (preview_ && picture_ == kScreenshot) {
+  std::string notice;
+  {
+    std::lock_guard lock(g_blocked_mutex);
+    notice = g_notice_text;
+  }
+  if (!notice.empty() && sel_ != kPicture) {  // (in the screenshot's place, which PICTURE's row shows)
+    const ImVec2 na = P(780, top + 132), nb = P(1186, top + 386);
+    dl->AddRectFilled(na, nb, IM_COL32(60, 44, 8, 235), 4 * s);
+    dl->AddRect(na, nb, kGold, 4 * s, 0, 1.0f * s);
+    float ns = 18 * s;  // (a long text smaller, so all of it shows)
+    while (ns > 11 * s && TextSize(g_menu_font, ns, notice.c_str(), wrap - 4 * s).y > nb.y - na.y - 20 * s) ns -= s;
+    Text(dl, g_menu_font, ns, P(790, top + 142), kGold, notice.c_str(), wrap - 4 * s);
+  } else if (preview_ && picture_ == kScreenshot) {
     const float pw = 400, ph = pw * float(shot_.h) / float(std::max(1u, shot_.w));
     const ImVec2 ia = P(783, top + 140), ib = P(783 + pw, top + 140 + ph);
     dl->AddImage(reinterpret_cast<ImTextureID>(preview_.get()), ia, ib);

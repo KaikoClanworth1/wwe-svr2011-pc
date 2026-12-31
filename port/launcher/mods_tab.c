@@ -33,6 +33,7 @@
 
 #include "backgrounds.h"
 #include "move_warning.h"
+#include "mod_rows.h"
 #include "movie_maker.h"
 #include "music_level.h"
 #include "preinstall.h"
@@ -45,6 +46,7 @@ typedef struct {
     WCHAR type[32], id[64], name[128], author[64], version[32];
     WCHAR made_with[64];  /* manifest made_with= (the Mod Maker stamps its mods); "" = not made with it */
     WCHAR needs[32];      /* manifest needs= : the oldest game version that plays it ("" = any) */
+    int is_new;           /* manifest new=1: a new championship (type=title) */
     unsigned long long bytes;
     int enabled;
     int left_out;  /* a superstar mod over the game's ids (s_star_ids): not in the game (superstar_limit) */
@@ -189,6 +191,7 @@ static int read_manifest(const WCHAR *path, Mod *m)
         else if (!wcscmp(w, L"version")) wcsncpy_s(m->version, 32, eq, _TRUNCATE);
         else if (!wcscmp(w, L"made_with")) wcsncpy_s(m->made_with, 64, eq, _TRUNCATE);
         else if (!wcscmp(w, L"needs")) wcsncpy_s(m->needs, 32, eq, _TRUNCATE);
+        else if (!wcscmp(w, L"new")) m->is_new = !wcscmp(eq, L"1");
     }
     fclose(f);
     return m->type[0] && m->id[0];
@@ -211,22 +214,46 @@ static unsigned long long folder_bytes(const WCHAR *dir)
     return n;
 }
 
+/* The files in a backstage mod's folders below its own (rows\, weapons\, music\, vs\): all of a mod with several
+   areas is there. */
+static unsigned long long rows_bytes(const WCHAR *dir, int depth)
+{
+    WCHAR sub[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    unsigned long long n = 0;
+    if (depth > 6 || swprintf_s(sub, MAX_PATH, L"%s\\*", dir) < 0) return 0;
+    h = FindFirstFileW(sub, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") ||
+            wcslen(dir) + wcslen(fd.cFileName) + 4 > MAX_PATH)
+            continue;
+        swprintf_s(sub, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+        n += folder_bytes(sub) + rows_bytes(sub, depth + 1);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+
 static int exists(const WCHAR *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
 
-/* a mod the game doesn't load whatever its switch: backstage mods (src/no_mods.h BackstageModsOff) and the removed
-   FREE-ROAMING BACKSTAGE match type (src/match_types.cpp MatchTypeSwitches) */
+/* a mod the game doesn't load whatever its switch: backstage mods while src/backstage_switch.h has them off, later the
+   ones it finds no rows in (src/backstage_rows.h), and the removed FREE-ROAMING BACKSTAGE match type (src/match_types.cpp MatchTypeSwitches) */
 static int removed_mod(const Mod *m)
 {
     const WCHAR *leaf = wcsrchr(m->folder, L'\\');
-    return !_wcsicmp(m->type, L"backstage") || wcsstr(m->folder, L"\\Mods\\Backstage\\") ||
-           (leaf && !_wcsicmp(leaf + 1, L"free_roaming_backstage"));
+    if (!_wcsicmp(m->type, L"backstage") || wcsstr(m->folder, L"\\Mods\\Backstage\\"))
+        return !backstage_mods_on() || !mod_rows_playing(m->folder);
+    return (leaf && !_wcsicmp(leaf + 1, L"free_roaming_backstage"));
 }
 static int maker_present(void);
 
 static void scan(void)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes", L"Weapons" };
     int t;
     s_nmods = 0;
     s_installed_dirty = 1;
@@ -246,6 +273,7 @@ static void scan(void)
             m = &s_mods[s_nmods];
             ZeroMemory(m, sizeof *m);
             swprintf_s(m->folder, MAX_PATH, L"%s\\Mods\\%s\\%s", s_game, types[t], fd.cFileName);
+            if (!wcscmp(types[t], L"Backstage") && !backstage_folder_is_mod(m->folder)) continue;
             swprintf_s(man, MAX_PATH, L"%s\\manifest.txt", m->folder);
             if (!read_manifest(man, m)) {  /* a folder without a manifest (older test mods: info.txt) */
                 swprintf_s(man, MAX_PATH, L"%s\\info.txt", m->folder);
@@ -255,10 +283,10 @@ static void scan(void)
             }
             if (!m->name[0]) wcsncpy_s(m->name, 128, m->id, _TRUNCATE);
             swprintf_s(off, MAX_PATH, L"%s\\disabled", m->folder);
-            /* backstage mods are switched off in the game (src/no_mods.h BackstageModsOff), and the FREE-ROAMING
-               BACKSTAGE match type is removed (src/match_types.cpp MatchTypeSwitches): shown off */
+            /* (what the game doesn't load is shown off: removed_mod) */
             m->enabled = !exists(off) && !removed_mod(m);
             m->bytes = folder_bytes(m->folder);
+            if (!wcscmp(types[t], L"Backstage")) m->bytes += rows_bytes(m->folder, 0);
             s_nmods++;
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -288,6 +316,64 @@ static void update_button(void)
     EnableWindow(s_update, on);
 }
 
+/* The Size column: MB with one decimal, KB for a mod too small for that (a weapon's 40 KB read "0.0 MB"). */
+static void size_text(WCHAR *out, size_t n, unsigned long long bytes)
+{
+    if (bytes >= 104858) swprintf_s(out, n, L"%.1f MB", bytes / 1048576.0);
+    else swprintf_s(out, n, L"%llu KB", (bytes + 1023) / 1024);
+}
+
+/* The columns' widths, from the list's own (its scale: 100% to 250%): Type holds the longest type name, Name has what
+   the others leave. */
+static void fit_columns(void)
+{
+    static const WCHAR *const types[] = { L"! superstar", L"! backstage", L"! matchtype", L"! background", L"! cutscene" };
+    static const int widths[] = { 0, 0, 52, 84, 56, 104 };  /* (of the list's 512) */
+    RECT r;
+    int i, w, type = 0, rest;
+    GetWindowRect(s_list, &r);
+    w = r.right - r.left;
+    for (i = 0; i < (int)(sizeof types / sizeof *types); i++) {
+        const int t = ListView_GetStringWidth(s_list, types[i]);
+        if (t > type) type = t;
+    }
+    type += MulDiv(14, w, 512);  /* (the cell's margins) */
+    rest = MulDiv(506, w, 512) - type;
+    for (i = 2; i < 6; i++) {
+        const int c = MulDiv(widths[i], w, 512);
+        ListView_SetColumnWidth(s_list, i, c);
+        rest -= c;
+    }
+    ListView_SetColumnWidth(s_list, 1, type);
+    ListView_SetColumnWidth(s_list, 0, rest);
+}
+
+/* The Type column's text: "! " before it when the mod needs a newer game (status_all says so in full), and a superstar
+   over the limit. */
+static const WCHAR *type_text(const Mod *m, WCHAR *out, size_t n)
+{
+    swprintf_s(out, n, L"%s%s", needs_newer(m) ? L"! " : L"", m->left_out ? s_over_label : m->type);
+    return out;
+}
+
+/* The status under the list: the mods that need a newer game on a line of their own, then t (the superstar limit,
+   updates or the usual line) - neither hides the other. */
+static void status_all(const WCHAR *t)
+{
+    const WCHAR *most = NULL;
+    WCHAR all[460];
+    int i, n = 0;
+    for (i = 0; i < s_nmods; i++)
+        if (needs_newer(&s_mods[i])) {
+            n++;
+            if (!most || version_newer(s_mods[i].needs, most)) most = s_mods[i].needs;
+        }
+    if (!n) { status(t); return; }
+    swprintf_s(all, 460, L"%d mod%s (!) need%s game %s or newer: update the game.\n%s", n, n == 1 ? L"" : L"s",
+               n == 1 ? L"s" : L"", most, t);
+    status(all);
+}
+
 static void fill(void)
 {
     int i;
@@ -311,13 +397,10 @@ static void fill(void)
         it.lParam = i;
         ListView_InsertItem(s_list, &it);
         WCHAR type[96];
-        if (s_mods[i].left_out) wcsncpy_s(type, 96, s_over_label, _TRUNCATE);
-        else if (needs_newer(&s_mods[i])) swprintf_s(type, 96, L"%s - NEEDS GAME %s", s_mods[i].type, s_mods[i].needs);
-        else wcsncpy_s(type, 96, s_mods[i].type, _TRUNCATE);
-        ListView_SetItemText(s_list, i, 1, type);
+        ListView_SetItemText(s_list, i, 1, (WCHAR *)type_text(&s_mods[i], type, 96));
         ListView_SetItemText(s_list, i, 2, s_mods[i].version);
         ListView_SetItemText(s_list, i, 3, s_mods[i].author);
-        swprintf_s(size, 32, L"%.1f MB", s_mods[i].bytes / 1048576.0);
+        size_text(size, 32, s_mods[i].bytes);
         ListView_SetItemText(s_list, i, 4, size);
         /* made with the Mod Maker (its stamp), or not - a flag, not a warning */
         ListView_SetItemText(s_list, i, 5, s_mods[i].made_with[0] ? s_mods[i].made_with : L"non-Mod Maker");
@@ -332,17 +415,17 @@ static void fill(void)
         else if (s_stars_out) {
             swprintf_s(t, 160, L"%d of %d superstar mods fit - %d aren't in the game (%d is the limit). Switch some "
                                L"off to choose which play.", s_stars_on - s_stars_out, s_stars_on, s_stars_out, s_star_ids);
-            status(t);
+            status_all(t);
         } else if (s_n_updates) {
             swprintf_s(t, 160, L"%d mod%s. %d %s a newer version on Discovery (\x2191) - select %s, then Update.", s_nmods,
                        s_nmods == 1 ? L"" : L"s", s_n_updates, s_n_updates == 1 ? L"has" : L"have",
                        s_n_updates == 1 ? L"it" : L"one");
-            status(t);
+            status_all(t);
         } else {
             /* (what Preinstall is for, beside its button) */
             swprintf_s(t, 260, L"%d mod%s. They load the next time the game starts; your Game Files are never "
                                L"changed. Preinstall gets them ready now, so the next start is faster.", s_nmods, s_nmods == 1 ? L"" : L"s");
-            status(t);
+            status_all(t);
         }
     }
     update_button();
@@ -406,7 +489,7 @@ int mods_find_installed(const WCHAR *game_dir, const WCHAR *name, const WCHAR *a
                         WCHAR *version, size_t version_n)
 {
     static const WCHAR *const types[] = { L"Arenas", L"Superstars", L"Signs", L"Media", L"Backstage", L"Moves", L"MatchTypes",
-                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes" };
+                                         L"Backgrounds", L"Attires", L"Titles", L"CawParts", L"Staff", L"Shows", L"Cutscenes", L"Weapons" };
     int k, found = 0;
     if (!game_dir || !game_dir[0] || !name || !name[0]) return 0;
     if (s_installed_dirty || _wcsicmp(s_known_game, game_dir) || !s_known) {
@@ -998,6 +1081,7 @@ static int zip_manifest(const WCHAR *zip, Mod *m)
                     if (!wcscmp(w, L"type")) wcsncpy_s(m->type, 32, eq, _TRUNCATE);
                     else if (!wcscmp(w, L"id")) wcsncpy_s(m->id, 64, eq, _TRUNCATE);
                     else if (!wcscmp(w, L"version")) wcsncpy_s(m->version, 32, eq, _TRUNCATE);
+                    else if (!wcscmp(w, L"new")) m->is_new = !wcscmp(eq, L"1");
                 }
             }
             ok = m->type[0] && m->id[0];
@@ -1020,7 +1104,7 @@ static const WCHAR *kind_folder(const WCHAR *type)
         {L"superstar", L"Superstars"}, {L"arena", L"Arenas"}, {L"backstage", L"Backstage"}, {L"signs", L"Signs"},
         {L"media", L"Media"}, {L"matchtype", L"MatchTypes"}, {L"background", L"Backgrounds"}, {L"attire", L"Attires"},
         {L"moves", L"Moves"}, {L"title", L"Titles"}, {L"cawpart", L"CawParts"}, {L"staff", L"Staff"}, {L"show", L"Shows"},
-        {L"cutscene", L"Cutscenes"},
+        {L"cutscene", L"Cutscenes"}, {L"weapon", L"Weapons"},
     };
     int i;
     for (i = 0; i < (int)(sizeof k / sizeof *k); ++i)
@@ -1383,7 +1467,14 @@ static int bundle_replace_keeping(const WCHAR *game_dir, const WCHAR *mods, cons
     return 0;
 }
 
-/* Installs the bundle zip into dir (kept on / off; a fresh one off unless a match type), recorded in r. 1 if done. */
+/* The one bundled mod that is on from its first install: the HCTP and SYM backstage rooms (the user's word, 31 Dec).
+   It doesn't keep a player out of online matches (src/online_files.cpp ActiveMatchMods has the same name). */
+static int bundle_on_at_first(const Mod *bm)
+{
+    return !_wcsicmp(bm->type, L"backstage") && !_wcsicmp(bm->id, L"backstage_classics");
+}
+
+/* Installs the bundle zip into dir (kept on / off; a fresh one off, but for bundle_on_at_first), recorded in r. 1 if done. */
 static int bundle_install(const WCHAR *game_dir, const WCHAR *zip, const WCHAR *dir, BundleRec *r, const Mod *bm,
                           int fresh, int was_off)
 {
@@ -1395,7 +1486,7 @@ static int bundle_install(const WCHAR *game_dir, const WCHAR *zip, const WCHAR *
     ok = mods_install(game_dir, zip) && s_installed[0];
     s_bundle_install = 0;
     if (!ok) return 0;
-    if (fresh || was_off) {   /* (match types too: any mod that's on keeps a player out of online matches) */
+    if ((fresh && !bundle_on_at_first(bm)) || was_off) {   /* (match types too: any mod that's on keeps a player out of online matches) */
         WCHAR off[MAX_PATH];
         FILE *f;
         swprintf_s(off, MAX_PATH, L"%s\\disabled", dir);
@@ -1412,7 +1503,8 @@ static int bundle_install(const WCHAR *game_dir, const WCHAR *zip, const WCHAR *
 /* Mods shipped with the port (<bundle_dir>\*.svrmod, the release's "Bundled Mods"), checked at each start against
  * Mods\.bundled_state (above) - nothing is installed again unless it's needed:
  * - not installed, and never: installed switched off ("disabled" in its folder) - match types too (24 Oct: a mod
- *   that's on keeps the player out of online matches while the server doesn't allow mods);
+ *   that's on keeps the player out of online matches while the server doesn't allow mods); the backstage rooms
+ *   are on (bundle_on_at_first);
  * - its folder gone (the player removed it): recorded as removed, never installed again;
  * - a newer version shipped: an unedited copy is updated (its on / off kept); an edited one is asked about
  *   (mods_bundled_questions: update - the player's copy to Mods\.backup - or keep theirs, not asked again for that
@@ -1426,6 +1518,77 @@ void mods_install_bundled(const WCHAR *game_dir, const WCHAR *bundle_dir)
     InterlockedIncrement(&s_bundled_running);
     install_bundled(game_dir, bundle_dir);
     InterlockedDecrement(&s_bundled_running);
+}
+
+/* Mods\.old at a start: the copies a replace moved aside (swap_in: <Kind>-<id>-<n>). One whose mod is in its place - or
+   that has no manifest any more: replaced for good, only held then - is deleted. One whose mod is NOT there (the new copy
+   couldn't be moved in and the old one not back) is the player's only copy: it goes back, the newest first, and what
+   can't go back stays where it is. Mods\.install.log says both. (Until 2.3.0 all of .old was deleted at a start.) */
+static void olds_clear(const WCHAR *game, const WCHAR *mods)
+{
+    static const struct { const WCHAR *kind, *main; } whole[] = {   /* (half deleted already: no copy to put back) */
+        {L"Superstars", L"ch.pac"}, {L"Arenas", L"arena.pac"}, {L"Attires", L"attire.pac"}, {L"Weapons", L"weapon.pac"},
+    };
+    WCHAR olds[MAX_PATH], pat[MAX_PATH], old[MAX_PATH], dst[MAX_PATH], p[MAX_PATH], kind[MAX_PATH], msg[MAX_PATH * 2 + 200], *id, *e;
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int i, k, best, left = 0;
+    swprintf_s(olds, MAX_PATH, L"%s\\.old", mods);
+    if (!exists(olds) || swprintf_s(pat, MAX_PATH, L"%s\\*", olds) < 0) return;
+    if (GetFileAttributesW(olds) & FILE_ATTRIBUTE_REPARSE_POINT) return;
+    for (;;) {   /* (each round one copy, the highest <n>, until only what stays is left) */
+        static WCHAR kept[64][MAX_PATH];
+        WCHAR name[MAX_PATH] = L"";
+        best = -1;
+        h = FindFirstFileW(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) break;
+        do {
+            const WCHAR *n = wcsrchr(fd.cFileName, L'-');
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            for (k = 0; k < left; ++k) if (!_wcsicmp(kept[k], fd.cFileName)) break;
+            if (k < left) continue;
+            i = n && iswdigit(n[1]) ? _wtoi(n + 1) : 0;
+            if (i > best) best = i, wcscpy_s(name, MAX_PATH, fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+        if (best < 0 || left == 64) break;
+        wcscpy_s(kept[left++], MAX_PATH, name);   /* (never looked at twice, whatever becomes of it) */
+        if (swprintf_s(old, MAX_PATH, L"%s\\%s", olds, name) < 0) continue;
+        wcscpy_s(kind, MAX_PATH, name);
+        id = wcschr(kind, L'-');
+        e = wcsrchr(kind, L'-');
+        if (!id || e == id || !e[1] || wcsspn(e + 1, L"0123456789") != wcslen(e + 1)) continue;   /* (not swap_in's) */
+        *id++ = 0;
+        *e = 0;
+        if (swprintf_s(p, MAX_PATH, L"%s\\manifest.txt", old) < 0) continue;
+        i = exists(p);
+        swprintf_s(p, MAX_PATH, L"%s\\info.txt", old);
+        i = i || exists(p);
+        if (swprintf_s(dst, MAX_PATH, L"%s\\%s\\%s", mods, kind, id) < 0) continue;
+        if (i && !exists(dst)) {
+            for (k = 0; k < (int)(sizeof whole / sizeof *whole); ++k)
+                if (!_wcsicmp(whole[k].kind, kind) && swprintf_s(p, MAX_PATH, L"%s\\%s", old, whole[k].main) > 0 && !exists(p)) i = 0;
+            if (i && MoveFileW(old, dst)) {
+                swprintf_s(msg, MAX_PATH * 2 + 200, L"%s\\%s: its update hadn't gone in; the copy from before is back in its place", kind, id);
+            } else {
+                swprintf_s(msg, MAX_PATH * 2 + 200, L"%s\\%s isn't there; %s copy of it was left in %s", kind, id, i ? L"the" : L"half a", old);
+            }
+            install_log(game, msg);
+            continue;
+        }
+        if (i) {   /* (a folder is there: a mod, or only what a failed move left?) */
+            swprintf_s(p, MAX_PATH, L"%s\\manifest.txt", dst);
+            k = exists(p);
+            swprintf_s(p, MAX_PATH, L"%s\\info.txt", dst);
+            if (!k && !exists(p)) {
+                swprintf_s(msg, MAX_PATH * 2 + 200, L"%s\\%s has no manifest; the copy from before was left in %s", kind, id, old);
+                install_log(game, msg);
+                continue;
+            }
+        }
+        remove_tree(old, 0);
+    }
+    RemoveDirectoryW(olds);   /* (only when nothing stayed) */
 }
 
 static void install_bundled(const WCHAR *game_dir, const WCHAR *bundle_dir)
@@ -1467,12 +1630,7 @@ static void install_bundled(const WCHAR *game_dir, const WCHAR *bundle_dir)
             changed = 1;
         }
     }
-    /* Old copies a replace left (swap_in: one held then): gone now. */
-    {
-        WCHAR olds[MAX_PATH];
-        swprintf_s(olds, MAX_PATH, L"%s\\.old", mods);
-        if (exists(olds)) remove_tree(olds, 0);
-    }
+    olds_clear(game_dir, mods);   /* (before the bundles: one put back is there, not "removed by the player") */
     s_bundled_total = s_bundled_n = 0;
     h = FindFirstFileW(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -2208,7 +2366,7 @@ static int move_retry(const WCHAR *from, const WCHAR *to)
    fails whole when a file in it is held, and then nothing changed), the new
    one moved in (on failure the old one goes back), and only then the old one
    is deleted (directly - the shell's delete took 30 s a folder here; if it
-   fails, Mods\.old is emptied at the next start). It used to be recycled first: a held file left a folder with its
+   fails, the next start does it: olds_clear). It used to be recycled first: a held file left a folder with its
    manifest but no model - listed, but left out by the game (2.1.2 bundled-mod
    reports). 1 on success; else `why` says what to do. */
 static int swap_in(const WCHAR *tmp, const WCHAR *dst, const WCHAR *kind, const WCHAR *id, WCHAR *why, size_t cap)
@@ -2246,8 +2404,68 @@ static int swap_in(const WCHAR *tmp, const WCHAR *dst, const WCHAR *kind, const 
                              L"the new files): the installed copy is unchanged; install again.", id, err);
         return 0;
     }
-    remove_tree(old, 0);  /* (the replaced copy, directly: a held file leaves it in Mods\.old for the next start) */
+    /* (the replaced copy, directly: a held file leaves it in Mods\.old for the next start - without its manifest, so it is
+       never taken for the only copy of a mod the player removes meanwhile: olds_clear) */
+    swprintf_s(olds, MAX_PATH, L"%s\\manifest.txt", old);
+    DeleteFileW(olds);
+    swprintf_s(olds, MAX_PATH, L"%s\\info.txt", old);
+    DeleteFileW(olds);
+    remove_tree(old, 0);
     return 1;
+}
+
+/* Where a mod goes: Mods\<kind>\<id> - but another author's mod with the same id stays where it is, and this one gets
+   <id>_2, _3 ... (report 7eb1d8: a Jeff Hardy replaced another one unasked). The folder is what the game knows a mod by;
+   the manifest is left as its author wrote it. The same mod - its author, or its name where one of the two has no
+   author - is an update and goes over its own copy, whichever number it has. Only the kinds the game finds by folder.
+   The Android app's ModsPage.keepBoth does the same. */
+static WCHAR s_update_of[MAX_PATH];   /* (mods_install_update: the copy Discovery put here before) */
+
+static int same_mod(const WCHAR *folder, const Mod *m)
+{
+    WCHAR man[MAX_PATH];
+    Mod o;
+    int name;
+    ZeroMemory(&o, sizeof o);
+    swprintf_s(man, MAX_PATH, L"%s\\manifest.txt", folder);
+    if (!read_manifest(man, &o)) return 1;   /* (no readable mod there: replaced, as ever) */
+    name = !_wcsicmp(o.name, m->name);
+    if (!o.author[0] || !m->author[0]) return name;
+    if (!_wcsicmp(o.author, m->author)) return 1;
+    return name && s_update_of[0] && !_wcsicmp(s_update_of, folder);   /* (its author's name changed on Discovery) */
+}
+
+/* m->id -> the folder's name. 1 when it isn't the mod's own id because another mod has that. */
+static int keep_both(const WCHAR *parent, const WCHAR *kind, Mod *m)
+{
+    WCHAR dir[MAX_PATH], id[64], first[64] = L"";
+    int k;
+    if (s_bundle_install || (wcscmp(kind, L"Superstars") && wcscmp(kind, L"Arenas") && wcscmp(kind, L"Attires") &&
+                             wcscmp(kind, L"Weapons")))
+        return 0;
+    for (k = 1; k < 100; ++k) {
+        if (k == 1) wcscpy_s(id, 64, m->id);
+        else swprintf_s(id, 64, L"%.59s_%d", m->id, k);
+        swprintf_s(dir, MAX_PATH, L"%s\\%s", parent, id);
+        if (!exists(dir)) {
+            if (!first[0]) wcscpy_s(first, 64, id);
+        } else if (same_mod(dir, m)) {
+            wcscpy_s(first, 64, id);
+            break;
+        }
+    }
+    if (!first[0] || !_wcsicmp(first, m->id)) return 0;
+    wcscpy_s(m->id, 64, first);
+    return 1;
+}
+
+int mods_install_update(const WCHAR *game_dir, const WCHAR *zip, const WCHAR *folder)
+{
+    int ok;
+    wcsncpy_s(s_update_of, MAX_PATH, folder ? folder : L"", _TRUNCATE);
+    ok = mods_install(game_dir, zip);
+    s_update_of[0] = 0;
+    return ok;
 }
 
 static WCHAR s_clash_note[2048];   /* (the last install's moved entrance numbers, said with its status) */
@@ -2255,11 +2473,28 @@ static WCHAR s_clash_note[2048];   /* (the last install's moved entrance numbers
 static int install_file(const WCHAR *zip)
 {
     WCHAR tmp[MAX_PATH], man[MAX_PATH], dst[MAX_PATH], parent[MAX_PATH], t[512], kind[32];
-    int shrink_now = 0;
+    int shrink_now = 0, both = 0;
     Mod m;
     swprintf_s(tmp, MAX_PATH, L"%s\\Mods\\.incoming", s_game);
     remove_tree(tmp, 0);
     SHCreateDirectoryExW(NULL, tmp, NULL);
+    {
+        const long long need = unzip_total(zip) + (64ll << 20);
+        ULARGE_INTEGER room;
+        if (GetDiskFreeSpaceExW(tmp, &room, NULL, NULL) && (long long)room.QuadPart < need) {
+            swprintf_s(t, 512, L"Not installed: this mod needs %lld MB of free disk space where the game is, there is %lld MB.",
+                       need >> 20, (long long)(room.QuadPart >> 20));
+            status(t);
+            if (s_bundle_install) {   /* (at a start nobody looks at the status line) */
+                WCHAR line[512 + MAX_PATH];
+                const WCHAR *name = wcsrchr(zip, L'\\');
+                swprintf_s(line, 512 + MAX_PATH, L"bundled %s: %s It is tried again at the next start.", name ? name + 1 : zip, t);
+                install_log(s_game, line);
+            }
+            remove_tree(tmp, 0);
+            return 0;
+        }
+    }
     if (!unzip_file(zip, tmp)) {
         status(L"That file is not a mod (it could not be unpacked).");
         remove_tree(tmp, 0);
@@ -2285,7 +2520,18 @@ static int install_file(const WCHAR *zip)
         const int staff = !_wcsicmp(m.type, L"staff");  /* an arena's referee / ring announcer (Mods/Staff) */
         const int show = !_wcsicmp(m.type, L"show");  /* a Universe show (Mods/Shows: manifest + its pictures) */
         const int cutscene = !_wcsicmp(m.type, L"cutscene");  /* Story Designer scenes (Mods/Cutscenes: scenes.txt + scenes) */
+        const int weapon = !_wcsicmp(m.type, L"weapon");  /* a new weapon (Mods/Weapons: manifest with like= + weapon.pac) */
         WCHAR need1[MAX_PATH], need2[MAX_PATH];
+        if (weapon) {
+            swprintf_s(need1, MAX_PATH, L"%s\\weapon.pac", tmp);
+            if (!exists(need1)) {
+                status(L"That weapon mod is incomplete (it needs weapon.pac).");
+                remove_tree(tmp, 0);
+                return 0;
+            }
+            wcsncpy_s(kind, 32, L"Weapons", _TRUNCATE);
+            goto place;
+        }
         if (signs || media || match_type || title || caw_part || staff || show) {
             wcsncpy_s(kind, 32, signs ? L"Signs" : media ? L"Media" : title ? L"Titles" : caw_part ? L"CawParts" : staff ? L"Staff" : show ? L"Shows" : L"MatchTypes", _TRUNCATE);
             goto place;
@@ -2336,20 +2582,37 @@ static int install_file(const WCHAR *zip)
         }
         if (!arena && !star) {
             swprintf_s(t, 512, L"\"%s\" is a %s mod; this version installs arena, backstage, superstar, sign, media, "
-                               L"move, match type, background and attire mods.", m.name, m.type);
+                               L"move, match type, background, attire and weapon mods.", m.name, m.type);
             status(t);
             remove_tree(tmp, 0);
             return 0;
         }
+        if (backstage) {  /* one area, or several in one mod (rows=) */
+            WCHAR miss[128];
+            const int bad = mod_rows_missing(tmp, miss, 128);
+            if (bad) {
+                if (bad == 2)
+                    swprintf_s(t, 512, L"That backstage mod is incomplete: its area \"%s\" is missing.", miss);
+                else
+                    wcscpy_s(t, 512, bad == 1 ? L"That backstage mod is incomplete (it needs arena.pac)."
+                                 : bad == 4 ? L"That backstage mod needs a newer version of the game: update it first."
+                                              : L"That backstage mod is incomplete: it names no areas.");
+                status(t);
+                remove_tree(tmp, 0);
+                return 0;
+            }
+            wcsncpy_s(kind, 32, L"Backstage", _TRUNCATE);
+            goto place;
+        }
         swprintf_s(need1, MAX_PATH, L"%s\\%s", tmp, arena ? L"arena.pac" : L"ch.pac");
-        swprintf_s(need2, MAX_PATH, L"%s\\%s", tmp, arena && !backstage ? L"banner.dds" : L"manifest.txt");
+        swprintf_s(need2, MAX_PATH, L"%s\\%s", tmp, arena ? L"banner.dds" : L"manifest.txt");
         if (!exists(need1) || !exists(need2)) {
             status(arena ? L"That arena mod is incomplete (it needs arena.pac and banner.dds)."
                          : L"That superstar mod is incomplete (it needs ch.pac).");
             remove_tree(tmp, 0);
             return 0;
         }
-        wcsncpy_s(kind, 32, backstage ? L"Backstage" : arena ? L"Arenas" : L"Superstars", _TRUNCATE);
+        wcsncpy_s(kind, 32, arena ? L"Arenas" : L"Superstars", _TRUNCATE);
     }
 place:
     /* (a mod with custom moves: asked first - move_warning.h; not the port's own bundled mods, and with no window to
@@ -2372,6 +2635,7 @@ place:
     safe_id(m.id);
     swprintf_s(parent, MAX_PATH, L"%s\\Mods\\%s", s_game, kind);
     SHCreateDirectoryExW(NULL, parent, NULL);
+    both = keep_both(parent, kind, &m);
     swprintf_s(dst, MAX_PATH, L"%s\\%s", parent, m.id);
     s_installed_existed = exists(dst);
     if (s_installed_existed && s_bundle_install) {
@@ -2428,7 +2692,9 @@ place:
     }
     scan();
     fill();
-    swprintf_s(t, 512, !wcscmp(kind, L"Backstage") ? L"Installed \"%s\". Backstage mods are switched off for now: Backstage Brawl plays the game's own backstage, so it isn't loaded."
+    swprintf_s(t, 512, !wcscmp(kind, L"Backstage") ? (!backstage_mods_on() ? L"Installed \"%s\". Backstage mods are switched off for now: Backstage Brawl plays the game's own backstage, so it isn't loaded."
+                                                        : mod_rows_playing(dst) ? L"Installed \"%s\". It is in ONE ON ONE -> BACKSTAGE the next time the game starts."
+                                                        : L"Installed \"%s\", switched off. Made for an older version: convert it again with the Mod Maker.")
                        : !wcscmp(kind, L"Media") ? L"Installed \"%s\". It takes effect the next time the game starts."
                        : !wcscmp(kind, L"Moves") ? L"Installed \"%s\". The game merges its moves into its files when it next starts (a few seconds)."
                        : !wcscmp(kind, L"MatchTypes") ? L"Installed \"%s\". The match type is in the game's menus the "
@@ -2446,6 +2712,8 @@ place:
                                                    L"on the Mod Maker's Arena page."
                        : !wcscmp(kind, L"CawParts") ? L"Installed \"%s\". The part is in Create A Superstar's lists the "
                                                       L"next time the game starts."
+                       : !wcscmp(kind, L"Weapons") ? L"Installed \"%s\". From the next game start it is in OPTIONS -> "
+                                                     L"WEAPONS, for Extreme Rules matches."
                        : !wcscmp(kind, L"Attires") ? L"Installed \"%s\". The superstar has it on CHANGE ATTIRE the next "
                                                      L"time the game starts."
                        : wcscmp(kind, L"Arenas") ? L"Installed \"%s\". It is under the M tile of the character "
@@ -2458,6 +2726,12 @@ place:
         swprintf_s(n, 200, L" It needs game version %s or newer - this one is %s: update the game first.", m.needs,
                    PORT_VERSION);
         wcsncat_s(t, 512, n, _TRUNCATE);
+    }
+    if (both && !s_installed_existed) {
+        WCHAR n[200];
+        swprintf_s(n, 200, L" Another mod has the same internal name: both are kept (this one is in the folder %s).", m.id);
+        wcsncat_s(t, 512, n, _TRUNCATE);
+        install_log(s_game, t);
     }
     if (!wcscmp(kind, L"Attires")) {  /* (two attire mods on one attire: the new one moves) */
         static WCHAR clash[2048];
@@ -2563,7 +2837,9 @@ static void set_enabled(int i, int on)
     if (i < 0 || i >= s_nmods || s_mods[i].enabled == on) return;
     if (on && removed_mod(&s_mods[i])) {  /* (switched off in the game: src/no_mods.h, src/match_types.cpp) */
         status(!_wcsicmp(s_mods[i].type, L"backstage")
-                   ? L"Backstage mods are switched off for now: Backstage Brawl plays the game's own backstage."
+                   ? !backstage_mods_on() ? L"Backstage mods are switched off for now: Backstage Brawl plays the game's own backstage."
+                   : mod_rows_newer(s_mods[i].folder) ? L"Made for a newer version: update the game first."
+                                          : L"Made for an older version: convert it again with the Mod Maker."
                    : L"FREE-ROAMING BACKSTAGE is removed from the game for now.");
         return;
     }
@@ -2575,6 +2851,24 @@ static void set_enabled(int i, int on)
     }
     s_mods[i].enabled = on;
     status(on ? L"On: it shows in the game next time it starts." : L"Off: the game leaves it out.");
+}
+
+void mods_print(const WCHAR *game_dir, const WCHAR *folder, int on)
+{
+    int i;
+    wcsncpy_s(s_game, MAX_PATH, game_dir ? game_dir : L"", _TRUNCATE);
+    scan();
+    for (i = 0; folder && i < s_nmods; i++) {
+        const WCHAR *leaf = wcsrchr(s_mods[i].folder, L'\\');
+        if (leaf && !_wcsicmp(leaf + 1, folder)) set_enabled(i, on);
+    }
+    for (i = 0; i < s_nmods; i++) {
+        WCHAR size[32];
+        size_text(size, 32, s_mods[i].bytes);
+        wprintf(L"%ls | %ls | %ls | %ls | %ls%ls\n", s_mods[i].enabled ? L"on " : L"off", s_mods[i].type, s_mods[i].name,
+                s_mods[i].version, size, needs_newer(&s_mods[i]) ? L" | needs a newer game" : L"");
+    }
+    wprintf(L"%d mods\n", s_nmods);
 }
 
 static void open_folder(void)
@@ -2614,20 +2908,15 @@ static void open_maker(void)
 void mods_build(HWND wnd, mods_add_fn add, int tab, int id_base, HFONT title_font)
 {
     static const WCHAR *const names[] = { L"Name", L"Type", L"Version", L"Author", L"Size", L"Made with" };
-    static const int widths[] = { 150, 60, 52, 84, 56, 104 };  /* (the list is 512 wide) */
     HWND h;
-    HDC dc;
-    int i, dpi;
+    int i;
     s_wnd = wnd;
-    dc = GetDC(wnd);
-    dpi = GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(wnd, dc);
     s_base = id_base;
     (void)h; (void)title_font;   /* (the page's title is the window's: "Mods" above the tab bar) */
     add(tab, L"Static", L"Arenas, superstars and more. + adds .svrmod files, \x2212 removes the selected mods, "
                         L"On / Off or the tick turns them on or off (Ctrl / Shift + click: several, Ctrl+A: all).\n"
-                        L"Bundled mods are off at first - turn them on here. While the server doesn't allow mods "
-                        L"online, any mod that's on keeps you out of online matches (use Start Without Mods).",
+                        L"Bundled mods are off at first (the HCTP and SYM backstage rooms are on). While the server doesn't "
+                        L"allow mods online, any other mod that's on keeps you out of online matches (Start Without Mods).",
         SS_LEFT, 28, 50, 560, 72, 0);
     s_list = add(tab, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_EDITLABELS | WS_BORDER | WS_TABSTOP,
                  28, 126, 512, 250, id_base + M_LIST);
@@ -2635,12 +2924,12 @@ void mods_build(HWND wnd, mods_add_fn add, int tab, int id_base, HFONT title_fon
     for (i = 0; i < 6; i++) {
         LVCOLUMNW c;
         ZeroMemory(&c, sizeof c);
-        c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+        c.mask = LVCF_TEXT | LVCF_FMT;
         c.fmt = i == 4 ? LVCFMT_RIGHT : LVCFMT_LEFT;
-        c.cx = MulDiv(widths[i], dpi, 96);
         c.pszText = (WCHAR *)names[i];
         ListView_InsertColumn(s_list, i, &c);
     }
+    fit_columns();
     add(tab, L"Button", L"+", BS_PUSHBUTTON | WS_TABSTOP, 548, 126, 40, 34, id_base + M_ADD);
     add(tab, L"Button", L"\x2212", BS_PUSHBUTTON | WS_TABSTOP, 548, 166, 40, 34, id_base + M_REMOVE);
     /* (the selected ones - several with Ctrl / Shift, all with Ctrl+A - on or off) */
@@ -2729,6 +3018,9 @@ int mods_remove(const WCHAR *game, const WCHAR *folder)
     return 1;
 }
 
+void mods_free_slot(const WCHAR *game, const WCHAR *folder) { free_superstar_slot(game, folder); }
+int mods_working(void) { return s_shrink_busy || s_level_busy; }
+
 int mods_rename(const WCHAR *folder, const WCHAR *name)
 {
     WCHAR man[MAX_PATH], tmp[MAX_PATH];
@@ -2801,21 +3093,46 @@ int mods_notify(const NMHDR *nm)
                 const int out = s_stars_out;
                 superstar_limit();
                 if (out || s_stars_out) {  /* (the rows' text in place: no refill inside the notification) */
-                    WCHAR t[160];
+                    WCHAR t[160], type[96];
                     int k;
                     for (k = 0; k < s_nmods; k++)
                         if (!_wcsicmp(s_mods[k].type, L"superstar"))
-                            ListView_SetItemText(s_list, k, 1, s_mods[k].left_out ? s_over_label : s_mods[k].type);
+                            ListView_SetItemText(s_list, k, 1, (WCHAR *)type_text(&s_mods[k], type, 96));
                     if (s_stars_out)
                         swprintf_s(t, 160, L"%d of %d superstar mods fit - %d aren't in the game (%d is the limit). "
                                            L"Switch some off to choose which play.", s_stars_on - s_stars_out, s_stars_on, s_stars_out, s_star_ids);
                     else
                         swprintf_s(t, 160, L"All %d superstar mods fit (%d is the limit). They load the next time the game starts.", s_stars_on, s_star_ids);
-                    status(t);
+                    status_all(t);
                 }
             }
         }
         return 1;
     }
     return 0;
+}
+
+/* Discovery (discover_tab.c): a .svrmod's type= and new= (1: a new championship), from its manifest. 1 if read. */
+int mods_svrmod_type(const WCHAR *zip, WCHAR *type, size_t type_n, int *is_new)
+{
+    Mod m;
+    ZeroMemory(&m, sizeof m);
+    *is_new = 0;
+    if (type_n) type[0] = 0;
+    zip_manifest(zip, &m);   /* (its type even without an id=: the upload form only needs the type) */
+    if (!m.type[0]) return 0;
+    wcsncpy_s(type, type_n, m.type, _TRUNCATE);
+    *is_new = m.is_new;
+    return 1;
+}
+
+/* An installed mod's folder is a new championship (type=title, new=1). */
+int mods_folder_new_title(const WCHAR *folder)
+{
+    WCHAR man[MAX_PATH];
+    Mod m;
+    ZeroMemory(&m, sizeof m);
+    if (!folder || !folder[0]) return 0;
+    swprintf_s(man, MAX_PATH, L"%s\\manifest.txt", folder);
+    return read_manifest(man, &m) && !_wcsicmp(m.type, L"title") && m.is_new;
 }
